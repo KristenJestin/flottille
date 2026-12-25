@@ -1493,7 +1493,10 @@ fn a_spec_section_is_edited_in_the_window(cx: &mut TestAppContext) {
         .unwrap();
     let (shell, cx) = window(&user, cx);
     let page = open_spec(&shell, cx, spec);
-    assert!(page.read_with(cx, |p, _| p.can_edit()), "a Draft is edited");
+    assert!(
+        page.read_with(cx, |p, cx| p.can_edit(cx)),
+        "a Draft is edited"
+    );
 
     // The Problem is a text: the editor opens on it, and Save writes it whole.
     click(cx, "spec-problem-edit");
@@ -1562,7 +1565,7 @@ fn a_spec_section_is_edited_in_the_window(cx: &mut TestAppContext) {
         label(cx, "spec-status").as_deref() == Some("Ready")
     });
     settle(cx);
-    assert!(!page.read_with(cx, |p, _| p.can_edit()));
+    assert!(!page.read_with(cx, |p, cx| p.can_edit(cx)));
 }
 
 #[gpui_kit::test]

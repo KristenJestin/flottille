@@ -1373,10 +1373,11 @@ pub enum Outcome {
         name: String,
         why: String,
     },
-    /// The project's settings as the daemon read them, or why not; `saved`, what the save they
-    /// answer was for.
+    /// The project's settings as the daemon read them, or why not, with the number of what asked
+    /// them (`providers::next_read`); `saved`, what the save they answer was for.
     ProjectSettings {
         project: String,
+        asked_at: u64,
         read: Result<Value, String>,
         saved: Option<For<crate::project_settings::Saving>>,
     },
@@ -1397,6 +1398,8 @@ pub enum Outcome {
     /// repository, or why nothing was read or written.
     CommitChecks {
         project: String,
+        /// As of the project's settings.
+        asked_at: u64,
         read: Result<Value, String>,
         saved: Option<(String, For)>,
     },
@@ -1700,6 +1703,8 @@ pub enum Outcome {
     /// was asked for).
     WorkspacesFolder {
         project: Option<String>,
+        /// As of a project's settings.
+        asked_at: u64,
         written: Option<For<crate::workspaces_folder::Place>>,
         shown: Result<crate::workspaces_folder::Shown, String>,
     },
@@ -3944,6 +3949,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             asked,
         },
         Command::ReadProjectSettings(project) => Outcome::ProjectSettings {
+            asked_at: crate::providers::next_read(),
             read: answer(ask_alone(
                 connect,
                 "project.settings",
@@ -3959,6 +3965,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             key,
             asked,
         } => {
+            let asked_at = crate::providers::next_read();
             let mut read = answer(ask_alone(
                 connect,
                 "project.set_settings",
@@ -3981,6 +3988,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 }
             }
             Outcome::ProjectSettings {
+                asked_at,
                 read,
                 project,
                 saved: Some(asked),
@@ -3991,6 +3999,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             settings,
             asked,
         } => Outcome::ProjectSettings {
+            asked_at: crate::providers::next_read(),
             read: answer(ask_alone(
                 connect,
                 "project.set_settings",
@@ -4036,6 +4045,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }),
         },
         Command::ReadCommitChecks(project) => Outcome::CommitChecks {
+            asked_at: crate::providers::next_read(),
             read: answer(ask_alone(
                 connect,
                 "project.commit_checks",
@@ -4052,6 +4062,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             commit_msg,
             asked,
         } => Outcome::CommitChecks {
+            asked_at: crate::providers::next_read(),
             read: answer(ask_alone(
                 connect,
                 "project.set_commit_checks",
@@ -4470,6 +4481,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }
         }
         Command::WorkspacesFolderRead { project } => {
+            let asked_at = crate::providers::next_read();
             let shown = ask_alone(
                 connect,
                 "workspaces_folder.show",
@@ -4477,6 +4489,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::WorkspacesFolder {
+                asked_at,
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::workspaces_folder::Shown::of(&shown, project.is_some())),
@@ -4514,8 +4527,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Some(project) => json!({"project": project, "own": path}),
                 None => json!({"place": place, "path": path}),
             };
+            let asked_at = crate::providers::next_read();
             let shown = ask_alone(connect, "workspaces_folder.set", params, bounds.quick);
             Outcome::WorkspacesFolder {
+                asked_at,
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::workspaces_folder::Shown::of(&shown, project.is_some())),

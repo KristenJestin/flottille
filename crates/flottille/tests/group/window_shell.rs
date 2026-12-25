@@ -107,6 +107,8 @@ mod window_one_list;
 mod window_open_bot;
 #[path = "../window_open_session.rs"]
 mod window_open_session;
+#[path = "../window_page_made_again.rs"]
+mod window_page_made_again;
 #[path = "../window_page_reads.rs"]
 mod window_page_reads;
 #[path = "../window_pasted_text.rs"]
@@ -133,6 +135,8 @@ mod window_project_settings_machines;
 mod window_project_vault;
 #[path = "../window_raise.rs"]
 mod window_raise;
+#[path = "../window_refresh.rs"]
+mod window_refresh;
 #[path = "../window_remote_blocked.rs"]
 mod window_remote_blocked;
 #[path = "../window_remote_model.rs"]

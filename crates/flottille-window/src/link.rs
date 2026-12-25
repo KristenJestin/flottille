@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::actions::Outcome;
 use crate::conversation::sections;
 use crate::model::{self, Answers, Snapshot};
+use crate::refresh::{self, Lists};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -396,6 +397,13 @@ pub struct Seen {
     wanted: Mutex<HashSet<String>>,
     /// Starts a read of the shell now, once the link follows the events.
     reread: Reread,
+    /// Nothing of the window is on a screen ([`Seen::set_hidden`]).
+    hidden: AtomicBool,
+    /// When all its lists are to be read together, for a part of them was read alone since they
+    /// last were; `None` when none was.
+    whole_due: Mutex<Option<Instant>>,
+    /// [`WHOLE_EVERY`], or what a scenario set for the links it makes.
+    whole_every: Option<Duration>,
     /// Each bot, by its machine (none for this one) and its id, as the last read and the
     /// `bot.state` events since said it: one that says the same state changed a face alone.
     bot_states: Mutex<HashMap<(Option<String>, String), BotSaid>>,
@@ -514,9 +522,33 @@ impl Seen {
         if !self.wanted.lock().unwrap().insert(id.to_owned()) {
             return;
         }
-        if let Some(reread) = self.reread.0.lock().unwrap().as_ref() {
-            reread();
+        self.read_now(refresh::AGENTS);
+    }
+
+    /// Whether the window is hidden: hidden, it goes without the whole read ([`WHOLE_EVERY`]),
+    /// which one that is due makes as it is shown again.
+    pub fn set_hidden(&self, hidden: bool) {
+        self.hidden.store(hidden, Ordering::SeqCst);
+        if self.whole_wait() == Some(Duration::ZERO) {
+            self.read_now(refresh::ALL);
         }
+    }
+
+    fn read_now(&self, lists: Lists) {
+        if let Some(reread) = self.reread.0.lock().unwrap().as_ref() {
+            reread(lists);
+        }
+    }
+
+    fn whole_every(&self) -> Duration {
+        self.whole_every.unwrap_or(WHOLE_EVERY)
+    }
+
+    /// How long until all the lists are to be read together; `None` while nothing asks for it.
+    fn whole_wait(&self) -> Option<Duration> {
+        let due = *self.whole_due.lock().unwrap();
+        due.filter(|_| !self.hidden.load(Ordering::SeqCst))
+            .map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     /// Whether the session `id` was asked for and the daemon still has it, as far as the link
@@ -528,7 +560,10 @@ impl Seen {
 
 /// What starts a read of the shell on the link's own thread and connection.
 #[derive(Default)]
-struct Reread(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
+struct Reread(Mutex<Option<ReadNow>>);
+
+/// Starts a read of the lists it is given.
+type ReadNow = Box<dyn Fn(Lists) + Send + Sync>;
 
 impl std::fmt::Debug for Reread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -560,6 +595,27 @@ thread_local! {
 #[cfg(feature = "test-support")]
 pub fn not_answering_after_on_this_thread(limit: Duration) {
     NOT_ANSWERING_HERE.with(|here| here.set(Some(limit)));
+}
+
+/// What a scenario of the window set in the place of [`WHOLE_EVERY`] for the links it makes.
+fn whole_every_here() -> Option<Duration> {
+    #[cfg(feature = "test-support")]
+    return WHOLE_EVERY_HERE.with(std::cell::Cell::get);
+    #[cfg(not(feature = "test-support"))]
+    None
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static WHOLE_EVERY_HERE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// For a scenario of the window: the links made on this thread read all their lists together
+/// `every` so long, not each minute. A thread of its own, as [`not_answering_after_on_this_thread`].
+#[cfg(feature = "test-support")]
+pub fn whole_every_on_this_thread(every: Duration) {
+    WHOLE_EVERY_HERE.with(|here| here.set(Some(every)));
 }
 
 /// How long the link waits for nothing before it asks Flottille whether it still answers.
@@ -604,6 +660,7 @@ pub fn spawn_aimed_into(
     let sender: Updates = sender.into();
     let seen = Arc::new(Seen {
         aimed,
+        whole_every: whole_every_here(),
         ..Seen::default()
     });
     let shared = seen.clone();
@@ -803,35 +860,43 @@ fn follow(
     let reread = {
         let (shell, connect, updates) = (shell.clone(), connect.clone(), updates.clone());
         let seen = Arc::downgrade(seen);
-        move || {
+        move |lists| {
             if let Some(seen) = seen.upgrade() {
-                shell.start(&connect, &updates, &seen);
+                shell.start(lists, &connect, &updates, &seen);
             }
         }
     };
     *seen.reread.0.lock().unwrap() = Some(Box::new(reread));
     // When what the shell shows, and the providers, were first known to be stale.
     let mut stale = Some(Instant::now());
+    // Which of its lists are: all of them, as the events before this connection are not known.
+    let mut lists = refresh::ALL;
     let mut providers = Some(Instant::now());
     let timings = conn.timings.clone();
-    let mark = |event: &Event, stale: &mut Option<Instant>, providers: &mut Option<Instant>| {
+    let mark = |event: &Event,
+                stale: &mut Option<Instant>,
+                lists: &mut Lists,
+                providers: &mut Option<Instant>| {
         if let Some(timings) = &timings {
             timings.event_handled(&event.name, event.at);
         }
-        note(seen, event);
-        if matters(event) {
-            stale.get_or_insert_with(Instant::now);
-        }
+        // What an event that did not come said is not known.
+        let mut touched = match note(seen, event) {
+            true => refresh::ALL,
+            false => refresh::touched(event),
+        };
         // A bot's face that changed alone changes that face, with no read of the shell.
         if event.name == "bot.state" {
             match seen.face_alone(event) {
                 Some(face) => {
                     let _ = updates.unbounded_send(Update::BotFace(face));
                 }
-                None => {
-                    stale.get_or_insert_with(Instant::now);
-                }
+                None => touched.add(refresh::BOTS.and(refresh::AGENTS)),
             }
+        }
+        if !touched.is_empty() {
+            lists.add(touched);
+            stale.get_or_insert_with(Instant::now);
         }
         if let Some(reaction) = reaction_of(event) {
             let _ = updates.unbounded_send(Update::BotReaction(reaction));
@@ -894,21 +959,33 @@ fn follow(
         // Everything that came already, then a short quiet (or a short while at most), before
         // reading the shell again.
         let since = [stale, providers].into_iter().flatten().min();
-        let wait = quiet_wait(since).unwrap_or_else(|| PING.saturating_sub(heard.elapsed()));
+        let wait = quiet_wait(since).unwrap_or_else(|| {
+            // No longer than a part read meanwhile may ask for the whole.
+            let ping = PING.saturating_sub(heard.elapsed()).min(seen.whole_every());
+            seen.whole_wait().map_or(ping, |whole| ping.min(whole))
+        });
         match conn.next_event(Some(wait))? {
             Some(event) => {
                 heard = Instant::now();
-                mark(&event, &mut stale, &mut providers);
+                mark(&event, &mut stale, &mut lists, &mut providers);
+            }
+            // Nothing more came since a part was read: all of it once, then nothing.
+            None if since.is_none() && seen.whole_wait() == Some(Duration::ZERO) => {
+                *seen.whole_due.lock().unwrap() = None;
+                shell.start(refresh::ALL, connect, updates, seen);
             }
             None if since.is_none() => {
-                conn.request("daemon.status", json!({}))?;
-                heard = Instant::now();
+                if heard.elapsed() >= PING {
+                    conn.request("daemon.status", json!({}))?;
+                    heard = Instant::now();
+                }
             }
             None => {
                 // Read off this connection, so that the events that come meanwhile are handled
                 // as they come, never queued behind the read (#1744).
                 if stale.take().is_some() {
-                    shell.start(connect, updates, seen);
+                    let lists = std::mem::take(&mut lists);
+                    shell.start(lists, connect, updates, seen);
                 }
                 if providers.take().is_some() {
                     reads.start(connect, updates);
@@ -918,7 +995,7 @@ fn follow(
                 }
                 // Events that came while it asked are queued: they are handled now.
                 while let Some(event) = conn.queued() {
-                    mark(&event, &mut stale, &mut providers);
+                    mark(&event, &mut stale, &mut lists, &mut providers);
                 }
             }
         }
@@ -1122,6 +1199,8 @@ impl ProviderReads {
 #[derive(Clone, Default)]
 struct ShellReads {
     one_at_a_time: ProviderReads,
+    /// The lists the next read reads, those of each event since the last one began.
+    due: Arc<Mutex<Lists>>,
     /// The message each root of a daemon of before is titled by, kept from a read to the next.
     briefs: Arc<Mutex<Briefs>>,
     /// The connection the reads are made on, with the generation of the machine it reaches: kept
@@ -1130,7 +1209,8 @@ struct ShellReads {
 }
 
 impl ShellReads {
-    fn start(&self, connect: &Connect, updates: &Updates, seen: &Arc<Seen>) {
+    fn start(&self, lists: Lists, connect: &Connect, updates: &Updates, seen: &Arc<Seen>) {
+        self.due.lock().unwrap().add(lists);
         let (reads, connect, updates, seen) =
             (self.clone(), connect.clone(), updates.clone(), seen.clone());
         self.one_at_a_time.begin(move || {
@@ -1192,100 +1272,41 @@ impl ShellReads {
             }
         };
         let mut briefs = self.briefs.lock().unwrap();
-        // A read that fails leaves its connection behind: the next one makes another.
-        let snapshot = read(&mut conn, &mut briefs, seen, aimed)?;
+        // Taken before the read: an event that comes meanwhile has its lists read by the next one.
+        let due = std::mem::take(&mut *self.due.lock().unwrap());
+        // A read that fails leaves its connection behind: the next one makes another, and reads
+        // what this one did not.
+        let snapshot = read(&mut conn, &mut briefs, seen, aimed, due)
+            .inspect_err(|_| self.due.lock().unwrap().add(due))?;
         *kept = Some((aimed, conn));
         Ok((seen.aimed.load(Ordering::SeqCst) == aimed).then_some((snapshot, aimed)))
     }
 }
 
-fn note(seen: &Seen, event: &Event) {
+/// Counts the event: whether some before it did not come.
+fn note(seen: &Seen, event: &Event) -> bool {
     let last = seen.last_seq.swap(event.seq, Ordering::Relaxed);
-    if last != 0 && event.seq != last + 1 {
+    let gap = last != 0 && event.seq != last + 1;
+    if gap {
         seen.gaps.fetch_add(1, Ordering::Relaxed);
     }
     seen.events.fetch_add(1, Ordering::Relaxed);
     if event.name == "project.changed" {
         seen.project_changes.fetch_add(1, Ordering::Relaxed);
     }
+    gap
 }
 
-/// Whether an event changes what the shell shows. A conversation's pieces and tool calls do not:
-/// they are many, and the session page follows them itself.
+/// Whether an event changes what the shell shows (`refresh`).
 pub(crate) fn matters(event: &Event) -> bool {
-    let name = event.name.as_str();
-    match name.split_once('.').map(|(subject, _)| subject) {
-        // A workspace's preparation shows in its place, step by step.
-        Some("project" | "approval" | "daemon" | "workspace") => true,
-        // A bot made, changed, removed; its state is judged apart (`Seen::face_alone`), and which
-        // are hidden is no part of the read. That it tidies its memory is said on its page alone.
-        Some("bot") => !matches!(
-            name,
-            "bot.state" | "bot.reaction" | "bot.hidden_changed" | "bot.tidying"
-        ),
-        // Another machine linked or left: its bots are `offline` while it is off, and back with it.
-        Some("remote") => matches!(name, "remote.connected" | "remote.disconnected"),
-        // A run that starts, ends or whose result is opened: what its project's routines hold.
-        Some("routine") => true,
-        // The notification centre: a notification came, was read or was answered, in any client.
-        // (What rings, or when, is a setting the settings views follow, not a notification.)
-        Some("notifications") => name != "notifications.settings_changed",
-        // A request for a vault entry marks its session and rings the bell until it is answered.
-        Some("vault") => matches!(name, "vault.asked" | "vault.ask_answered"),
-        // A subscription opening or ending moves the session from waiting to rest.
-        Some("subscription") => true,
-        // A following that pauses or resumes shows on its row in the rail.
-        Some("session") => name.starts_with("session.following_"),
-        // A command starting or ending shows in the tree; its output is no event.
-        Some("run") => true,
-        // A browser of a session's agents that opened or closed: the globe on its row.
-        Some("connection") => name == "connection.browser" && event.data["listed"] == true,
-        // An answer taken back: its question waits for the user again.
-        Some("delivery") => name == "delivery.withdrawn",
-        Some("agent") => matches!(
-            name,
-            "agent.created"
-                | "agent.started"
-                | "agent.prompted"
-                | "agent.turn_ended"
-                | "agent.released"
-                | "agent.died"
-                | "agent.replaced"
-                | "agent.failed"
-                | "agent.ended"
-                | "agent.resumed"
-                | "agent.reported"
-                | "agent.asked"
-                | "agent.answered"
-                // A session that removed its own workspace goes on under main.
-                | "agent.moved"
-                // A session's title, from its agent or the user.
-                | "agent.titled"
-                // A session the user pinned or unpinned: the pin on its row.
-                | "agent.pinned"
-                // What a session is about, which its row and its page say.
-                | "agent.updated"
-                // The session's state says "Compacting" from the first to the last of them.
-                | "agent.compacting"
-                | "agent.compacted"
-                | "agent.compaction_failed"
-                // A session that waits for its quota's reset says it on its row.
-                | "agent.quota"
-                // A session given another model or effort says it on its row.
-                | "agent.options_taken"
-                // Blocked by someone else, or no longer: its mark, its row's place, its banner.
-                | "agent.blocked"
-                // A routine's run the user wrote to: a row of theirs now.
-                | "agent.claimed"
-        ),
-        _ => false,
-    }
+    !refresh::touched(event).is_empty()
 }
 
 /// A fresh read of everything the shell shows, on any connection.
 pub fn read_once(stream: UnixStream) -> Result<Snapshot> {
     let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
-    read(&mut conn, &mut Briefs::default(), &Seen::default(), 0)
+    let (mut briefs, seen) = (Briefs::default(), Seen::default());
+    read(&mut conn, &mut briefs, &seen, 0, refresh::ALL)
 }
 
 /// The message each root is titled by, and how far the search for it has gone: read of a daemon
@@ -1305,9 +1326,24 @@ struct Briefs {
 struct Known {
     /// The generation of the machine they are of (`Seen::aimed`).
     aimed: u64,
-    lists: HashMap<&'static str, Value>,
+    lists: HashMap<&'static str, Arc<Value>>,
     needs: Option<HashSet<String>>,
+    /// The last event seen as the bots were read.
+    bots_from: u64,
+    /// When that read of the bots began; `None` when it failed.
+    bots_read_at: Option<Instant>,
+    /// Why the desktop shows no notification, when it does not.
+    desktop_why: Option<String>,
+    /// Those that were not read whole: read again each time, until they are.
+    unread: Lists,
+    /// When all of them were last read together.
+    whole_at: Option<Instant>,
 }
+
+/// Once a part of its lists was read alone, how long after they were last read together the shell
+/// reads them all again, events or not: what no event says (a file of the user's edited by hand)
+/// shows by then. A window at rest since asks for nothing, and nor does one that is hidden.
+const WHOLE_EVERY: Duration = Duration::from_secs(60);
 
 impl Known {
     /// What to show of the list `method`, `read` of it and `failed` when the daemon refused a page:
@@ -1324,7 +1360,7 @@ impl Known {
             Some(why) => {
                 unread.push(pages::not_read(method, &why));
                 let known = self.lists.get(method).filter(|known| !known.is_null());
-                known.cloned().unwrap_or(read)
+                known.map_or(read, |known| (**known).clone())
             }
             None => {
                 if read["more"] == true {
@@ -1417,30 +1453,149 @@ fn says_its_title(root: &Value) -> bool {
     root["shown_title"].is_string()
 }
 
-/// `aimed`, the generation of the machine `conn` reaches.
-fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen, aimed: u64) -> Result<Snapshot> {
+/// What the shell shows, `due` of its lists read, the others as they were last read. `aimed`, the
+/// generation of the machine `conn` reaches.
+fn read(
+    conn: &mut Conn,
+    briefs: &mut Briefs,
+    seen: &Seen,
+    aimed: u64,
+    due: Lists,
+) -> Result<Snapshot> {
     if briefs.known.aimed != aimed {
         briefs.known = Known {
             aimed,
             ..Known::default()
         };
     }
+    let known = &briefs.known;
+    let every = seen.whole_every();
+    let hidden = seen.hidden.load(Ordering::SeqCst);
+    let whole_at = known
+        .whole_at
+        .filter(|at| due != refresh::ALL && (hidden || at.elapsed() < every));
+    let due = match whole_at {
+        Some(_) => due.and(known.unread),
+        None => refresh::ALL,
+    };
     // The last event seen as the read begins: what an event says after it is newer than the read.
     let from = seen.last_seq.load(Ordering::Relaxed);
     // Each read fails alone (an answer past what a link carries): the rest is shown, and the
     // window says what is missing (`Snapshot::not_read`).
     let mut unread = Vec::new();
-    let part = |conn: &mut Conn, known: &Known, unread: &mut Vec<String>, method: &str, params| {
-        Ok::<_, String>(known.or(method, whole(conn, method, params)?, unread))
+    let mut missing = refresh::NONE;
+    let mut part = |conn: &mut Conn, list: Lists, method: &'static str, params: Value| {
+        if !due.have(list)
+            && let Some(known) = known.lists.get(method)
+        {
+            return Ok::<_, String>(known.clone());
+        }
+        let before = unread.len();
+        let read = known.or(method, whole(conn, method, params)?, &mut unread);
+        if unread.len() > before {
+            missing.add(list);
+        }
+        Ok(Arc::new(read))
     };
-    let projects = part(conn, &briefs.known, &mut unread, "project.list", json!({}))?;
-    let workspaces = part(
-        conn,
-        &briefs.known,
-        &mut unread,
-        "workspace.list",
-        json!({}),
-    )?;
+    let projects = part(conn, refresh::PROJECTS, "project.list", json!({}))?;
+    let workspaces = part(conn, refresh::WORKSPACES, "workspace.list", json!({}))?;
+    let approvals = part(conn, refresh::APPROVALS, "approval.list", json!({}))?;
+    let vault_asks = part(conn, refresh::VAULT, "vault.asks", json!({}))?;
+    let commands = part(conn, refresh::RUNS, "run.list", json!({}))?;
+    let subscriptions = part(conn, refresh::SUBSCRIPTIONS, "subscription.list", json!({}))?;
+    let latest = json!({"limit": 1000});
+    let notifications = part(conn, refresh::NOTIFICATIONS, "notifications.list", latest)?;
+    let begun = Instant::now();
+    // A daemon of before has no bot, and none is said missing; nor has it routines.
+    let bots = part(conn, refresh::BOTS, "bot.list", json!({}))?;
+    let routines = part(conn, refresh::ROUTINES, "routine.list", json!({}))?;
+    // Those kept are as old as their own read, whenever they are shown (#2517).
+    let (bots_from, bots_read_at) = match due.have(refresh::BOTS) {
+        true => (from, (!missing.have(refresh::BOTS)).then_some(begun)),
+        false => (known.bots_from, known.bots_read_at),
+    };
+    // A daemon that does not know the method says nothing of it: the machine shown may be older.
+    let desktop_why = match due.have(refresh::NOTIFICATIONS) {
+        false => known.desktop_why.clone(),
+        true => conn
+            .ask("notifications.status", json!({}))?
+            .ok()
+            .filter(|status| status["desktop"]["shows"] == false)
+            .map(|status| {
+                status["desktop"]["why"]
+                    .as_str()
+                    .unwrap_or("no notification server answers")
+                    .to_owned()
+            }),
+    };
+    let kept = known.lists.get("agent.list").zip(known.needs.as_ref());
+    let (agents, needs_user) = match kept.filter(|_| !due.have(refresh::AGENTS)) {
+        Some((agents, needs)) => (agents.clone(), needs.clone()),
+        None => {
+            let before = unread.len();
+            let read = read_agents(conn, briefs, seen, &mut unread)?;
+            if unread.len() > before {
+                missing.add(refresh::AGENTS);
+            }
+            read
+        }
+    };
+    let mut snapshot = Snapshot::build(Answers {
+        projects: &projects,
+        workspaces: &workspaces,
+        agents: &agents,
+        approvals: &approvals,
+        vault_asks: &vault_asks,
+        needs_user: &needs_user,
+        briefs: &briefs.texts,
+        commands: &commands,
+        subscriptions: &subscriptions,
+    });
+    snapshot.set_notifications(&notifications);
+    snapshot.bots_read_at = bots_read_at;
+    if !bots.is_null() {
+        snapshot.set_bots(&bots);
+        seen.bots_read(bots_from, &mut snapshot.bots);
+    }
+    if !routines.is_null() {
+        snapshot.set_routines(&routines);
+    }
+    snapshot.desktop_why = desktop_why.clone();
+    snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
+    snapshot.not_read = unread;
+    *seen.whole_due.lock().unwrap() = whole_at.map(|at| at + every);
+    briefs.known = Known {
+        aimed,
+        lists: HashMap::from([
+            ("project.list", projects),
+            ("workspace.list", workspaces),
+            ("agent.list", agents),
+            ("approval.list", approvals),
+            ("vault.asks", vault_asks),
+            ("run.list", commands),
+            ("subscription.list", subscriptions),
+            ("notifications.list", notifications),
+            ("bot.list", bots),
+            ("routine.list", routines),
+        ]),
+        needs: Some(needs_user),
+        bots_from,
+        bots_read_at,
+        desktop_why,
+        unread: missing,
+        whole_at: whole_at.or_else(|| Some(Instant::now())),
+    };
+    Ok(snapshot)
+}
+
+/// The agents the shell shows, and which sessions need the user; what cannot be read is said in
+/// `unread` and stays as it was known.
+fn read_agents(
+    conn: &mut Conn,
+    briefs: &mut Briefs,
+    seen: &Seen,
+    unread: &mut Vec<String>,
+) -> Result<(Arc<Value>, HashSet<String>)> {
     // The live trees and the sessions that ended last, as many as another machine's "Ended"
     // shows: not every agent that ever ran (#1744). A daemon of before lists them all.
     let live = json!({"live": true, "ended": ENDED_THERE});
@@ -1448,29 +1603,12 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen, aimed: u64) -> Result
     if listed.1.as_deref().is_some_and(unknown_argument) {
         listed = whole(conn, "agent.list", json!({}))?;
     }
-    let mut agents = briefs.known.or("agent.list", listed, &mut unread);
+    let mut agents = briefs.known.or("agent.list", listed, unread);
     if agents["agents"].is_null() {
         agents = json!({"agents": []});
     }
     read_wanted(conn, &mut agents, seen)?;
-    let approvals = part(conn, &briefs.known, &mut unread, "approval.list", json!({}))?;
-    let vault_asks = part(conn, &briefs.known, &mut unread, "vault.asks", json!({}))?;
-    let commands = part(conn, &briefs.known, &mut unread, "run.list", json!({}))?;
-    let subscriptions = part(
-        conn,
-        &briefs.known,
-        &mut unread,
-        "subscription.list",
-        json!({}),
-    )?;
-    let notifications = part(
-        conn,
-        &briefs.known,
-        &mut unread,
-        "notifications.list",
-        json!({"limit": 1000}),
-    )?;
-    let needs_user = needing_the_user(conn, &briefs.known, &mut unread)?;
+    let needs_user = needing_the_user(conn, &briefs.known, unread)?;
     // Those whose title the list says need nothing more.
     let roots: Vec<&str> = agents["agents"]
         .as_array()
@@ -1499,61 +1637,7 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen, aimed: u64) -> Result
             unread.push(why);
         }
     }
-    let mut snapshot = Snapshot::build(Answers {
-        projects: &projects,
-        workspaces: &workspaces,
-        agents: &agents,
-        approvals: &approvals,
-        vault_asks: &vault_asks,
-        needs_user: &needs_user,
-        briefs: &briefs.texts,
-        commands: &commands,
-        subscriptions: &subscriptions,
-    });
-    snapshot.set_notifications(&notifications);
-    // A daemon of before has no bot: none is said missing.
-    let (begun, missing) = (Instant::now(), unread.len());
-    let bots = part(conn, &briefs.known, &mut unread, "bot.list", json!({}))?;
-    snapshot.bots_read_at = (unread.len() == missing).then_some(begun);
-    if !bots.is_null() {
-        snapshot.set_bots(&bots);
-        seen.bots_read(from, &mut snapshot.bots);
-    }
-    // A daemon of before has no routines: no group says any.
-    let routines = part(conn, &briefs.known, &mut unread, "routine.list", json!({}))?;
-    if !routines.is_null() {
-        snapshot.set_routines(&routines);
-    }
-    // A daemon that does not know the method says nothing of it: the machine shown may be older.
-    snapshot.desktop_why = conn
-        .ask("notifications.status", json!({}))?
-        .ok()
-        .filter(|status| status["desktop"]["shows"] == false)
-        .map(|status| {
-            status["desktop"]["why"]
-                .as_str()
-                .unwrap_or("no notification server answers")
-                .to_owned()
-        });
-    snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
-    snapshot.not_read = unread;
-    briefs.known = Known {
-        aimed,
-        lists: HashMap::from([
-            ("project.list", projects),
-            ("workspace.list", workspaces),
-            ("agent.list", agents),
-            ("approval.list", approvals),
-            ("vault.asks", vault_asks),
-            ("run.list", commands),
-            ("subscription.list", subscriptions),
-            ("notifications.list", notifications),
-            ("bot.list", bots),
-            ("routine.list", routines),
-        ]),
-        needs: Some(needs_user),
-    };
-    Ok(snapshot)
+    Ok((Arc::new(agents), needs_user))
 }
 
 /// The trees of the sessions a page asked for that the list left out, added to it; one the
@@ -2575,7 +2659,7 @@ mod tests {
         let mut briefs = Briefs::default();
         let seen = Seen::default();
         let mut sessions = |aimed: u64| {
-            let read = read(&mut conn, &mut briefs, &seen, aimed).unwrap();
+            let read = read(&mut conn, &mut briefs, &seen, aimed, refresh::ALL).unwrap();
             let mut ids: Vec<String> = read.sessions.iter().map(|s| s.id.clone()).collect();
             ids.sort();
             (ids, read.not_read)

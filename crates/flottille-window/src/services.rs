@@ -570,6 +570,7 @@ impl ServicesPage {
         let panel = cx.new(|_| CommandPanel::new(this));
         let drawer = cx.new(|cx| Drawer::detail("service-drawer", panel.clone(), cx));
         let _drawer = cx.subscribe(&drawer, |this, _, _: &Closed, cx| this.close_output(cx));
+        let unread = Unread::of(&shell, "services");
         Self {
             shell,
             listed: None,
@@ -578,7 +579,7 @@ impl ServicesPage {
             menus: HashMap::new(),
             marks: HashMap::new(),
             form,
-            unread: Unread::default(),
+            unread,
             confirming: None,
             asked: String::new(),
             stopping: None,
@@ -806,6 +807,9 @@ impl ServicesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.unread.is_old(read) {
+            return;
+        }
         let known = listed.is_ok();
         match listed {
             Ok(list) => {
@@ -842,7 +846,7 @@ impl ServicesPage {
 
     fn write(&mut self, method: &'static str, params: Value, asked: For<Writing>, cx: &mut App) {
         if let Writing::Saved(name) = &asked.what {
-            self.unread.saving(name, name);
+            self.unread.saving(name, name, &asked, cx);
         }
         let command = Command::ServiceWrite {
             method,
@@ -863,9 +867,6 @@ impl ServicesPage {
         let its = self
             .form
             .update(cx, |form, cx| form.written(&asked, refused.as_deref(), cx));
-        if let Writing::Saved(name) = &asked.what {
-            self.unread.answered(name, crate::providers::next_read());
-        }
         self.read(cx);
         match refused {
             None => {

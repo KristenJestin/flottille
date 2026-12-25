@@ -3,7 +3,8 @@
 Every change the daemon makes emits an event. Events are stored, numbered, and streamed to the
 subscribers of `events.watch` (`docs/protocol.md`); `flottille watch [--after <n>]` prints them,
 one JSON object per line. This file is the contract: an event is added here with the code that
-emits it.
+emits it, and in the table of `crates/flottille-window/src/refresh.rs`, which says the lists it has
+an open window read again.
 
 ## Shape
 
@@ -1854,6 +1855,12 @@ The user detached a session from the agent that started it (`agent.detach`): `la
 |---|---|
 | `agent` | The session. |
 | `from` | The agent it was detached from. |
+
+#### `agent.stood_in`
+
+An agent of another machine called a session of this one for the first time: it is kept here as
+`<its id>@<its machine's key>`, shown nowhere but on the requests and in the leaves it makes. Its
+`data` is empty. It is stored, and not sent to the subscribers as it comes.
 
 #### `agent.claimed`
 

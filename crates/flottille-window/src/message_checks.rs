@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use crate::actions::Command;
 use crate::commands::perform_later;
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread, VALUE};
 use crate::project_settings::value_row;
 
 /// What the section says they are for.
@@ -37,8 +37,8 @@ pub struct MessageChecks {
     field: Option<Entity<TextareaState>>,
     /// The checks as the daemon last said them; none until it answered.
     saved: Option<Vec<String>>,
-    /// The save that waits for the daemon.
-    waiting: Option<For>,
+    /// The saves not read again, on which Edit waits.
+    unread: Unread,
     /// Why the last save was refused, under the field until the text changes.
     problem: Option<SharedString>,
     /// Its dialog.
@@ -48,12 +48,13 @@ pub struct MessageChecks {
 
 impl MessageChecks {
     pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
+        let unread = Unread::of(&shell, format!("{project}/message_checks"));
         Self {
             shell,
             project,
             field: None,
             saved: None,
-            waiting: None,
+            unread,
             problem: None,
             form: Opened::default(),
             _subscriptions: Vec::new(),
@@ -124,7 +125,7 @@ impl MessageChecks {
 
     /// Whether Save has something to write: the field differs from what the daemon last said.
     pub fn savable(&self, cx: &gpui_kit::App) -> bool {
-        self.waiting.is_none() && self.is_edited(cx)
+        !self.unread.is_saving(cx) && self.is_edited(cx)
     }
 
     /// Whether the field differs from what the daemon last said.
@@ -135,9 +136,19 @@ impl MessageChecks {
         }
     }
 
-    /// What the settings say the file declares, read or saved: the field follows it unless
-    /// something is being typed.
-    pub fn read(&mut self, checks: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// What the settings say the file declares, in the read numbered `read`: the field follows it
+    /// unless something is being typed.
+    pub fn read(
+        &mut self,
+        read: u64,
+        checks: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unread.is_old(read) {
+            return;
+        }
+        self.unread.read(read, cx);
         if !self.is_edited(cx)
             && let Some(field) = self.field.clone()
         {
@@ -156,7 +167,7 @@ impl MessageChecks {
             return;
         }
         let asked = self.form.ask(());
-        self.waiting = Some(asked.clone());
+        self.unread.saving(VALUE, VALUE, &asked, cx);
         self.problem = None;
         let command = Command::SaveMessageChecks {
             project: self.project.clone(),
@@ -176,7 +187,6 @@ impl MessageChecks {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.waiting.take_if(|waiting| waiting == asked);
         let its = self.form.answered(asked, saved.is_ok());
         match saved {
             Ok(checks) => {
@@ -192,9 +202,16 @@ impl MessageChecks {
                     field.update(cx, |field, cx| field.set_value(&text, window, cx));
                 }
                 self.saved = Some(checks);
+                self.unread.known(cx);
             }
-            Err(why) if its => self.problem = Some(why.into()),
-            Err(why) => toast(Toast::failure(refused(&self.project)).detail(why), cx),
+            Err(why) => {
+                let read = Command::ReadProjectSettings(self.project.clone());
+                perform_later(&self.shell, read, cx);
+                match its {
+                    true => self.problem = Some(why.into()),
+                    false => toast(Toast::failure(refused(&self.project)).detail(why), cx),
+                }
+            }
         }
         cx.notify();
     }
@@ -281,7 +298,7 @@ impl Render for MessageChecks {
         let project = self.project.clone();
         let id = |part: &str| ElementId::Name(format!("message-checks-{part}-{project}").into());
         let edit = Button::secondary(id("edit"), "Edit")
-            .disabled(self.saved.is_none() || self.waiting.is_some())
+            .disabled(self.saved.is_none() || self.unread.holds(VALUE, cx))
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         let saved = self.saved.clone().unwrap_or_default().join("\n");
         Section::new(

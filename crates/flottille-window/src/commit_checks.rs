@@ -25,7 +25,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, section_blocks, spaced, stack};
-use crate::opening::{For, Opened};
+use crate::opening::{For, Opened, Unread};
 use crate::project::{only_at_root, repository_label};
 use crate::project_settings::value_row;
 
@@ -80,8 +80,6 @@ pub struct RepositoryChecks {
     /// What the dialog's list drew: brought up to date as it draws, the section read, never
     /// updated (#2019).
     rows: RefCell<Listing<Proposal>>,
-    /// The save that waits for the daemon.
-    waiting: Option<For>,
     /// Why the last save was refused, under the fields until the text changes.
     problem: Option<SharedString>,
 }
@@ -115,7 +113,6 @@ impl RepositoryChecks {
             saved: [lines(HOOKS[0].1), lines(HOOKS[1].1)],
             proposals,
             rows: RefCell::default(),
-            waiting: None,
             problem: None,
         }
     }
@@ -145,10 +142,6 @@ impl RepositoryChecks {
             self.lines(at, cx)
                 .is_some_and(|lines| lines != self.saved[at])
         })
-    }
-
-    pub fn savable(&self, cx: &App) -> bool {
-        self.waiting.is_none() && self.typing(cx)
     }
 
     pub fn saved(&self, at: usize) -> &[String] {
@@ -206,17 +199,21 @@ pub struct CommitChecks {
     unread: Option<SharedString>,
     /// The dialog, on the repository it is of.
     form: Opened<String>,
+    /// The repositories whose checks are saved and not read again, on which Edit waits.
+    saves: Unread,
     _subscriptions: Vec<Subscription>,
 }
 
 impl CommitChecks {
     pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
+        let saves = Unread::of(&shell, format!("{project}/commit_checks"));
         Self {
             shell,
             project,
             repositories: None,
             unread: None,
             form: Opened::default(),
+            saves,
             _subscriptions: Vec::new(),
         }
     }
@@ -333,11 +330,12 @@ impl CommitChecks {
         else {
             return;
         };
-        if !repository.savable(cx) {
+        // One at a time: the answer says the checks of every repository.
+        if self.saves.is_saving(cx) || !repository.typing(cx) {
             return;
         }
         let asked = self.form.ask(());
-        repository.waiting = Some(asked.clone());
+        self.saves.saving(path, path, &asked, cx);
         repository.problem = None;
         let command = Command::SaveCommitChecks {
             project,
@@ -350,12 +348,13 @@ impl CommitChecks {
         cx.notify();
     }
 
-    /// The daemon's answer to a read, or to the save of `saved`'s repository: every repository's
-    /// checks and proposals, or why nothing was read or written. The dialog a save was asked from
-    /// closes, or says why it was refused; a field follows what was saved unless something is being
-    /// typed in its repository.
+    /// The daemon's answer to the read `asked_at`, or to the save of `saved`'s repository: every
+    /// repository's checks and proposals, or why nothing was read or written. The dialog a save was
+    /// asked from closes, or says why it was refused; a field follows what was saved unless
+    /// something is being typed in its repository.
     pub fn answered(
         &mut self,
+        asked_at: u64,
         read: Result<Value, String>,
         saved: Option<(String, For)>,
         window: &mut Window,
@@ -364,16 +363,17 @@ impl CommitChecks {
         let its = saved
             .as_ref()
             .is_some_and(|(_, asked)| self.form.answered(asked, read.is_ok()));
-        if let Some((path, asked)) = &saved
+        if saved.is_none() && self.saves.is_old(asked_at) {
+            return;
+        }
+        if its
+            && let Some((path, _)) = &saved
             && let Some(repository) = self
                 .repositories
                 .as_mut()
                 .and_then(|all| all.iter_mut().find(|r| r.path == *path))
         {
-            repository.waiting.take_if(|waiting| waiting == asked);
-            if its {
-                repository.problem = read.as_ref().err().map(|why| why.clone().into());
-            }
+            repository.problem = read.as_ref().err().map(|why| why.clone().into());
         }
         let read = match read {
             Ok(read) => read,
@@ -392,6 +392,10 @@ impl CommitChecks {
             }
         };
         self.unread = None;
+        match saved {
+            Some(_) => self.saves.known(cx),
+            None => self.saves.read(asked_at, cx),
+        };
         let mut old: HashMap<String, RepositoryChecks> = self
             .repositories
             .take()
@@ -408,7 +412,6 @@ impl CommitChecks {
                 new.fields = kept.fields;
                 new.rows = kept.rows;
                 new.problem = kept.problem;
-                new.waiting = kept.waiting;
                 if !typing {
                     for at in 0..2 {
                         if let Some(field) = new.fields[at].clone() {
@@ -490,10 +493,11 @@ impl CommitChecks {
             return div().into_any_element();
         };
         let label = repository_label(&self.project, path);
+        let waits = self.saves.holds(path, cx);
         let rows = HOOKS.iter().enumerate().map(|(at, (hook, _))| {
             let editing = path.to_owned();
             let edit = Button::secondary(id(&format!("{hook}-edit")), "Edit")
-                .disabled(repository.waiting.is_some())
+                .disabled(waits)
                 .on_click(cx.listener(move |this, _, window, cx| this.edit(&editing, window, cx)));
             let title = match at {
                 0 => "Before the commit (pre-commit)",
@@ -587,10 +591,10 @@ impl CommitChecks {
         })
         .sentence(SENTENCE);
         if let (Some(body), Some(path)) = (body, open) {
-            let savable = this
-                .read(cx)
-                .repository(&path)
-                .is_some_and(|repository| repository.savable(cx));
+            let s = this.read(cx);
+            let savable = !s.saves.is_saving(cx)
+                && s.repository(&path)
+                    .is_some_and(|repository| repository.typing(cx));
             let id = ElementId::Name(format!("commit-checks-save-{project}-{path}").into());
             modal =
                 modal

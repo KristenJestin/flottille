@@ -518,6 +518,7 @@ pub struct TasksSection {
 
 impl TasksSection {
     pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
+        let unread = Unread::of(&shell, format!("{project}/tasks"));
         Self {
             shell,
             project,
@@ -527,7 +528,7 @@ impl TasksSection {
             repositories: Vec::new(),
             problem: None,
             form: Opened::default(),
-            unread: Unread::default(),
+            unread,
             flags: TaskInfo::default(),
             fields: None,
             services: None,
@@ -684,6 +685,9 @@ impl TasksSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.unread.is_old(read) {
+            return;
+        }
         let known = listed.is_ok();
         match listed {
             Ok(list) => {
@@ -871,13 +875,13 @@ impl TasksSection {
         };
         params["params"] = json!(self.flags.params);
         let (method, writing) = match original {
-            Some(_) => {
-                self.unread.saving(&name, &name);
-                ("task.edit", Writing::Saved(name))
-            }
+            Some(_) => ("task.edit", Writing::Saved(name)),
             None => ("task.add", Writing::Added(name)),
         };
         let asked = self.form.ask(writing);
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.saving(name, name, &asked, cx);
+        }
         self.write(method, params, asked, cx);
     }
 
@@ -1311,9 +1315,6 @@ impl TasksSection {
             return;
         }
         let its = self.form.answered(&asked, refused.is_none());
-        if let Writing::Saved(name) = &asked.what {
-            self.unread.answered(name, crate::providers::next_read());
-        }
         self.read(cx);
         match refused {
             None => {

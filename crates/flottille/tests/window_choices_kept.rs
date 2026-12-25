@@ -305,3 +305,45 @@ fn a_part_switched_is_not_switched_back_by_an_older_list(cx: &mut TestAppContext
     assert_eq!(on(cx), !was, "an older list switched it back");
     gate.open("extension.list");
 }
+
+/// #2512: a command that starts has the runs alone read, the bots shown again as they were read
+/// before: the choice made since stays, and is not held past the next change made elsewhere.
+#[gpui_kit::test]
+fn a_refresh_that_reads_no_bot_neither_undoes_a_choice_nor_holds_it_for_ever(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let id = told(&user);
+    let file = user.project_file("app");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("\n[tasks.wait]\nline = \"sleep 300\"\nserve = true\n");
+    std::fs::write(&file, text).unwrap();
+    let gate = Arc::new(Gate::default());
+    let (shell, cx) = window_on(gate.before(&user), &user, cx);
+    let page = its_page(&shell, cx);
+
+    turn(&shell, cx);
+    until(&shell, cx, "the choice answered", |_| {
+        gate.passed("bot.set") == 1
+    });
+    let runs = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            let projects = &shell.snapshot().projects;
+            projects
+                .iter()
+                .map(|project| project.commands)
+                .sum::<usize>()
+        })
+    };
+    user.call("task.run", json!({"project": "app", "name": "wait"}))
+        .unwrap();
+    until(&shell, cx, "the command in the tree", |cx| runs(cx) == 1);
+    settle(&shell, cx);
+    assert!(work_shown(&page, cx), "the choice was undone");
+
+    user.call("bot.set", json!({"bot": id, "show_work": false}))
+        .unwrap();
+    until(&shell, cx, "a change made elsewhere", |cx| {
+        !work_shown(&page, cx)
+    });
+}

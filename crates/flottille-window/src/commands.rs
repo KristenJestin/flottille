@@ -343,6 +343,7 @@ pub struct CommandsSection {
 
 impl CommandsSection {
     pub fn new(shell: ShellOf, project: String) -> Self {
+        let unread = Unread::of(&shell, format!("{project}/commands"));
         Self {
             shell,
             project,
@@ -354,7 +355,7 @@ impl CommandsSection {
             fields: None,
             form_error: None,
             reading: Opened::default(),
-            unread: Unread::default(),
+            unread,
             confirming: None,
             asked: String::new(),
             found: None,
@@ -644,10 +645,10 @@ impl CommandsSection {
                 Writing::Added(name),
             ),
         };
-        if let Writing::Saved(name) = &writing {
-            self.unread.saving(name, name);
-        }
         let asked = self.form.ask(writing);
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.saving(name, name, &asked, cx);
+        }
         self.write(write, asked, cx);
     }
 
@@ -678,10 +679,9 @@ impl CommandsSection {
         cx: &mut Context<Self>,
     ) {
         let its = self.form.answered(&asked, refused.is_none());
-        if let Writing::Saved(name) = &asked.what {
-            self.unread.answered(name, 0);
+        if let Writing::Saved(_) = &asked.what {
             // Read from here on, it is as saved.
-            if let Some([name, _]) = self.unread.read(1, cx) {
+            if let Some([name, _]) = self.unread.known(cx) {
                 self.edit(&name, cx);
             }
         }

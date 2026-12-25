@@ -645,7 +645,7 @@ fn off_words(machine: &str, state: &str) -> String {
 
 /// What was read of another machine for its projects' pages, by a link of its own.
 struct Copied {
-    _seen: Arc<Seen>,
+    seen: Arc<Seen>,
     /// Dropped, its link sees nobody takes its updates any more, and ends.
     _end: link::End,
     read: Option<Snapshot>,
@@ -697,6 +697,7 @@ fn refused_save(outcome: &Outcome) -> Option<(&str, String, String)> {
             project,
             read: Err(why),
             saved: Some(asked),
+            ..
         } => (project, asked.what.refused(project), why),
         Outcome::Convention {
             project,
@@ -708,6 +709,7 @@ fn refused_save(outcome: &Outcome) -> Option<(&str, String, String)> {
             project,
             read: Err(why),
             saved: Some((repository, _)),
+            ..
         } => (
             project,
             crate::commit_checks::refused(project, repository),
@@ -722,6 +724,7 @@ fn refused_save(outcome: &Outcome) -> Option<(&str, String, String)> {
             project: Some(project),
             written: Some(_),
             shown: Err(why),
+            ..
         } => (
             project,
             crate::workspaces_folder::refused(Some(project.as_str())),
@@ -1325,6 +1328,15 @@ impl Shell {
         cx.observe_window_activation(window, |this, window, _| {
             this.tell_window_presence(window);
             this.tell_presence(window.is_window_active(), false)
+        })
+        .detach();
+        // Hidden, it reads what an event says alone, and the rest once it is shown again.
+        cx.observe_window_visibility(window, |this, visibility, _, _| {
+            let hidden = !visibility.is_visible();
+            this.seen.set_hidden(hidden);
+            for copy in this.copies.values() {
+                copy.seen.set_hidden(hidden);
+            }
         })
         .detach();
         presence.tell(crate::presence::State {
@@ -2832,7 +2844,7 @@ impl Shell {
         self.copies.insert(
             machine.to_owned(),
             Copied {
-                _seen: seen,
+                seen,
                 _end: end,
                 read: None,
             },
@@ -4949,8 +4961,10 @@ impl Shell {
 
     fn take(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
-            // What a page of a machine no longer in front asked: its page is gone.
+            // What a page of a machine no longer in front asked: its page is gone. A project's
+            // settings are made again with that machine, since they missed this answer.
             Update::Done(outcome) if !self.pages_shown() && of_a_page(&outcome) => {
+                self.project_settings = None;
                 if let Some((_, said, why)) = refused_save(&outcome) {
                     toast(Toast::failure(said).detail(why), cx);
                 }
@@ -5884,13 +5898,16 @@ impl Shell {
             }
             Outcome::ProjectSettings {
                 project,
+                asked_at,
                 read,
                 saved,
             } => {
                 if let Some(page) = self.project_settings.clone()
                     && page.read(cx).name() == project
                 {
-                    page.update(cx, |page, cx| page.answered(read, saved, window, cx));
+                    page.update(cx, |page, cx| {
+                        page.answered(asked_at, read, saved, window, cx)
+                    });
                 }
             }
             Outcome::Convention {
@@ -5912,6 +5929,7 @@ impl Shell {
             }
             Outcome::CommitChecks {
                 project,
+                asked_at,
                 read,
                 saved,
             } => {
@@ -5921,7 +5939,9 @@ impl Shell {
                     .filter(|page| page.read(cx).name() == project)
                     .map(|page| page.read(cx).commit_checks().clone());
                 if let Some(section) = section {
-                    section.update(cx, |section, cx| section.answered(read, saved, window, cx));
+                    section.update(cx, |section, cx| {
+                        section.answered(asked_at, read, saved, window, cx)
+                    });
                 }
             }
             Outcome::MessageChecks {
@@ -6567,6 +6587,7 @@ impl Shell {
             }
             Outcome::WorkspacesFolder {
                 project,
+                asked_at,
                 written,
                 shown,
             } => {
@@ -6580,7 +6601,7 @@ impl Shell {
                 };
                 if let Some(section) = section {
                     section.update(cx, |section, cx| {
-                        section.answered(shown, written, window, cx)
+                        section.answered(asked_at, shown, written, window, cx)
                     });
                 }
             }
