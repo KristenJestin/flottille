@@ -784,7 +784,7 @@ fn words_said_from_a_workspace_removed_since_are_dropped_and_said_so() {
 
 #[test]
 fn a_reply_to_a_notice_is_no_answer_to_the_question_it_stands_for() {
-    for (kind, reply) in [("child", "agent_send"), ("led", "session_send")] {
+    for kind in ["child", "led"] {
         let (user, _) = with_a_secret(user("3000"));
         let (_, mcp) = session(&user, None);
         let (asking, asking_mcp) = launched(&user, &mcp, kind, "Do it.");
@@ -793,18 +793,14 @@ fn a_reply_to_a_notice_is_no_answer_to_the_question_it_stands_for() {
         let question = json!({"question": "Is hunter2-hunter2 still the key?"});
         said_in_silence(&user, &asking_mcp, "ask", question);
 
-        let whom = match kind {
-            "child" => "agent_id",
-            _ => "session",
+        const REPLY: &str = "Fine, what is needed?";
+        let (tool, reply) = match kind {
+            "child" => ("agent_send", json!({"agent_id": asking, "message": REPLY})),
+            _ => ("session_send", json!({"session": asking, "text": REPLY})),
         };
-        let replied = mcp.call(
-            reply,
-            json!({whom: asking, "message": "Fine, what is needed?"}),
-        );
+        let replied = mcp.call(tool, reply);
         assert!(!replied.error, "{}", replied.text);
-        eventually("the reply read", || {
-            prompted(&user, "Fine, what is needed?")
-        });
+        eventually("the reply read", || prompted(&user, REPLY));
         idle(&user, &asking);
         readable(&user);
 
