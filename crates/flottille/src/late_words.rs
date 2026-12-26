@@ -169,7 +169,7 @@ fn place_of(daemon: &Daemon, id: &str) -> Option<crate::place::Place> {
     Some(crate::mcp::grant_of(daemon, &agent).ok()?.place)
 }
 
-fn masked(text: &str, values: &[String]) -> String {
+fn mask_with(text: &str, values: &[String]) -> String {
     secrets::mask_also(text, &std::env::vars_os().collect(), values)
 }
 
@@ -206,9 +206,9 @@ fn tell_report(daemon: &Arc<Daemon>, id: &str, mark: &str, read: &Read, followed
             match read {
                 Read::Values(values) => {
                     if let Some(act) = act {
-                        said["waits_for"] = masked(act, values).into();
+                        said["waits_for"] = mask_with(act, values).into();
                     }
-                    masked(words["text"].as_str().unwrap_or_default(), values)
+                    mask_with(words["text"].as_str().unwrap_or_default(), values)
                 }
                 _ => {
                     if act.is_some() {
@@ -317,7 +317,7 @@ fn tell_question(
         );
         return;
     };
-    let mask = |text: &str| masked(text, values);
+    let mask = |text: &str| mask_with(text, values);
     let questions = questions
         .into_iter()
         .map(|asked| Question {
