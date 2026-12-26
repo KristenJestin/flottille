@@ -39,7 +39,7 @@ fn a_question_to_the_pilot_does_not_list_as_needs_you() {
     let (_root, mcp) = pc.root("auto");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));

@@ -10344,6 +10344,7 @@ mod tests {
                 resumed: false,
                 resumed_branch: None,
                 laid: None,
+                brought: None,
             }],
             steps: vec![
                 Step {

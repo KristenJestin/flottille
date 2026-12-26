@@ -40,7 +40,7 @@ pub(crate) fn led_on_server(
     let (root, mcp) = pc.root(mode);
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export", "brief": brief}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export", "brief": brief}),
     );
     let text = done(&answer).to_owned();
     let session = id_in(&text);
@@ -229,7 +229,7 @@ fn a_plain_turn_that_wrote_to_its_pilot_across_wakes_it_once() {
     );
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -358,7 +358,7 @@ fn a_held_launch_on_another_machine_says_what_follows_once_allowed() {
 
     let led = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let child = launched(
@@ -541,7 +541,7 @@ fn detaching_a_handed_session_from_another_machine_stores_nothing_for_its_stand_
     let (root, mcp) = pc.root("auto");
     let text = done(&launched(
         &mcp,
-        json!({"kind": "handed", "machine": "server", "title": "Finish the export",
+        json!({"kind": "handed", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     ))
     .to_owned();
@@ -690,7 +690,7 @@ fn a_following_of_a_handed_session_is_refused() {
     let (root, mcp) = pc.root("auto");
     let text = done(&launched(
         &mcp,
-        json!({"kind": "handed", "machine": "server", "title": "Finish the export",
+        json!({"kind": "handed", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     ))
     .to_owned();
@@ -943,7 +943,7 @@ fn the_losses_of_a_handed_session_are_not_read_by_the_machine_that_handed_it() {
     let (root, mcp) = pc.root("auto");
     let text = done(&launched(
         &mcp,
-        json!({"kind": "handed", "machine": "server", "title": "Finish the export",
+        json!({"kind": "handed", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     ))
     .to_owned();

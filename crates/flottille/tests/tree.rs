@@ -1099,7 +1099,7 @@ fn a_daemon_restarted_while_a_new_workspace_prepares_still_delivers_the_brief() 
     std::fs::write(&file, text).unwrap();
     let answer = ok(lead.call(
         "agent_launch",
-        json!({"title": "slow", "brief": "HANG once the workspace is ready", "new_workspace": "slow", "kind": "handed"}),
+        json!({"title": "slow", "brief": "HANG once the workspace is ready", "base": "base branch", "new_workspace": "slow", "kind": "handed"}),
     ));
     let number = answer
         .strip_prefix("Waiting for the user's approval, request #")
@@ -1201,7 +1201,7 @@ fn agent_launch_refuses_a_mixed_workspace_with_a_sentence_naming_the_field() {
 
     for (arguments, said) in [
         (
-            json!({"workspace": "w", "new_workspace": "fresh"}),
+            json!({"workspace": "w", "base": "base branch", "new_workspace": "fresh"}),
             "workspace and new_workspace are exclusive",
         ),
         (
@@ -1243,7 +1243,7 @@ fn agent_launch_refuses_a_mixed_workspace_with_a_sentence_naming_the_field() {
     // once the user allows it.
     let text = ok(lead.call(
         "agent_launch",
-        json!({"title": "fresh", "brief": "HANG two", "new_workspace": "fresh", "kind": "handed"}),
+        json!({"title": "fresh", "brief": "HANG two", "base": "base branch", "new_workspace": "fresh", "kind": "handed"}),
     ));
     let number = text
         .strip_prefix("Waiting for the user's approval, request #")

@@ -120,7 +120,7 @@ fn held_on_server(pc: &Machine, server: &Machine) -> (String, u64) {
     let mcp = root(pc);
     let answer = mcp.call(
         "agent_launch",
-        json!({"kind": "led", "machine": "server", "title": "Ledger",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Ledger",
             "brief": "Ledger, whole."}),
     );
     assert!(!answer.error, "{}", answer.text);

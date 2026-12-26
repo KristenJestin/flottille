@@ -3069,11 +3069,12 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
     {
         checked.remove("project");
     }
-    crate::tree::launch_refusal(
-        &grant.place.project,
+    let from = (
+        grant.place.project.as_str(),
         grant.place.workspace.as_deref(),
-        &checked,
-    )?;
+    );
+    crate::tree::launch_refusal(from.0, from.1, &checked)?;
+    let starts = crate::starts::chosen(daemon, &grant.agent, from, args).await?;
     // A child says nothing to the user, a bot's as any other.
     if bot && !root {
         return Ok(Card::of_arguments(Vec::new()));
@@ -3083,7 +3084,7 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
         return Ok(Card::of_arguments(Vec::new()));
     }
     if let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args) {
-        return launch_elsewhere_says(daemon, grant, elsewhere, args).await;
+        return launch_elsewhere_says(daemon, grant, elsewhere, args, starts).await;
     }
     let title = args["title"].as_str().unwrap_or_default();
     let mut card = match (args["new_workspace"].as_str(), args["workspace"].is_null()) {
@@ -3092,11 +3093,6 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
             let repositories: Option<Vec<String>> =
                 serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
             let branch = args["branch"].as_str();
-            let bases = bases_of(
-                &project,
-                serde_json::from_value(args["base"].clone()).unwrap_or_default(),
-                repositories.as_deref(),
-            )?;
             let steps: Option<Vec<String>> =
                 serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             let mut card = create_says(
@@ -3106,11 +3102,12 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
                     name,
                     repositories: &repositories,
                     branch,
-                    bases: &bases,
+                    bases: &BTreeMap::new(),
                     steps: steps.as_deref(),
                 },
             )
             .await?;
+            starts_said(&mut card, starts).await;
             let whose = match args["kind"].as_str() {
                 Some("led") => "a session led by this agent",
                 Some("handed") => "a session of the user's, handed over",
@@ -3153,6 +3150,15 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
     Ok(card)
 }
 
+/// Says on the `card` of a workspace made for a session where it starts. Not held to: the choice is
+/// the call's own argument, and what it leads to (a commit, the files changed) moves on while the
+/// request waits.
+async fn starts_said(card: &mut Card, starts: Option<crate::starts::Chosen>) {
+    if let Some(starts) = starts {
+        card.says.splice(1..1, starts.says().await);
+    }
+}
+
 /// What a launch in another project does, in words, for the user who decides it every time: the
 /// two projects and the caller, the kind, the place in that project and the first message whole
 /// (`docs/tools.md`, "Sessions an agent starts"). A project that is not registered is refused
@@ -3162,6 +3168,7 @@ async fn launch_elsewhere_says(
     grant: &Grant,
     elsewhere: &str,
     args: &Value,
+    starts: Option<crate::starts::Chosen>,
 ) -> Result<Card, Outcome> {
     let project = projects::load_project(daemon, elsewhere).map_err(|failure| {
         Outcome::Refused(format!(
@@ -3189,11 +3196,6 @@ async fn launch_elsewhere_says(
         (Some(name), None) => {
             let repositories: Option<Vec<String>> =
                 serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
-            let bases = bases_of(
-                &project,
-                serde_json::from_value(args["base"].clone()).unwrap_or_default(),
-                repositories.as_deref(),
-            )?;
             let steps: Option<Vec<String>> =
                 serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             // The services its setup starts are told as that project's own place reaches them.
@@ -3204,11 +3206,12 @@ async fn launch_elsewhere_says(
                     name,
                     repositories: &repositories,
                     branch: args["branch"].as_str(),
-                    bases: &bases,
+                    bases: &BTreeMap::new(),
                     steps: steps.as_deref(),
                 },
             )
             .await?;
+            starts_said(&mut card, starts).await;
             card.says[0].push_str(&format!(" of project {}", project.name));
             format!("the new workspace {name}")
         }
@@ -3496,10 +3499,11 @@ async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Ou
         }
     }
     if brings {
-        text.push_str(
+        text.push_str(&format!(
             "\nagent_launch with machine takes a project it brings there at once, code and \
-             settings: nothing is to be added by hand.",
-        );
+             settings: nothing is to be added by hand; {}.",
+            crate::starts::SAY_IT
+        ));
         if needs.values().any(|needed| !needed.is_empty()) {
             text.push_str(
                 " A file one needs comes from the vault: the launch waits for the user, whose \

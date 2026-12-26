@@ -580,7 +580,7 @@ fn a_pilot_on_another_machine_is_reminded_once_its_session_s_work_is_integrated(
     let (_root, mcp) = pc.root("auto");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));

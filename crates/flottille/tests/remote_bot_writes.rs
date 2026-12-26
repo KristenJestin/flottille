@@ -574,7 +574,7 @@ fn a_bot_of_several_projects_removes_the_workspace_of_its_session_by_its_machine
     let task = task_for(&mcp, "Finish the export");
     let launched = mcp.call(
         "agent_launch",
-        json!({"kind": "led", "machine": "server", "project": "app", "task": task,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "project": "app", "task": task,
             "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&launched));

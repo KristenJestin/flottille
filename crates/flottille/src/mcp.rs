@@ -813,23 +813,24 @@ const SERVED: [Definition; 44] = [
         title: "Launch a child, or start a session",
         description: "kind (required): child, a part of your own task, in your place, that reports \
             to you; led, an autonomous job of its own that you pilot, a session the user sees, \
-            which asks you its questions and wakes you at each end of its turns; handed, a session \
-            you start for the user and let go. led and handed: a root only, in workspace or \
-            new_workspace (its branch named by the repository's convention). Answered at once; \
-            never poll. The brief is all it knows: the task, what to read, the checks, the \
-            deliverable. {\"kind\": \"child\", \"title\": \"Write the tests\", \"brief\": \
-            \"...\"}; {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \
-            \"workspace\": \"login\"}; {\"kind\": \"handed\", \"title\": \"Add API\", \"brief\": \
-            \"...\", \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: one of \
-            project machines, a copy of your place with your uncommitted changes. project: another \
-            registered project, held for the user.",
+            which asks you its questions and wakes you at each end of its turns; handed, a \
+            session you start for the user and let go. led, handed: a root only, in workspace or \
+            new_workspace (its branch named by the repository's convention). Never poll. The \
+            brief is all it knows: task, reading, checks, deliverable. {\"kind\": \"child\", \
+            \"title\": \"Write the tests\", \"brief\": \"...\"}; {\"kind\": \"led\", \"title\": \
+            \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}; {\"kind\": \"handed\", \
+            \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \
+            \"base branch\"} base, required with new_workspace or a session's machine: \"base \
+            branch\" (fetched), \"as it is\" (a copy of your place with your uncommitted \
+            changes) or a branch. machine: one of project machines. project: another registered \
+            project, held for the user.",
         read_only: false,
         idempotent: false,
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
                 "kind": {"type": "string", "enum": ["child", "led", "handed"], "description": "child: a part of your task, in your place, that reports to you. led: an autonomous session you pilot, which asks you and wakes you. handed: a session you start for the user and let go."},
-                "machine": {"type": "string", "description": "Another of the user's machines, by name (project machines lists them), to start it on, judged there, in a copy of your place (your branch and uncommitted changes are sent with it); this machine when left out. Its commits come back to you on a branch of their own, refs/flottille/machines/<machine>/<launch>/<branch>, which you review and merge as you would a local child's work; nothing moves your branch."},
+                "machine": {"type": "string", "description": "Another of the user's machines, by name (project machines lists them), to start it on, judged there: a child in a copy of your place (your branch and uncommitted changes are sent with it), a session in a new workspace that starts where base says; this machine when left out. Its commits come back to you on a branch of their own, refs/flottille/machines/<machine>/<launch>/<branch>, which you review and merge as you would a local child's work; nothing moves your branch."},
                 "project": {"type": "string", "description": "With led or handed: another registered project to start the session in, a full lead of its own there; yours when left out. Always held for the user."},
                 "title": {"type": "string", "description": "The task in a few words: how you and the user will name this session or child."},
                 "brief": {"type": "string", "description": "Everything the session or the child needs to know."},
@@ -840,8 +841,8 @@ const SERVED: [Definition; 44] = [
                 "workspace": {"type": "string", "description": "With led or handed: an existing workspace of the project, for the session to work in; main is the project folder. A child works in your place."},
                 "new_workspace": {"type": "string", "description": "With led or handed: the name of a new workspace to make for the session. Not with workspace."},
                 "repositories": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: its repositories, by path; the project's when left out."},
-                "branch": {"type": "string", "description": "With new_workspace: its branch, as workspace create takes it. Name it when the repository has a naming convention (its AGENTS.md, CONTRIBUTING, the branches it has, the project's branch format), with the ticket's key when there is one (feat/ABC-8-pickup-dashboard); the card shows it, and it is the branch made. Left out, <branch prefix>/<name>. An existing branch is resumed."},
-                "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "With new_workspace: the branch it starts from in place of the base rule: one for every repository, or by path ({\"api\": \"develop\"})."},
+                "branch": {"type": "string", "description": "With new_workspace: its branch, as workspace create takes it; with machine, the session's branch there. Name it when the repository has a naming convention (its AGENTS.md, CONTRIBUTING, the branches it has, the project's branch format), with the ticket's key when there is one (feat/ABC-8-pickup-dashboard); the card shows it, and it is the branch made. Left out, <branch prefix>/<name>. An existing branch is resumed."},
+                "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "Required with new_workspace, and for a session with machine: where it starts, never assumed. \"base branch\": the project's base branch as its remote has it, fetched now, for work of its own. \"as it is\": your place, its commit and its uncommitted changes (never the ignored files), for work that goes on from yours; nothing of yours is touched. Or the name of a branch, as its remote has it, for work built on it. One for every repository, or each by its path ({\"api\": \"base branch\", \"web\": \"develop\"})."},
                 "steps": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: the names of the setup steps it runs (setup list says them); those checked by default when left out, none when empty."}
             }, "required": ["kind", "title", "brief"], "additionalProperties": false})
         },
@@ -1365,11 +1366,14 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
     checks, the deliverable. {\"kind\": \"child\", \"title\": \"Write the tests\", \
     \"brief\": \"...\"}; {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \
     \"...\", \"workspace\": \"login\"}; {\"kind\": \"handed\", \"title\": \"Add API\", \
-    \"brief\": \"...\", \"new_workspace\": \"api\", \"repositories\": [\"api\"]} \
-    machine: another of the user's machines, judged there, in a copy of your place \
-    (your uncommitted changes go with it). project: another registered project, always \
-    held for the user. new_workspace: name its branch by the repository's convention; steps \
-    chooses its setup steps, as workspace create does. \
+    \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\", \
+    \"repositories\": [\"api\"]} \
+    machine: another of the user's machines, judged there: a child in a copy of your place \
+    (your uncommitted changes go with it), a session in a new workspace. project: another \
+    registered project, always held for the user, where \"as it is\" is its main checkout. \
+    new_workspace: base says where it starts, each time (so for a session with machine), and the \
+    answer what it started from; name its branch by the repository's convention; steps chooses \
+    its setup steps, as workspace create does. \
     provider, model and effort are yours when left out, and role is worker.";
 
 /// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches", "Its agents"):
@@ -1378,14 +1382,13 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
 pub const BOT_LAUNCH: Definition = Definition {
     name: "agent_launch",
     title: "Start a session or an agent",
-    description: "kind (required): led, a session of the user's that you pilot, which \
-        wakes you when it reports, asks, ends, fails or goes idle without \
-        reporting, never at each end of its turns; child, an agent of yours for a short read, \
-        which reads and reports to you. task (required for led): the \
-        id of the task it serves. title: its short name, one line. Answered at once; never poll. The brief is all \
-        it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
-        \"workspace\": \"login\"} machine: one of project machines, project brought there. \
-        project: one of your scope.",
+    description: "kind (required): led, a session you pilot, which wakes you when it reports, asks, \
+        ends, fails or sits idle, never at each end of its turns; child, an agent of yours for a \
+        short read. task (required for led): its task's id. title: its short name, one line. \
+        Never poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \
+        \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: one of project \
+        machines, project brought there. base, required with new_workspace or machine: starts \
+        from \"base branch\", \"as it is\" (main checkout) or a branch. project: one of your scope.",
     read_only: false,
     idempotent: false,
     destructive: false,
@@ -1396,13 +1399,16 @@ pub const BOT_LAUNCH: Definition = Definition {
         schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "child"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. child: an agent of yours for a short read."});
         schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
         schema["properties"]["machine"]["description"] = json!(
-            "Another of the user's machines, by name (project machines lists them), to start it on, judged there, in a copy of the project's main checkout; the project need not be there, the launch brings it, code and settings. This machine when left out. In a project a launch brought, which has no remote there, it cannot push nor open a pull request: its commits come back here on refs/flottille/machines/<machine>/<launch>/<branch>, to be merged and pushed from here."
+            "Another of the user's machines, by name (project machines lists them), to start it on, judged there, a session in a new workspace that starts where base says, a child in a copy of the project's main checkout; the project need not be there, the launch brings it, code and settings. This machine when left out. In a project a launch brought, which has no remote there, it cannot push nor open a pull request: its commits come back here on refs/flottille/machines/<machine>/<launch>/<branch>, to be merged and pushed from here."
         );
         schema["properties"]["workspace"]["description"] = json!(
             "An existing workspace of the project, for the session to work in; main is the project folder."
         );
         schema["properties"]["new_workspace"]["description"] =
             json!("The name of a new workspace to make for the session. Not with workspace.");
+        schema["properties"]["base"]["description"] = json!(
+            "Required with new_workspace, and for a session with machine: where it starts, never assumed. \"base branch\": the project's base branch as its remote has it, fetched now, for work of its own. \"as it is\": the project's main checkout, its commit and its uncommitted changes (never the ignored files), for work that goes on from what is there; it may be far behind. Or the name of a branch, as its remote has it, for work built on it. One for every repository, or each by its path ({\"api\": \"base branch\", \"web\": \"develop\"})."
+        );
         schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it. Required for led."});
         schema
     },
@@ -1473,12 +1479,13 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
     {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
     \"workspace\": \"login\"}; {\"kind\": \"led\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
-    \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
-    machines, judged there, in a copy of the project's main checkout, which the launch brings \
-    there when that machine lacks it; in a project only another machine has, the \
+    \"new_workspace\": \"api\", \"base\": \"base branch\", \"repositories\": [\"api\"]} machine: \
+    another of the user's machines, judged there, a session in a new workspace, a child in a copy \
+    of the project's main checkout; the launch brings the project there when that machine lacks it; in a project only another machine has, the \
     launch goes there by itself, in that project. project: a project of your scope, judged in \
-    your mode, required unless your scope has only one; one out of it is refused. new_workspace: name its branch by \
-    the repository's convention; steps chooses its setup steps, as workspace create does. \
+    your mode, required unless your scope has only one; one out of it is refused. new_workspace: base says \
+    where it starts, each time (so for a session with machine), and the answer what it started \
+    from; name its branch by the repository's convention; steps chooses its setup steps, as workspace create does. \
     provider and effort are yours when left out, model is your settings' session model, and \
     role is lead.";
 
@@ -6645,7 +6652,7 @@ mod tests {
             (
                 "agent_launch",
                 None,
-                "{\"kind\": \"handed\", \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \"repositories\": [\"api\"]}",
+                "{\"kind\": \"handed\", \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\", \"repositories\": [\"api\"]}",
             ),
             (
                 "agent_launch",

@@ -1203,8 +1203,9 @@ runner; left out, this machine, and nothing changes. `handed` takes it too. `pro
 **The transport is the daemons', never the agent's.** The agent gets no network, no remote git and
 no tool to move code: bare mode is unchanged. Its daemon sends the code and brings the commits back.
 **The tool's description says it to the agent**, in these words or close to them: *`machine` starts
-the agent on another of the user's machines. It works on a copy of your place there: your branch and
-your uncommitted changes are sent with it. Its commits come back to you on a branch of their own,
+the agent on another of the user's machines. A child works on a copy of your place there: your branch
+and your uncommitted changes are sent with it; a session in a new workspace that starts where `base`
+says. Its commits come back to you on a branch of their own,
 `refs/flottille/machines/<machine>/<launch>/<branch>`, which you review and merge as you would a
 local child's work; nothing moves your branch.*
 
@@ -1406,10 +1407,21 @@ local child's work; nothing moves your branch.*
   it needs the user does), and the caller's answer says when the project there keeps its
   own settings or another machine's (`It runs in the project app there, which the user registered
   on server: it keeps its own settings, not yours`).
-- **The place**: a new workspace on that machine, on the caller's branch for each repository of the
-  caller's place, with the caller's uncommitted changes laid on it as uncommitted changes. A `child`
-  on another machine works in that copy of its parent's place: a child still works in its parent's
-  place, which here is the same branch on another machine.
+- **The place**: a new workspace on that machine, with each repository of the caller's place. **A
+  session starts where its launch says** (#2534), as on one machine and with the same words when it
+  does not say it (`docs/tools.md`, "Where a session starts"): with `base` `"as it is"`, on the
+  caller's branch, or a new one `branch` names, at its commit, with the caller's uncommitted changes
+  laid on it as uncommitted changes; with `"base branch"` or a branch's name, at the commit the forge
+  has of it, on the branch `branch` names or `<branch prefix>/<its title>`, nothing uncommitted with
+  it. The caller's machine fetches it, so that a machine that never saw the forge starts there too,
+  and sends it as a snapshot that changes nothing, which a released version lays as any other. The
+  launch says where each repository starts (`starts`: the branch, the commit, how many uncommitted
+  files, and why it is not fresh), which the card there and the caller's answer say; a machine of
+  before refuses a launch that says it, and is sent it again without. The branch it starts from is recorded
+  there as its base. The mode of the launch is read once its code is ready, right before it is sent:
+  a tree taken out of Full while its base is fetched starts nothing in Full. A `child` on another machine
+  works in a copy of its parent's place: a child still works in its parent's place, which here is the
+  same branch on another machine.
 - **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a launch is judged there
   as the same launch is on one machine (a child launch unjudged, a session launch as a local one),
   not because "a machine alone must not be able to start anything unjudged". How a held launch is
@@ -3888,11 +3900,12 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
 - `agent_launch {machine}` (`crates/flottille/src/launches.rs`): the caller's machine refuses it
   at once when `machine` is no machine of the user's, is this one, is not a runner, is offline, or
   its offer lacks the caller's provider or, for a child, a free slot, naming the
-  runners whose offers would take it; `workspace`, `new_workspace`, `repositories`, `branch`,
-  `base` and `project` are refused with it, since the place is a copy of the caller's. It then
+  runners whose offers would take it; `workspace`, `new_workspace`, `repositories`, `steps` and
+  `project` are refused with it, since its place there is a new workspace, as are `branch` and `base`
+  for a child, whose place is a copy of its parent's. It then
   sends the `launch` machine message (the launch's name, the caller and the root of its tree, the
   kind, the project, the title, the brief, the provider, model, effort and role, the mode, the
-  caller's branch and repositories, each repository's root commits and
+  branch it works on and the repositories, where a session starts in each (`starts`), each repository's root commits and
   remote URL without credentials, and the project's settings that travel), and the code of the
   caller's place
   under the launch's name, and answers with the agent started there or the request waiting there.

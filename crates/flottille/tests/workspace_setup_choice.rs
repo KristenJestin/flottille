@@ -568,7 +568,7 @@ fn a_task_of_the_setup_edited_after_the_request_is_not_run_by_its_allow() {
     let launch = held(mcp.call(
         "agent_launch",
         json!({"title": "worker", "brief": "Write the tests.", "kind": "handed",
-            "new_workspace": "search"}),
+            "base": "base branch", "new_workspace": "search"}),
     ));
     for number in [create, launch] {
         let said = says(&user, number).join("\n");
@@ -607,7 +607,7 @@ fn agent_launch_with_new_workspace_and_steps_runs_those_and_its_card_lists_them(
     let number = held(mcp.call(
         "agent_launch",
         json!({"title": "worker", "brief": "Write the tests.", "kind": "handed",
-            "new_workspace": "login", "steps": ["Own database", "Seed"]}),
+            "base": "base branch", "new_workspace": "login", "steps": ["Own database", "Seed"]}),
     ));
     let said = says(&user, number);
     assert!(

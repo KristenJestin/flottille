@@ -181,7 +181,7 @@ fn a_child_refuses_a_workspace_as_before() {
     let (answer, _) = launch(
         &user,
         &mcp,
-        json!({"kind": "child", "title": "worker", "brief": "Go.", "new_workspace": "w"}),
+        json!({"kind": "child", "title": "worker", "brief": "Go.", "base": "base branch", "new_workspace": "w"}),
     );
 
     assert!(answer.error, "{}", answer.text);
@@ -1268,7 +1268,7 @@ fn a_lead_is_reminded_once_when_its_led_sessions_work_is_integrated_and_it_is_id
         &user,
         &mcp,
         json!({"kind": "led", "title": "Login", "brief": "Fix the login.",
-            "new_workspace": "login"}),
+            "base": "base branch", "new_workspace": "login"}),
     );
     assert!(!answer.error, "{}", answer.text);
     let (session, _) = session.unwrap();
@@ -1324,7 +1324,7 @@ fn reported_session(user: &User, lead: &str, mcp: &Mcp) -> (String, std::path::P
         user,
         mcp,
         json!({"kind": "led", "title": "Login", "brief": "Fix the login.",
-            "new_workspace": "login"}),
+            "base": "base branch", "new_workspace": "login"}),
     );
     assert!(!answer.error, "{}", answer.text);
     let (session, _) = session.unwrap();

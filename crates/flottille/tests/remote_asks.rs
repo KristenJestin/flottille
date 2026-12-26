@@ -35,7 +35,7 @@ pub(crate) fn led_on_server(
     let (_root, mcp) = pc.root(mode);
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export", "brief": brief}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export", "brief": brief}),
     );
     let session = id_in(done(&answer));
     prompted(server, brief);
@@ -617,7 +617,7 @@ fn answered_by_the_user(pc: &Machine, server: &Machine) -> (String, Mcp, String)
     let (root, mcp) = pc.root("full");
     let started = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&started));

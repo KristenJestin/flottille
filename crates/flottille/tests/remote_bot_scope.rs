@@ -371,7 +371,7 @@ fn a_session_a_bot_launched_on_another_machine_is_listed_and_attached() {
     let task = task_for(&mcp, "Finish the export");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "project": "app", "task": task,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "project": "app", "task": task,
             "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));

@@ -357,7 +357,7 @@ fn the_pilot_stops_its_led_session_on_the_other_machine() {
     let (_root, mcp) = pc.root("full");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export of the report."}),
     );
     let session = id_in(done(&answer));

@@ -216,7 +216,7 @@ fn a_bot_s_handed_launch_is_refused_it_leads_every_session_it_launches() {
         &user,
         &mcp,
         json!({"kind": "handed", "title": "Add API", "brief": "Add the API.",
-            "new_workspace": "api"}),
+            "base": "base branch", "new_workspace": "api"}),
     );
 
     assert!(answer.error, "{}", answer.text);
@@ -239,7 +239,7 @@ fn a_bot_s_handed_launch_is_refused_even_when_its_role_asks_for_it() {
         &user,
         &mcp,
         json!({"kind": "handed", "title": "Add API", "brief": "Add the API.",
-            "new_workspace": "api", "because": "my role asks for it"}),
+            "base": "base branch", "new_workspace": "api", "because": "my role asks for it"}),
     );
 
     assert!(answer.error, "{}", answer.text);
@@ -1406,7 +1406,7 @@ fn a_session_a_bot_launched_works_for_the_bot_and_is_never_told_about_the_user()
         &user,
         &mcp,
         json!({"kind": "led", "title": "Login", "brief": "Fix the login.",
-            "new_workspace": "login"}),
+            "base": "base branch", "new_workspace": "login"}),
     );
 
     assert!(!answer.error, "{}", answer.text);

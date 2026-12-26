@@ -206,8 +206,8 @@ struct Launch {
     /// With `new_workspace`: its branch, `<branch prefix>/<name>` when left out; an existing one
     /// is resumed, as `workspace create` does.
     branch: Option<String>,
-    /// With `new_workspace`: the base branch of a repository, by path, or one for every
-    /// repository taken, in place of the rule.
+    /// With `new_workspace` or `machine`: where the session starts, one for every repository of
+    /// its workspace or each by its path, never left out (`starts::chosen`).
     base: Option<workspaces::BaseChoice>,
     /// With `new_workspace`: the labels of the setup steps it runs, those checked by default when
     /// left out, as `workspace create` takes them.
@@ -273,7 +273,6 @@ enum WorkspaceChoice {
         name: String,
         repositories: Option<Vec<String>>,
         branch: Option<String>,
-        base: Option<workspaces::BaseChoice>,
         steps: Option<Vec<String>>,
     },
 }
@@ -283,7 +282,7 @@ enum WorkspaceChoice {
 pub const CHILD_PLACES: &str = "refused: a child works where you work: workspace and \
     new_workspace are for a session for the user, which works there on its own, \
     agent_launch {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \
-    \"workspace\": \"login\"} (or \"new_workspace\": \"login\"), judged; leave them out for a child in your own \
+    \"workspace\": \"login\"} (or \"new_workspace\": \"login\", \"base\": \"base branch\"), judged; leave them out for a child in your own \
     place";
 
 /// Whether `name`, given as the workspace of a session for the user, is the project folder:
@@ -414,8 +413,8 @@ impl Launch {
         }
     }
 
-    /// On another machine, the agent works in a copy of the caller's place there: no other place
-    /// is taken with `machine`.
+    /// On another machine, the agent works in a new workspace there: a child in a copy of its
+    /// parent's place, a session from where `base` says. No other place is taken with `machine`.
     fn machine_refusal(&self) -> Result<(), Outcome> {
         if self.machine.is_none() {
             return Ok(());
@@ -424,16 +423,19 @@ impl Launch {
             ("workspace", self.workspace.is_some()),
             ("new_workspace", self.new_workspace.is_some()),
             ("repositories", self.repositories.is_some()),
-            ("branch", self.branch.is_some()),
-            ("base", self.base.is_some()),
+            ("branch", self.branch.is_some() && !self.session()),
+            ("base", self.base.is_some() && !self.session()),
             ("steps", self.steps.is_some()),
             ("project", self.project.is_some()),
         ];
+        let from = match self.session() {
+            true => "whose start base says, and whose branch branch names",
+            false => "a copy of your place (your branch and your uncommitted changes)",
+        };
         match given.iter().find(|(_, given)| *given) {
             Some((field, _)) => Err(refused(format!(
                 "refused: {field} is not taken with machine: the agent works there in a new \
-                 workspace, a copy of your place (your branch and your uncommitted changes): \
-                 drop {field}"
+                 workspace, {from}: drop {field}"
             ))),
             None => Ok(()),
         }
@@ -460,6 +462,7 @@ impl Launch {
 
     fn workspace_choice(&self) -> Result<WorkspaceChoice, Outcome> {
         if self.new_workspace.is_none()
+            && self.machine.is_none()
             && let Some(field) = [
                 ("branch", self.branch.is_some()),
                 ("base", self.base.is_some()),
@@ -492,7 +495,6 @@ impl Launch {
                 name: name.clone(),
                 repositories: repositories.clone(),
                 branch: self.branch.clone(),
-                base: self.base.clone(),
                 steps: self.steps.clone(),
             }),
             (None, None, None) => Ok(WorkspaceChoice::Own),
@@ -501,7 +503,7 @@ impl Launch {
 }
 
 async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[String]) -> Done {
-    let asked = Launch::of(args)?;
+    let asked = Launch::of(args.clone())?;
     let session = asked.session();
     // Checked again here, as the request was: only a root starts a root. A child an agent of
     // another machine launched has no parent here, and is a child: its depth says it.
@@ -589,6 +591,8 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
         _ => None,
     };
     asked.machine_refusal()?;
+    let own = (caller.project.as_str(), caller.workspace.as_deref());
+    let starts = crate::starts::chosen(daemon, &caller.id, own, &args).await?;
     if let Some(machine) = &asked.machine {
         let remote = crate::launches::Asked {
             kind: asked.kind(),
@@ -599,6 +603,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
             effort: asked.effort.clone(),
             role: role.name.to_owned(),
             task,
+            starts,
         };
         let project = copied.as_deref().unwrap_or(&caller.project);
         return crate::launches::launch(daemon, caller, project, machine, remote).await;
@@ -627,6 +632,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
         if names_main(daemon, &project.name, name));
     // In another project, the caller's own place is none of that project's: its folder is meant.
     let in_main = in_main || (elsewhere.is_some() && matches!(choice, WorkspaceChoice::Own));
+    let mut began = String::new();
     let (workspace, preparing) = match choice {
         WorkspaceChoice::Own if elsewhere.is_some() => (None, false),
         WorkspaceChoice::Own => (caller.workspace.clone(), false),
@@ -636,29 +642,36 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
             name,
             repositories,
             branch,
-            base,
             steps,
         } => {
-            let bases = match base {
-                Some(base) => base
-                    .by_path(&project, repositories.as_deref())
-                    .map_err(|f| refused(format!("refused: {}", f.message)))?,
-                None => BTreeMap::new(),
-            };
-            let created = workspaces::create_as_read(
+            let unmade =
+                |why: String| refused(format!("refused: the workspace cannot be made: {why}"));
+            let starts = starts.ok_or_else(|| failed("where it starts could not be read"))?;
+            let taken = starts.taken().await.map_err(unmade)?;
+            let brought = taken
+                .iter()
+                .map(|(path, (snapshot, _))| (path.clone(), snapshot.clone()))
+                .collect();
+            let created = workspaces::create_started(
                 daemon.clone(),
                 json!({"project": project.name, "name": name,
                     "repositories": repositories, "branch": branch,
-                    "bases": bases, "steps": steps}),
+                    "bases": starts.bases(), "steps": steps}),
+                brought,
                 pinned,
             )
-            .await
-            .map_err(|f| {
-                refused(format!(
-                    "refused: the workspace cannot be made: {}",
-                    f.message
-                ))
-            })?;
+            .await;
+            let created = match created {
+                Ok(created) => created,
+                Err(failure) => {
+                    starts.let_go(&taken).await;
+                    return Err(unmade(failure.message));
+                }
+            };
+            began = format!(
+                " It starts from {}.",
+                crate::starts::said(&starts.began(&created, &taken).await)
+            );
             let name = created["name"].as_str().unwrap_or(&name).to_owned();
             (Some(name), true)
         }
@@ -804,7 +817,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
              does not end with you. A delivery [flottille:session-turn-ended] wakes you when it \
              reports, asks you a question, ends or fails, or goes idle without reporting; not at \
              each end of its turns. Answer with session_send, relay to the user with ask, or do \
-             nothing.",
+             nothing.{began}",
             named(&child)
         )));
     }
@@ -815,7 +828,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
              it. It asks you its questions: a delivery [flottille:session-turn-ended] wakes you \
              at each end of its turns, with its last message. Answer with session_send, \
              relay to the user with ask, or do nothing; forge unsubscribe with its session stops \
-             the wakes.{leave}",
+             the wakes.{leave}{began}",
             named(&child)
         )));
     }
@@ -824,7 +837,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
             "Started a session for the user, {}, on {runs}, in {place}, handed over. It is the \
              user's, not your child: the user follows it in the window and the agent_* tools do not reach \
              it. You hear nothing more of it unless it writes to you; you can write to it with \
-             session_send.{leave}",
+             session_send.{leave}{began}",
             named(&child)
         )));
     }

@@ -77,6 +77,23 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
     let reference = outgoing_ref(launch);
     one_component(repository, "launch", launch, &reference).await?;
     whole(repository).await?;
+    let (branch, head) = standing(repository).await?;
+    bounded(repository).await?;
+    let tree = work_tree(repository).await?;
+    // Its launch's name in it, so that two launches of the same work in the same second are two
+    // commits: each is laid, then let go, by its own (`lay_once`).
+    let message = format!("Uncommitted work of {branch} for launch {launch}");
+    let commit = held(repository, &reference, &head, &tree, &message).await?;
+    Ok(Snapshot {
+        branch,
+        head,
+        commit,
+    })
+}
+
+/// The branch `repository` is on and the commit it is at; why there is nothing to take of it when it
+/// is on none, or has none.
+pub async fn standing(repository: &Path) -> Result<(String, String), String> {
     let on = run_git(
         repository,
         &["symbolic-ref", "--quiet", "HEAD"],
@@ -94,6 +111,34 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
     let head = commit_of(repository, "HEAD")
         .await?
         .ok_or_else(|| format!("{} has no commit yet", repository.display()))?;
+    Ok((branch, head))
+}
+
+/// Refuses uncommitted work longer than a bundle may be, before git writes any of it.
+async fn bounded(repository: &Path) -> Result<(), String> {
+    let changed = ["diff-index", "-z", "--name-only", "HEAD"];
+    let new = ["ls-files", "-z", "--others", "--exclude-standard"];
+    let mut paths = output_git(repository, &changed, Class::Work).await?;
+    paths.push_str(&output_git(repository, &new, Class::Work).await?);
+    let folder = repository.to_owned();
+    let size = super::held::read_in(repository, Class::Work, move || {
+        let long = |path: &str| std::fs::symlink_metadata(folder.join(path)).map_or(0, |m| m.len());
+        let paths = paths.split('\0').filter(|path| !path.is_empty());
+        paths.map(long).sum::<u64>()
+    })
+    .await?;
+    if size > crate::travel::MOST_BYTES {
+        return Err(format!(
+            "the uncommitted work of {} is more than 2 GiB",
+            repository.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The tree of the files of `repository` as they are, less the ignored ones, made from a copy of
+/// its index.
+async fn work_tree(repository: &Path) -> Result<String, String> {
     // A linked worktree's index is in its own git folder.
     let index = output_git(
         repository,
@@ -129,6 +174,139 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
     output_git_with(repository, &["add", "--all"], Class::Work, &env).await?;
     update("--add").await?;
     let tree = output_git_with(repository, &["write-tree"], Class::Work, &env).await?;
+    Ok(tree.trim().to_owned())
+}
+
+/// A snapshot of nothing uncommitted on `commit`, held by [`outgoing_ref`], for the branch `branch`
+/// that starts there: what goes to another machine, or is laid here, is then that commit alone.
+pub async fn start(
+    repository: &Path,
+    launch: &str,
+    branch: &str,
+    commit: &str,
+) -> Result<Snapshot, String> {
+    let reference = outgoing_ref(launch);
+    one_component(repository, "launch", launch, &reference).await?;
+    whole(repository).await?;
+    let tree = output_git(
+        repository,
+        &["rev-parse", "--verify", &format!("{commit}^{{tree}}")],
+        Class::Read,
+    )
+    .await?;
+    let message = format!("Start of {branch}");
+    let snapshot = held(repository, &reference, commit, tree.trim(), &message).await?;
+    Ok(Snapshot {
+        branch: branch.to_owned(),
+        head: commit.to_owned(),
+        commit: snapshot,
+    })
+}
+
+/// The files `snapshot` changes over the commit it is on.
+pub async fn changed(repository: &Path, snapshot: &Snapshot) -> Result<u64, String> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        &snapshot.head,
+        &snapshot.commit,
+    ];
+    let listed = output_git(repository, &args, Class::Work).await?;
+    Ok(listed.split('\0').filter(|path| !path.is_empty()).count() as u64)
+}
+
+/// The refs of `repository` that hold `snapshot` for its launch.
+async fn holding(repository: &Path, snapshot: &str) -> Result<Vec<String>, String> {
+    let points = format!("--points-at={snapshot}");
+    let args = [
+        "for-each-ref",
+        "--format=%(refname)",
+        &points,
+        "refs/flottille/outgoing",
+    ];
+    let listed = output_git(repository, &args, Class::Read).await?;
+    Ok(listed.lines().map(str::to_owned).collect())
+}
+
+/// Lays `snapshot`, taken in `repository` of the place of the agent that launched, on the worktree
+/// made for its session, once: the ref that holds it goes with it, so that a preparation resumed
+/// before that lays it, and one after does not.
+pub async fn lay_once(repository: &Path, worktree: &Path, snapshot: &str) -> Result<(), String> {
+    if holding(repository, snapshot).await?.is_empty() {
+        return Ok(());
+    }
+    if let Err(why) = lay_snapshot(worktree, snapshot).await {
+        if !partly_laid(worktree, snapshot).await? {
+            return Err(why);
+        }
+        // A git killed as it laid leaves its lock; nobody else works there yet.
+        let lock = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "index.lock",
+        ];
+        let lock = output_git(worktree, &lock, Class::Read).await?;
+        let _ = std::fs::remove_file(lock.trim_end_matches('\n'));
+        let again = ["read-tree", "--reset", "-u", snapshot];
+        output_git(worktree, &again, Class::Work).await?;
+        output_git(worktree, &["reset", "--quiet"], Class::Work).await?;
+    }
+    let_go(repository, snapshot).await
+}
+
+/// Whether all that is changed in `worktree` is as `snapshot` has it: files it laid before it was
+/// stopped, and nothing else's.
+async fn partly_laid(worktree: &Path, snapshot: &str) -> Result<bool, String> {
+    let changes = async |tree: &str| {
+        let args = ["diff-tree", "-r", "-z", "--no-renames", "HEAD", tree];
+        let listed = output_git(worktree, &args, Class::Work).await?;
+        let fields: Vec<&str> = listed.split_terminator('\0').collect();
+        Ok::<_, String>(fields.chunks(2).map(|one| one.concat()).collect::<Vec<_>>())
+    };
+    if commit_of(worktree, "HEAD").await? != commit_of(worktree, &format!("{snapshot}^")).await? {
+        return Ok(false);
+    }
+    let brought = changes(snapshot).await?;
+    let now = changes(&work_tree(worktree).await?).await?;
+    Ok(now.iter().all(|change| brought.contains(change)))
+}
+
+/// Removes the refs a daemon that stopped before `since` (in seconds) left in `repository`, but for
+/// the snapshots of `kept`, which a preparation is still to lay.
+pub async fn sweep(repository: &Path, since: u64, kept: &[String]) -> Result<(), String> {
+    let format = "--format=%(objectname) %(committerdate:unix) %(refname)";
+    let args = ["for-each-ref", format, "refs/flottille/outgoing"];
+    for line in output_git(repository, &args, Class::Read).await?.lines() {
+        let [commit, date, reference] = line.splitn(3, ' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        if date.parse().is_ok_and(|date: u64| date < since) && !kept.iter().any(|k| k == commit) {
+            remove_ref(repository, reference).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes the refs of `repository` that hold `snapshot`.
+pub async fn let_go(repository: &Path, snapshot: &str) -> Result<(), String> {
+    for reference in holding(repository, snapshot).await? {
+        remove_ref(repository, &reference).await?;
+    }
+    Ok(())
+}
+
+/// The commit of `tree` on `parent`, held by `reference`.
+async fn held(
+    repository: &Path,
+    reference: &str,
+    parent: &str,
+    tree: &str,
+    message: &str,
+) -> Result<String, String> {
     // The snapshot is laid as uncommitted changes, never kept as a commit: it carries Flottille's
     // name rather than needing the user's, and is never signed.
     let name = OsStr::new("Flottille");
@@ -139,17 +317,16 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
         ("GIT_COMMITTER_NAME", name),
         ("GIT_COMMITTER_EMAIL", email),
     ];
-    let message = format!("Uncommitted work of {branch}");
     let commit = output_git_with(
         repository,
         &[
             "commit-tree",
             "--no-gpg-sign",
             "-p",
-            &head,
+            parent,
             "-m",
-            &message,
-            tree.trim(),
+            message,
+            tree,
         ],
         Class::Read,
         &identity,
@@ -158,15 +335,11 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
     let commit = commit.trim().to_owned();
     output_git(
         repository,
-        &["update-ref", "--end-of-options", &reference, &commit],
+        &["update-ref", "--end-of-options", reference, &commit],
         Class::Read,
     )
     .await?;
-    Ok(Snapshot {
-        branch,
-        head,
-        commit,
-    })
+    Ok(commit)
 }
 
 /// The repositories standing in `repository` that the index of `env` links, by their paths.
@@ -769,6 +942,118 @@ mod tests {
         );
         lay_snapshot(worktree, &received.snapshot).await.unwrap();
         branch
+    }
+
+    #[tokio::test]
+    async fn two_launches_of_the_same_work_are_each_laid_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(&dir.path().join("app"));
+        write(&repo.join("new.txt"), "new\n");
+        let one = snapshot(&repo, "one").await.unwrap();
+        let two = snapshot(&repo, "two").await.unwrap();
+        assert_ne!(one.commit, two.commit);
+
+        for (name, taken) in [("one", &one), ("two", &two)] {
+            let worktree = dir.path().join(name);
+            let at = worktree.to_str().unwrap();
+            git(
+                &repo,
+                &["worktree", "add", "--quiet", "-b", name, at, &one.head],
+            );
+            lay_once(&repo, &worktree, &taken.commit).await.unwrap();
+            assert_eq!(status(&worktree), status(&repo), "{name}");
+            // Laid again by a preparation that is resumed: nothing is done.
+            std::fs::remove_file(worktree.join("new.txt")).unwrap();
+            lay_once(&repo, &worktree, &taken.commit).await.unwrap();
+            assert!(!worktree.join("new.txt").exists(), "{name}");
+        }
+        assert_eq!(git(&repo, &["for-each-ref", "refs/flottille/outgoing"]), "");
+    }
+
+    #[tokio::test]
+    async fn a_laying_stopped_part_way_knows_its_own_files_and_no_one_else_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(&dir.path().join("app"));
+        write(&repo.join("new.txt"), "new\n");
+        write(&repo.join("a.txt"), "a, changed\n");
+        std::fs::remove_file(repo.join("gone.txt")).unwrap();
+        // Laid whole, its ref still there; laid in part; laid, and a file of someone's beside it.
+        for (name, laid, theirs) in [
+            ("whole", true, false),
+            ("part", false, false),
+            ("not", true, true),
+        ] {
+            let taken = snapshot(&repo, name).await.unwrap();
+            let worktree = dir.path().join(name);
+            let at = worktree.to_str().unwrap();
+            git(
+                &repo,
+                &["worktree", "add", "--quiet", "-b", name, at, &taken.head],
+            );
+            match laid {
+                true => lay_snapshot(&worktree, &taken.commit).await.unwrap(),
+                false => write(&worktree.join("new.txt"), "new\n"),
+            }
+            if theirs {
+                write(&worktree.join("theirs.txt"), "theirs\n");
+            }
+
+            let again = lay_once(&repo, &worktree, &taken.commit).await;
+
+            assert_eq!(again.is_ok(), !theirs, "{name}: {again:?}");
+            if theirs {
+                assert_eq!(
+                    std::fs::read_to_string(worktree.join("theirs.txt")).unwrap(),
+                    "theirs\n"
+                );
+            } else {
+                assert_eq!(status(&worktree), status(&repo), "{name}");
+                assert_eq!(git(&repo, &["for-each-ref", "refs/flottille/outgoing"]), "");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn uncommitted_work_past_the_ceiling_is_refused_before_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(dir.path());
+        // A hole: it takes no room on the disk.
+        let long = std::fs::File::create(repo.join("long.bin")).unwrap();
+        long.set_len(crate::travel::MOST_BYTES + 1).unwrap();
+        let before = objects(&repo);
+
+        let refused = snapshot(&repo, "one").await.unwrap_err();
+
+        assert!(refused.contains("is more than 2 GiB"), "{refused}");
+        assert_eq!(objects(&repo), before);
+        assert_eq!(git(&repo, &["for-each-ref", "refs/flottille/outgoing"]), "");
+    }
+
+    #[tokio::test]
+    async fn a_sweep_removes_what_a_stopped_daemon_left_and_nothing_still_to_lay() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(dir.path());
+        let kept = snapshot(&repo, "kept").await.unwrap().commit;
+        snapshot(&repo, "left").await.unwrap();
+
+        sweep(&repo, 0, &[]).await.unwrap();
+        assert_eq!(
+            git(&repo, &["for-each-ref", "refs/flottille/outgoing"])
+                .lines()
+                .count(),
+            2
+        );
+
+        sweep(&repo, u64::MAX, &[kept]).await.unwrap();
+        let left = git(
+            &repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/flottille/outgoing",
+            ],
+        );
+        assert_eq!(left, "refs/flottille/outgoing/kept");
     }
 
     #[tokio::test]

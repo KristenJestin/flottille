@@ -702,7 +702,7 @@ fn a_session_it_started_on_another_machine_named_by_its_title_is_called_as_by_it
     let (_root, mcp) = pc.root("full");
     let started = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export of the report."}),
     );
     let led = id_in(done(&started));
@@ -765,6 +765,9 @@ fn the_session_tools_answer_a_session_it_started_on_another_machine_as_on_this_o
         let mut args = json!({"kind": kind, "title": title, "brief": "Finish the export."});
         if let Some(machine) = machine {
             args["machine"] = json!(machine);
+            if kind != "child" {
+                args["base"] = "as it is".into();
+            }
         }
         done(&launched(&mcp, args));
         let on = if machine.is_some() { &server } else { &pc };
@@ -885,7 +888,7 @@ fn a_read_of_a_session_it_started_elsewhere_comes_back_masked() {
     let (_root, mcp) = pc.root("full");
     let led = id_in(done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Night lead",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Night lead",
             "brief": "Finish the export."}),
     )));
     idle(&server, &led);
@@ -920,7 +923,7 @@ fn a_refusal_of_a_session_it_started_elsewhere_comes_back_masked() {
     let (_root, mcp) = pc.root("full");
     let led = id_in(done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Night lead",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Night lead",
             "brief": "Finish the export."}),
     )));
     idle(&server, &led);
@@ -972,12 +975,12 @@ fn started_on_server(
     let (hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     pc.wait_for_offer("server", 12);
     let (root, mcp) = pc.root("full");
-    let text = done(&launched(
-        &mcp,
-        json!({"kind": kind, "machine": "server", "title": "Night lead",
-            "brief": "Finish the export."}),
-    ))
-    .to_owned();
+    let mut args = json!({"kind": kind, "machine": "server", "title": "Night lead",
+        "brief": "Finish the export."});
+    if kind != "child" {
+        args["base"] = "as it is".into();
+    }
+    let text = done(&launched(&mcp, args)).to_owned();
     let id = id_in(&text).to_owned();
     idle(&server, &id);
     (hub, pc, server, root, mcp, id, launch_in(&text))

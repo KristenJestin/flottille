@@ -164,6 +164,10 @@ impl Play {
         let mut args = json!({"kind": kind, "title": title, "brief": brief});
         if self.topology == Topology::Across {
             args["machine"] = "server".into();
+            // Its workspace is made there: the root's place, as it works in it here.
+            if kind != "child" {
+                args["base"] = "as it is".into();
+            }
         }
         self.mcp.call("agent_launch", args)
     }
@@ -1372,8 +1376,14 @@ fn removes_the_workspace_of_its_led_session(mode: &'static str) -> impl Fn(Topol
         let play = Play::new(topology, mode, json!([]));
         let mut args = json!({"kind": "led", "title": TITLE, "brief": BRIEF});
         match topology {
-            Topology::Here => args["new_workspace"] = "feat-export".into(),
-            Topology::Across => args["machine"] = "server".into(),
+            Topology::Here => {
+                args["new_workspace"] = "feat-export".into();
+                args["base"] = "base branch".into();
+            }
+            Topology::Across => {
+                args["machine"] = "server".into();
+                args["base"] = "as it is".into();
+            }
         }
         let answer = play.mcp.call("agent_launch", args);
         assert!(!answer.error, "{}", answer.text);
