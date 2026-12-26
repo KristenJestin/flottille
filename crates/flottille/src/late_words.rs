@@ -306,7 +306,13 @@ fn tell_question(
         Err(why) => return never_shown(daemon, &agent, last, &seqs, why),
     };
     let questions = questions_masked(questions, &values);
-    if tree::put_question(daemon, &agent, questions, (WORDS_OF, mark), &seqs).is_err() {
+    let put = tree::put_question(daemon, &agent, questions, (WORDS_OF, mark), &seqs);
+    if let Err(outcome) = put {
+        let why = match outcome {
+            Outcome::Failed(why) => why,
+            other => other.word().to_owned(),
+        };
+        eprintln!("flottille daemon: agent {id}: the words of its question: {why}");
         return;
     }
     // As it is now that it asked: a reply to the notice had it wait no more. The end of a turn under

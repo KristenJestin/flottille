@@ -2597,8 +2597,10 @@ whose `.env` files cannot be read then to mask it. So (#2536):
 
 For these two tools, **a place that cannot be read is one that does not answer**, never one without
 secrets: its folder gone, the folder of one of its repositories left empty (as a disk that went
-leaves it), or a secret file that is there and cannot be read. A repository of the project that is
-not on this machine holds nothing back, nor does a project whose folder never held anything.
+leaves it), or a read of a secret file or of a folder that fails. What can never be read holds nothing
+back, as the agent, which has the user's rights, had nothing from it either: a secret file or a
+repository's folder its rights refuse, a secret file that is a link leading nowhere. Nor does a
+repository of the project that is not on this machine, or a project whose folder never held anything.
 
 #### Detach
 

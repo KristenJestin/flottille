@@ -1507,10 +1507,9 @@ fn a_report_of_a_child_whose_secrets_cannot_be_read_reaches_its_parent_after_it_
     );
     let (child, _launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
     prompted(&server, "Write the tests of the export.");
-    // Its `.env` leads to a file that is not there.
-    let away = server.user.path("away.env");
+    // The read of its `.env`, a link to itself, fails.
     let secrets = folder_of(&server.agent(&child)).join(".env");
-    std::os::unix::fs::symlink(&away, secrets).unwrap();
+    std::os::unix::fs::symlink(".env", &secrets).unwrap();
 
     release(&server);
 
@@ -1521,7 +1520,10 @@ fn a_report_of_a_child_whose_secrets_cannot_be_read_reaches_its_parent_after_it_
     // Past a sweep, which forgets what an ended child kept.
     std::thread::sleep(std::time::Duration::from_secs(7));
     assert_eq!(prompts_with(&pc, "The export is signed"), 0);
-    std::fs::write(&away, format!("WHERE={secret}\n")).unwrap();
+    // In one step: never seen missing.
+    let written = secrets.with_file_name("written");
+    std::fs::write(&written, format!("WHERE={secret}\n")).unwrap();
+    std::fs::rename(written, &secrets).unwrap();
     prompted(&pc, "The export is signed with [masked].");
     for machine in [&pc, &server] {
         assert_eq!(stored_or_prompted(machine, secret), 0, "shown in clear");

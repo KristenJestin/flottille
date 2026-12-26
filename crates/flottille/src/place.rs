@@ -345,7 +345,8 @@ impl Place {
 
     /// [`Place::secrets`], never taking what cannot be read for no secret: an error too when a folder
     /// of the place is gone, when one that holds a repository is empty, as a disk that went leaves
-    /// it, or when a secret file is there and cannot be read.
+    /// it, or when a read fails. What the user's rights refuse holds none: its agents, which have the
+    /// same, had nothing from it either.
     pub async fn secrets_there(&self) -> Result<Vec<String>, String> {
         self.aside(Place::read_secrets_there).await?
     }
@@ -357,7 +358,8 @@ impl Place {
                 folder.display()
             )
         };
-        let mut found = names_in(&self.root)?;
+        let failed = |path: &Path, error| format!("{} cannot be read: {error}", path.display());
+        let mut found = names_in(&self.root).map_err(|error| failed(&self.root, error))?;
         if found.is_empty() {
             // One that never held anything has no secret.
             return match self.repositories.is_empty() {
@@ -369,7 +371,10 @@ impl Place {
             if *folder == self.root || never_cloned(folder) {
                 continue;
             }
-            let held = names_in(folder)?;
+            let held = match names_in(folder) {
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => continue,
+                held => held.map_err(|error| failed(folder, error))?,
+            };
             if held.is_empty() {
                 return Err(empty(folder));
             }
@@ -416,11 +421,9 @@ impl Place {
 }
 
 /// What the folder holds: an error when it cannot be read, or is not there.
-fn names_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
-    let failed = |error: std::io::Error| format!("{} cannot be read: {error}", folder.display());
-    std::fs::read_dir(folder)
-        .map_err(failed)?
-        .map(|entry| entry.map(|entry| entry.path()).map_err(failed))
+fn names_in(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    std::fs::read_dir(folder)?
+        .map(|entry| entry.map(|entry| entry.path()))
         .collect()
 }
 
@@ -435,9 +438,11 @@ fn never_cloned(folder: &Path) -> bool {
     is_nowhere(folder) && folder.parent().is_some_and(Path::is_dir)
 }
 
-/// The text of the secret file at `path`; none when it is there no more, or is a folder. An error
-/// when it cannot be read.
+/// The text of the secret file at `path`; none when it is a folder, is there no more, leads nowhere or
+/// is refused by its rights: a project may keep one so for good, and its agents read nothing of it
+/// either. Any other failure is an error.
 fn text_there(path: &Path) -> Result<Option<String>, String> {
+    use std::io::ErrorKind;
     use std::os::unix::fs::FileTypeExt as _;
     let read = match std::fs::metadata(path) {
         Ok(meta) if meta.is_dir() => return Ok(None),
@@ -449,7 +454,14 @@ fn text_there(path: &Path) -> Result<Option<String>, String> {
     };
     match read {
         Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
-        Err(_) if is_nowhere(path) => Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(None)
+        }
         Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
     }
 }
@@ -854,8 +866,25 @@ mod tests {
         // A folder of that name holds no secret of a file.
         std::fs::create_dir(root.join("api/.env")).unwrap();
         assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        // Nor does a file that leads nowhere or that its rights refuse, nor a folder they refuse.
         std::os::unix::fs::symlink("nowhere", root.join("api/.env.local")).unwrap();
-        assert!(read(&place).is_err(), "a secret file that leads nowhere");
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        let refused = |path: &Path, mode: u32| {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let kept = root.join("api/.env.kept");
+        std::fs::write(&kept, "KEY=never-read\n").unwrap();
+        refused(&kept, 0o000);
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        refused(&kept, 0o600);
+        assert_eq!(read(&place).unwrap().len(), 2);
+        refused(&root.join("api"), 0o000);
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        refused(&root.join("api"), 0o700);
+        // Any other failure is no answer.
+        std::os::unix::fs::symlink(".env.loop", root.join("api/.env.loop")).unwrap();
+        assert!(read(&place).is_err(), "a secret file whose read fails");
 
         // A project that never held anything has nothing to wait for.
         place.root = dir.path().join("empty");

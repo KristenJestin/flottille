@@ -599,18 +599,21 @@ fn a_report_of_a_session_that_ends_while_its_place_is_silent_is_followed_by_its_
     nothing_in_clear(&user);
 }
 
-/// The secrets of `folder` can no longer be read, though its other files can: its `.env` leads to a
-/// file that is not there, which [`readable`] puts back.
-fn unreadable(user: &User, folder: &Path) {
+/// The read of the secrets of `folder` fails, though its other files answer: its `.env` is a link to
+/// itself, until [`readable`].
+fn unreadable(folder: &Path) {
     let secrets = folder.join(".env");
     if secrets.exists() {
         std::fs::remove_file(&secrets).unwrap();
     }
-    std::os::unix::fs::symlink(user.path("away.env"), &secrets).unwrap();
+    std::os::unix::fs::symlink(".env", &secrets).unwrap();
 }
 
-fn readable(user: &User) {
-    std::fs::write(user.path("away.env"), format!("WHERE={SECRET}\n")).unwrap();
+fn readable(folder: &Path) {
+    // In one step: never seen missing.
+    let written = folder.join("written");
+    std::fs::write(&written, format!("WHERE={SECRET}\n")).unwrap();
+    std::fs::rename(written, folder.join(".env")).unwrap();
 }
 
 /// The texts of the reports of `agent`, the last first.
@@ -732,12 +735,12 @@ fn nothing_recorded_in_clear(user: &User, agent: &str) {
 fn a_report_from_a_place_whose_secrets_cannot_be_read_waits_for_them() {
     let (user, _) = with_a_secret(user("3000"));
     let (id, mcp) = session(&user, None);
-    unreadable(&user, &user.path("work/app"));
+    unreadable(&user.path("work/app"));
 
     said_in_silence(&user, &mcp, "report", json!({"text": SAID}));
 
     nothing_recorded_in_clear(&user, &id);
-    readable(&user);
+    readable(&user.path("work/app"));
     eventually("its words told", || reports(&user, &id)[0]["text"] == SHOWN);
     nothing_in_clear(&user);
 }
@@ -760,7 +763,7 @@ fn words_said_from_a_workspace_removed_since_are_dropped_and_said_so() {
         };
         let folder = make();
         let (id, mcp) = session(&user, Some("logo"));
-        unreadable(&user, &folder);
+        unreadable(&folder);
         said_in_silence(&user, &mcp, "report", json!({"text": SAID}));
 
         // Its agent removes it, and goes on in the project's folder.
@@ -789,7 +792,7 @@ fn a_reply_to_a_notice_is_no_answer_to_the_question_it_stands_for() {
         let (_, mcp) = session(&user, None);
         let (asking, asking_mcp) = launched(&user, &mcp, kind, "Do it.");
         idle(&user, &asking);
-        unreadable(&user, &user.path("work/app"));
+        unreadable(&user.path("work/app"));
         let question = json!({"question": "Is hunter2-hunter2 still the key?"});
         said_in_silence(&user, &asking_mcp, "ask", question);
 
@@ -802,7 +805,7 @@ fn a_reply_to_a_notice_is_no_answer_to_the_question_it_stands_for() {
         assert!(!replied.error, "{}", replied.text);
         eventually("the reply read", || prompted(&user, REPLY));
         idle(&user, &asking);
-        readable(&user);
+        readable(&user.path("work/app"));
 
         eventually("its words told", || {
             prompted(&user, "Is [masked] still the key?")
@@ -816,7 +819,7 @@ fn two_questions_asked_in_silence_are_each_asked_again_once() {
     let (user, _) = with_a_secret(user("3000"));
     let (_, mcp) = session(&user, None);
     let (child, child_mcp) = launched(&user, &mcp, "child", "HANG and ask");
-    unreadable(&user, &user.path("work/app"));
+    unreadable(&user.path("work/app"));
     for question in [
         "Is hunter2-hunter2 the key?",
         "Where is hunter2-hunter2 used?",
@@ -824,7 +827,7 @@ fn two_questions_asked_in_silence_are_each_asked_again_once() {
         said_in_silence(&user, &child_mcp, "ask", json!({"question": question}));
     }
 
-    readable(&user);
+    readable(&user.path("work/app"));
 
     eventually("the first told", || prompted(&user, "Is [masked] the key?"));
     eventually("the second told", || {
