@@ -343,6 +343,20 @@ impl Place {
         self.aside(Place::read_secrets).await?
     }
 
+    /// [`Place::secrets`], once each of its folders is there and holds something: one that is gone, or
+    /// that its disk left empty behind it, would say there are none.
+    pub async fn secrets_there(&self) -> Result<Vec<String>, String> {
+        self.aside(|place| {
+            for folder in place.tops() {
+                if std::fs::read_dir(&folder).map_or(true, |mut held| held.next().is_none()) {
+                    return Err(format!("{} is gone, or empty", folder.display()));
+                }
+            }
+            place.read_secrets()
+        })
+        .await?
+    }
+
     /// The folders whose secret files are read: the place's and each of its repositories'.
     pub fn tops(&self) -> Vec<PathBuf> {
         let mut folders = vec![self.root.clone()];
@@ -588,7 +602,7 @@ mod tests {
     /// played aside (`Place::aside`, `git::held::read_in`), masking with what was read as the call
     /// arrived (`mcp::secrets_of`), or of Flottille's own files and `/proc`. It reads these files' text alone: a read
     /// made by a function of another file they call is not seen, nor what waits after a decision.
-    const OFF_THE_THREAD: [(&str, &str, &[&str]); 22] = [
+    const OFF_THE_THREAD: [(&str, &str, &[&str]); 23] = [
         (
             "mcp.rs",
             include_str!("mcp.rs"),
@@ -642,6 +656,7 @@ mod tests {
         ("tasks.rs", include_str!("tasks.rs"), &[]),
         ("routines.rs", include_str!("routines.rs"), &[]),
         ("launches.rs", include_str!("launches.rs"), &[]),
+        ("late_words.rs", include_str!("late_words.rs"), &[]),
         (
             "sign_in.rs",
             include_str!("sign_in.rs"),

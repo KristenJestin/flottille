@@ -75,7 +75,9 @@ place that does not answer refuses the call, before any tool reads there in its 
 leaves its arguments out; a result that cannot be masked is said done, its words left out. The judge
 and a request read them once each. Its answer is masked of what was a secret as it arrived and as it
 ended. `report` and `ask` go through all the same: they name no file, and why the agent can do
-nothing else is to be heard.
+nothing else is to be heard. Whom they are for is told at once that something came; the words wait
+until they can be masked (`late_words`; `docs/tools.md`, "Words said from a place that does not
+answer").
 
 The gate looks at a call aside too, as long as a folder is waited for (`mcp::looked_at`). Past it,
 the folders the call names are asked whether they answer (`held::look_at`): one that does not is
@@ -100,7 +102,8 @@ and what it is started for is checked again after.
 What another machine says to an agent here is masked with the secrets of that agent's place, read
 aside first (`across::giving`), and so is the last message of a turn told to the lead of a session,
 read as the turn ends (`Recorder::settle`). When they do not answer, the agent is told so in the
-place of the words, and nothing behind it waits. A report was masked as it was made.
+place of the words, and nothing behind it waits. A report was masked as it was made, or says that its
+words wait.
 
 **The other families.** What masks a page of a connection's browser and the files an upload sends are
 read aside; so are, for a launch from another machine, the project it is recognised in, what that

@@ -4253,6 +4253,17 @@ impl Store {
         }))
     }
 
+    /// Takes back the text kept under `id` for `agent`, which is kept no more: whoever asks first has
+    /// it, alone.
+    pub fn take_result(&self, id: &str, agent: &str) -> Result<Option<String>> {
+        let mut statement = self.connection.prepare_cached(
+            "DELETE FROM tool_results WHERE id = ?1 AND agent = ?2 RETURNING text",
+        )?;
+        Ok(statement
+            .query_row(params![id, agent], |row| row.get(0))
+            .optional()?)
+    }
+
     /// Dismisses a run that ended, with its event, in one transaction; `None` when it is still
     /// running, already dismissed or unknown.
     pub fn dismiss_run(&mut self, id: &str, event: (&str, Value)) -> Result<Option<Event>> {

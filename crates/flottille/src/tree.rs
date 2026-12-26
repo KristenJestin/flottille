@@ -83,14 +83,29 @@ pub async fn call(
     let done = match tool {
         "agent_launch" => launch(daemon, &caller, args, pinned).await,
         "agent_send" => send(daemon, &caller, args).await,
-        "agent_status" => status(daemon, &caller, args),
+        "agent_status" => {
+            // What it reported while its place was silent is read here, if that one answers now.
+            if let Some(id) = args["agent_id"].as_str()
+                && child_of(daemon, &caller, id).is_ok()
+            {
+                crate::late_words::settle(daemon, id).await;
+            }
+            status(daemon, &caller, args)
+        }
         "agent_stop" => stop(daemon, &caller, args),
         "report" => report(daemon, grant, &caller, args).await,
         // The two names `ask` replaced stay answered for one release, routed as `ask` is.
-        "ask" | "ask_user" | "ask_parent" => ask(daemon, &caller, tool, args),
+        "ask" | "ask_user" | "ask_parent" => ask(daemon, grant, &caller, tool, args),
         "approval_answer" => answer(daemon, &caller, args),
         "session_send" => session_send(daemon, &caller, args),
-        "session_read" => Ok(crate::session_read::read(daemon, grant, args).await),
+        "session_read" => {
+            if let Some(id) = args["session"].as_str()
+                && crate::session_read::session_of(daemon, &caller, id).is_ok()
+            {
+                crate::late_words::settle(daemon, id).await;
+            }
+            Ok(crate::session_read::read(daemon, grant, args).await)
+        }
         other => Err(Outcome::Failed(format!("{other} is not served"))),
     };
     done.unwrap_or_else(|outcome| outcome)
@@ -2535,14 +2550,19 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
         }
     }
     let env = std::env::vars_os().collect();
-    let text = secrets::mask(&asked.text, &env);
-    let mut said = json!({"agent": caller.id, "text": text});
-    if crate::mcp::secrets_of(&grant.place).is_err() {
-        said[crate::subscriptions::UNREAD] = true.into();
-    }
+    let mut said = json!({"agent": caller.id, "text": secrets::mask(&asked.text, &env)});
     if let Some(act) = waits_for {
         said["waits_for"] = secrets::mask(act, &env).into();
     }
+    // Its place does not answer: its words wait, and what is told now says so.
+    let mut late = None;
+    if let Some(why) = crate::late_words::silent(grant) {
+        let (notice, mark) =
+            crate::late_words::report_kept(daemon, caller, &said, &why).map_err(failed)?;
+        said = notice;
+        late = Some(mark);
+    }
+    let text = said["text"].as_str().unwrap_or_default().to_owned();
     daemon
         .write(|store| {
             let (_, event) = store.change_agent(
@@ -2563,7 +2583,7 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
                 " What you wait for is said with it: end your turn, you are woken after.",
             );
         }
-        return Ok(Outcome::Done(went));
+        return Ok(comes_later(daemon, caller, late, Outcome::Done(went)));
     }
     // Its words are data: only the daemon names a ref its commits came back into.
     let mut body = format!(
@@ -2595,9 +2615,28 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
         }
     }
     tell_parent(daemon, caller, "child-report", &body, approval::URGENT);
-    Ok(Outcome::Done(
-        "Your report went to your parent. Your session ends with this turn: end it now.".into(),
+    let went = "Your report went to your parent. Your session ends with this turn: end it now.";
+    Ok(comes_later(
+        daemon,
+        caller,
+        late,
+        Outcome::Done(went.into()),
     ))
+}
+
+/// `went`, the answer of a report; that of one whose words wait (`late`, their mark) says so, and
+/// they are told once the place of `caller` answers.
+fn comes_later(
+    daemon: &Arc<Daemon>,
+    caller: &Agent,
+    late: Option<String>,
+    went: Outcome,
+) -> Outcome {
+    let Some(mark) = late else {
+        return went;
+    };
+    crate::late_words::report_comes(daemon, caller, mark);
+    crate::late_words::said_later(went)
 }
 
 /// What a root is answered of where its report went: to the agent that leads it and still follows
@@ -2698,7 +2737,7 @@ fn said_answered(daemon: &Arc<Daemon>, caller: &Agent, seq: u64) -> Done {
     Ok(Outcome::Done(format!("Question #{seq} is closed.")))
 }
 
-fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
+fn ask(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, tool: &str, args: Value) -> Done {
     let asked: Asking = arguments(tool, args)?;
     if let Some(seq) = asked.answered {
         if asked.question.is_some() || asked.questions.is_some() {
@@ -2747,6 +2786,22 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
             multiple: q.multiple,
         })
         .collect();
+    match crate::late_words::silent(grant) {
+        Some(why) => crate::late_words::ask(daemon, caller, questions, &why),
+        None => put_question(daemon, caller, questions, ("", ""), &[]),
+    }
+}
+
+/// Puts `questions`, masked, to whom `caller` asks. `mark` is a field of its event and its value,
+/// for words that wait or that waited (`late_words`; none when it is empty), and `closed` the asks
+/// this one stands for, which wait no more.
+pub(crate) fn put_question(
+    daemon: &Arc<Daemon>,
+    caller: &Agent,
+    questions: Vec<question::Question>,
+    mark: (&str, &str),
+    closed: &[u64],
+) -> Done {
     let question = question::text(&questions);
     let pilot = pilot_of(daemon, caller);
     // The machine of the agent of another machine that started it, while it is off: the question
@@ -2767,8 +2822,12 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
     if let Some(machine) = &offline {
         asked["offline"] = json!(machine);
     }
+    if !mark.0.is_empty() {
+        asked[mark.0] = mark.1.into();
+    }
     daemon
-        .write(|store| {
+        .write_all(|store| {
+            let mut events = Vec::new();
             let (_, event) = store.change_agent(
                 &caller.id,
                 AgentChange {
@@ -2777,7 +2836,14 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
                 },
                 Some(("agent.asked", asked.clone())),
             )?;
-            Ok(((), event))
+            events.extend(event);
+            for seq in closed {
+                let said = json!({"agent": caller.id, "asked": seq, "why": "shown"});
+                let change = AgentChange::default();
+                let said = Some(("agent.answered", said));
+                events.extend(store.change_agent(&caller.id, change, said)?.1);
+            }
+            Ok(((), events))
         })
         .map_err(failed)?;
     // The pilot's machine may have gone off between the check and the write, its questions moved
@@ -2982,6 +3048,7 @@ pub fn questions_to_user(
     for question in &open {
         let mut asked = json!({"agent": session.id, "question": question["question"],
             "questions": question["questions"], "to": "user", "pilot": null, "moved_from": pilot});
+        moved_mark(daemon, question, &mut asked);
         if let Some(machine) = offline {
             asked["offline"] = json!(machine);
         }
@@ -2997,6 +3064,15 @@ pub fn questions_to_user(
     open.len()
 }
 
+/// `asked`, made of the open `question` for someone else, is told the words of that one too when they
+/// still wait (`late_words`).
+fn moved_mark(daemon: &Daemon, question: &Value, asked: &mut Value) {
+    let mark = crate::late_words::mark_of(daemon, &question["seq"]);
+    if mark.is_string() {
+        asked[crate::late_words::UNREAD] = mark;
+    }
+}
+
 /// The bot `from` that led `session` gave it back to `to`, the pilot that leads it again
 /// (#2127): its questions still open to the bot are asked again of `to` (`agent.asked` to the
 /// pilot, `moved_from` the bot), which closes the bot's, and `to` is woken by them as by any ask
@@ -3007,8 +3083,9 @@ pub fn questions_to_pilot(daemon: &Arc<Daemon>, session: &Agent, from: &str, to:
     }
     let open = unanswered_to(daemon, &session.id, "pilot").unwrap_or_default();
     for question in &open {
-        let asked = json!({"agent": session.id, "question": question["question"],
+        let mut asked = json!({"agent": session.id, "question": question["question"],
             "questions": question["questions"], "to": "pilot", "pilot": to, "moved_from": from});
+        moved_mark(daemon, question, &mut asked);
         let _ = daemon.write(|store| {
             let (_, event) = store.change_agent(
                 &session.id,
@@ -3849,7 +3926,10 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
             quiet(2);
             let last = last_messages(daemon, id)
                 .pop()
-                .map(|m| format!(" Its last message:\n\n{}", cut(&m, MESSAGE_CHARS)))
+                .map(|m| {
+                    let m = crate::subscriptions::masked_of(daemon, &agent)(&m);
+                    format!(" Its last message:\n\n{}", cut(&m, MESSAGE_CHARS))
+                })
                 .unwrap_or_default();
             tell_parent(
                 daemon,
@@ -4616,6 +4696,8 @@ fn unanswered_in(
         .map(|event| event.seq)
         .max()
         .unwrap_or(0);
+    // One whose words waited is closed by the one that says them.
+    crate::late_words::without_shown(&mut asked);
     Ok(asked
         .into_iter()
         .filter(|event| event.seq > limit && event.data["to"] == to)

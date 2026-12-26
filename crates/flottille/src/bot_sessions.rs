@@ -213,6 +213,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
             quiet(daemon, &session.id, 3);
             let last = crate::tree::last_messages(daemon, &session.id)
                 .pop()
+                .map(|last| crate::subscriptions::masked_of(daemon, session)(&last))
                 .unwrap_or_else(|| "(no message)".to_owned());
             let said = [user_meanwhile(daemon, &session.id)]
                 .into_iter()

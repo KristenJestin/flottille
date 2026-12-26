@@ -2571,6 +2571,30 @@ What closed a question is recorded as it happens (with the message that names it
 `agent.answered`), never worked out later from who leads the session: a bot that lets the session
 go, or takes it, changes nothing of what was answered.
 
+#### Words said from a place that does not answer
+
+`report` and `ask` go through when the caller's place does not answer (a disk or a network folder
+that is gone): why it can do nothing else is to be heard. Its words may hold a secret of that place,
+whose `.env` files cannot be read then to mask it. So (#2536):
+
+- **Whom they are for is told at once** that a report or a question came, and why its words wait:
+  the parent, the lead or the user, on any machine, by the same way as ever (`child-report`,
+  `child-question`, the wake of a led session, the question's card). The caller's answer says it
+  too (`Its words wait until your place answers`).
+- **The words follow by themselves, masked, once the place answers**, as a delivery of their own; a
+  led session's wake says `answers again: it reported`. The event that says them names the first
+  (`words_of`, `docs/events.md`), and a question asked again with its words closes the one that said
+  they waited. A question answered meanwhile, or whose session was replaced, is not asked again.
+- **The daemon stopped meanwhile**: nothing waits for the place any more. The words of a report are
+  kept, shown to no one: `agent_status` (action `conversation`) of the child, or `session_read` of
+  the session, reads them, masked, once the place answers. Those of a question were in memory alone:
+  the agent is asked to ask again. The first telling says which.
+- **A place that still does not answer a day later** is no longer waited for. Whom a report was for
+  is told so, and still reads it the same way if the place answers one day; an agent whose question
+  was never shown is told to ask it again. A workspace removed before its secrets were read takes
+  the words with it, which is said. A folder that is gone, or empty as an unmounted disk leaves it,
+  is not one without secrets: it is waited for as one that does not answer.
+
 #### Detach
 
 A led or handed session can be **detached** from the agent that started it, by the user, at any

@@ -4452,8 +4452,8 @@ fn speaks(tool: &str) -> bool {
 }
 
 /// What an agent says ([`speaks`]) from a place that does not answer: it goes through, since why it
-/// can do nothing else is to be heard. Its words are masked by the tool, of the environment and of
-/// what looks like a secret; nothing is read of the place, its last commit included.
+/// can do nothing else is to be heard. Its words wait until they can be masked of the secrets of the
+/// place (`late_words`); nothing is read of it, its last commit included.
 async fn spoken(
     daemon: &Arc<Daemon>,
     grant: &Arc<Grant>,
@@ -4492,7 +4492,7 @@ async fn spoken(
         key,
         &reads,
     );
-    // What it says is marked as masked of no secret of the place (`subscriptions::UNREAD`).
+    // Why its words are not said now (`late_words::silent`).
     let unread = (nowhere.place.tops(), Err(why));
     ARRIVED.scope(Mutex::new(Some(unread)), performing).await
 }

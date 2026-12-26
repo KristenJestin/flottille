@@ -81,6 +81,7 @@ mod incidents;
 mod items;
 mod judge;
 mod landlock;
+mod late_words;
 mod launches;
 mod leaves;
 mod link;
