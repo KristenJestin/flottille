@@ -306,9 +306,14 @@ fn tell_question(
         Err(why) => return never_shown(daemon, &agent, last, &seqs, why),
     };
     let questions = questions_masked(questions, &values);
-    let put = tree::put_question(daemon, &agent, questions, (WORDS_OF, mark), &seqs);
-    // The end of a turn under way tells its lead.
-    if put.is_ok() && agent.state != AgentState::Working {
+    if tree::put_question(daemon, &agent, questions, (WORDS_OF, mark), &seqs).is_err() {
+        return;
+    }
+    // As it is now that it asked: a reply to the notice had it wait no more. The end of a turn under
+    // way tells its lead.
+    if let Ok(Some(agent)) = daemon.read(|store| store.agent(id))
+        && agent.state != AgentState::Working
+    {
         crate::subscriptions::question_came(daemon, &agent);
     }
 }
