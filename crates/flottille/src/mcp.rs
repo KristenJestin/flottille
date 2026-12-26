@@ -813,18 +813,17 @@ const SERVED: [Definition; 44] = [
         title: "Launch a child, or start a session",
         description: "kind (required): child, a part of your own task, in your place, that reports \
             to you; led, an autonomous job of its own that you pilot, a session the user sees, \
-            which asks you its questions and wakes you at each end of its turns; handed, a session \
-            you start for the user and let go. led and handed: a root only, in workspace or \
-            new_workspace (its branch named by the repository's convention). Answered at once; \
-            never poll. The brief is all it knows: the task, what to read, the checks, the \
-            deliverable. {\"kind\": \"child\", \"title\": \"Write the tests\", \"brief\": \
-            \"...\"}; {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \
-            \"workspace\": \"login\"}; {\"kind\": \"handed\", \"title\": \"Add API\", \"brief\": \
-            \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\"} base, required with \
-            new_workspace and for a session with machine: where it starts, \"base branch\" \
-            (fetched), \"as it is\" (a copy of your place with your uncommitted changes) or a \
-            branch. machine: one of project machines; a child works there on that copy. project: \
-            another registered project, held for the user.",
+            which asks you its questions and wakes you at each end of its turns; handed, a \
+            session you start for the user and let go. led, handed: a root only, in workspace or \
+            new_workspace (its branch named by the repository's convention). Never poll. The \
+            brief is all it knows: task, reading, checks, deliverable. {\"kind\": \"child\", \
+            \"title\": \"Write the tests\", \"brief\": \"...\"}; {\"kind\": \"led\", \"title\": \
+            \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}; {\"kind\": \"handed\", \
+            \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \
+            \"base branch\"} base, required with new_workspace or a session's machine: \"base \
+            branch\" (fetched), \"as it is\" (a copy of your place with your uncommitted \
+            changes) or a branch. machine: one of project machines. project: another registered \
+            project, held for the user.",
         read_only: false,
         idempotent: false,
         destructive: false,

@@ -129,7 +129,9 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
     output_git_with(repository, &["add", "--all"], Class::Work, &env).await?;
     update("--add").await?;
     let tree = output_git_with(repository, &["write-tree"], Class::Work, &env).await?;
-    let message = format!("Uncommitted work of {branch}");
+    // Its launch's name in it, so that two launches of the same work in the same second are two
+    // commits: each is laid, then let go, by its own (`lay_once`).
+    let message = format!("Uncommitted work of {branch} for launch {launch}");
     let commit = held(repository, &reference, &head, tree.trim(), &message).await?;
     Ok(Snapshot {
         branch,
@@ -854,6 +856,32 @@ mod tests {
         );
         lay_snapshot(worktree, &received.snapshot).await.unwrap();
         branch
+    }
+
+    #[tokio::test]
+    async fn two_launches_of_the_same_work_are_each_laid_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(&dir.path().join("app"));
+        write(&repo.join("new.txt"), "new\n");
+        let one = snapshot(&repo, "one").await.unwrap();
+        let two = snapshot(&repo, "two").await.unwrap();
+        assert_ne!(one.commit, two.commit);
+
+        for (name, taken) in [("one", &one), ("two", &two)] {
+            let worktree = dir.path().join(name);
+            let at = worktree.to_str().unwrap();
+            git(
+                &repo,
+                &["worktree", "add", "--quiet", "-b", name, at, &one.head],
+            );
+            lay_once(&repo, &worktree, &taken.commit).await.unwrap();
+            assert_eq!(status(&worktree), status(&repo), "{name}");
+            // Laid again by a preparation that is resumed: nothing is done.
+            std::fs::remove_file(worktree.join("new.txt")).unwrap();
+            lay_once(&repo, &worktree, &taken.commit).await.unwrap();
+            assert!(!worktree.join("new.txt").exists(), "{name}");
+        }
+        assert_eq!(git(&repo, &["for-each-ref", "refs/flottille/outgoing"]), "");
     }
 
     #[tokio::test]

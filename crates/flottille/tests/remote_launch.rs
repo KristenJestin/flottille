@@ -2353,7 +2353,7 @@ fn launched_on_server(pc: &Machine, server: &Machine, kind: &str) -> (Mcp, Strin
     let opened = server.user.received_requests("session/new").len();
     done(&launched(
         &mcp,
-        json!({"kind": kind, "machine": "server", "title": "Export",
+        json!({"kind": kind, "base": (kind != "child").then_some("as it is"), "machine": "server", "title": "Export",
             "brief": "Finish the export."}),
     ));
     let there = titled(server, "Export")["id"].as_str().unwrap().to_owned();
@@ -3132,7 +3132,7 @@ const SLOW_SETUP: &str = "[[setup]]\nrun = \"sleep 600\"\n";
 fn told_approved_then_cut(pc: &Machine, server: &Machine, mcp: &Mcp, kind: &str) {
     done(&launched(
         mcp,
-        json!({"kind": kind, "machine": "server", "title": "Cut once told",
+        json!({"kind": kind, "base": (kind != "child").then_some("as it is"), "machine": "server", "title": "Cut once told",
             "brief": "Do the work."}),
     ));
     let number = server.requests()[0]["number"].as_u64().unwrap();
