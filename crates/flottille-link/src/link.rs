@@ -425,6 +425,28 @@ pub struct LaunchAsk {
     /// that task since its last session was stopped goes to it (#2077). Left out otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<u64>,
+    /// Where the session starts, each repository of its place (`docs/tools.md`, "Where a session
+    /// starts"). Left out for a child, by a machine of before, whose launch is a copy of the
+    /// caller's place, and to one, which would refuse it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starts: Vec<LaunchStart>,
+}
+
+/// Where a session starts in one repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchStart {
+    /// The repository, by its path in the project.
+    pub path: String,
+    /// The branch it starts from, and its commit.
+    pub branch: String,
+    pub commit: String,
+    /// The uncommitted files that come with it, for a place taken as it is; none for a branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<u64>,
+    /// Why it is not that branch as its remote has it now; none when it was fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 fn is_zero(depth: &u32) -> bool {

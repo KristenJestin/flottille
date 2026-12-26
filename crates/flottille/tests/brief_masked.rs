@@ -63,6 +63,7 @@ fn asks(mcp: &Mcp, on: Option<&str>) {
         None => {
             call["kind"] = "led".into();
             call["new_workspace"] = "export".into();
+            call["base"] = "base branch".into();
         }
     }
     done(&launched(mcp, call));

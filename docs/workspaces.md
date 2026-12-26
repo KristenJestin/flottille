@@ -53,7 +53,8 @@ alone when the project's branch prefix is empty (`docs/projects.md`); `git check
 `branch` when the repository has a naming convention (its `AGENTS.md`, `CONTRIBUTING`, or the
 branches it already has), with the ticket's key when the workspace has a ticket; the default is
 the fallback. A session started in a new workspace (`agent_launch` with `new_workspace`) names it
-the same way, with `branch` (and `base`, as `--base` does): its card says the branch, and that is
+the same way, with `branch` (and says in `base` where it starts, each time: `docs/tools.md`, "Where
+a session starts"): its card says the branch, and that is
 the branch made. When the project has a branch format (`docs/projects.md`), a branch the workspace
 starts must match it, named or the default, or creation is refused naming the pattern; a branch
 every repository resumes is taken as it is. Creation is refused when the project has a workspace of that
@@ -124,7 +125,11 @@ rule when the field is left empty, which the field says; `--base`), a branch fie
 prefix>/<name>`, or the name alone without a prefix, when empty; "To resume a branch, name it."), the offline switch (`--offline`), and the optional ticket, previewed
 as it is typed (`docs/tickets.md`). The agent's `workspace create` takes `repositories` the same
 way, each repository on its rule, and `base` as `--base` does: `{"<repository>": "<branch>"}`, or a
-string for every repository taken (`agent_launch` with `new_workspace` takes it too).
+string for every repository taken. `agent_launch` with `new_workspace` requires `base`, which also
+takes `"base branch"` and `"as it is"` (`docs/tools.md`, "Where a session starts"): with the latter
+the base of a repository is the branch and the commit of the place it is taken from, whose
+uncommitted work, a snapshot made as one that goes to another machine is (`docs/remote.md`, "What
+travels"), is laid once on the worktree as uncommitted changes.
 
 ## The base of each branch
 

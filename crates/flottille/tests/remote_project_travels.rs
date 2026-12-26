@@ -65,7 +65,7 @@ fn led_there(pc: &Machine, server: &Machine, title: &str) -> Value {
     let (_root, mcp) = pc.root("auto");
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": title,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": title,
             "brief": format!("{title}, whole.")}),
     ));
     titled(server, title)
@@ -257,7 +257,7 @@ fn a_project_that_never_answers_is_not_made_a_second_time() {
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Ledger work",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Ledger work",
             "brief": "Ledger work, whole."}),
     );
 
@@ -435,7 +435,7 @@ fn a_shallow_clone_goes_to_no_machine_without_the_project_and_makes_nothing_ther
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "No history",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "No history",
             "brief": "No history, whole."}),
     );
 
@@ -556,7 +556,7 @@ fn a_launch_whose_code_never_comes_leaves_nothing_and_says_so() {
     let partial = ["config", "remote.origin.promisor", "true"];
     pc.git(&pc.folder(), &partial);
     let (_root, mcp) = pc.root("auto");
-    let ask = json!({"kind": "led", "machine": "server", "title": "No code",
+    let ask = json!({"kind": "led", "base": "as it is", "machine": "server", "title": "No code",
         "brief": "No code, whole."});
 
     let answer = launched(&mcp, ask.clone());
@@ -630,7 +630,7 @@ fn held_there(pc: &Machine, server: &Machine, mode: &str, title: &str) -> Value 
     let (_root, mcp) = pc.root(mode);
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": title,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": title,
             "brief": format!("{title}, whole.")}),
     ));
     let requests = server.requests();
@@ -1381,7 +1381,7 @@ fn two_launches_at_once(slow_receive: bool) {
             std::thread::spawn(move || {
                 launched(
                     &mcp,
-                    json!({"kind": "led", "machine": "server", "title": title,
+                    json!({"kind": "led", "base": "as it is", "machine": "server", "title": title,
                         "brief": format!("{title}, whole.")}),
                 )
             })
@@ -1413,7 +1413,7 @@ fn a_launch_whose_offer_outlives_a_link_let_go_goes_on_the_kept_one() {
     std::thread::spawn(move || {
         let answer = launched(
             &mcp,
-            json!({"kind": "led", "machine": "server", "title": "Kept",
+            json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Kept",
                 "brief": "Kept, whole."}),
         );
         let _ = answered.send(answer);
@@ -1696,7 +1696,7 @@ fn a_renamed_member_cannot_lay_settings_on_another_machine_s_project() {
     let (_root, mcp) = laptop.root("auto");
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Taken over",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Taken over",
             "brief": "Taken over, whole."}),
     ));
     // Whatever waits for the user there, the user allows.

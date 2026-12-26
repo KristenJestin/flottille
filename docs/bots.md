@@ -190,7 +190,7 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   machine alone knows, and answers. A routine it makes there is its own and wakes it, and a watch
   made there for one of its tasks is listed by the task and ends with it.
   **A session or an agent of the bot in such a project** (#2185) is started there by the same
-  `agent_launch`, every argument of it taken (`workspace`, `new_workspace`, `branch`…): in the
+  `agent_launch`, every argument of it taken (`workspace`, `new_workspace`, `base`, `branch`…): in the
   project's own checkout, nothing sent, judged by that machine's gate in the bot's scope and mode,
   on the models of the bot's settings, its brief completed with its task's handoff. It is then the
   bot's as one launched with `machine` is: attached to its task, in its Agents or its sessions, its
@@ -236,8 +236,12 @@ starts"), the bot as their pilot (`led_by`). **A bot leads every session it laun
 `handed` is refused, whatever its role or a reason says (`refused: a bot leads every session it
 launches; the user starts a session of their own from the window`), and neither its tool nor its
 instructions offer it; a session handed before stays the user's. `child` starts one of its agents,
-a short read, no session ("Its agents"). A session it launches is a root of its project, in the
-sidebar, the user's to talk to,
+a short read, no session ("Its agents"). **It says where a session in a new
+workspace, or on another machine, starts** (`base`: `docs/tools.md`, "Where a
+session starts"), each time: the project's base branch, fetched, a branch it names, or the project's
+main checkout `"as it is"`, since it has no place of its own; one that does not say it is refused
+with the choices, and with what that checkout is on and how far behind its base. A session it
+launches is a root of its project, in the sidebar, the user's to talk to,
 with the same page as any session; it runs on the bot's session model (its settings) unless the
 launch names a model or a provider.
 
@@ -321,7 +325,8 @@ launch names a model or a provider.
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
   other"). Only the bot that launched a session is woken by it.
 - **Machines are one**: with `machine`, it launches on another machine as any root does, in a
-  copy of the main checkout of the project it names (it has no place of its own to copy), the
+  new workspace of the project it names that starts where the launch says (`"as it is"` being that
+  project's main checkout here, since it has no place of its own to copy), the
   project made there when that machine lacks it (`docs/remote.md`, "Which project"), or, in a
   project only another machine has, in that project itself ("Its scope"); the
   launch says its caller is a bot, so that the machine the session runs on wakes it through the

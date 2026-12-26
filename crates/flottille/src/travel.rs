@@ -196,8 +196,17 @@ pub async fn send(
     place: &[(String, PathBuf)],
     testing: Testing,
 ) -> Result<Value, String> {
-    let (sent, snapshots) =
-        send_placing(daemon, machine, launch, project, place, testing, || ()).await;
+    let mut snapshots = Snapshots::of(launch);
+    let mut sent = Ok(Value::Null);
+    for (_, folder) in place {
+        if let Err(why) = snapshots.take(folder).await {
+            sent = Err(why.into());
+            break;
+        }
+    }
+    if sent.is_ok() {
+        sent = send_placing(daemon, machine, project, place, &snapshots, testing, || ()).await;
+    }
     snapshots.remove().await;
     sent.map_err(|unplaced| match unplaced {
         Unplaced::Refused(why) | Unplaced::Cut(why) => why,
@@ -219,62 +228,81 @@ impl From<String> for Unplaced {
     }
 }
 
-/// [`send`], `placing` called once the code is there, as its workspace is asked; the snapshots
-/// left for the caller to remove, once it recorded what it must at once.
-pub(crate) async fn send_placing<'a>(
+/// [`send`] of the `snapshots` taken of `place`, one for each of its repositories in their order,
+/// `placing` called once the code is there, as its workspace is asked; the snapshots are the
+/// caller's to remove, once it recorded what it must at once.
+pub(crate) async fn send_placing(
     daemon: &Arc<Daemon>,
     machine: &str,
-    launch: &str,
     project: &str,
-    place: &'a [(String, PathBuf)],
+    place: &[(String, PathBuf)],
+    snapshots: &Snapshots,
     testing: Testing,
     placing: impl FnOnce(),
-) -> (Result<Value, Unplaced>, Snapshots<'a>) {
-    let mut snapshots = Snapshots {
-        launch: launch.to_owned(),
-        folders: Vec::new(),
-    };
-    let remote = match remote_of(daemon) {
-        Ok(remote) => remote,
-        Err(why) => return (Err(why.into()), snapshots),
-    };
-    let (link, key) = match remote.link_to(machine) {
-        Ok(link) => link,
-        Err(why) => return (Err(why.into()), snapshots),
-    };
-    match stored(daemon.read(|store| store.travels("out", None, launch))) {
-        Ok(travels) if travels.is_empty() => {}
-        Ok(_) => {
-            let why = format!("launch {launch} was sent already");
-            return (Err(why.into()), snapshots);
-        }
-        Err(why) => return (Err(why.into()), snapshots),
+) -> Result<Value, Unplaced> {
+    let launch = &snapshots.launch;
+    let remote = remote_of(daemon)?;
+    let (link, key) = remote.link_to(machine)?;
+    if !stored(daemon.read(|store| store.travels("out", None, launch)))?.is_empty() {
+        return Err(format!("launch {launch} was sent already").into());
     }
-    let sent = send_place(
+    send_place(
         daemon,
         &remote,
         (&link, &key, machine),
-        launch,
         project,
         place,
+        snapshots,
         &testing,
-        &mut snapshots.folders,
         placing,
     )
-    .await;
-    (sent, snapshots)
+    .await
 }
 
-/// The snapshots made of a place for a launch, whose refs are removed once it is sent.
-pub(crate) struct Snapshots<'a> {
+/// The snapshots made of the repositories of a place for a launch, whose refs are removed once it
+/// is sent or its workspace made.
+pub(crate) struct Snapshots {
     launch: String,
-    folders: Vec<&'a Path>,
+    made: Vec<(PathBuf, bundle::Snapshot)>,
 }
 
-impl Snapshots<'_> {
+impl Snapshots {
+    pub(crate) fn of(launch: &str) -> Snapshots {
+        Snapshots {
+            launch: launch.to_owned(),
+            made: Vec::new(),
+        }
+    }
+
+    /// The repository at `folder` as it is, its uncommitted work with it.
+    pub(crate) async fn take(&mut self, folder: &Path) -> Result<bundle::Snapshot, String> {
+        let snapshot = bundle::snapshot(folder, &self.launch).await?;
+        self.made.push((folder.to_owned(), snapshot.clone()));
+        Ok(snapshot)
+    }
+
+    /// The repository at `folder` at `commit`, where `branch` starts, nothing uncommitted with it.
+    pub(crate) async fn start(
+        &mut self,
+        folder: &Path,
+        branch: &str,
+        commit: &str,
+    ) -> Result<(), String> {
+        let snapshot = bundle::start(folder, &self.launch, branch, commit).await?;
+        self.made.push((folder.to_owned(), snapshot));
+        Ok(())
+    }
+
+    /// Has each of them travel as `branch`, whatever branch it was taken on.
+    pub(crate) fn named(&mut self, branch: &str) {
+        for (_, snapshot) in &mut self.made {
+            snapshot.branch = branch.to_owned();
+        }
+    }
+
     pub(crate) async fn remove(self) {
         let launch = &self.launch;
-        for folder in self.folders {
+        for (folder, _) in &self.made {
             if let Err(error) = bundle::remove_ref(folder, &bundle::outgoing_ref(launch)).await {
                 eprintln!(
                     "flottille daemon: the snapshot of launch {launch} in {} is kept: {error}",
@@ -286,23 +314,22 @@ impl Snapshots<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_place<'a>(
+async fn send_place(
     daemon: &Arc<Daemon>,
     remote: &Remote,
     (link, key, machine): (&Link, &PublicKey, &str),
-    launch: &str,
     project: &str,
-    place: &'a [(String, PathBuf)],
+    place: &[(String, PathBuf)],
+    snapshots: &Snapshots,
     testing: &Testing,
-    snapshotted: &mut Vec<&'a Path>,
     placing: impl FnOnce(),
 ) -> Result<Value, Unplaced> {
+    let launch = snapshots.launch.as_str();
     let mut sent = Vec::new();
     let mut records = Vec::new();
     let mut branch = None;
-    for (index, (repository, folder)) in place.iter().enumerate() {
-        let snapshot = bundle::snapshot(folder, launch).await?;
-        snapshotted.push(folder);
+    let taken = place.iter().zip(&snapshots.made);
+    for (index, ((repository, folder), (_, snapshot))) in taken.enumerate() {
         branch.get_or_insert_with(|| snapshot.branch.clone());
         let asked = GitRepository {
             project: project.to_owned(),
@@ -1223,7 +1250,9 @@ async fn place_travels(
         setup: launch.is_some(),
     };
     let read = launch.and_then(crate::launches::services_read);
-    let made = workspaces::create_from(daemon.clone(), asked, Some(travelled), read.as_deref())
+    let brought = BTreeMap::new();
+    let read = read.as_deref();
+    let made = workspaces::create_from(daemon.clone(), asked, Some(travelled), brought, read)
         .await
         .map_err(|failure| failure.message)?;
     stored(daemon.write(|store| {

@@ -73,7 +73,7 @@ fn launched_by_bot_with(pc: &Machine, server: &Machine, brief: &str) -> (String,
     let task = task_for(&mcp, "Finish the export");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task, "title": "Finish the export",
             "brief": brief}),
     );
     let session = id_in(done(&answer));
@@ -592,7 +592,7 @@ fn a_session_a_bot_of_another_machine_launched_works_for_the_bot_and_is_not_told
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task, "title": "Finish the export",
             "brief": "Finish the export."}),
     );
 
@@ -631,7 +631,7 @@ fn a_bot_s_launch_sent_again_on_the_link_kept_still_comes_after_its_bots() {
     std::thread::spawn(move || {
         let answer = launched(
             &mcp,
-            json!({"kind": "led", "machine": "server", "task": task,
+            json!({"kind": "led", "base": "as it is", "machine": "server", "task": task,
                 "title": "Finish the export", "brief": "Finish the export."}),
         );
         let _ = answered.send(answer);
@@ -752,7 +752,7 @@ fn led_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64) {
     assert!(!moved.error, "{}", moved.text);
     let answer = launched(
         mcp,
-        json!({"kind": "led", "machine": "server", "task": task,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task,
             "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -1199,7 +1199,7 @@ fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_o
     let opened = pc.user.received_requests("session/new").len();
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "project": "app", "new_workspace": "export", "task": task,
+        json!({"kind": "led", "project": "app", "base": "base branch", "new_workspace": "export", "task": task,
             "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -1216,7 +1216,7 @@ fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_o
     // The bot takes the task up with a new session on the server.
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task, "title": "Finish the export",
             "brief": "Take the export up."}),
     );
     let next = id_in(done(&answer));
@@ -1664,7 +1664,7 @@ fn a_bot_reads_the_sessions_it_launched_in_a_project_named_otherwise_there() {
     let task = task_for(&mcp, "Finish the export");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task, "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));

@@ -141,7 +141,7 @@ fn a_launch_to_a_project_that_never_answers_holds_no_other_request_there() {
     // Its code never came there: the folder is empty.
     std::fs::create_dir_all(server.folder()).unwrap();
     let hangs = goes_away(&server.user, "work/app");
-    let launch = json!({"kind": "led", "machine": "server", "title": "Finish the export",
+    let launch = json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
         "brief": "Finish the export of the report."});
 
     let answer = held(&server.user, || launched(&mcp, launch.clone()));

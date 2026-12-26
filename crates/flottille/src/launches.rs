@@ -16,7 +16,10 @@ use flottille_core::approval::{self, Judgement, Kind, Request, RequestState};
 use flottille_core::project::Project;
 pub(crate) use flottille_core::store::Launch;
 use flottille_core::store::{LaunchFilter, LaunchRefused, now_ms};
-use flottille_link::{LaunchAsk, MachineMessage, Message, PublicKey, Received, Role};
+use flottille_link::{
+    LaunchAsk, LaunchStart, Link, LinkError, MachineMessage, Message, PublicKey, Received, Role,
+    UNKNOWN_MESSAGE,
+};
 use serde_json::{Value, json};
 
 use crate::agents::{self, DEPTH_LIMIT, New};
@@ -26,6 +29,8 @@ use crate::link::Remote;
 use crate::mcp::{Masks, Outcome};
 use crate::place::Place;
 use crate::projects;
+use crate::starts::Chosen;
+use crate::travel::Snapshots;
 use crate::travelled::Found;
 use crate::tree::{LaunchKind, Slot};
 
@@ -57,6 +62,10 @@ pub struct Asked {
     pub role: String,
     /// A bot's task the session serves, attached to it here once it is placed there.
     pub task: Option<u64>,
+    /// Where a session starts; a child in its parent's place as it is.
+    pub starts: Option<Chosen>,
+    /// The name of a session's branch there.
+    pub branch: Option<String>,
 }
 
 type Done = Result<Outcome, Outcome>;
@@ -136,10 +145,10 @@ pub(crate) async fn runner_named(
     Ok(remote)
 }
 
-/// Starts what `caller` asked on the machine named `machine`, in a copy of its place in `project`
-/// there (a bot's, the main checkout of the project it named): refused at once when that machine
-/// cannot take it, answered at once with the agent it started there, or the request that waits for
-/// the user there.
+/// Starts what `caller` asked on the machine named `machine`, in a workspace of `project` made there
+/// of what goes with it: a child's of its parent's place, a session's of where it starts. Refused at
+/// once when that machine cannot take it, answered at once with the agent it started there, or the
+/// request that waits for the user there.
 pub async fn launch(
     daemon: &Arc<Daemon>,
     caller: &Agent,
@@ -206,8 +215,13 @@ pub async fn launch(
         true => Some(Slot::take(daemon, &project.name, project.max_children)?),
         false => None,
     };
-    let place = place_of(daemon, caller, &project)?;
-    let branch = branch_of(&place[0].1).await.map_err(refused)?;
+    let place = place_of(daemon, caller.workspace.as_deref(), &project)?;
+    let branch = match &asked.starts {
+        Some(starts) if asked.branch.is_some() || !starts.whole_place() => {
+            Some(new_branch(&project, &place[0].1, &asked).await?)
+        }
+        _ => None,
+    };
     let identities = crate::travelled::identities(&project, &place).await;
     let settings = projects::travelling(daemon, &project.name).map_err(|f| refused(f.message))?;
     if serde_json::to_string(&settings)
@@ -228,7 +242,40 @@ pub async fn launch(
         .map_err(|why| refused(format!("refused: {why}")))?;
     let (tree, mode) = mode_sent(daemon, caller);
     let launch = flottille_core::agent::new_id().map_err(|error| refused(error.to_string()))?;
-    let message = LaunchAsk {
+    let mut snapshots = Snapshots::of(&launch);
+    let taken = match &asked.starts {
+        Some(starts) => {
+            starts
+                .sent(&mut snapshots, branch.as_deref(), machine)
+                .await
+        }
+        None => {
+            let mut taken = Ok(Vec::new());
+            for (_, folder) in &place {
+                if let Err(why) = snapshots.take(folder).await {
+                    taken = Err(crate::starts::unsent(machine, &why));
+                    break;
+                }
+            }
+            taken
+        }
+    };
+    let taken = match branch {
+        Some(branch) => taken.map(|starts| (starts, branch)),
+        None => match (taken, branch_of(&place[0].1).await) {
+            (Ok(starts), Ok(branch)) => Ok((starts, branch)),
+            (Err(why), _) => Err(why),
+            (_, Err(why)) => Err(why.trim_start_matches("refused: ").to_owned()),
+        },
+    };
+    let (starts, branch) = match taken {
+        Ok(taken) => taken,
+        Err(why) => {
+            snapshots.remove().await;
+            return Err(refused(format!("refused: {why}")));
+        }
+    };
+    let mut message = LaunchAsk {
         launch: launch.clone(),
         caller: caller.id.clone(),
         tree,
@@ -253,19 +300,18 @@ pub async fn launch(
         account: caller.account.clone(),
         bot: crate::bots::carried(daemon, &caller.id),
         task: asked.task,
+        starts: crate::starts::bounded(&starts),
     };
-    let judged = remote
-        .send(
-            &link,
-            &Message::Machine(MachineMessage::Launch(Box::new(message.clone()))),
-        )
-        .await
-        .map_err(|error| {
-            refused(format!(
+    let judged = match launch_judged(&remote, &link, &mut message).await {
+        Ok(judged) => judged,
+        Err(error) => {
+            snapshots.remove().await;
+            return Err(refused(format!(
                 "refused by {machine}: {}",
                 actioned(&error.to_string(), machine, &asked.provider)
-            ))
-        })?;
+            )));
+        }
+    };
     let mut record = Launch {
         way: "out".into(),
         machine: hex(key.as_bytes()),
@@ -286,17 +332,25 @@ pub async fn launch(
     if let Some(bound) = crate::bot_talk::bound(daemon, &caller.id) {
         record.asked["lent"] = json!(bound);
     }
+    // Said to its caller, whatever its machine was sent of it.
+    record.asked["starts"] = json!(starts);
     // Kept before the code goes, so that a child counts in the cap here from now on, and that what
     // became of it is asked whatever is cut or restarted.
-    let sending = crate::across::launch_kept(daemon, &record, machine).map_err(refused)?;
+    let sending = match crate::across::launch_kept(daemon, &record, machine) {
+        Ok(sending) => sending,
+        Err(why) => {
+            snapshots.remove().await;
+            return Err(refused(why));
+        }
+    };
     drop(_slot);
     let mut placing = None;
-    let (sent, snapshots) = crate::travel::send_placing(
+    let sent = crate::travel::send_placing(
         daemon,
         machine,
-        &launch,
         &project.name,
         &place,
+        &snapshots,
         crate::travel::Testing::default(),
         || placing = Some(Placing::new(&remote, &record.machine, &launch, &caller.id)),
     )
@@ -307,9 +361,8 @@ pub async fn launch(
         Err(crate::travel::Unplaced::Refused(why)) => {
             sending.dropped().await;
             snapshots.remove().await;
-            return Err(refused(format!(
-                "refused: the code of your place could not be sent to {machine}: {why}"
-            )));
+            let why = crate::starts::unsent(machine, &why);
+            return Err(refused(format!("refused: {why}")));
         }
     };
     if let (Some(placing), Some(placed)) = (&placing, &placed) {
@@ -349,7 +402,67 @@ pub(crate) fn placed_said(
         placed["decided"] = launch.state.clone().into();
     }
     let title = launch.asked["title"].as_str().unwrap_or_default();
-    Some(answer_to_caller(&launch.kind, title, machine, id, &placed))
+    let starts = starts_of(&launch.asked);
+    Some(answer_to_caller(
+        &launch.kind,
+        title,
+        machine,
+        id,
+        &placed,
+        &starts,
+    ))
+}
+
+/// Where the session of a launch starts, as the message it was asked with says it; nothing for a
+/// child, nor for a launch of a machine of before.
+fn starts_of(asked: &Value) -> Vec<LaunchStart> {
+    serde_json::from_value(asked["starts"].clone()).unwrap_or_default()
+}
+
+/// Sends a launch, and gives what that machine judged of it. One of before knows no start, and
+/// refuses the whole message for it: it is sent again without, its workspace the same.
+async fn launch_judged(
+    remote: &Remote,
+    link: &Link,
+    asked: &mut LaunchAsk,
+) -> Result<Value, LinkError> {
+    let message =
+        |asked: &LaunchAsk| Message::Machine(MachineMessage::Launch(Box::new(asked.clone())));
+    match remote.send(link, &message(asked)).await {
+        Err(LinkError::Declined { reason, .. })
+            if reason == UNKNOWN_MESSAGE && !asked.starts.is_empty() =>
+        {
+            asked.starts.clear();
+            remote.send(link, &message(asked)).await
+        }
+        judged => judged,
+    }
+}
+
+/// The branch a session on another machine works on, which its place there does not name: the one
+/// asked, or the project's own for its title.
+async fn new_branch(
+    project: &Project,
+    folder: &std::path::Path,
+    asked: &Asked,
+) -> Result<String, Outcome> {
+    let branch = asked.branch.clone().unwrap_or_else(|| {
+        let mut name = flottille_core::project::slug(&asked.title);
+        name.truncate(48);
+        project.default_branch(match name.trim_end_matches('-') {
+            "" => "session",
+            name => name,
+        })
+    });
+    crate::workspaces::check_branch(folder, &branch)
+        .await
+        .map_err(|f| refused(format!("refused: {}", f.message)))?;
+    if let Some(why) = project.branch_refusal(&branch)
+        && !(asked.branch.is_some() && crate::workspaces::may_resume(project, None, &branch).await)
+    {
+        return Err(refused(format!("refused: {why}: give a branch that does")));
+    }
+    Ok(branch)
 }
 
 /// `why` a launch on `machine` is refused, with the window's action that would let it through,
@@ -387,15 +500,23 @@ fn answer_to_caller(
     machine: &str,
     launch: &str,
     placed: &Value,
+    starts: &[LaunchStart],
 ) -> String {
     let id = placed["session"].as_str().unwrap_or_default();
     let named = format!("\"{title}\" (agent {id})");
     let there = placed["branch"].as_str().unwrap_or_default();
     let workspace = placed["workspace"].as_str().unwrap_or_default();
-    let place = format!(
-        "in workspace {workspace} there, a copy of your place: your branch and your uncommitted \
-         changes, on {there}"
-    );
+    let place = format!("in workspace {workspace} there");
+    let place = match starts {
+        starts if crate::starts::copies(starts) => format!(
+            "{place}, a copy of your place: your branch and your uncommitted changes, on {there}"
+        ),
+        _ => format!("{place}, on {there}"),
+    };
+    let place = match starts {
+        [] => place,
+        starts => format!("{place}, started from {}", crate::starts::said(starts)),
+    };
     let back = format!(
         "Its commits come back to you on refs/flottille/machines/{machine}/{launch}/{there} of \
          each repository, which you review and merge as you would a local child's work; nothing \
@@ -562,13 +683,14 @@ impl Drop for Placing {
     }
 }
 
-/// The repositories of the caller's place: their paths in the project and their folders here.
-fn place_of(
+/// The repositories of a place of `project`, its workspace `workspace` or its main checkout: their
+/// paths in the project and their folders here.
+pub(crate) fn place_of(
     daemon: &Daemon,
-    caller: &Agent,
-    project: &flottille_core::project::Project,
+    workspace: Option<&str>,
+    project: &Project,
 ) -> Result<Vec<(String, std::path::PathBuf)>, Outcome> {
-    let place: Vec<_> = match &caller.workspace {
+    let place: Vec<_> = match workspace {
         Some(name) => {
             let workspace = daemon
                 .read(|store| store.workspace(&project.name, name))
@@ -881,6 +1003,9 @@ async fn judged(
             asked.branch.chars().take(64).collect::<String>()
         ));
     }
+    if let Some(why) = crate::starts::unfit(&asked.starts, &asked.repositories) {
+        return Err(why);
+    }
     let kind = match asked.kind.as_str() {
         "child" => LaunchKind::Child,
         "led" => LaunchKind::Led,
@@ -1103,7 +1228,15 @@ fn too_many_held(sender: &str) -> String {
 /// message whole.
 fn words(kind: LaunchKind, asked: &LaunchAsk, from: &str) -> Vec<String> {
     let (caller, branch, title) = (&asked.caller, &asked.branch, &asked.title);
-    let place = format!("in a new workspace on {branch} with its uncommitted changes");
+    let place = format!("in a new workspace on {branch}");
+    let place = match crate::starts::copies(&asked.starts) {
+        true => format!("{place} with its uncommitted changes"),
+        false => place,
+    };
+    let place = match asked.starts.as_slice() {
+        [] => place,
+        starts => format!("{place}, started from {}", crate::starts::said(starts)),
+    };
     let first = match kind {
         LaunchKind::Child => format!(
             "Start a child of agent {caller} of {from} on this machine, {place}, a copy of its \
@@ -1963,7 +2096,8 @@ fn finish(
     let asked = asked_of(Some(request.number), &here, &launch);
     let title = launch.asked["asked"]["title"].as_str().unwrap_or_default();
     let placed = placed_of(daemon, &launch, &agent);
-    let result = answer_to_caller(&launch.kind, title, &here, &launch.launch, &placed);
+    let starts = starts_of(&launch.asked["asked"]);
+    let result = answer_to_caller(&launch.kind, title, &here, &launch.launch, &placed, &starts);
     crate::across::tell_decided(
         daemon,
         &launch,
@@ -2345,7 +2479,7 @@ mod tests {
             let placed = json!({"session": "0123456789ab", "workspace": "w", "branch": "b",
                 "request": 4, "decided": decided});
 
-            let answer = answer_to_caller("led", "Docs", "server", "first", &placed);
+            let answer = answer_to_caller("led", "Docs", "server", "first", &placed, &[]);
 
             assert!(!answer.contains("Waiting"), "{answer}");
             assert!(
@@ -2418,6 +2552,7 @@ mod tests {
                 resumed: false,
                 resumed_branch: None,
                 laid: Some("laid".into()),
+                brought: None,
             }],
             steps: Vec::new(),
             teardown: Vec::new(),

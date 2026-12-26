@@ -34,6 +34,7 @@ use tokio::sync::oneshot;
 
 use crate::daemon::Daemon;
 use crate::forge;
+use crate::git::bundle::Snapshot;
 use crate::git::held::{Held, Of};
 use crate::git::{self, Class};
 use crate::mcp::{Outcome, workspace_named};
@@ -1077,13 +1078,25 @@ enum BaseWrite {
 // Creation.
 
 async fn create(daemon: Arc<Daemon>, asked: WorkspaceCreate) -> Answer {
-    create_from(daemon, asked, None, None).await
+    create_from(daemon, asked, None, BTreeMap::new(), None).await
 }
 
 /// `workspace.create` for an agent's call, its services held to what was `read` of them (the
 /// `pin` of its card).
 pub async fn create_as_read(daemon: Arc<Daemon>, params: Value, read: &[String]) -> Answer {
-    create_from(daemon, serde_json::from_value(params)?, None, of_card(read)).await
+    create_started(daemon, params, BTreeMap::new(), read).await
+}
+
+/// [`create_as_read`] for the session an agent launches, the repositories of `brought` started from
+/// the place that snapshot was taken of, its uncommitted work laid on them.
+pub async fn create_started(
+    daemon: Arc<Daemon>,
+    params: Value,
+    brought: BTreeMap<String, Snapshot>,
+    read: &[String],
+) -> Answer {
+    let asked = serde_json::from_value(params)?;
+    create_from(daemon, asked, None, brought, of_card(read)).await
 }
 
 /// `workspace.prepare`, likewise.
@@ -1116,6 +1129,7 @@ pub async fn create_from(
     daemon: Arc<Daemon>,
     asked: WorkspaceCreate,
     travelled: Option<Travelled>,
+    brought: BTreeMap<String, Snapshot>,
     read: Option<&[String]>,
 ) -> Answer {
     // The request's own time: the fetches below are part of what the workspace took to be ready.
@@ -1237,31 +1251,36 @@ pub async fn create_from(
                 resumed: false,
                 resumed_branch: None,
                 laid: Some(snapshot.clone()),
+                brought: None,
             });
             continue;
         }
-        let rule = match asked.bases.get(path) {
-            Some(chosen) => {
-                check_branch(&main, chosen).await?;
-                vec![chosen.clone()]
+        if let Some(snapshot) = brought.get(path) {
+            let there = tip_of(&main, &repository.remote, &branch).await?;
+            if there.is_some() {
+                return Err(Failure::refused(there_already(&branch, path)));
             }
-            None => repository.base.clone(),
-        };
-        let base = up_to_date_base(&main, path, &repository.remote, &rule, asked.offline)
-            .await
-            .map_err(|failure| match asked.bases.get(path) {
-                // A branch of its own that neither the remote nor the repository has: the rule
-                // it was to replace is what the agent can choose from.
-                Some(chosen) if failure.message.contains("has none of its base branches") => {
-                    Failure::refused(format!(
-                        "{chosen} is not a branch of the remote {} nor a local one in {path}: \
-                         the base rule of {path} is {}; nothing was created",
-                        repository.remote,
-                        repository.base.join(", ")
-                    ))
-                }
-                _ => failure,
-            })?;
+            repositories.push(Worktree {
+                path: path.clone(),
+                base: Base {
+                    branch: snapshot.branch.clone(),
+                    remote: repository.remote.clone(),
+                    reference: format!("refs/heads/{}", snapshot.branch),
+                    commit: snapshot.head.clone(),
+                    fetched_now: false,
+                    fetched_at: None,
+                    note: None,
+                    fetch: None,
+                },
+                resumed: false,
+                resumed_branch: None,
+                laid: None,
+                brought: Some(snapshot.commit.clone()),
+            });
+            continue;
+        }
+        let chosen = asked.bases.get(path).map(String::as_str);
+        let base = base_of(&main, repository, chosen, asked.offline).await?;
         let local = commit_of(&main, &format!("refs/heads/{branch}"))
             .await?
             .is_some();
@@ -1287,6 +1306,7 @@ pub async fn create_from(
             resumed,
             resumed_branch: resumed.then(|| branch.clone()),
             laid: None,
+            brought: None,
         });
     }
     // A branch resumed everywhere was named before the format: it is taken as it is.
@@ -1389,6 +1409,62 @@ pub fn notes(made: &Value) -> String {
         }
     }
     said
+}
+
+/// Why a session cannot start as its launcher's place is on `branch`, which `path` has already.
+pub(crate) fn there_already(branch: &str, path: &str) -> String {
+    format!(
+        "the branch {branch} already exists in {path}, and \"as it is\" starts a new one: give \
+         another branch, or start from {branch} with base \"{branch}\""
+    )
+}
+
+/// The commit `branch` is at in the repository at `main`: its own, or its remote's, fetched; none
+/// when neither has it.
+pub(crate) async fn tip_of(
+    main: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<Option<String>, Failure> {
+    if let Some(own) = commit_of(main, &format!("refs/heads/{branch}")).await? {
+        return Ok(Some(own));
+    }
+    match on_remote(main, remote, branch, false).await? {
+        true => commit_of(main, &format!("refs/remotes/{remote}/{branch}")).await,
+        false => Ok(None),
+    }
+}
+
+/// The base of a new branch of `repository`, whose checkout is `main`: the branch `chosen` for it,
+/// or its rule.
+pub(crate) async fn base_of(
+    main: &Path,
+    repository: &flottille_core::project::Repository,
+    chosen: Option<&str>,
+    offline: bool,
+) -> Result<Base, Failure> {
+    let (path, remote) = (&repository.path, &repository.remote);
+    let rule = match chosen {
+        Some(chosen) => {
+            check_branch(main, chosen).await?;
+            vec![chosen.to_owned()]
+        }
+        None => repository.base.clone(),
+    };
+    up_to_date_base(main, path, remote, &rule, offline)
+        .await
+        .map_err(|failure| match chosen {
+            // A branch of its own that neither the remote nor the repository has: the rule
+            // it was to replace is what the agent can choose from.
+            Some(chosen) if failure.message.contains("has none of its base branches") => {
+                Failure::refused(format!(
+                    "{chosen} is not a branch of the remote {remote} nor a local one in {path}: \
+                     the base rule of {path} is {}; nothing was created",
+                    repository.base.join(", ")
+                ))
+            }
+            _ => failure,
+        })
 }
 
 /// The repositories a new workspace takes: the root one first, then in dependency order.
@@ -1584,7 +1660,7 @@ async fn exists_somewhere(main: &Path, remote: &str, branch: &str, offline: bool
         .is_ok_and(|listed| !listed.trim().is_empty())
 }
 
-fn main_checkout(project_folder: &Path, repository: &str) -> PathBuf {
+pub(crate) fn main_checkout(project_folder: &Path, repository: &str) -> PathBuf {
     match repository {
         "." => project_folder.to_owned(),
         path => project_folder.join(path),
@@ -1592,7 +1668,7 @@ fn main_checkout(project_folder: &Path, repository: &str) -> PathBuf {
 }
 
 /// The commit a ref leads to; none when there is no such ref.
-async fn commit_of(main: &Path, reference: &str) -> Result<Option<String>, Failure> {
+pub(crate) async fn commit_of(main: &Path, reference: &str) -> Result<Option<String>, Failure> {
     git::run(
         main,
         &[
@@ -2507,7 +2583,11 @@ async fn make_worktree(workspace: &Workspace, repository: &str, main: &Path) -> 
     };
     // A daemon that stopped may have made it without recording it.
     if git::held::read_in(&workspace.folder, Class::Read, there).await?? {
-        return Ok(());
+        let brought = workspace.repositories.iter().find(|r| r.path == repository);
+        return match brought.and_then(|worktree| worktree.brought.as_ref()) {
+            Some(snapshot) => git::bundle::lay_once(main, &target, snapshot).await,
+            None => Ok(()),
+        };
     }
     // Its folder removed by hand, git still lists it.
     git::held::forget_copy(main, &target).await?;
@@ -2591,6 +2671,9 @@ async fn make_worktree(workspace: &Workspace, repository: &str, main: &Path) -> 
     }
     if let Some(snapshot) = &worktree.laid {
         git::bundle::lay_snapshot(Path::new(&target), snapshot).await?;
+    }
+    if let Some(snapshot) = &worktree.brought {
+        git::bundle::lay_once(main, Path::new(&target), snapshot).await?;
     }
     Ok(())
 }
@@ -5268,6 +5351,10 @@ async fn gone_for_good(
     crate::travel::forget_laid(daemon, workspace).await;
     for worktree in &workspace.repositories {
         let main = checkouts.of(&worktree.path);
+        // Held only by a preparation that never laid it.
+        if let Some(snapshot) = &worktree.brought {
+            let _ = git::bundle::let_go(&main, snapshot).await;
+        }
         let list = git::output(&main, &["worktree", "list", "--porcelain"], Class::Read)
             .await
             .map_err(Failure::refused)?;

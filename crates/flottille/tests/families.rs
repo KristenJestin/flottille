@@ -4695,7 +4695,7 @@ fn a_session_in_a_new_workspace_with_a_brief_longer_than_the_judge_sees_whole_is
 
     let refused = lead.call(
         "agent_launch",
-        json!({"title": "Long", "brief": "word ".repeat(2_000), "new_workspace": "long", "kind": "handed"}),
+        json!({"title": "Long", "brief": "word ".repeat(2_000), "base": "base branch", "new_workspace": "long", "kind": "handed"}),
     );
 
     assert!(refused.error, "{}", refused.text);
@@ -5203,8 +5203,8 @@ fn a_child_with_a_workspace_is_refused_naming_led() {
 
     for place in [
         json!({"workspace": "login"}),
-        json!({"new_workspace": "fresh"}),
-        json!({"new_workspace": "fresh", "repositories": ["."]}),
+        json!({"base": "base branch", "new_workspace": "fresh"}),
+        json!({"base": "base branch", "new_workspace": "fresh", "repositories": ["."]}),
     ] {
         let mut call =
             json!({"kind": "child", "title": "Fix login", "brief": "The login fails: fix it."});
@@ -6358,7 +6358,7 @@ fn a_workspace_cannot_be_named_main() {
         ("workspace", json!({"action": "create", "name": "main"})),
         (
             "agent_launch",
-            json!({"title": "Study", "brief": "Read.", "new_workspace": "main", "kind": "handed"}),
+            json!({"title": "Study", "brief": "Read.", "base": "base branch", "new_workspace": "main", "kind": "handed"}),
         ),
     ] {
         let refused = mcp.call(tool, call);

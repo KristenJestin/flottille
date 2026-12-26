@@ -238,7 +238,8 @@ Flottille's own tools:
 - `agent_launch {kind, title, brief, model?, role?, workspace? | new_workspace? + repositories?}`:
   `kind` is required and never guessed. `child` starts a child in the caller's own place, never
   another (a workspace named is refused, naming `led`), refused (never queued) above the caps.
-  `led` and `handed`, for a root only, start a session in a workspace (existing or new) or its own
+  `led` and `handed`, for a root only, start a session in a workspace (existing or new, which says
+  in `base` where it starts, never assumed: `tools.md`, "Where a session starts") or its own
   place, judged, in the tree's mode, its first message the agent's and never the user's, base when
   that root was itself started by an agent (`tools.md`, "Sessions an agent starts"): a `led`
   session is piloted by the caller, asks it its questions and wakes it at each end of its turns; a `handed` one is the user's, and the caller hears nothing more of it. It answers at once

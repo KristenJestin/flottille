@@ -144,7 +144,10 @@ fn a_bot_starts_a_session_on_a_machine_that_lacks_its_project() {
 
     let answer = mcp.call(
         "agent_launch",
-        led(task, json!({"project": "app", "machine": "server"})),
+        led(
+            task,
+            json!({"project": "app", "machine": "server", "base": "as it is"}),
+        ),
     );
 
     let session = id_in(passed(&answer));
@@ -180,7 +183,7 @@ fn a_launch_in_a_new_workspace_of_a_project_of_another_machine_makes_it_there() 
         "agent_launch",
         led(
             task,
-            json!({"new_workspace": "install", "branch": "docs/install"}),
+            json!({"base": "base branch", "new_workspace": "install", "branch": "docs/install"}),
         ),
     );
 

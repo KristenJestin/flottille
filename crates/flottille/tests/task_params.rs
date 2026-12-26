@@ -761,7 +761,7 @@ fn the_steps_a_new_workspace_plays_are_judged_with_their_values() {
     assert!(text.contains("login's place"), "{text}");
     let text = refused(mcp.call(
         "agent_launch",
-        json!({"title": "worker", "brief": "Write the tests.", "new_workspace": "b", "kind": "handed"}),
+        json!({"title": "worker", "brief": "Write the tests.", "base": "base branch", "new_workspace": "b", "kind": "handed"}),
     ));
     assert!(text.contains("login's place"), "{text}");
     assert!(no_request(&user), "a request was made");
@@ -788,7 +788,7 @@ fn a_chosen_step_is_judged_with_its_values_and_a_step_left_out_is_not() {
     assert!(text.contains("login's place"), "{text}");
     let text = refused(mcp.call(
         "agent_launch",
-        json!({"title": "worker", "brief": "Write the tests.", "new_workspace": "b",
+        json!({"title": "worker", "brief": "Write the tests.", "base": "base branch", "new_workspace": "b",
             "kind": "handed", "steps": ["Show"]}),
     ));
     assert!(text.contains("login's place"), "{text}");
@@ -821,7 +821,7 @@ fn a_chosen_step_with_values_plays_by_its_run_not_as_a_new_value() {
         ),
         (
             "agent_launch",
-            json!({"title": "worker", "brief": "Write the tests.", "new_workspace": "b",
+            json!({"title": "worker", "brief": "Write the tests.", "base": "base branch", "new_workspace": "b",
                 "kind": "handed", "steps": ["Own database"]}),
         ),
     ] {

@@ -6527,6 +6527,11 @@ pub(crate) struct Named {
     id: String,
     #[serde(default)]
     bot: Option<flottille_link::BotScope>,
+    /// The bot's machine knows that a launch says where its session starts (`starts::chosen`): one
+    /// that does not say it is refused here. Left out by a released version, whose launch is taken
+    /// as before, and to one, which would refuse it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    chosen: bool,
 }
 
 /// The stand-in `caller` of a bot of another machine whose launch `args`, held here, is allowed
@@ -7204,7 +7209,7 @@ pub(crate) async fn forward_in_project(
     args: &Value,
     (project, (machine, name)): &(String, (String, String)),
 ) -> Outcome {
-    let aim = Aim {
+    let aim = || Aim {
         machine,
         name,
         agent: &grant.agent,
@@ -7223,7 +7228,23 @@ pub(crate) async fn forward_in_project(
     {
         args["provider"] = json!(caller.provider);
     }
-    let outcome = older_project(forward_to(daemon, grant, tool, &args, aim).await, name);
+    if tool == LAUNCHES {
+        // For `forward_to`, which names the launch: never the agent's.
+        args["launch"] = json!({"chosen": true});
+    }
+    let mut outcome = forward_to(daemon, grant, tool, &args, aim()).await;
+    // A machine of before knows no start: it is asked again as it takes a launch.
+    if tool == LAUNCHES
+        && let Outcome::Refused(why) | Outcome::Invalid(why) | Outcome::Failed(why) = &outcome
+        && why.contains("unknown field `chosen`")
+    {
+        args["launch"] = Value::Null;
+        if let Err(refused) = crate::starts::before(&mut args, project, name) {
+            return refused;
+        }
+        outcome = forward_to(daemon, grant, tool, &args, aim()).await;
+    }
+    let outcome = older_project(outcome, name);
     match tool {
         REVIEW => older_review(outcome, name),
         _ => outcome,
@@ -7390,10 +7411,17 @@ async fn forward_to(
         flottille_core::agent::new_id().unwrap_or_default()
     );
     let completed = (tool == LAUNCHES).then(|| {
-        let mut args = crate::tree::launch_sent(daemon, &caller, args);
+        // What names it, and says how it is asked, is the daemons' own.
+        let chosen = args["launch"]["chosen"] == true;
+        let mut args = args.clone();
+        if let Some(args) = args.as_object_mut() {
+            args.remove("launch");
+        }
+        let mut args = crate::tree::launch_sent(daemon, &caller, &args);
         args["launch"] = json!(Named {
             id: id.clone(),
             bot: crate::bots::carried(daemon, &caller.id),
+            chosen,
         });
         args
     });

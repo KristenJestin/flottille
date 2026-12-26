@@ -58,7 +58,7 @@ fn launched_on_server(pc: &Machine, server: &Machine) -> serde_json::Value {
 
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "On work", "brief": "Work."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "On work", "brief": "Work."}),
     ));
 
     titled(server, "On work")

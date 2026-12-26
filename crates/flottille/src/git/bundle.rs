@@ -129,6 +129,96 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
     output_git_with(repository, &["add", "--all"], Class::Work, &env).await?;
     update("--add").await?;
     let tree = output_git_with(repository, &["write-tree"], Class::Work, &env).await?;
+    let message = format!("Uncommitted work of {branch}");
+    let commit = held(repository, &reference, &head, tree.trim(), &message).await?;
+    Ok(Snapshot {
+        branch,
+        head,
+        commit,
+    })
+}
+
+/// A snapshot of nothing uncommitted on `commit`, held by [`outgoing_ref`], for the branch `branch`
+/// that starts there: what goes to another machine, or is laid here, is then that commit alone.
+pub async fn start(
+    repository: &Path,
+    launch: &str,
+    branch: &str,
+    commit: &str,
+) -> Result<Snapshot, String> {
+    let reference = outgoing_ref(launch);
+    one_component(repository, "launch", launch, &reference).await?;
+    whole(repository).await?;
+    let tree = output_git(
+        repository,
+        &["rev-parse", "--verify", &format!("{commit}^{{tree}}")],
+        Class::Read,
+    )
+    .await?;
+    let message = format!("Start of {branch}");
+    let snapshot = held(repository, &reference, commit, tree.trim(), &message).await?;
+    Ok(Snapshot {
+        branch: branch.to_owned(),
+        head: commit.to_owned(),
+        commit: snapshot,
+    })
+}
+
+/// The files `snapshot` changes over the commit it is on.
+pub async fn changed(repository: &Path, snapshot: &Snapshot) -> Result<u64, String> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        &snapshot.head,
+        &snapshot.commit,
+    ];
+    let listed = output_git(repository, &args, Class::Work).await?;
+    Ok(listed.split('\0').filter(|path| !path.is_empty()).count() as u64)
+}
+
+/// The refs of `repository` that hold `snapshot` for its launch.
+async fn holding(repository: &Path, snapshot: &str) -> Result<Vec<String>, String> {
+    let points = format!("--points-at={snapshot}");
+    let args = [
+        "for-each-ref",
+        "--format=%(refname)",
+        &points,
+        "refs/flottille/outgoing",
+    ];
+    let listed = output_git(repository, &args, Class::Read).await?;
+    Ok(listed.lines().map(str::to_owned).collect())
+}
+
+/// Lays `snapshot`, taken in `repository` of the place of the agent that launched, on the worktree
+/// made for its session, once: the ref that holds it goes with it, so that a preparation resumed
+/// before that lays it, and one after does not.
+pub async fn lay_once(repository: &Path, worktree: &Path, snapshot: &str) -> Result<(), String> {
+    if holding(repository, snapshot).await?.is_empty() {
+        return Ok(());
+    }
+    lay_snapshot(worktree, snapshot).await?;
+    let_go(repository, snapshot).await
+}
+
+/// Removes the refs of `repository` that hold `snapshot`.
+pub async fn let_go(repository: &Path, snapshot: &str) -> Result<(), String> {
+    for reference in holding(repository, snapshot).await? {
+        remove_ref(repository, &reference).await?;
+    }
+    Ok(())
+}
+
+/// The commit of `tree` on `parent`, held by `reference`.
+async fn held(
+    repository: &Path,
+    reference: &str,
+    parent: &str,
+    tree: &str,
+    message: &str,
+) -> Result<String, String> {
     // The snapshot is laid as uncommitted changes, never kept as a commit: it carries Flottille's
     // name rather than needing the user's, and is never signed.
     let name = OsStr::new("Flottille");
@@ -139,17 +229,16 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
         ("GIT_COMMITTER_NAME", name),
         ("GIT_COMMITTER_EMAIL", email),
     ];
-    let message = format!("Uncommitted work of {branch}");
     let commit = output_git_with(
         repository,
         &[
             "commit-tree",
             "--no-gpg-sign",
             "-p",
-            &head,
+            parent,
             "-m",
-            &message,
-            tree.trim(),
+            message,
+            tree,
         ],
         Class::Read,
         &identity,
@@ -158,15 +247,11 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
     let commit = commit.trim().to_owned();
     output_git(
         repository,
-        &["update-ref", "--end-of-options", &reference, &commit],
+        &["update-ref", "--end-of-options", reference, &commit],
         Class::Read,
     )
     .await?;
-    Ok(Snapshot {
-        branch,
-        head,
-        commit,
-    })
+    Ok(commit)
 }
 
 /// The repositories standing in `repository` that the index of `env` links, by their paths.

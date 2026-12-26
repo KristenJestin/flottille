@@ -54,7 +54,7 @@ fn led_there(pc: &Machine, title: &str, mode: &str) -> String {
     let (_root, mcp) = pc.root(mode);
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": title,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": title,
             "brief": format!("{title}, whole.")}),
     ))
     .to_owned()
@@ -427,7 +427,7 @@ fn a_refused_launch_names_the_window_s_action() {
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Night", "brief": "Work."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Night", "brief": "Work."}),
     );
 
     let text = refused(&answer);
@@ -444,7 +444,7 @@ fn a_refused_launch_names_the_window_s_action() {
     eventually("server offline", || pc.seen("server")["state"] == "offline");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Night", "brief": "Work."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Night", "brief": "Work."}),
     );
     let text = refused(&answer);
     assert!(text.contains("server is offline since"), "{text}");
@@ -542,7 +542,7 @@ fn laid_and_read_masked(text: &str, at: usize, secrets: &[&str]) {
 
     let answer = done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Ledger",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Ledger",
             "brief": "Ledger, whole."}),
     ))
     .to_owned();
@@ -670,7 +670,7 @@ fn in_full_an_entry_of_the_server_s_own_named_as_the_file_is_never_laid() {
 
     let answer = done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Ledger",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Ledger",
             "brief": "Ledger, whole."}),
     ))
     .to_owned();
