@@ -2067,7 +2067,7 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    fn word(&self) -> &'static str {
+    pub(crate) fn word(&self) -> &'static str {
         match self {
             Outcome::Done(_) => "ok",
             Outcome::Refused(_) | Outcome::Invalid(_) => "refused",
