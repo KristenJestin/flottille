@@ -1712,10 +1712,9 @@ fn found_by(daemon: &Daemon, review: u64) -> (String, bool) {
     for (agent, _, pass) in agents {
         let Some(pass) = pass else { continue };
         let reported = daemon
-            .read(|store| store.last_agent_events(&agent, "agent.reported", 1))
+            .read(|store| crate::late_words::last_report(store, &agent))
             .unwrap_or_default()
-            .pop()
-            .and_then(|event| event.data["text"].as_str().map(str::to_owned));
+            .and_then(|(_, event)| event.data["text"].as_str().map(str::to_owned));
         if let Some(text) = reported {
             verified |= pass == VERIFIER;
             found.push(format!("The {pass} pass reported:\n\n{}", text.trim_end()));

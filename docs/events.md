@@ -1759,7 +1759,7 @@ lists it (`docs/cli.md`), and a pilot sees it with `events_since`.
 | `agent` | |
 | `text` | Its report, masked. |
 | `unread` | Only when its place did not answer as it reported, so that its words could not be masked: a mark. `text` says why they wait (`docs/tools.md`, "Words said from a place that does not answer"). |
-| `words_of` | Only in the event that says the words of an earlier one, or that they no longer come: the mark of that one. |
+| `words_of` | Only in the event that says the words of an earlier one, or that they no longer come: the mark of that one. It is the agent's last report only when it made none since that one. |
 | `waits_for` | Only when a session a bot leads gave it: the bot's own act its finished work waits for (`merge #12`), masked. |
 
 #### `agent.told`
@@ -1890,7 +1890,7 @@ across a bot's compaction (`questions_kept`).
 | Field | |
 |---|---|
 | `agent` | |
-| `why` | `replaced` or `resumed`, when that is why; `taken`, the answer of the card of `asked`, told before, reached the agent; `passed on`, whoever leads the session answered it; `shown`, `asked` only said that its words waited, and was asked again with them; absent otherwise. |
+| `why` | `replaced` or `resumed`, when that is why; `taken`, the answer of the card of `asked`, told before, reached the agent; `passed on`, whoever leads the session answered it; `shown`, `asked` only said that its words waited, and was asked again with them; `lost`, those words never came; absent otherwise. |
 | `asked` | The number of the one `agent.asked` event it answers: with `agent.answer`, and when the agent took an answer while other asks still wait (one event for each answered). Without it, none waits any more. |
 | `message` | With `asked`: the delivery of the user's message that answered it. |
 | `by` | `agent` when the agent said that `message` answered `asked` (`ask`, `answered`); absent otherwise. |

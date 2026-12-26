@@ -479,11 +479,12 @@ fn a_child_s_report_made_while_its_place_is_silent_reaches_its_parent_masked() {
 
     said_in_silence(&user, &child_mcp, "report", json!({"text": SAID}));
 
-    // Told at once that it came, why its words wait, and what reads them after a restart.
+    // Told at once that it came, why its words wait, and that a stop of Flottille loses them.
     eventually("its parent told", || {
         prompted(&user, "What it reports cannot be shown yet")
     });
     assert!(prompted(&user, "does not answer"));
+    assert!(prompted(&user, "its words are lost"));
     assert!(prompted(&user, &child));
     assert!(!prompted(&user, "The disk is gone"));
     nothing_in_clear(&user);
@@ -598,8 +599,33 @@ fn a_report_of_a_session_that_ends_while_its_place_is_silent_is_followed_by_its_
     nothing_in_clear(&user);
 }
 
+/// The secrets of `folder` can no longer be read, though its other files can: its `.env` leads to a
+/// file that is not there, which [`readable`] puts back.
+fn unreadable(user: &User, folder: &Path) {
+    let secrets = folder.join(".env");
+    if secrets.exists() {
+        std::fs::remove_file(&secrets).unwrap();
+    }
+    std::os::unix::fs::symlink(user.path("away.env"), &secrets).unwrap();
+}
+
+fn readable(user: &User) {
+    std::fs::write(user.path("away.env"), format!("WHERE={SECRET}\n")).unwrap();
+}
+
+/// The texts of the reports of `agent`, the last first.
+fn reports(user: &User, agent: &str) -> Vec<Value> {
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let events = store.last_agent_events(agent, "agent.reported", 50);
+    events
+        .unwrap()
+        .into_iter()
+        .map(|event| event.data)
+        .collect()
+}
+
 #[test]
-fn a_report_whose_words_wait_as_the_daemon_stops_is_read_masked_at_its_source() {
+fn a_report_whose_words_wait_as_the_daemon_stops_shows_none_of_them_after() {
     let (user, hangs) = with_a_secret(user("3000"));
     let (id, mcp) = session(&user, None);
     never_answers(&hangs);
@@ -617,12 +643,13 @@ fn a_report_whose_words_wait_as_the_daemon_stops_is_read_masked_at_its_source() 
     let (_, reader) = session(&user, None);
     let read = reader.call("session_read", json!({"session": id}));
     assert!(!read.error, "{}", read.text);
-    assert!(read.text.contains(SHOWN), "{}", read.text);
+    assert!(read.text.contains("its words are lost"), "{}", read.text);
+    assert!(!read.text.contains("The disk is gone"), "{}", read.text);
     nothing_in_clear(&user);
 }
 
 #[test]
-fn a_report_whose_place_never_answers_is_said_so_and_read_masked_if_it_does_later() {
+fn a_report_whose_place_never_answers_is_said_lost() {
     let user = user("3000").with_env("FLOTTILLE_TEST_WORDS_MS", "1500");
     let (user, hangs) = with_a_secret(user);
     let (_, mcp) = session(&user, None);
@@ -631,31 +658,184 @@ fn a_report_whose_place_never_answers_is_said_so_and_read_masked_if_it_does_late
 
     said_in_silence(&user, &child_mcp, "report", json!({"text": SAID}));
 
-    eventually("its parent told it waits no more", || {
-        prompted(&user, "is no longer waited for")
+    eventually("its parent told its words are lost", || {
+        prompted(&user, "can no longer be shown, and its words are lost")
     });
+    assert_eq!(reports(&user, &child).len(), 2);
     nothing_in_clear(&user);
     answers_again(&hangs);
-    let conversation = json!({"agent_id": child, "action": "conversation"});
-    eventually("its words read", || {
-        let read = mcp.call("agent_status", conversation.clone());
-        assert!(!read.text.contains(SECRET), "{}", read.text);
-        read.text.contains(SHOWN)
-    });
+}
+
+#[test]
+fn a_question_whose_place_never_answers_is_closed_and_said_lost() {
+    for kind in ["root", "child", "led"] {
+        let user = user("3000").with_env("FLOTTILLE_TEST_WORDS_MS", "1500");
+        let (user, hangs) = with_a_secret(user);
+        let (root, mcp) = session(&user, None);
+        let (asking, asking_mcp) = match kind {
+            "root" => (root, mcp),
+            _ => {
+                let made = launched(&user, &mcp, kind, "HANG and ask");
+                (made.0, made.1)
+            }
+        };
+        never_answers(&hangs);
+
+        let question = json!({"question": "Is hunter2-hunter2 still the key?"});
+        said_in_silence(&user, &asking_mcp, "ask", question);
+
+        eventually("the question closed", || {
+            let shown = user.call("agent.show", json!({"agent": asking})).unwrap();
+            shown["agent"]["waiting_on_answer"] != json!(true)
+        });
+        match kind {
+            // The user's card goes, and the agent, at rest, is told to ask again.
+            "root" => {
+                let tree = user.call("agent.tree", json!({"agent": asking})).unwrap();
+                assert!(!tree.to_string().contains("What it asks"), "{tree}");
+                eventually("its agent told", || prompted(&user, "was never shown"));
+            }
+            _ => eventually("whom it asked told", || {
+                prompted(&user, "that can no longer be shown")
+            }),
+        }
+        nothing_in_clear(&user);
+        answers_again(&hangs);
+    }
+}
+
+#[test]
+fn a_report_from_a_folder_that_is_gone_waits_for_it() {
+    let (user, _) = with_a_secret(user("3000"));
+    let folder = user.path("work/app");
+    let (id, mcp) = session(&user, None);
+    std::fs::rename(&folder, user.path("work/away")).unwrap();
+
+    said_in_silence(&user, &mcp, "report", json!({"text": SAID}));
+
+    nothing_recorded_in_clear(&user, &id);
+    std::fs::rename(user.path("work/away"), &folder).unwrap();
+    eventually("its words told", || reports(&user, &id)[0]["text"] == SHOWN);
+    nothing_in_clear(&user);
+}
+
+/// No event of `agent` holds the secret, its calls included.
+fn nothing_recorded_in_clear(user: &User, agent: &str) {
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    for event in store.agent_events(agent, 0, 1_000).unwrap() {
+        let said = event.data.to_string();
+        assert!(!said.contains(SECRET), "{}: {said}", event.name);
+    }
+}
+
+#[test]
+fn a_report_from_a_place_whose_secrets_cannot_be_read_waits_for_them() {
+    let (user, _) = with_a_secret(user("3000"));
+    let (id, mcp) = session(&user, None);
+    unreadable(&user, &user.path("work/app"));
+
+    said_in_silence(&user, &mcp, "report", json!({"text": SAID}));
+
+    nothing_recorded_in_clear(&user, &id);
+    readable(&user);
+    eventually("its words told", || reports(&user, &id)[0]["text"] == SHOWN);
     nothing_in_clear(&user);
 }
 
 #[test]
-fn a_question_whose_place_never_answers_is_said_so_to_the_agent_that_asked_it() {
-    let user = user("3000").with_env("FLOTTILLE_TEST_WORDS_MS", "1500");
-    let (user, hangs) = with_a_secret(user);
+fn words_said_from_a_workspace_removed_since_are_dropped_and_said_so() {
+    for made_again in [false, true] {
+        let (user, _) = with_a_secret(user("3000"));
+        let app = user.path("work/app");
+        std::fs::write(app.join(".env"), "WHERE=another-value\n").unwrap();
+        std::fs::write(app.join(".git/info/exclude"), ".env\n").unwrap();
+        let named = json!({"project": "app", "name": "logo"});
+        let make = || {
+            let made = json!({"project": "app", "name": "logo", "offline": true});
+            let made = user.call("workspace.create", made).unwrap();
+            eventually("the workspace ready", || {
+                user.call("workspace.show", named.clone()).unwrap()["state"] == "ready"
+            });
+            PathBuf::from(made["folder"].as_str().unwrap())
+        };
+        let folder = make();
+        let (id, mcp) = session(&user, Some("logo"));
+        unreadable(&user, &folder);
+        said_in_silence(&user, &mcp, "report", json!({"text": SAID}));
+
+        // Its agent removes it, and goes on in the project's folder.
+        let removed = mcp.call("workspace", json!({"action": "remove"}));
+        assert!(!removed.error, "{}", removed.text);
+        eventually("the workspace removed", || {
+            user.call("workspace.show", named.clone()).is_err()
+        });
+        if made_again {
+            make();
+        }
+
+        eventually("its words said lost", || {
+            let said = reports(&user, &id)[0]["text"].to_string();
+            said.contains("its place was removed")
+        });
+        assert_eq!(reports(&user, &id).len(), 2);
+        nothing_in_clear(&user);
+    }
+}
+
+#[test]
+fn a_reply_to_a_notice_is_no_answer_to_the_question_it_stands_for() {
+    for (kind, reply) in [("child", "agent_send"), ("led", "session_send")] {
+        let (user, _) = with_a_secret(user("3000"));
+        let (_, mcp) = session(&user, None);
+        let (asking, asking_mcp) = launched(&user, &mcp, kind, "Do it.");
+        idle(&user, &asking);
+        unreadable(&user, &user.path("work/app"));
+        let question = json!({"question": "Is hunter2-hunter2 still the key?"});
+        said_in_silence(&user, &asking_mcp, "ask", question);
+
+        let whom = match kind {
+            "child" => "agent_id",
+            _ => "session",
+        };
+        let replied = mcp.call(
+            reply,
+            json!({whom: asking, "message": "Fine, what is needed?"}),
+        );
+        assert!(!replied.error, "{}", replied.text);
+        eventually("the reply read", || {
+            prompted(&user, "Fine, what is needed?")
+        });
+        idle(&user, &asking);
+        readable(&user);
+
+        eventually("its words told", || {
+            prompted(&user, "Is [masked] still the key?")
+        });
+        nothing_in_clear(&user);
+    }
+}
+
+#[test]
+fn two_questions_asked_in_silence_are_each_asked_again_once() {
+    let (user, _) = with_a_secret(user("3000"));
     let (_, mcp) = session(&user, None);
-    never_answers(&hangs);
+    let (child, child_mcp) = launched(&user, &mcp, "child", "HANG and ask");
+    unreadable(&user, &user.path("work/app"));
+    for question in [
+        "Is hunter2-hunter2 the key?",
+        "Where is hunter2-hunter2 used?",
+    ] {
+        said_in_silence(&user, &child_mcp, "ask", json!({"question": question}));
+    }
 
-    let question = json!({"question": "Is hunter2-hunter2 still the key?"});
-    said_in_silence(&user, &mcp, "ask", question);
+    readable(&user);
 
-    eventually("its agent told", || prompted(&user, "was never shown"));
+    eventually("the first told", || prompted(&user, "Is [masked] the key?"));
+    eventually("the second told", || {
+        prompted(&user, "Where is [masked] used?")
+    });
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let asked = store.last_agent_events(&child, "agent.asked", 50).unwrap();
+    assert_eq!(asked.len(), 4, "{asked:?}");
     nothing_in_clear(&user);
-    answers_again(&hangs);
 }

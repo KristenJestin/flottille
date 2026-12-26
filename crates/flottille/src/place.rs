@@ -343,18 +343,48 @@ impl Place {
         self.aside(Place::read_secrets).await?
     }
 
-    /// [`Place::secrets`], once each of its folders is there and holds something: one that is gone, or
-    /// that its disk left empty behind it, would say there are none.
+    /// [`Place::secrets`], never taking what cannot be read for no secret: an error too when a folder
+    /// of the place is gone, when one that holds a repository is empty, as a disk that went leaves
+    /// it, or when a secret file is there and cannot be read.
     pub async fn secrets_there(&self) -> Result<Vec<String>, String> {
-        self.aside(|place| {
-            for folder in place.tops() {
-                if std::fs::read_dir(&folder).map_or(true, |mut held| held.next().is_none()) {
-                    return Err(format!("{} is gone, or empty", folder.display()));
-                }
+        self.aside(Place::read_secrets_there).await?
+    }
+
+    fn read_secrets_there(&self) -> Result<Vec<String>, String> {
+        let empty = |folder: &Path| {
+            format!(
+                "{} is empty, though it holds a repository: is it on a disk that is gone?",
+                folder.display()
+            )
+        };
+        let mut found = names_in(&self.root)?;
+        if found.is_empty() {
+            // One that never held anything has no secret.
+            return match self.repositories.is_empty() {
+                true => Ok(Vec::new()),
+                false => Err(empty(&self.root)),
+            };
+        }
+        for (_, folder) in &self.repositories {
+            if *folder == self.root || never_cloned(folder) {
+                continue;
             }
-            place.read_secrets()
-        })
-        .await?
+            let held = names_in(folder)?;
+            if held.is_empty() {
+                return Err(empty(folder));
+            }
+            found.extend(held);
+        }
+        let mut values = Vec::new();
+        for file in found {
+            let named = file.file_name().and_then(|name| name.to_str());
+            if named.is_some_and(secrets::secret_file)
+                && let Some(text) = text_there(&file)?
+            {
+                values.extend(secrets::file_values(&text));
+            }
+        }
+        Ok(values)
     }
 
     /// The folders whose secret files are read: the place's and each of its repositories'.
@@ -382,6 +412,45 @@ impl Place {
             Ok(relative) => shown_inside(relative),
             Err(_) => self.shown_outside(path),
         }
+    }
+}
+
+/// What the folder holds: an error when it cannot be read, or is not there.
+fn names_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let failed = |error: std::io::Error| format!("{} cannot be read: {error}", folder.display());
+    std::fs::read_dir(folder)
+        .map_err(failed)?
+        .map(|entry| entry.map(|entry| entry.path()).map_err(failed))
+        .collect()
+}
+
+/// Whether nothing is at `path`, not even a link that leads nowhere.
+fn is_nowhere(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether a repository of the project is not on this machine: its folder is not there, though the
+/// one that would hold it is.
+fn never_cloned(folder: &Path) -> bool {
+    is_nowhere(folder) && folder.parent().is_some_and(Path::is_dir)
+}
+
+/// The text of the secret file at `path`; none when it is there no more, or is a folder. An error
+/// when it cannot be read.
+fn text_there(path: &Path) -> Result<Option<String>, String> {
+    use std::os::unix::fs::FileTypeExt as _;
+    let read = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => return Ok(None),
+        Ok(meta) if meta.file_type().is_fifo() => {
+            return crate::git::held::text_of(path, crate::git::held::pipe_wait());
+        }
+        Ok(_) => std::fs::read(path),
+        Err(error) => Err(error),
+    };
+    match read {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(_) if is_nowhere(path) => Ok(None),
+        Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
     }
 }
 
@@ -766,6 +835,33 @@ mod tests {
             variables: BTreeMap::new(),
             home: root.parent().map(Path::to_owned),
         }
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_never_taken_for_no_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        let mut place = place(&root);
+        let read = |place: &Place| place.read_secrets_there();
+        assert!(read(&place).is_err(), "a folder that is gone");
+        std::fs::create_dir(&root).unwrap();
+        assert!(read(&place).is_err(), "a repository's folder left empty");
+        std::fs::write(root.join(".env"), "KEY=invented-value\n").unwrap();
+        // `api` is not on this machine: it holds nothing back.
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        std::fs::create_dir(root.join("api")).unwrap();
+        assert!(read(&place).is_err(), "another repository left empty");
+        // A folder of that name holds no secret of a file.
+        std::fs::create_dir(root.join("api/.env")).unwrap();
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        std::os::unix::fs::symlink("nowhere", root.join("api/.env.local")).unwrap();
+        assert!(read(&place).is_err(), "a secret file that leads nowhere");
+
+        // A project that never held anything has nothing to wait for.
+        place.root = dir.path().join("empty");
+        place.repositories.clear();
+        std::fs::create_dir(&place.root).unwrap();
+        assert!(read(&place).unwrap().is_empty());
     }
 
     #[test]

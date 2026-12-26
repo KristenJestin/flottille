@@ -1026,23 +1026,10 @@ pub(crate) fn report_of_work(
     daemon: &Daemon,
     session: &str,
 ) -> Option<flottille_core::protocol::Event> {
-    let report = daemon
-        .read(|store| store.last_agent_events(session, "agent.reported", 1))
-        .ok()?
-        .into_iter()
-        .next()?;
     // One whose words waited is of the work it was made in, whenever they came.
-    let made = match report.data[crate::late_words::WORDS_OF].as_str() {
-        Some(mark) => daemon
-            .read(|store| store.last_agent_events(session, "agent.reported", LOOKED_AT))
-            .ok()?
-            .iter()
-            .filter(|notice| notice.data[crate::late_words::UNREAD] == mark)
-            .map(|notice| notice.seq)
-            .min()
-            .unwrap_or(report.seq),
-        None => report.seq,
-    };
+    let (made, report) = daemon
+        .read(|store| crate::late_words::last_report(store, session))
+        .ok()??;
     (made > work_since(daemon, session, prompted_at(daemon, session))).then_some(report)
 }
 
@@ -1085,6 +1072,11 @@ fn reports_said(
         .map(|report| {
             let mask = |text: &str| match values {
                 Ok(values) => secrets::mask_also(text, &env, values),
+                // One of 0.7.5-beta.54 holds words that no secret of its place masked.
+                Err(why) if report.data[crate::late_words::UNREAD] == true => format!(
+                    "{}. session_read reads it once its place answers.",
+                    crate::mcp::unshown(why)
+                ),
                 Err(_) => secrets::mask(text, &env),
             };
             let text = mask(report.data["text"].as_str().unwrap_or_default());
@@ -2212,6 +2204,23 @@ mod tests {
             }),
             text: String::new(),
         }
+    }
+
+    #[test]
+    fn a_report_of_beta_54_made_while_its_place_was_silent_is_masked_of_its_secrets_or_withheld() {
+        let report = flottille_core::protocol::Event {
+            seq: 1,
+            at: 1,
+            name: "agent.reported".into(),
+            data: json!({"text": "The key was hunter2-hunter2.", "unread": true}),
+        };
+        let reports = [report];
+
+        let said = reports_said(&reports, &Err(NOT_READ.to_owned())).unwrap();
+        assert!(!said.contains("The key was"), "{said}");
+        assert!(said.contains("cannot be shown"), "{said}");
+        let said = reports_said(&reports, &Ok(vec!["hunter2-hunter2".to_owned()])).unwrap();
+        assert!(said.contains("The key was [masked]."), "{said}");
     }
 
     #[test]

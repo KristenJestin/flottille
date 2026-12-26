@@ -2583,17 +2583,22 @@ whose `.env` files cannot be read then to mask it. So (#2536):
   too (`Its words wait until your place answers`).
 - **The words follow by themselves, masked, once the place answers**, as a delivery of their own; a
   led session's wake says `answers again: it reported`. The event that says them names the first
-  (`words_of`, `docs/events.md`), and a question asked again with its words closes the one that said
-  they waited. A question answered meanwhile, or whose session was replaced, is not asked again.
-- **The daemon stopped meanwhile**: nothing waits for the place any more. The words of a report are
-  kept, shown to no one: `agent_status` (action `conversation`) of the child, or `session_read` of
-  the session, reads them, masked, once the place answers. Those of a question were in memory alone:
-  the agent is asked to ask again. The first telling says which.
-- **A place that still does not answer a day later** is no longer waited for. Whom a report was for
-  is told so, and still reads it the same way if the place answers one day; an agent whose question
-  was never shown is told to ask it again. A workspace removed before its secrets were read takes
-  the words with it, which is said. A folder that is gone, or empty as an unmounted disk leaves it,
-  is not one without secrets: it is waited for as one that does not answer.
+  (`words_of`, `docs/events.md`), and a question asked with its words closes the one that said they
+  waited. A reply to that one is no answer to a question nobody has read: its words still come. A
+  report made meanwhile stays the agent's last one, whatever comes after it.
+- **Until then they are in memory alone**, kept nowhere, as nothing masks them. A daemon that stops
+  loses them, and the first telling says so beforehand, with how to have them again: the agent asked
+  again, or, for a child, which ends with its report, its work asked again.
+- **They are masked with the place they were said from**, wherever the agent is moved since. Its
+  workspace removed, or made again under the same name, the words are dropped.
+- **A place that still does not answer a day later** is no longer waited for, and its words are
+  dropped. Dropped words are always told: whom a report was for reads that it is lost, the card of a
+  question closes, its parent or its lead is told, and the agent is told to ask it again.
+
+For these two tools, **a place that cannot be read is one that does not answer**, never one without
+secrets: its folder gone, the folder of one of its repositories left empty (as a disk that went
+leaves it), or a secret file that is there and cannot be read. A repository of the project that is
+not on this machine holds nothing back, nor does a project whose folder never held anything.
 
 #### Detach
 

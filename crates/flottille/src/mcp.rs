@@ -2228,6 +2228,15 @@ impl Masks {
         place.secrets().await.map(Masks::with)
     }
 
+    /// [`Masks::read`] for a call of `tool`: what an agent says ([`speaks`]) is read by others, so
+    /// that a place gone, or a secret file that cannot be read, is one that does not answer.
+    async fn to_play(tool: &str, place: &Place) -> Result<Masks, String> {
+        match speaks(tool) {
+            true => place.secrets_there().await.map(Masks::with),
+            false => Masks::read(place).await,
+        }
+    }
+
     pub fn text(&self, text: &str) -> String {
         secrets::mask_also(text, &self.env, &self.values)
     }
@@ -3834,7 +3843,7 @@ async fn played_through(
     let arrived = daemon.mcp.arrives(&grant.agent).await;
     let own = match grant.place.project.is_empty() {
         true => None,
-        false => Some(Masks::read(&grant.place).await),
+        false => Some(Masks::to_play(tool, &grant.place).await),
     };
     let replaced = is_replaced(daemon, grant);
     let removed = crate::workspaces::being_removed(daemon, &grant.agent, tool);
@@ -3893,7 +3902,7 @@ async fn played_through(
     let grant = placed.as_ref().unwrap_or(grant);
     let masks = match own {
         Some(masks) if !elsewhere => masks,
-        _ => Masks::read(&grant.place).await,
+        _ => Masks::to_play(tool, &grant.place).await,
     };
     drop(arrived);
     // Nothing of a call whose place does not answer is recorded unmasked, nor played: each tool
@@ -4472,17 +4481,10 @@ async fn spoken(
     if let Some(why) = crate::routines::refuses(daemon, &grant.agent, tool, &args) {
         return Outcome::Refused(why);
     }
-    let nowhere = Arc::new(Grant {
-        place: Place {
-            repositories: Vec::new(),
-            ..grant.place.clone()
-        },
-        ..Grant::clone(grant)
-    });
     let reads = Reads::default();
     let performing = perform(
         daemon,
-        &nowhere,
+        grant,
         tool,
         args,
         cancelled,
@@ -4492,8 +4494,8 @@ async fn spoken(
         key,
         &reads,
     );
-    // Why its words are not said now (`late_words::silent`).
-    let unread = (nowhere.place.tops(), Err(why));
+    // Why its words are not said now (`late_words::known`).
+    let unread = (grant.place.tops(), Err(why));
     ARRIVED.scope(Mutex::new(Some(unread)), performing).await
 }
 

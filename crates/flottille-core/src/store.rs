@@ -4253,17 +4253,6 @@ impl Store {
         }))
     }
 
-    /// Takes back the text kept under `id` for `agent`, which is kept no more: whoever asks first has
-    /// it, alone.
-    pub fn take_result(&self, id: &str, agent: &str) -> Result<Option<String>> {
-        let mut statement = self.connection.prepare_cached(
-            "DELETE FROM tool_results WHERE id = ?1 AND agent = ?2 RETURNING text",
-        )?;
-        Ok(statement
-            .query_row(params![id, agent], |row| row.get(0))
-            .optional()?)
-    }
-
     /// Dismisses a run that ended, with its event, in one transaction; `None` when it is still
     /// running, already dismissed or unknown.
     pub fn dismiss_run(&mut self, id: &str, event: (&str, Value)) -> Result<Option<Event>> {
@@ -4949,6 +4938,19 @@ impl Store {
              AND json_extract(e.data, '$.by') = 'agent'",
         )?;
         let rows = statement.query_map(params![agent], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The asks of the agent closed with no answer, as their words were `shown` by another ask or are
+    /// `lost` (`agent.answered`, `why`).
+    pub fn asks_closed(&self, agent: &str) -> Result<Vec<u64>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT json_extract(e.data, '$.asked') \
+             FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = 'agent.answered' \
+             AND json_extract(e.data, '$.why') IN ('shown', 'lost')",
+        )?;
+        let rows = statement.query_map(params![agent], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

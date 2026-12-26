@@ -1491,3 +1491,39 @@ fn words_from_another_machine_come_once_the_folder_of_their_agent_answers() {
     prompted(&pc, "The export is signed with [masked].");
     assert_eq!(stored_or_prompted(&pc, secret), 0, "shown in clear");
 }
+
+#[test]
+fn a_report_of_a_child_whose_secrets_cannot_be_read_reaches_its_parent_after_it_was_swept() {
+    let server = server_user(allowing()).with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+    let (_hub, pc, server) = pc_and_server(server, Some(""));
+    let secret = "hunter2-hunter2";
+    script(
+        &server,
+        json!([{"when": "Write the tests of the export.", "times": 1, "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "report", "arguments": {
+                "text": format!("The export is signed with {secret}.")}}}
+        ]}]),
+    );
+    let (child, _launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    prompted(&server, "Write the tests of the export.");
+    // Its `.env` leads to a file that is not there.
+    let away = server.user.path("away.env");
+    let secrets = folder_of(&server.agent(&child)).join(".env");
+    std::os::unix::fs::symlink(&away, secrets).unwrap();
+
+    release(&server);
+
+    prompted(&pc, "What it reports cannot be shown yet");
+    eventually("the child ended with its report", || {
+        server.agent(&child)["state"] == "ended"
+    });
+    // Past a sweep, which forgets what an ended child kept.
+    std::thread::sleep(std::time::Duration::from_secs(7));
+    assert_eq!(prompts_with(&pc, "The export is signed"), 0);
+    std::fs::write(&away, format!("WHERE={secret}\n")).unwrap();
+    prompted(&pc, "The export is signed with [masked].");
+    for machine in [&pc, &server] {
+        assert_eq!(stored_or_prompted(machine, secret), 0, "shown in clear");
+    }
+}

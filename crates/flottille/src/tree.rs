@@ -83,29 +83,14 @@ pub async fn call(
     let done = match tool {
         "agent_launch" => launch(daemon, &caller, args, pinned).await,
         "agent_send" => send(daemon, &caller, args).await,
-        "agent_status" => {
-            // What it reported while its place was silent is read here, if that one answers now.
-            if let Some(id) = args["agent_id"].as_str()
-                && child_of(daemon, &caller, id).is_ok()
-            {
-                crate::late_words::settle(daemon, id).await;
-            }
-            status(daemon, &caller, args)
-        }
+        "agent_status" => status(daemon, &caller, args),
         "agent_stop" => stop(daemon, &caller, args),
         "report" => report(daemon, grant, &caller, args).await,
         // The two names `ask` replaced stay answered for one release, routed as `ask` is.
         "ask" | "ask_user" | "ask_parent" => ask(daemon, grant, &caller, tool, args),
         "approval_answer" => answer(daemon, &caller, args),
         "session_send" => session_send(daemon, &caller, args),
-        "session_read" => {
-            if let Some(id) = args["session"].as_str()
-                && crate::session_read::session_of(daemon, &caller, id).is_ok()
-            {
-                crate::late_words::settle(daemon, id).await;
-            }
-            Ok(crate::session_read::read(daemon, grant, args).await)
-        }
+        "session_read" => Ok(crate::session_read::read(daemon, grant, args).await),
         other => Err(Outcome::Failed(format!("{other} is not served"))),
     };
     done.unwrap_or_else(|outcome| outcome)
@@ -2550,18 +2535,23 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
         }
     }
     let env = std::env::vars_os().collect();
-    let mut said = json!({"agent": caller.id, "text": secrets::mask(&asked.text, &env)});
-    if let Some(act) = waits_for {
-        said["waits_for"] = secrets::mask(act, &env).into();
-    }
-    // Its place does not answer: its words wait, and what is told now says so.
-    let mut late = None;
-    if let Some(why) = crate::late_words::silent(grant) {
-        let (notice, mark) =
-            crate::late_words::report_kept(daemon, caller, &said, &why).map_err(failed)?;
-        said = notice;
-        late = Some(mark);
-    }
+    let (said, late) = match crate::late_words::known(grant) {
+        Ok(values) => {
+            let mask = |text: &str| crate::late_words::mask_with(text, &values);
+            let mut said = json!({"agent": caller.id, "text": mask(&asked.text)});
+            if let Some(act) = waits_for {
+                said["waits_for"] = mask(act).into();
+            }
+            (said, None)
+        }
+        // Its place does not answer: its words wait, and what is told now says so.
+        Err(why) => {
+            let words = (asked.text.as_str(), waits_for);
+            let late = crate::late_words::report(daemon, caller, words, &why);
+            late.map(|(said, late)| (said, Some(late)))
+                .map_err(failed)?
+        }
+    };
     let text = said["text"].as_str().unwrap_or_default().to_owned();
     daemon
         .write(|store| {
@@ -2583,7 +2573,13 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
                 " What you wait for is said with it: end your turn, you are woken after.",
             );
         }
-        return Ok(comes_later(daemon, caller, late, Outcome::Done(went)));
+        return Ok(comes_later(
+            daemon,
+            grant,
+            caller,
+            late,
+            Outcome::Done(went),
+        ));
     }
     // Its words are data: only the daemon names a ref its commits came back into.
     let mut body = format!(
@@ -2600,7 +2596,9 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
                 grant.place.branch
             ))
     ));
-    for (path, folder) in &grant.place.repositories {
+    // Nothing of a place that does not answer is read.
+    let read = late.is_none().then_some(&grant.place.repositories);
+    for (path, folder) in read.into_iter().flatten() {
         if let Ok(commit) = git::output(
             folder,
             &["log", "-1", "--format=%h %s", "--end-of-options", "HEAD"],
@@ -2618,24 +2616,26 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
     let went = "Your report went to your parent. Your session ends with this turn: end it now.";
     Ok(comes_later(
         daemon,
+        grant,
         caller,
         late,
         Outcome::Done(went.into()),
     ))
 }
 
-/// `went`, the answer of a report; that of one whose words wait (`late`, their mark) says so, and
+/// `went`, the answer of a report; that of one whose words wait (`late`) says so, and
 /// they are told once the place of `caller` answers.
 fn comes_later(
     daemon: &Arc<Daemon>,
+    grant: &Grant,
     caller: &Agent,
-    late: Option<String>,
+    late: Option<crate::late_words::Late>,
     went: Outcome,
 ) -> Outcome {
-    let Some(mark) = late else {
+    let Some(late) = late else {
         return went;
     };
-    crate::late_words::report_comes(daemon, caller, mark);
+    crate::late_words::report_comes(daemon, caller, &grant.place, late);
     crate::late_words::said_later(went)
 }
 
@@ -2770,25 +2770,12 @@ fn ask(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, tool: &str, args: Va
     if let Some(why) = question::refusal(&questions) {
         return Err(refused(&why));
     }
-    let env = std::env::vars_os().collect();
-    let questions: Vec<question::Question> = questions
-        .into_iter()
-        .map(|q| question::Question {
-            question: secrets::mask(&q.question, &env),
-            options: q
-                .options
-                .into_iter()
-                .map(|o| question::Choice {
-                    label: secrets::mask(o.label.trim(), &env),
-                    description: o.description.map(|d| secrets::mask(&d, &env)),
-                })
-                .collect(),
-            multiple: q.multiple,
-        })
-        .collect();
-    match crate::late_words::silent(grant) {
-        Some(why) => crate::late_words::ask(daemon, caller, questions, &why),
-        None => put_question(daemon, caller, questions, ("", ""), &[]),
+    match crate::late_words::known(grant) {
+        Ok(values) => {
+            let questions = crate::late_words::questions_masked(questions, &values);
+            put_question(daemon, caller, questions, ("", ""), &[])
+        }
+        Err(why) => crate::late_words::ask(daemon, caller, &grant.place, questions, &why),
     }
 }
 
@@ -2838,10 +2825,7 @@ pub(crate) fn put_question(
             )?;
             events.extend(event);
             for seq in closed {
-                let said = json!({"agent": caller.id, "asked": seq, "why": "shown"});
-                let change = AgentChange::default();
-                let said = Some(("agent.answered", said));
-                events.extend(store.change_agent(&caller.id, change, said)?.1);
+                events.extend(self::closed(store, &caller.id, *seq, "shown")?);
             }
             Ok(((), events))
         })
@@ -2882,15 +2866,20 @@ pub(crate) fn put_question(
                 .into(),
         ));
     }
-    tell_parent(
-        daemon,
-        caller,
-        "child-question",
-        &format!(
+    // One whose words wait is not to be answered yet.
+    let body = match mark.0 == crate::late_words::UNREAD {
+        true => format!("asks:\n\n{question}"),
+        false => format!(
             "asks:\n\n{question}\n\nAnswer with agent_send {{\"agent_id\": \"{}\", \"message\": \
              \"…\"}}.",
             caller.id
         ),
+    };
+    tell_parent(
+        daemon,
+        caller,
+        "child-question",
+        &body,
         approval::BETWEEN_TURNS,
     );
     Ok(Outcome::Done(
@@ -3062,6 +3051,19 @@ pub fn questions_to_user(
         });
     }
     open.len()
+}
+
+/// The ask `seq` of the agent `id` waits no more, though nobody answered it: `why` as
+/// [`Store::asks_closed`] reads it.
+pub(crate) fn closed(
+    store: &mut Store,
+    id: &str,
+    seq: u64,
+    why: &str,
+) -> flottille_core::Result<Option<flottille_core::protocol::Event>> {
+    let said = json!({"agent": id, "asked": seq, "why": why});
+    let said = Some(("agent.answered", said));
+    Ok(store.change_agent(id, AgentChange::default(), said)?.1)
 }
 
 /// `asked`, made of the open `question` for someone else, is told the words of that one too when they
@@ -4696,8 +4698,9 @@ fn unanswered_in(
         .map(|event| event.seq)
         .max()
         .unwrap_or(0);
-    // One whose words waited is closed by the one that says them.
-    crate::late_words::without_shown(&mut asked);
+    // One whose words waited is closed once another says them, or they are lost.
+    let closed = store.asks_closed(id)?;
+    asked.retain(|event| !closed.contains(&event.seq));
     Ok(asked
         .into_iter()
         .filter(|event| event.seq > limit && event.data["to"] == to)
