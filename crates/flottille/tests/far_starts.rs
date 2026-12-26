@@ -411,3 +411,251 @@ fn a_routine_paused_while_its_run_starts_starts_only_the_run_the_user_asked_for(
     let started = held(&user, run, pause).unwrap();
     assert!(started["run"]["session"].is_string(), "{started}");
 }
+
+const SECRET: &str = "hunter2-hunter2";
+
+/// What an agent says from a place that is silent: its key is a secret of that place.
+const SAID: &str = "The disk is gone, the key was hunter2-hunter2.";
+const SHOWN: &str = "The disk is gone, the key was [masked].";
+
+/// A user whose project `app` holds [`SECRET`] in its `.env` and can be made to never answer, asked
+/// again often; `HANG` in a message keeps its agent in its turn. With the file that makes it hang.
+fn with_a_secret(user: User) -> (User, PathBuf) {
+    let user = that_can_go(user).with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+    user.fake_script(json!({"turns": [{"when": "HANG", "do": [{"hang": true}]}]}));
+    let folder = app(&user);
+    std::fs::write(folder.join(".env"), format!("WHERE={SECRET}\n")).unwrap();
+    let hangs = folder.join(".hangs");
+    (user, hangs)
+}
+
+/// An agent of `kind` that `mcp`'s launches with `brief`: its id and its tools.
+fn launched(user: &User, mcp: &Mcp, kind: &str, brief: &str) -> (String, Mcp) {
+    let opened = user.received_requests("session/new").len();
+    let launch = json!({"kind": kind, "title": "Another", "brief": brief});
+    let launched = mcp.call("agent_launch", launch);
+    assert!(!launched.error, "{}", launched.text);
+    let (url, authorization) = server_of(user, opened);
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let agents = store.agents().unwrap();
+    let id = agents
+        .iter()
+        .find(|agent| agent.title.as_deref() == Some("Another"))
+        .unwrap()
+        .id
+        .clone();
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+/// `tool` called where nothing answers: it goes through, and says that its words wait.
+fn said_in_silence(user: &User, mcp: &Mcp, tool: &str, args: Value) {
+    let said = held(user, || mcp.call(tool, args), || ());
+    assert!(!said.error, "{}", said.text);
+    assert!(said.text.contains("Its words wait"), "{}", said.text);
+}
+
+/// Nothing of what the agents were told, nor of what they said, holds the secret.
+fn nothing_in_clear(user: &User) {
+    assert!(!prompted(user, SECRET), "an agent was given the secret");
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    for agent in store.agents().unwrap() {
+        for name in ["agent.reported", "agent.asked"] {
+            for event in store.last_agent_events(&agent.id, name, 50).unwrap() {
+                assert!(!event.data.to_string().contains(SECRET), "{name}");
+            }
+        }
+        for delivery in store.last_deliveries(&agent.id, 64).unwrap() {
+            assert!(!delivery.body.contains(SECRET), "{}", delivery.kind);
+        }
+    }
+}
+
+#[test]
+fn a_child_s_report_made_while_its_place_is_silent_reaches_its_parent_masked() {
+    let (user, hangs) = with_a_secret(user("3000"));
+    let (_, mcp) = session(&user, None);
+    let (child, child_mcp) = launched(&user, &mcp, "child", "HANG and write the tests");
+    never_answers(&hangs);
+
+    said_in_silence(&user, &child_mcp, "report", json!({"text": SAID}));
+
+    // Told at once that it came, why its words wait, and what reads them after a restart.
+    eventually("its parent told", || {
+        prompted(&user, "What it reports cannot be shown yet")
+    });
+    assert!(prompted(&user, "does not answer"));
+    assert!(prompted(&user, &child));
+    assert!(!prompted(&user, "The disk is gone"));
+    nothing_in_clear(&user);
+    answers_again(&hangs);
+    eventually("its words told", || prompted(&user, SHOWN));
+    nothing_in_clear(&user);
+}
+
+#[test]
+fn a_question_asked_while_its_place_is_silent_shows_no_secret_of_it() {
+    let (user, hangs) = with_a_secret(user("3000"));
+    let (id, mcp) = session(&user, None);
+    never_answers(&hangs);
+    let shown = || {
+        let tree = user.call("agent.tree", json!({"agent": id})).unwrap();
+        tree.to_string()
+    };
+
+    let question = json!({"question": "Is hunter2-hunter2 still the key?", "options": [
+        {"label": "Keep hunter2-hunter2"},
+        {"label": "Make another", "description": "hunter2-hunter2 goes"}]});
+    said_in_silence(&user, &mcp, "ask", question);
+
+    assert!(shown().contains("What it asks cannot be shown yet"));
+    assert!(!shown().contains("still the key"), "{}", shown());
+    nothing_in_clear(&user);
+    answers_again(&hangs);
+    eventually("its words shown", || {
+        shown().contains("Is [masked] still the key?")
+    });
+    let now = shown();
+    assert!(now.contains("Keep [masked]"), "{now}");
+    assert!(!now.contains("cannot be shown yet"), "it waits twice");
+    nothing_in_clear(&user);
+    // It is the one that is answered.
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let asked = store.last_agent_events(&id, "agent.asked", 1).unwrap()[0].seq;
+    let answer = json!({"agent": id, "question": asked, "answers": [{"text": "Rotate it"}]});
+    user.call("agent.answer", answer).unwrap();
+    eventually("its answer", || prompted(&user, "Rotate it"));
+}
+
+#[test]
+fn a_question_to_a_parent_or_a_lead_asked_while_its_place_is_silent_reaches_it_masked() {
+    for kind in ["child", "led"] {
+        let (user, hangs) = with_a_secret(user("3000"));
+        let (_, mcp) = session(&user, None);
+        let brief = match kind {
+            "child" => "HANG and ask",
+            _ => "Do it.",
+        };
+        let (asking, asking_mcp) = launched(&user, &mcp, kind, brief);
+        if kind == "led" {
+            idle(&user, &asking);
+        }
+        never_answers(&hangs);
+
+        let question = json!({"question": "Is hunter2-hunter2 still the key?"});
+        said_in_silence(&user, &asking_mcp, "ask", question);
+        if kind == "child" {
+            eventually("its parent told", || {
+                prompted(&user, "What it asks cannot be shown yet")
+            });
+        }
+        answers_again(&hangs);
+
+        eventually("its words told", || {
+            prompted(&user, "Is [masked] still the key?")
+        });
+        nothing_in_clear(&user);
+    }
+}
+
+#[test]
+fn a_report_told_while_its_turn_goes_on_is_followed_by_its_words_masked() {
+    let (user, hangs) = with_a_secret(user("3000"));
+    let (_, mcp) = session(&user, None);
+    let (_, led_mcp) = launched(&user, &mcp, "led", "HANG and do it");
+    never_answers(&hangs);
+    said_in_silence(&user, &led_mcp, "report", json!({"text": SAID}));
+
+    user.call("test.advance", json!({"ms": 61_000})).unwrap();
+
+    eventually("its lead told", || {
+        prompted(&user, "goes on with its turn: it reported.")
+    });
+    assert!(prompted(&user, "What it reports cannot be shown yet"));
+    nothing_in_clear(&user);
+    answers_again(&hangs);
+    eventually("its words told", || prompted(&user, SHOWN));
+    assert!(prompted(&user, "answers again: it reported."));
+    nothing_in_clear(&user);
+}
+
+#[test]
+fn a_report_of_a_session_that_ends_while_its_place_is_silent_is_followed_by_its_words_masked() {
+    let (user, hangs) = with_a_secret(user("3000"));
+    let (_, mcp) = session(&user, None);
+    let (led, led_mcp) = launched(&user, &mcp, "led", "HANG and do it");
+    never_answers(&hangs);
+    said_in_silence(&user, &led_mcp, "report", json!({"text": SAID}));
+
+    user.call("agent.stop", json!({"agent": led})).unwrap();
+
+    eventually("its lead told", || {
+        prompted(&user, "Your following of it is over")
+    });
+    assert!(prompted(&user, "What it reports cannot be shown yet"));
+    nothing_in_clear(&user);
+    answers_again(&hangs);
+    eventually("its words told", || prompted(&user, SHOWN));
+    nothing_in_clear(&user);
+}
+
+#[test]
+fn a_report_whose_words_wait_as_the_daemon_stops_is_read_masked_at_its_source() {
+    let (user, hangs) = with_a_secret(user("3000"));
+    let (id, mcp) = session(&user, None);
+    never_answers(&hangs);
+    said_in_silence(&user, &mcp, "report", json!({"text": SAID}));
+
+    let daemon = user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
+    eventually("the daemon's death", || {
+        !Path::new(&format!("/proc/{daemon}")).exists()
+    });
+    std::fs::remove_file(&hangs).unwrap();
+    user.status();
+
+    let (_, reader) = session(&user, None);
+    let read = reader.call("session_read", json!({"session": id}));
+    assert!(!read.error, "{}", read.text);
+    assert!(read.text.contains(SHOWN), "{}", read.text);
+    nothing_in_clear(&user);
+}
+
+#[test]
+fn a_report_whose_place_never_answers_is_said_so_and_read_masked_if_it_does_later() {
+    let user = user("3000").with_env("FLOTTILLE_TEST_WORDS_MS", "1500");
+    let (user, hangs) = with_a_secret(user);
+    let (_, mcp) = session(&user, None);
+    let (child, child_mcp) = launched(&user, &mcp, "child", "HANG and write the tests");
+    never_answers(&hangs);
+
+    said_in_silence(&user, &child_mcp, "report", json!({"text": SAID}));
+
+    eventually("its parent told it waits no more", || {
+        prompted(&user, "is no longer waited for")
+    });
+    nothing_in_clear(&user);
+    answers_again(&hangs);
+    let conversation = json!({"agent_id": child, "action": "conversation"});
+    eventually("its words read", || {
+        let read = mcp.call("agent_status", conversation.clone());
+        assert!(!read.text.contains(SECRET), "{}", read.text);
+        read.text.contains(SHOWN)
+    });
+    nothing_in_clear(&user);
+}
+
+#[test]
+fn a_question_whose_place_never_answers_is_said_so_to_the_agent_that_asked_it() {
+    let user = user("3000").with_env("FLOTTILLE_TEST_WORDS_MS", "1500");
+    let (user, hangs) = with_a_secret(user);
+    let (_, mcp) = session(&user, None);
+    never_answers(&hangs);
+
+    let question = json!({"question": "Is hunter2-hunter2 still the key?"});
+    said_in_silence(&user, &mcp, "ask", question);
+
+    eventually("its agent told", || prompted(&user, "was never shown"));
+    nothing_in_clear(&user);
+    answers_again(&hangs);
+}
