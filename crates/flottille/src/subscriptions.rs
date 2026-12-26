@@ -688,30 +688,84 @@ pub fn tell_late_reports(daemon: &Arc<Daemon>, session: &Agent, now: u64) {
     if leads.is_empty() && !remote {
         return;
     }
-    // One made while its place did not answer is masked of its secrets first, read off this thread.
-    if reports_left(daemon, &session.id, turn.seq)
-        .iter()
-        .any(|report| report.data[UNREAD] == true)
-        && let Ok(grant) = crate::mcp::grant_of(daemon, session)
-    {
-        let (daemon, session) = (daemon.clone(), session.clone());
-        tokio::spawn(async move {
-            let values = grant.place.secrets().await;
-            tell_reports(&daemon, &session, turn.seq, &values);
-        });
+    tell_reports(daemon, session, turn.seq, REPORTED);
+}
+
+/// The words of the report `mark` of `session`, which waited for its place to answer, were just said
+/// by an event (`late_words`): the agents that lead it are told them now when a wake told them they
+/// waited, else with the reports no wake said yet. One that ended since is followed by no one: the
+/// agent that `followed` it is told.
+pub(crate) fn report_came(daemon: &Arc<Daemon>, session: &Agent, mark: &str, followed: bool) {
+    let last = |name: &str, limit| {
+        daemon
+            .read(|store| store.last_agent_events(&session.id, name, limit))
+            .unwrap_or_default()
+    };
+    let reports = last("agent.reported", LOOKED_AT);
+    if session.state.is_final() {
+        let came = reports
+            .into_iter()
+            .find(|report| report.data[crate::late_words::WORDS_OF] == mark);
+        let said = came.and_then(|came| reports_said(&[came], &Ok(Vec::new())));
+        let Some(said) = said.filter(|_| followed) else {
+            return;
+        };
+        let body = wake_body(daemon, session, CAME, Some(&said));
+        if crate::across::remote_led(daemon, session) {
+            let urgency = approval::BETWEEN_TURNS;
+            crate::across::tell(daemon, &session.id, TURN_ENDED, &body, urgency, true, false);
+        } else if let Some(pilot) = session.launched_by.as_ref().filter(|_| session.led) {
+            let urgency = approval::BETWEEN_TURNS;
+            deliveries::deliver(daemon, pilot, TURN_ENDED, None, &body, urgency);
+        }
         return;
     }
-    tell_reports(daemon, session, turn.seq, &Err(NOT_READ.to_owned()));
+    let upto = last(REPORTS_SAID, 1)
+        .first()
+        .and_then(|event| event.data["upto"].as_u64())
+        .unwrap_or(0);
+    let told = reports
+        .iter()
+        .any(|report| report.data[crate::late_words::UNREAD] == mark && report.seq <= upto);
+    if told {
+        tell_reports(daemon, session, u64::MAX, CAME);
+    }
+}
+
+/// The question of `session`, idle, whose words waited for its place to answer was just asked again
+/// with them (`late_words`): the agents that lead it are told each question no wake said yet.
+/// Nothing when it asked the user.
+pub(crate) fn question_came(daemon: &Arc<Daemon>, session: &Agent) {
+    let told = told_up_to(daemon, &session.id);
+    let mut questions = crate::tree::pilot_questions(daemon, session).unwrap_or_default();
+    questions.retain(|question| question["seq"].as_u64().is_some_and(|seq| seq > told));
+    let Some(upto) = questions.iter().filter_map(|q| q["seq"].as_u64()).max() else {
+        return;
+    };
+    crate::agents::record(
+        daemon,
+        &session.id,
+        QUESTIONS_SAID,
+        json!({"upto": upto}),
+        false,
+    );
+    let said: Vec<String> = questions
+        .iter()
+        .map(|question| {
+            format!(
+                "Its question to you (#{}):\n\n{}",
+                question["seq"],
+                question["question"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    let what = "answers again: it asked you a question with ask.";
+    wake_pilots(daemon, session, what, &said.join("\n\n"));
 }
 
 /// The reports of `session` no wake said, made before `before`, told now to the agents that lead
-/// it: once, whoever asks ([`take_reports`]). `values` are the secrets of its place.
-fn tell_reports(
-    daemon: &Arc<Daemon>,
-    session: &Agent,
-    before: u64,
-    values: &Result<Vec<String>, String>,
-) {
+/// it with `what`: once, whoever asks ([`take_reports`]). They were masked as they were made.
+fn tell_reports(daemon: &Arc<Daemon>, session: &Agent, before: u64, what: &str) {
     let leads: Vec<Subscription> = followers(daemon, &session.id)
         .into_iter()
         .filter(|s| s.seen["paused"] != true)
@@ -722,7 +776,8 @@ fn tell_reports(
         return;
     }
     let reports = take_reports(daemon, &session.id, before);
-    let (Some(last), Some(said)) = (reports.last(), reports_said(&reports, values)) else {
+    let said = reports_said(&reports, &Err(NOT_READ.to_owned()));
+    let (Some(last), Some(said)) = (reports.last(), said) else {
         return;
     };
     let user_spoke = followed_the_user(daemon, &session.id);
@@ -737,11 +792,11 @@ fn tell_reports(
     };
     for follower in &leads {
         let said = said_to(Some(&follower.agent));
-        wake_follower(daemon, follower, session, REPORTED, Some(&said));
+        wake_follower(daemon, follower, session, what, Some(&said));
     }
     if remote {
         let pilot = crate::across::caller_of(daemon, session, "led");
-        let body = wake_body(daemon, session, REPORTED, Some(&said_to(pilot.as_deref())));
+        let body = wake_body(daemon, session, what, Some(&said_to(pilot.as_deref())));
         crate::across::tell(
             daemon,
             &session.id,
@@ -758,6 +813,9 @@ fn tell_reports(
 /// What a wake says of a report made in a turn that goes on. `it reported` is what the windows
 /// and the phones of before read of it.
 const REPORTED: &str = "goes on with its turn: it reported.";
+
+/// What a wake says of a report whose words waited for the session's place to answer.
+const CAME: &str = "answers again: it reported.";
 
 /// The event that started the session's last turn, 0 before any.
 fn prompted_at(daemon: &Daemon, session: &str) -> u64 {
@@ -932,6 +990,7 @@ fn reports_left(
     if reports.is_empty() {
         return reports;
     }
+    crate::late_words::without_shown(&mut reports);
     let said = last(REPORTS_SAID, 1)
         .first()
         .and_then(|event| event.data["upto"].as_u64())
@@ -967,12 +1026,11 @@ pub(crate) fn report_of_work(
     daemon: &Daemon,
     session: &str,
 ) -> Option<flottille_core::protocol::Event> {
-    let report = daemon
-        .read(|store| store.last_agent_events(session, "agent.reported", 1))
-        .ok()?
-        .into_iter()
-        .next()?;
-    (report.seq > work_since(daemon, session, prompted_at(daemon, session))).then_some(report)
+    // One whose words waited is of the work it was made in, whenever they came.
+    let (made, report) = daemon
+        .read(|store| crate::late_words::last_report(store, session))
+        .ok()??;
+    (made > work_since(daemon, session, prompted_at(daemon, session))).then_some(report)
 }
 
 /// The reports are read and marked said one wake at a time: two made at once are each told once.
@@ -1001,9 +1059,9 @@ fn take_reports(
 
 /// The reports as a wake says them, whole up to [`REPORTS_CHARS`] in all, the cut said; `None`
 /// when there is none. Their words are data: only the daemon names a ref commits came back into.
-/// Masked of `values`, the secrets of its place, before they are cut. When these could not be read,
-/// a report masked of them as it was made is said all the same, and one made while its place did not
-/// answer ([`UNREAD`]) is not: `session_read` reads it later.
+/// Masked of `values`, the secrets of its place, before they are cut. When these could not be read, a
+/// report is said all the same: it was masked of them as it was made, or says that its words wait
+/// (`late_words`).
 fn reports_said(
     reports: &[flottille_core::protocol::Event],
     values: &Result<Vec<String>, String>,
@@ -1014,7 +1072,8 @@ fn reports_said(
         .map(|report| {
             let mask = |text: &str| match values {
                 Ok(values) => secrets::mask_also(text, &env, values),
-                Err(why) if report.data[UNREAD] == true => format!(
+                // One of 0.7.5-beta.54 holds words that no secret of its place masked.
+                Err(why) if report.data[crate::late_words::UNREAD] == true => format!(
                     "{}. session_read reads it once its place answers.",
                     crate::mcp::unshown(why)
                 ),
@@ -1066,10 +1125,6 @@ pub(crate) fn masked_of(daemon: &Daemon, agent: &Agent) -> impl Fn(&str) -> Stri
     }
 }
 
-/// Marks a report (`agent.reported`) made while its place did not answer: masked of the daemon's
-/// secrets alone, never of those of its place.
-pub(crate) const UNREAD: &str = "unread";
-
 /// Why the secrets of a place were not looked for, where nothing may wait.
 const NOT_READ: &str = "its place did not answer as it was made";
 
@@ -1077,7 +1132,9 @@ const NOT_READ: &str = "its place did not answer as it was made";
 /// message ([`masked_of`]): to read as the turn ends. None for one that tells no one.
 pub(crate) fn read_at_end(daemon: &Daemon, agent: &str) -> Option<crate::place::Place> {
     let agent = daemon.read(|store| store.agent(agent)).ok()??;
-    let told = crate::bots::is_bot_child(daemon, &agent)
+    let told = agent.parent_here().is_some()
+        || crate::across::remote_child(daemon, &agent)
+        || crate::bot_sessions::led_by_bot(daemon, &agent)
         || !followers(daemon, &agent.id).is_empty()
         || crate::across::remote_led(daemon, &agent);
     let grant = told.then(|| crate::mcp::grant_of(daemon, &agent).ok())??;
@@ -2147,6 +2204,23 @@ mod tests {
             }),
             text: String::new(),
         }
+    }
+
+    #[test]
+    fn a_report_of_beta_54_made_while_its_place_was_silent_is_masked_of_its_secrets_or_withheld() {
+        let report = flottille_core::protocol::Event {
+            seq: 1,
+            at: 1,
+            name: "agent.reported".into(),
+            data: json!({"text": "The key was hunter2-hunter2.", "unread": true}),
+        };
+        let reports = [report];
+
+        let said = reports_said(&reports, &Err(NOT_READ.to_owned())).unwrap();
+        assert!(!said.contains("The key was"), "{said}");
+        assert!(said.contains("cannot be shown"), "{said}");
+        let said = reports_said(&reports, &Ok(vec!["hunter2-hunter2".to_owned()])).unwrap();
+        assert!(said.contains("The key was [masked]."), "{said}");
     }
 
     #[test]

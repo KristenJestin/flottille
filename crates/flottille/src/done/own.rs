@@ -102,7 +102,9 @@ fn sessions(
 ) -> flottille_core::Result<()> {
     let mut last: BTreeMap<String, (u64, String)> = BTreeMap::new();
     events(store, &["agent.reported"], bounds, |event| {
-        if let Some(agent) = event.data["agent"].as_str() {
+        if let Some(agent) = event.data["agent"].as_str()
+            && !crate::late_words::overtaken(store, &event)
+        {
             let text = event.data["text"].as_str().unwrap_or_default().to_owned();
             last.insert(agent.to_owned(), (event.at, text));
         }

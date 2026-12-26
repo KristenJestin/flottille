@@ -643,6 +643,10 @@ fn told_meanwhile(daemon: &Arc<Daemon>, session: &Agent) {
         .read(|store| store.last_agent_events(&session.id, "agent.asked", 50))
         .unwrap_or_default();
     asked.reverse();
+    let closed = daemon
+        .read(|store| store.asks_closed(&session.id))
+        .unwrap_or_default();
+    asked.retain(|event| !closed.contains(&event.seq));
     let asked: Vec<_> = asked
         .into_iter()
         .filter(|event| event.seq > told && event.data["offline"].is_string())

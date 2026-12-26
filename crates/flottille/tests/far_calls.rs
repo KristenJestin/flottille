@@ -315,8 +315,10 @@ fn an_agent_reports_and_asks_from_a_folder_that_never_answers() {
         let events = store.last_agent_events(&agent, name, 10).unwrap();
         assert_eq!(events.len(), 1, "{name}");
         let said = events[0].data[key].as_str().unwrap();
-        assert!(said.contains("The disk is gone"), "{said}");
-        assert!(!said.contains(token), "{said}");
+        // It is told at once, and its words wait for what masks them (#2536).
+        assert!(said.contains("cannot be shown yet"), "{said}");
+        assert!(!said.contains("The disk is gone"), "{said}");
+        assert!(!events[0].data.to_string().contains(token));
     }
     let calls = recorded(&user, &agent);
     let kept: Vec<_> = calls

@@ -4941,6 +4941,19 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The asks of the agent closed with no answer, as their words were `shown` by another ask or are
+    /// `lost` (`agent.answered`, `why`).
+    pub fn asks_closed(&self, agent: &str) -> Result<Vec<u64>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT json_extract(e.data, '$.asked') \
+             FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = 'agent.answered' \
+             AND json_extract(e.data, '$.why') IN ('shown', 'lost')",
+        )?;
+        let rows = statement.query_map(params![agent], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Moves the agent's deliveries of these ids from `from` to `to` (`sending` or `sent`), with
     /// a `delivery.sent` event saying `how` when they are sent; the ids moved. A delivery that
     /// left `from` meanwhile is not moved.

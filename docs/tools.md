@@ -2631,6 +2631,37 @@ What closed a question is recorded as it happens (with the message that names it
 `agent.answered`), never worked out later from who leads the session: a bot that lets the session
 go, or takes it, changes nothing of what was answered.
 
+#### Words said from a place that does not answer
+
+`report` and `ask` go through when the caller's place does not answer (a disk or a network folder
+that is gone): why it can do nothing else is to be heard. Its words may hold a secret of that place,
+whose `.env` files cannot be read then to mask it. So (#2536):
+
+- **Whom they are for is told at once** that a report or a question came, and why its words wait:
+  the parent, the lead or the user, on any machine, by the same way as ever (`child-report`,
+  `child-question`, the wake of a led session, the question's card). The caller's answer says it
+  too (`Its words wait until your place answers`).
+- **The words follow by themselves, masked, once the place answers**, as a delivery of their own; a
+  led session's wake says `answers again: it reported`. The event that says them names the first
+  (`words_of`, `docs/events.md`), and a question asked with its words closes the one that said they
+  waited. A reply to that one is no answer to a question nobody has read: its words still come. A
+  report made meanwhile stays the agent's last one, whatever comes after it.
+- **Until then they are in memory alone**, kept nowhere, as nothing masks them. A daemon that stops
+  loses them, and the first telling says so beforehand, with how to have them again: the agent asked
+  again, or, for a child, which ends with its report, its work asked again.
+- **They are masked with the place they were said from**, wherever the agent is moved since. Its
+  workspace removed, or made again under the same name, the words are dropped.
+- **A place that still does not answer a day later** is no longer waited for, and its words are
+  dropped. Dropped words are always told: whom a report was for reads that it is lost, the card of a
+  question closes, its parent or its lead is told, and the agent is told to ask it again.
+
+For these two tools, **a place that cannot be read is one that does not answer**, never one without
+secrets: its folder gone, the folder of one of its repositories left empty (as a disk that went
+leaves it), or a read of a secret file or of a folder that fails. What can never be read holds nothing
+back, as the agent, which has the user's rights, had nothing from it either: a secret file or a
+repository's folder its rights refuse, a secret file that is a link leading nowhere. Nor does a
+repository of the project that is not on this machine, or a project whose folder never held anything.
+
 #### Detach
 
 A led or handed session can be **detached** from the agent that started it, by the user, at any

@@ -144,10 +144,9 @@ fn here(daemon: &Daemon, grant: &Grant, id: &str) -> Option<Result<Evidence, Str
         }
         let title = agent.title.unwrap_or(agent.id);
         let report = daemon
-            .read(|store| store.last_agent_events(id, "agent.reported", 1))
+            .read(|store| crate::late_words::last_report(store, id))
             .unwrap_or_default()
-            .into_iter()
-            .next();
+            .map(|(_, report)| report);
         return Some(match report {
             None => Err(format!(
                 "refused: «{title}» has made no report: it proves nothing yet"

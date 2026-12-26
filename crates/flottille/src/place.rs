@@ -343,6 +343,55 @@ impl Place {
         self.aside(Place::read_secrets).await?
     }
 
+    /// [`Place::secrets`], never taking what cannot be read for no secret: an error too when a folder
+    /// of the place is gone, when one that holds a repository is empty, as a disk that went leaves
+    /// it, or when a read fails. What the user's rights refuse holds none: its agents, which have the
+    /// same, had nothing from it either.
+    pub async fn secrets_there(&self) -> Result<Vec<String>, String> {
+        self.aside(Place::read_secrets_there).await?
+    }
+
+    fn read_secrets_there(&self) -> Result<Vec<String>, String> {
+        let empty = |folder: &Path| {
+            format!(
+                "{} is empty, though it holds a repository: is it on a disk that is gone?",
+                folder.display()
+            )
+        };
+        let failed = |path: &Path, error| format!("{} cannot be read: {error}", path.display());
+        let mut found = names_in(&self.root).map_err(|error| failed(&self.root, error))?;
+        if found.is_empty() {
+            // One that never held anything has no secret.
+            return match self.repositories.is_empty() {
+                true => Ok(Vec::new()),
+                false => Err(empty(&self.root)),
+            };
+        }
+        for (_, folder) in &self.repositories {
+            if *folder == self.root || never_cloned(folder) {
+                continue;
+            }
+            let held = match names_in(folder) {
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => continue,
+                held => held.map_err(|error| failed(folder, error))?,
+            };
+            if held.is_empty() {
+                return Err(empty(folder));
+            }
+            found.extend(held);
+        }
+        let mut values = Vec::new();
+        for file in found {
+            let named = file.file_name().and_then(|name| name.to_str());
+            if named.is_some_and(secrets::secret_file)
+                && let Some(text) = text_there(&file)?
+            {
+                values.extend(secrets::file_values(&text));
+            }
+        }
+        Ok(values)
+    }
+
     /// The folders whose secret files are read: the place's and each of its repositories'.
     pub fn tops(&self) -> Vec<PathBuf> {
         let mut folders = vec![self.root.clone()];
@@ -368,6 +417,52 @@ impl Place {
             Ok(relative) => shown_inside(relative),
             Err(_) => self.shown_outside(path),
         }
+    }
+}
+
+/// What the folder holds: an error when it cannot be read, or is not there.
+fn names_in(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    std::fs::read_dir(folder)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect()
+}
+
+/// Whether nothing is at `path`, not even a link that leads nowhere.
+fn is_nowhere(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether a repository of the project is not on this machine: its folder is not there, though the
+/// one that would hold it is.
+fn never_cloned(folder: &Path) -> bool {
+    is_nowhere(folder) && folder.parent().is_some_and(Path::is_dir)
+}
+
+/// The text of the secret file at `path`; none when it is a folder, is there no more, leads nowhere or
+/// is refused by its rights: a project may keep one so for good, and its agents read nothing of it
+/// either. Any other failure is an error.
+fn text_there(path: &Path) -> Result<Option<String>, String> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::FileTypeExt as _;
+    let read = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => return Ok(None),
+        Ok(meta) if meta.file_type().is_fifo() => {
+            return crate::git::held::text_of(path, crate::git::held::pipe_wait());
+        }
+        Ok(_) => std::fs::read(path),
+        Err(error) => Err(error),
+    };
+    match read {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
     }
 }
 
@@ -588,7 +683,7 @@ mod tests {
     /// played aside (`Place::aside`, `git::held::read_in`), masking with what was read as the call
     /// arrived (`mcp::secrets_of`), or of Flottille's own files and `/proc`. It reads these files' text alone: a read
     /// made by a function of another file they call is not seen, nor what waits after a decision.
-    const OFF_THE_THREAD: [(&str, &str, &[&str]); 22] = [
+    const OFF_THE_THREAD: [(&str, &str, &[&str]); 23] = [
         (
             "mcp.rs",
             include_str!("mcp.rs"),
@@ -642,6 +737,7 @@ mod tests {
         ("tasks.rs", include_str!("tasks.rs"), &[]),
         ("routines.rs", include_str!("routines.rs"), &[]),
         ("launches.rs", include_str!("launches.rs"), &[]),
+        ("late_words.rs", include_str!("late_words.rs"), &[]),
         (
             "sign_in.rs",
             include_str!("sign_in.rs"),
@@ -751,6 +847,50 @@ mod tests {
             variables: BTreeMap::new(),
             home: root.parent().map(Path::to_owned),
         }
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_never_taken_for_no_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        let mut place = place(&root);
+        let read = |place: &Place| place.read_secrets_there();
+        assert!(read(&place).is_err(), "a folder that is gone");
+        std::fs::create_dir(&root).unwrap();
+        assert!(read(&place).is_err(), "a repository's folder left empty");
+        std::fs::write(root.join(".env"), "KEY=invented-value\n").unwrap();
+        // `api` is not on this machine: it holds nothing back.
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        std::fs::create_dir(root.join("api")).unwrap();
+        assert!(read(&place).is_err(), "another repository left empty");
+        // A folder of that name holds no secret of a file.
+        std::fs::create_dir(root.join("api/.env")).unwrap();
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        // Nor does a file that leads nowhere or that its rights refuse, nor a folder they refuse.
+        std::os::unix::fs::symlink("nowhere", root.join("api/.env.local")).unwrap();
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        let refused = |path: &Path, mode: u32| {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let kept = root.join("api/.env.kept");
+        std::fs::write(&kept, "KEY=never-read\n").unwrap();
+        refused(&kept, 0o000);
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        refused(&kept, 0o600);
+        assert_eq!(read(&place).unwrap().len(), 2);
+        refused(&root.join("api"), 0o000);
+        assert_eq!(read(&place).unwrap(), ["invented-value"]);
+        refused(&root.join("api"), 0o700);
+        // Any other failure is no answer.
+        std::os::unix::fs::symlink(".env.loop", root.join("api/.env.loop")).unwrap();
+        assert!(read(&place).is_err(), "a secret file whose read fails");
+
+        // A project that never held anything has nothing to wait for.
+        place.root = dir.path().join("empty");
+        place.repositories.clear();
+        std::fs::create_dir(&place.root).unwrap();
+        assert!(read(&place).unwrap().is_empty());
     }
 
     #[test]
