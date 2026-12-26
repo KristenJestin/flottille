@@ -7239,10 +7239,19 @@ pub(crate) async fn forward_in_project(
         && why.contains("unknown field `chosen`")
     {
         args["launch"] = Value::Null;
-        if let Err(refused) = crate::starts::before(&mut args, project, name) {
-            return refused;
-        }
+        let remotes = crate::link::holders_of(daemon, project)
+            .into_iter()
+            .find(|holder| holder.key == *machine)
+            .map(|holder| holder.remotes)
+            .unwrap_or_default();
+        let note = match crate::starts::before(&mut args, project, name, &remotes) {
+            Ok(note) => note.unwrap_or_default(),
+            Err(refused) => return refused,
+        };
         outcome = forward_to(daemon, grant, tool, &args, aim()).await;
+        if let Outcome::Done(text) | Outcome::Held(text) = &mut outcome {
+            text.push_str(&note);
+        }
     }
     let outcome = older_project(outcome, name);
     match tool {

@@ -1417,7 +1417,9 @@ local child's work; nothing moves your branch.*
   and sends it as a snapshot that changes nothing, which a released version lays as any other. The
   launch says where each repository starts (`starts`: the branch, the commit, how many uncommitted
   files, and why it is not fresh), which the card there and the caller's answer say; a machine of
-  before refuses a launch that says it, and is sent it again without. A `child` on another machine
+  before refuses a launch that says it, and is sent it again without. The branch it starts from is recorded
+  there as its base. The mode of the launch is read once its code is ready, right before it is sent:
+  a tree taken out of Full while its base is fetched starts nothing in Full. A `child` on another machine
   works in a copy of its parent's place: a child still works in its parent's place, which here is the
   same branch on another machine.
 - **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a launch is judged there

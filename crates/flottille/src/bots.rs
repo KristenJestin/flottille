@@ -1305,7 +1305,8 @@ fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             true => format!(
                 "refused: {machine} has no project {project}. To work in it there, agent_launch \
                  with machine {machine} takes it there at once, code and settings: nothing is to \
-                 be added by hand. For this call, name one that has it as machine ({}). {}",
+                 be added by hand; {}. For this call, name one that has it as machine ({}). {}",
+                crate::starts::SAY_IT,
                 names(),
                 brought(machine)
             ),

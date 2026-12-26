@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flottille_core::project::{Project, Repository};
-use flottille_core::workspace::Worktree;
+use flottille_core::workspace::{Action, Step, StepState, Worktree};
 use flottille_link::LaunchStart;
 use serde_json::Value;
 
@@ -28,6 +28,10 @@ const STANDS: Duration = Duration::from_secs(2);
 
 /// The checkouts a refusal says the state of, at most.
 const MOST_SAID: usize = 5;
+
+/// What a text that sends an agent to a launch says of where its session starts.
+pub const SAY_IT: &str = "base says where a session starts: \"base branch\", \"as it is\" or a \
+    branch's name";
 
 /// Why a branch a session goes on from is not at its base.
 const RESUMED: &str = "its branch was there already: it goes on from it";
@@ -59,6 +63,16 @@ struct One {
     start: Start,
     /// The checkout it is taken from: the launcher's place, or the project's main checkout.
     folder: PathBuf,
+    /// Where its branch is already, when the launch names one that is there: its commit, and whether
+    /// it is only as last fetched.
+    there: Option<(String, bool)>,
+}
+
+/// The branch a session works on.
+struct Branch {
+    name: String,
+    /// By the launch, not made of a name of its: one named is gone on with when it is there.
+    named: bool,
 }
 
 /// Where a session starts, as its launcher chose it.
@@ -66,6 +80,9 @@ pub struct Chosen {
     each: Vec<One>,
     /// What "as it is" is a copy of, in words.
     place: String,
+    /// `None` when it keeps the place's own, on another machine, or when what checks the workspace's
+    /// name refuses it.
+    branch: Option<Branch>,
 }
 
 fn refused(text: impl Into<String>) -> Outcome {
@@ -187,11 +204,23 @@ pub async fn chosen(
             ),
         }));
     }
+    let starts: BTreeMap<String, Start> = taken
+        .iter()
+        .map(|path| {
+            let word = words.remove(path);
+            (
+                path.clone(),
+                word.map_or(Start::BaseBranch, |word| Start::of(&word)),
+            )
+        })
+        .collect();
+    let whole = starts.values().all(|start| *start == Start::AsItIs);
+    let branch = branch_of(daemon, &project, args, whole);
     let mut each = Vec::new();
-    for path in taken {
-        let start = words
-            .remove(&path)
-            .map_or(Start::BaseBranch, |word| Start::of(&word));
+    for (path, start) in taken
+        .into_iter()
+        .map(|path| (path.clone(), starts[&path].clone()))
+    {
         let main = workspaces::main_checkout(&project.folder, &path);
         let folder = place
             .iter()
@@ -211,14 +240,37 @@ pub async fn chosen(
                 .await
                 .map_err(failed)?;
         }
-        let repository = project.repositories.iter().find(|r| r.path == path);
+        if start == Start::AsItIs {
+            bundle::standing(&folder)
+                .await
+                .map_err(|why| refused(format!("refused: {why}")))?;
+        }
+        let repository = project
+            .repositories
+            .iter()
+            .find(|r| r.path == path)
+            .expect("a repository taken is the project's")
+            .clone();
+        let there = match &branch {
+            Some(branch) => known(&main, &repository, branch, &start, machine)
+                .await
+                .map_err(failed)?,
+            None => None,
+        };
         each.push(One {
-            repository: repository
-                .expect("a repository taken is the project's")
-                .clone(),
+            repository,
             start,
             folder,
+            there,
         });
+    }
+    // Here, the card of the workspace says it.
+    if machine
+        && let Some(Branch { name, .. }) = &branch
+        && let Some(why) = project.branch_refusal(name)
+        && each.iter().all(|one| one.there.is_none())
+    {
+        return Err(refused(format!("refused: {why}: give a branch that does")));
     }
     Ok(Some(Chosen {
         each,
@@ -226,16 +278,99 @@ pub async fn chosen(
             true => "this agent's place".to_owned(),
             false => format!("the main checkout of {}", project.name),
         },
+        branch,
     }))
+}
+
+/// The branch the session of the call `args` works on: the one it names, or the project's own for
+/// the workspace's name, for its title on another machine. `None` for a place taken whole to another
+/// machine, which keeps its own, and for a workspace whose name is refused by what checks it.
+fn branch_of(daemon: &Daemon, project: &Project, args: &Value, whole: bool) -> Option<Branch> {
+    let made = match args["new_workspace"].as_str() {
+        Some(name) => {
+            let taken = || daemon.read(|store| store.workspace(&project.name, name));
+            let fits = flottille_core::project::valid_name(name)
+                && flottille_core::workspace::reserved(name).is_none()
+                && matches!(taken(), Ok(None));
+            if !fits {
+                return None;
+            }
+            name.to_owned()
+        }
+        None => {
+            let title = args["title"].as_str().unwrap_or_default();
+            let mut name = flottille_core::project::slug(title);
+            name.truncate(48);
+            match name.trim_end_matches('-') {
+                "" => "session".to_owned(),
+                name => name.to_owned(),
+            }
+        }
+    };
+    match args["branch"].as_str() {
+        Some(name) => Some(Branch {
+            name: name.to_owned(),
+            named: true,
+        }),
+        None if whole && args["new_workspace"].is_null() => None,
+        None => Some(Branch {
+            name: project.default_branch(&made),
+            named: false,
+        }),
+    }
+}
+
+/// Where `branch` is in the repository at `main`, as is known without its remote, when the launch
+/// goes on with it; what is already known to be refused of it is refused.
+async fn known(
+    main: &Path,
+    repository: &Repository,
+    branch: &Branch,
+    start: &Start,
+    machine: bool,
+) -> Result<Option<(String, bool)>, Failure> {
+    let (path, name) = (&repository.path, &branch.name);
+    workspaces::check_branch(main, name).await?;
+    workspaces::refuse_taken(main, path, name, branch.named).await?;
+    if !branch.named {
+        return Ok(None);
+    }
+    let local = workspaces::commit_of(main, &format!("refs/heads/{name}")).await?;
+    let there = match local {
+        Some(commit) => Some((commit, false)),
+        None => {
+            let tracked = format!("refs/remotes/{}/{name}", repository.remote);
+            let commit = workspaces::commit_of(main, &tracked).await?;
+            commit.map(|commit| (commit, true))
+        }
+    };
+    if there.is_some() && *start == Start::AsItIs {
+        return Err(Failure::refused(workspaces::there_already(name, path)));
+    }
+    // A copy on another machine takes it from no checkout.
+    if !machine {
+        workspaces::refuse_checked_out(main, path, name).await?;
+    }
+    Ok(there)
 }
 
 /// The arguments `args` of a launch in the project `project` of the machine `machine`, of a
 /// released version that knows no choice, as it takes them: what it does unsaid is left out, and
-/// what it cannot do refused here.
-pub fn before(args: &mut Value, project: &str, machine: &str) -> Result<(), Outcome> {
+/// what it cannot do refused here. `remotes` are those it lists of that project, none when it says
+/// none. What is to be added to its answer: that it starts by itself what `base` may leave out.
+pub fn before(
+    args: &mut Value,
+    project: &str,
+    machine: &str,
+    remotes: &[String],
+) -> Result<Option<String>, Outcome> {
     if !crate::tree::starts_session(args) || !args["new_workspace"].is_string() {
-        return Ok(());
+        return Ok(None);
     }
+    let unsaid = || refused(format!("refused: {}", checkout_choices(project, None)));
+    let named: Option<Vec<String>> =
+        serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
+    let mut note = None;
     let word = |word: &str| match Start::of(word) {
         Start::BaseBranch => Ok(None),
         Start::Branch(branch) => Ok(Some(branch)),
@@ -245,12 +380,29 @@ pub fn before(args: &mut Value, project: &str, machine: &str) -> Result<(), Outc
         ))),
     };
     let base = match serde_json::from_value(args["base"].clone()).unwrap_or_default() {
-        None => {
-            let choices = checkout_choices(project, None);
-            return Err(refused(format!("refused: {choices}")));
-        }
+        None => return Err(unsaid()),
+        Some(BaseChoice::Each(each)) if each.is_empty() => return Err(unsaid()),
         Some(BaseChoice::Every(all)) => word(&all)?.map(Value::from),
         Some(BaseChoice::Each(each)) => {
+            // Each remote is a repository at least. Which has which is not said.
+            let left_out = match &named {
+                Some(named) => named.iter().any(|path| !each.contains_key(path)),
+                None => remotes.len() > each.len(),
+            };
+            if left_out {
+                return Err(refused(format!(
+                    "refused: base leaves out a repository of {project} on {machine}: for each \
+                     repository the workspace takes, {}",
+                    checkout_choices(project, None)
+                )));
+            }
+            if named.is_none() && remotes.is_empty() {
+                note = Some(format!(
+                    " {machine} runs an older Flottille and does not say the repositories of \
+                     {project}: one that base leaves out starts from that machine's own base \
+                     branch."
+                ));
+            }
             let mut left = serde_json::Map::new();
             for (path, said) in each {
                 if let Some(branch) = word(&said)? {
@@ -266,7 +418,7 @@ pub fn before(args: &mut Value, project: &str, machine: &str) -> Result<(), Outc
             None => args.remove("base"),
         };
     }
-    Ok(())
+    Ok(note)
 }
 
 /// What the checkouts `place` of `project` are on, in words: `None` when it takes too long to say.
@@ -315,11 +467,13 @@ fn short(commit: &str) -> &str {
     commit.get(..9).unwrap_or(commit)
 }
 
-fn files(count: u64) -> String {
+/// `count` uncommitted files, or that git could not say it.
+fn files(count: Option<u64>) -> String {
     match count {
-        0 => "no uncommitted change".to_owned(),
-        1 => "1 uncommitted file".to_owned(),
-        n => format!("{n} uncommitted files"),
+        None => "uncommitted changes git could not list".to_owned(),
+        Some(0) => "no uncommitted change".to_owned(),
+        Some(1) => "1 uncommitted file".to_owned(),
+        Some(n) => format!("{n} uncommitted files"),
     }
 }
 
@@ -339,6 +493,20 @@ impl Chosen {
         let mut says = Vec::new();
         for one in &self.each {
             let path = &one.repository.path;
+            let who = match self.each.len() {
+                1 => "It".to_owned(),
+                _ => format!("The repository {path}"),
+            };
+            let named = self.branch.as_ref().filter(|branch| branch.named);
+            if let (Some(branch), Some((at, tracked))) = (named, &one.there) {
+                let last = if *tracked { " as last fetched" } else { "" };
+                says.push(format!(
+                    "{who} goes on from the branch {}, which is there already, at {}{last}",
+                    branch.name,
+                    short(at)
+                ));
+                continue;
+            }
             let from = match &one.start {
                 Start::AsItIs => {
                     let on = stands(&one.folder, &one.repository).await;
@@ -355,16 +523,21 @@ impl Chosen {
                         self.place,
                         on.unwrap_or_else(|| "on no branch".to_owned()),
                         at.as_deref().map_or("no commit", short),
-                        files(changed.map_or(0, |changed| changed.lines().count() as u64)),
+                        files(changed.map(|changed| changed.lines().count() as u64)),
                     )
                 }
                 Start::Branch(branch) => self::fetched(one, std::slice::from_ref(branch)).await,
                 Start::BaseBranch => self::fetched(one, &one.repository.base).await,
             };
-            says.push(match self.each.len() {
-                1 => format!("It starts from {from}"),
-                _ => format!("The repository {path} starts from {from}"),
-            });
+            // Whether the remote has a branch nobody here has is read when the workspace is made.
+            let or = match (named, &one.start) {
+                (Some(branch), Start::BaseBranch | Start::Branch(_)) => format!(
+                    "; if {} has {} already, it goes on from it instead",
+                    one.repository.remote, branch.name
+                ),
+                _ => String::new(),
+            };
+            says.push(format!("{who} starts from {from}{or}"));
         }
         says
     }
@@ -414,6 +587,7 @@ impl Chosen {
     ) -> Vec<LaunchStart> {
         let worktrees: Vec<Worktree> =
             serde_json::from_value(made["repositories"].clone()).unwrap_or_default();
+        let steps: Vec<Step> = serde_json::from_value(made["steps"].clone()).unwrap_or_default();
         let mut began = Vec::new();
         for worktree in worktrees {
             let one = self
@@ -428,13 +602,31 @@ impl Chosen {
                 }
                 _ => None,
             };
+            // What was not laid did not come.
+            let failed = steps.iter().find(|step| {
+                step.action == Action::Worktree
+                    && step.repository.as_ref() == Some(&worktree.path)
+                    && step.state == StepState::Failed
+            });
+            let failed = failed.map(|step| {
+                let why = step.failure.as_ref().map(|failure| failure.output.trim());
+                let why = why.unwrap_or("no reason given");
+                match worktree.brought {
+                    Some(_) => format!("its uncommitted changes were not brought: {why}"),
+                    None => format!("it could not be made: {why}"),
+                }
+            });
             began.push(LaunchStart {
-                changes: taken.get(&worktree.path).map(|(_, files)| *files),
+                changes: match failed {
+                    Some(_) => None,
+                    None => taken.get(&worktree.path).map(|(_, files)| *files),
+                },
                 branch: resumed.unwrap_or(&worktree.base.branch).to_owned(),
                 commit: tip.unwrap_or(worktree.base.commit),
-                note: match resumed {
-                    Some(_) => Some(RESUMED.to_owned()),
-                    None => worktree.base.note,
+                note: match (failed, resumed) {
+                    (Some(failed), _) => Some(failed),
+                    (None, Some(_)) => Some(RESUMED.to_owned()),
+                    (None, None) => worktree.base.note,
                 },
                 path: worktree.path,
             });
@@ -442,30 +634,28 @@ impl Chosen {
         began
     }
 
-    /// Whether all of it is the place as it is.
-    pub fn whole_place(&self) -> bool {
-        self.each.iter().all(|one| one.start == Start::AsItIs)
+    /// The branch it works on; none when it keeps that of the place.
+    pub fn branch(&self) -> Option<&str> {
+        self.branch.as_ref().map(|branch| branch.name.as_str())
     }
 
-    /// What of it goes to another machine, into `snapshots`, on the new branch `branch` (that of the
-    /// place, when none is named): what is fetched is fetched here, so that a machine that never
+    /// What of it goes to another machine, into `snapshots`, on its branch: what is fetched is fetched here, so that a machine that never
     /// saw the forge starts at its commit.
     pub async fn sent(
         &self,
         snapshots: &mut Snapshots,
-        branch: Option<&str>,
         machine: &str,
     ) -> Result<Vec<LaunchStart>, String> {
         let unsent = |why: String| unsent(machine, &why);
         let mut starts = Vec::new();
         for one in &self.each {
             let (path, remote) = (&one.repository.path, &one.repository.remote);
-            let there = match branch {
-                Some(branch) => workspaces::tip_of(&one.folder, remote, branch)
+            let there = match &self.branch {
+                Some(Branch { name, named: true }) => workspaces::tip_of(&one.folder, remote, name)
                     .await
                     .map_err(|failure| failure.message)?
-                    .map(|tip| (branch, tip)),
-                None => None,
+                    .map(|tip| (name.as_str(), tip)),
+                _ => None,
             };
             let start = match (&one.start, there) {
                 (Start::AsItIs, Some((branch, _))) => {
@@ -503,7 +693,7 @@ impl Chosen {
                     let base = workspaces::base_of(&one.folder, &one.repository, chosen, false)
                         .await
                         .map_err(|failure| failure.message)?;
-                    let on = branch.unwrap_or(&base.branch);
+                    let on = self.branch().unwrap_or(&base.branch);
                     snapshots
                         .start(&one.folder, on, &base.commit)
                         .await
@@ -519,7 +709,7 @@ impl Chosen {
             };
             starts.push(start);
         }
-        if let Some(branch) = branch {
+        if let Some(branch) = self.branch() {
             snapshots.named(branch);
         }
         Ok(starts)
@@ -554,7 +744,7 @@ pub fn said(starts: &[LaunchStart]) -> String {
     let one = |start: &LaunchStart| {
         let at = format!("{} at {}", start.branch, short(&start.commit));
         match (start.changes, &start.note) {
-            (Some(count), _) => format!("{at} as it was, with {}", files(count)),
+            (Some(count), _) => format!("{at} as it was, with {}", files(Some(count))),
             (None, None) => format!("{at}, fetched now"),
             (None, Some(note)) => format!("{at} ({note})"),
         }
@@ -625,21 +815,21 @@ mod tests {
     fn a_machine_of_a_version_before_is_sent_a_start_it_knows() {
         // Its own rule is the project's base branch, fetched: left out.
         let mut args = launch(json!("base branch"));
-        assert!(before(&mut args, "site", "server").is_ok());
+        assert!(before(&mut args, "site", "server", &[]).is_ok());
         assert!(args.get("base").is_none(), "{args}");
 
         let mut args = launch(json!({"api": "base branch", "web": "develop"}));
-        assert!(before(&mut args, "site", "server").is_ok());
+        assert!(before(&mut args, "site", "server", &[]).is_ok());
         assert_eq!(args["base"], json!({"web": "develop"}));
 
         let mut args = launch(json!("as it is"));
-        let Err(Outcome::Refused(why)) = before(&mut args, "site", "server") else {
+        let Err(Outcome::Refused(why)) = before(&mut args, "site", "server", &[]) else {
             panic!("it cannot start as it is");
         };
         assert!(why.contains("server runs an older Flottille"), "{why}");
 
         let mut args = launch(Value::Null);
-        let Err(Outcome::Refused(why)) = before(&mut args, "site", "server") else {
+        let Err(Outcome::Refused(why)) = before(&mut args, "site", "server", &[]) else {
             panic!("it does not say where it starts");
         };
         assert_eq!(why, format!("refused: {}", checkout_choices("site", None)));
@@ -659,5 +849,130 @@ mod tests {
         assert_eq!(unfit(&[start(".", &"a".repeat(40))], &repositories), None);
         assert!(unfit(&[start("api", &"a".repeat(40))], &repositories).is_some());
         assert!(unfit(&[start(".", "not one")], &repositories).is_some());
+    }
+
+    #[test]
+    fn a_base_that_leaves_a_repository_out_is_no_silent_start_on_a_version_before() {
+        let sent = |base: Value, more: Value, remotes: &[&str]| {
+            let mut args = launch(base);
+            for (key, value) in more.as_object().unwrap() {
+                args[key] = value.clone();
+            }
+            let remotes: Vec<String> = remotes.iter().map(|r| (*r).to_owned()).collect();
+            match before(&mut args, "site", "server", &remotes) {
+                Ok(note) => note.unwrap_or_default(),
+                Err(Outcome::Refused(why)) => why,
+                Err(_) => panic!("neither sent nor refused"),
+            }
+        };
+        let choices = checkout_choices("site", None);
+        assert_eq!(
+            sent(json!({}), json!({}), &[]),
+            format!("refused: {choices}")
+        );
+        // It lists two remotes, or the launch names two repositories: one is left out.
+        let one = json!({"api": "develop"});
+        for (more, remotes) in [
+            (json!({}), &["h/api", "h/web"][..]),
+            (json!({"repositories": ["api", "web"]}), &[]),
+        ] {
+            let why = sent(one.clone(), more, remotes);
+            assert!(
+                why.starts_with("refused: base leaves out a repository"),
+                "{why}"
+            );
+            assert!(why.ends_with(&choices), "{why}");
+        }
+        // It says nothing of them: the answer says whose start the others take.
+        let note = sent(one.clone(), json!({}), &[]);
+        assert!(
+            note.contains("starts from that machine's own base branch"),
+            "{note}"
+        );
+        assert_eq!(sent(one, json!({}), &["h/api"]), "");
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(dir).args(args);
+        for (name, value) in [
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_AUTHOR_NAME", "Ada"),
+            ("GIT_AUTHOR_EMAIL", "ada@example.invalid"),
+            ("GIT_COMMITTER_NAME", "Ada"),
+            ("GIT_COMMITTER_EMAIL", "ada@example.invalid"),
+        ] {
+            command.env(name, value);
+        }
+        let output = command
+            .env("HOME", crate::git::tests::home())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// The place of a launch that starts as it is: a repository on `main` with one new file.
+    fn as_it_is(dir: &Path) -> Chosen {
+        git(dir, &["init", "--quiet", "--initial-branch=main"]);
+        git(dir, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        let repository = json!({"path": ".", "base": ["main"]});
+        Chosen {
+            each: vec![One {
+                repository: serde_json::from_value(repository).unwrap(),
+                start: Start::AsItIs,
+                folder: dir.to_owned(),
+                there: None,
+            }],
+            place: "this agent's place".to_owned(),
+            branch: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_card_never_says_no_change_of_a_place_git_could_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = as_it_is(dir.path());
+        let said = chosen.says().await.join(" ");
+        assert!(said.ends_with("with 1 uncommitted file"), "{said}");
+
+        std::fs::write(dir.path().join(".git/index"), "not an index").unwrap();
+
+        let said = chosen.says().await.join(" ");
+        assert!(
+            said.ends_with("with uncommitted changes git could not list"),
+            "{said}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_says_brought_only_what_was_laid() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = as_it_is(dir.path());
+        let taken = chosen.taken().await.unwrap();
+        let (snapshot, _) = &taken["."];
+        let made = |state: &str, failure: Value| {
+            json!({
+                "repositories": [{"path": ".", "brought": snapshot.commit, "base": {
+                    "branch": "main", "remote": "origin", "ref": "refs/heads/main",
+                    "commit": snapshot.head, "fetched_now": false, "fetched_at": null}}],
+                "steps": [{"position": 0, "repository": ".", "kind": "worktree",
+                    "state": state, "failure": failure}]})
+        };
+
+        let laid = said(&chosen.began(&made("done", Value::Null), &taken).await);
+        assert!(
+            laid.ends_with("as it was, with 1 uncommitted file"),
+            "{laid}"
+        );
+
+        let failure = json!({"doing": "git worktree add .", "output": "it has changes of its own"});
+        let not = said(&chosen.began(&made("failed", failure), &taken).await);
+        assert!(
+            not.ends_with("(its uncommitted changes were not brought: it has changes of its own)"),
+            "{not}"
+        );
     }
 }

@@ -231,7 +231,7 @@ A tool that names a project only to find a session by its title (`sessions`, `se
 ## The sessions it launches
 
 A bot launches real root sessions, the user's own: `agent_launch {"kind": "led", "title",
-"brief", project?, workspace? | new_workspace?, machine?}` (`docs/tools.md`, "Sessions an agent
+"brief", project?, workspace? | new_workspace? + base, machine? + base}` (`docs/tools.md`, "Sessions an agent
 starts"), the bot as their pilot (`led_by`). **A bot leads every session it launches** (#2121):
 `handed` is refused, whatever its role or a reason says (`refused: a bot leads every session it
 launches; the user starts a session of their own from the window`), and neither its tool nor its

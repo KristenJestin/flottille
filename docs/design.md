@@ -235,7 +235,7 @@ with the result sizes, descriptions and annotations of `reference/mcp.md` §4:
 
 Flottille's own tools:
 
-- `agent_launch {kind, title, brief, model?, role?, workspace? | new_workspace? + repositories?}`:
+- `agent_launch {kind, title, brief, model?, role?, workspace? | new_workspace? + base + repositories?}`:
   `kind` is required and never guessed. `child` starts a child in the caller's own place, never
   another (a workspace named is refused, naming `led`), refused (never queued) above the caps.
   `led` and `handed`, for a root only, start a session in a workspace (existing or new, which says

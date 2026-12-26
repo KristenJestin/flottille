@@ -1247,6 +1247,7 @@ async fn place_travels(
     let travelled = Travelled {
         from: name.to_owned(),
         repositories,
+        bases: launch.map(crate::launches::bases_of).unwrap_or_default(),
         setup: launch.is_some(),
     };
     let read = launch.and_then(crate::launches::services_read);

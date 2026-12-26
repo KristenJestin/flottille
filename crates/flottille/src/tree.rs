@@ -604,7 +604,6 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
             role: role.name.to_owned(),
             task,
             starts,
-            branch: asked.branch.clone(),
         };
         let project = copied.as_deref().unwrap_or(&caller.project);
         return crate::launches::launch(daemon, caller, project, machine, remote).await;

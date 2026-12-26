@@ -10,8 +10,8 @@ use crate::remote_bot_reads::machines;
 use crate::remote_bot_scope::{bot, no_request, passed};
 use crate::remote_bot_sessions::task_for;
 use crate::remote_launch::{
-    Machine, allowing, done, folder_of, launch_ask, launched, pc_and_server, refused, sent_with,
-    server_user, titled,
+    Machine, allowing, done, eventually, folder_of, launch_ask, launched, pc_and_server, refused,
+    sent_with, server_user, titled,
 };
 
 use flottille_link::{BotScope, Call, MachineMessage};
@@ -199,6 +199,15 @@ fn a_launch_from_the_base_starts_at_the_forge_s_commit_wherever_it_runs() {
     };
     assert_eq!(branch("There"), "there");
     assert_eq!(branch("Release"), "fix/notes");
+    // What it started from is its base there, as it is here.
+    let base = |title: &str| {
+        let name = titled(&server, title)["workspace"].clone();
+        let asked = json!({"project": "app", "name": name});
+        let shown = server.user.call("workspace.show", asked).unwrap();
+        shown["repositories"][0]["base"]["branch"].clone()
+    };
+    assert_eq!(base("There"), "main");
+    assert_eq!(base("Release"), "release");
     // The caller's place is not touched, and nothing of the sending stays in it.
     let place = pc.folder();
     assert_eq!(pc.git(&place, &["branch", "--show-current"]), "feat/export");
@@ -401,6 +410,153 @@ fn a_launch_says_what_it_started_from() {
     );
     assert!(there.contains(&from_base), "{there}");
     assert!(!there.contains("its uncommitted changes"), "{there}");
+}
+
+#[test]
+fn a_branch_nobody_named_is_never_gone_on_with_here_nor_elsewhere() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    pc.wait_for_offer("server", 12);
+    let (_, _, _) = forge(&pc);
+    let place = pc.folder();
+    pc.git(&place, &["branch", "old", "main"]);
+    let old = pc.git(&place, &["rev-parse", "old"]);
+    let (_root, mcp) = pc.root("full");
+
+    let here = launched(
+        &mcp,
+        led(
+            "Old",
+            json!({"new_workspace": "old", "base": "base branch"}),
+        ),
+    );
+    let there = launched(
+        &mcp,
+        led("Old", json!({"machine": "server", "base": "base branch"})),
+    );
+
+    assert!(
+        refused(&here).contains("the branch old already exists in .: choose another"),
+        "{}",
+        here.text
+    );
+    assert_eq!(refused(&here), refused(&there));
+    assert!(server.agents().is_empty(), "{:#?}", server.agents());
+
+    // Named, it is gone on with.
+    let answer = launched(
+        &mcp,
+        led(
+            "Old",
+            json!({"machine": "server", "base": "base branch", "branch": "old"}),
+        ),
+    );
+    assert!(done(&answer).contains(short(&old)), "{}", answer.text);
+    assert_eq!(on(&server, "Old").0, old);
+}
+
+#[test]
+fn a_card_says_the_branch_gone_on_with_and_asks_nothing_known_to_be_refused() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), Some(""));
+    pc.wait_for_offer("server", 12);
+    let place = pc.folder();
+    pc.git(&place, &["branch", "fix/notes", "main"]);
+    let notes = pc.git(&place, &["rev-parse", "fix/notes"]);
+    let (_root, mcp) = pc.root("ask");
+    let named = |base: &str, branch: &str| {
+        led(
+            "Notes",
+            json!({"new_workspace": "notes", "base": base, "branch": branch}),
+        )
+    };
+
+    // It is there: no start from the base is said.
+    done(&launched(&mcp, named("base branch", "fix/notes")));
+    let says = pc.requests()[0]["says"].to_string();
+    assert!(
+        says.contains(&format!(
+            "It goes on from the branch fix/notes, which is there already, at {}",
+            short(&notes)
+        )),
+        "{says}"
+    );
+    assert!(!says.contains("fetched once allowed"), "{says}");
+    let asked = pc.requests().len();
+
+    // A branch that is there, one a checkout is on, and a checkout on no branch.
+    let answer = launched(&mcp, named("as it is", "fix/notes"));
+    assert!(
+        refused(&answer).contains("already exists"),
+        "{}",
+        answer.text
+    );
+    let answer = launched(&mcp, named("base branch", "feat/export"));
+    assert!(
+        refused(&answer).contains("is checked out in"),
+        "{}",
+        answer.text
+    );
+    pc.git(&place, &["checkout", "--quiet", "--detach"]);
+    for more in [
+        json!({"new_workspace": "notes", "base": "as it is"}),
+        json!({"machine": "server", "base": "as it is"}),
+    ] {
+        let answer = launched(&mcp, led("Notes", more));
+        assert!(
+            refused(&answer).contains("is not on a branch"),
+            "{}",
+            answer.text
+        );
+    }
+    assert_eq!(pc.requests().len(), asked, "{:#?}", pc.requests());
+    assert!(no_request(&server), "{:#?}", server.requests());
+}
+
+#[test]
+fn a_tree_taken_out_of_full_while_its_place_is_read_starts_nothing_in_full() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    pc.wait_for_offer("server", 12);
+    // A filter of the user's holds the reading of the place until the test lets it go.
+    let place = pc.folder();
+    let (reading, hold) = (pc.user.path("reading"), pc.user.path("hold"));
+    std::fs::write(&hold, "").unwrap();
+    let script = pc.user.path("slow.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "touch {}\nwhile [ -e {} ]; do sleep 0.1; done\ncat\n",
+            reading.display(),
+            hold.display()
+        ),
+    )
+    .unwrap();
+    pc.git(
+        &place,
+        &[
+            "config",
+            "filter.slow.clean",
+            &format!("sh {}", script.display()),
+        ],
+    );
+    std::fs::write(place.join(".gitattributes"), "slow.txt filter=slow\n").unwrap();
+    std::fs::write(place.join("slow.txt"), "slow\n").unwrap();
+    let (root, mcp) = pc.root("full");
+
+    std::thread::scope(|scope| {
+        let launching = scope.spawn(|| {
+            launched(
+                &mcp,
+                led("Slow", json!({"machine": "server", "base": "as it is"})),
+            )
+        });
+        eventually("the place being read", || reading.exists());
+        pc.user
+            .call("agent.mode", json!({"agent": root, "mode": "auto"}))
+            .unwrap();
+        std::fs::remove_file(&hold).unwrap();
+        done(&launching.join().unwrap());
+    });
+
+    assert_eq!(titled(&server, "Slow")["gate_mode"], "auto");
 }
 
 /// A bot's launch in the server's project `site`, as `caller`'s machine sends it, `launch` naming it.

@@ -3499,10 +3499,11 @@ async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Ou
         }
     }
     if brings {
-        text.push_str(
+        text.push_str(&format!(
             "\nagent_launch with machine takes a project it brings there at once, code and \
-             settings: nothing is to be added by hand.",
-        );
+             settings: nothing is to be added by hand; {}.",
+            crate::starts::SAY_IT
+        ));
         if needs.values().any(|needed| !needed.is_empty()) {
             text.push_str(
                 " A file one needs comes from the vault: the launch waits for the user, whose \

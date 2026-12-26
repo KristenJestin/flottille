@@ -1116,6 +1116,8 @@ pub struct Travelled {
     /// The machine it came from, as the base's note says it.
     pub from: String,
     pub repositories: BTreeMap<String, (String, String)>,
+    /// The branch each started from there, when its launch says it: its base here.
+    pub bases: BTreeMap<String, String>,
     /// Whether its setup comes with it: only for a launch this machine's gate judged, which runs
     /// it only once the launch is allowed (`launches::holds`).
     pub setup: bool,
@@ -1239,7 +1241,7 @@ pub async fn create_from(
             repositories.push(Worktree {
                 path: path.clone(),
                 base: Base {
-                    branch: branch.clone(),
+                    branch: travelled.bases.get(path).unwrap_or(&branch).clone(),
                     remote: repository.remote.clone(),
                     reference: tip.clone(),
                     commit: tip.clone(),
@@ -1256,7 +1258,11 @@ pub async fn create_from(
             continue;
         }
         if let Some(snapshot) = brought.get(path) {
-            let there = tip_of(&main, &repository.remote, &branch).await?;
+            refuse_taken(&main, path, &branch, named).await?;
+            let there = match named {
+                true => tip_of(&main, &repository.remote, &branch).await?,
+                false => None,
+            };
             if there.is_some() {
                 return Err(Failure::refused(there_already(&branch, path)));
             }
@@ -1284,20 +1290,8 @@ pub async fn create_from(
         let local = commit_of(&main, &format!("refs/heads/{branch}"))
             .await?
             .is_some();
-        if local && let Some(elsewhere) = checked_out_in(&main, &branch).await? {
-            return Err(Failure::refused(format!(
-                "the branch {branch} is checked out in {elsewhere} for {path}: a workspace \
-                 cannot take it while it is; switch that checkout to another branch, or choose \
-                 another branch"
-            )));
-        }
-        // Only a branch the user names is resumed: under the default name, a branch already
-        // there is a leftover of an earlier workspace, never work to go on with.
-        if local && !named {
-            return Err(Failure::refused(format!(
-                "the branch {branch} already exists in {path}: choose another name or branch"
-            )));
-        }
+        refuse_checked_out(&main, path, &branch).await?;
+        refuse_taken(&main, path, &branch, named).await?;
         let resumed = named
             && (local || on_remote(&main, &repository.remote, &branch, asked.offline).await?);
         repositories.push(Worktree {
@@ -1409,6 +1403,40 @@ pub fn notes(made: &Value) -> String {
         }
     }
     said
+}
+
+/// Refuses `branch` while a checkout of the repository `path`, at `main`, is on it.
+pub(crate) async fn refuse_checked_out(
+    main: &Path,
+    path: &str,
+    branch: &str,
+) -> Result<(), Failure> {
+    match checked_out_in(main, branch).await? {
+        None => Ok(()),
+        Some(elsewhere) => Err(Failure::refused(format!(
+            "the branch {branch} is checked out in {elsewhere} for {path}: a workspace \
+             cannot take it while it is; switch that checkout to another branch, or choose \
+             another branch"
+        ))),
+    }
+}
+
+/// Refuses `branch` when the repository `path`, at `main`, has it and nobody `named` it. Only a
+/// branch named is resumed: under a name made for it, a branch already there is a leftover of an
+/// earlier workspace, never work to go on with.
+pub(crate) async fn refuse_taken(
+    main: &Path,
+    path: &str,
+    branch: &str,
+    named: bool,
+) -> Result<(), Failure> {
+    let of = format!("refs/heads/{branch}");
+    if !named && commit_of(main, &of).await?.is_some() {
+        return Err(Failure::refused(format!(
+            "the branch {branch} already exists in {path}: choose another name or branch"
+        )));
+    }
+    Ok(())
 }
 
 /// Why a session cannot start as its launcher's place is on `branch`, which `path` has already.
@@ -3157,6 +3185,9 @@ pub fn resume_at_start(daemon: &Arc<Daemon>) {
             return;
         }
     };
+    let worktrees = workspaces.iter().flat_map(|w| &w.repositories);
+    let brought = worktrees.filter_map(|w| w.brought.clone()).collect();
+    tokio::spawn(sweep_snapshots(daemon.clone(), brought, now_ms() / 1000));
     let mut removals = daemon.read(Store::removals).unwrap_or_else(|error| {
         eprintln!("flottille daemon: reading the removals: {error}");
         HashMap::new()
@@ -3178,6 +3209,18 @@ pub fn resume_at_start(daemon: &Arc<Daemon>) {
         }
         daemon.preparing.lock().unwrap().insert(workspace.id);
         tokio::spawn(prepare(daemon.clone(), workspace.id, None));
+    }
+}
+
+/// Removes the snapshots of launches cut by the last stop, but for those `kept`, which a workspace is
+/// still to be given: those of a launch made since `since` are its own.
+async fn sweep_snapshots(daemon: Arc<Daemon>, kept: Vec<String>, since: u64) {
+    for project in projects::all(&daemon) {
+        for repository in &project.repositories {
+            let main = main_checkout(&project.folder, &repository.path);
+            // One that is not there or does not answer is swept another time.
+            let _ = git::bundle::sweep(&main, since, &kept).await;
+        }
     }
 }
 

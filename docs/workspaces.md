@@ -129,7 +129,9 @@ string for every repository taken. `agent_launch` with `new_workspace` requires 
 takes `"base branch"` and `"as it is"` (`docs/tools.md`, "Where a session starts"): with the latter
 the base of a repository is the branch and the commit of the place it is taken from, whose
 uncommitted work, a snapshot made as one that goes to another machine is (`docs/remote.md`, "What
-travels"), is laid once on the worktree as uncommitted changes.
+travels"), is laid once on the worktree as uncommitted changes: a laying cut by a stop is done again when the
+preparation goes on, unless something else was written there since. The snapshot of a launch cut
+before its workspace was made goes at the next start of the daemon.
 
 ## The base of each branch
 

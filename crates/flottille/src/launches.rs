@@ -64,8 +64,6 @@ pub struct Asked {
     pub task: Option<u64>,
     /// Where a session starts; a child in its parent's place as it is.
     pub starts: Option<Chosen>,
-    /// The name of a session's branch there.
-    pub branch: Option<String>,
 }
 
 type Done = Result<Outcome, Outcome>;
@@ -159,7 +157,7 @@ pub async fn launch(
     let remote = runner_named(daemon, machine, "start")
         .await
         .map_err(refused)?;
-    let (link, key) = remote.link_to(machine).map_err(|why| {
+    remote.link_to(machine).map_err(|why| {
         refused(format!(
             "refused: {}",
             actioned(&why, machine, &asked.provider)
@@ -216,12 +214,7 @@ pub async fn launch(
         false => None,
     };
     let place = place_of(daemon, caller.workspace.as_deref(), &project)?;
-    let branch = match &asked.starts {
-        Some(starts) if asked.branch.is_some() || !starts.whole_place() => {
-            Some(new_branch(&project, &place[0].1, &asked).await?)
-        }
-        _ => None,
-    };
+    let branch = asked.starts.as_ref().and_then(Chosen::branch);
     let identities = crate::travelled::identities(&project, &place).await;
     let settings = projects::travelling(daemon, &project.name).map_err(|f| refused(f.message))?;
     if serde_json::to_string(&settings)
@@ -240,15 +233,10 @@ pub async fn launch(
     let copied = copied
         .await
         .map_err(|why| refused(format!("refused: {why}")))?;
-    let (tree, mode) = mode_sent(daemon, caller);
     let launch = flottille_core::agent::new_id().map_err(|error| refused(error.to_string()))?;
     let mut snapshots = Snapshots::of(&launch);
     let taken = match &asked.starts {
-        Some(starts) => {
-            starts
-                .sent(&mut snapshots, branch.as_deref(), machine)
-                .await
-        }
+        Some(starts) => starts.sent(&mut snapshots, machine).await,
         None => {
             let mut taken = Ok(Vec::new());
             for (_, folder) in &place {
@@ -261,7 +249,7 @@ pub async fn launch(
         }
     };
     let taken = match branch {
-        Some(branch) => taken.map(|starts| (starts, branch)),
+        Some(branch) => taken.map(|starts| (starts, branch.to_owned())),
         None => match (taken, branch_of(&place[0].1).await) {
             (Ok(starts), Ok(branch)) => Ok((starts, branch)),
             (Err(why), _) => Err(why),
@@ -275,6 +263,28 @@ pub async fn launch(
             return Err(refused(format!("refused: {why}")));
         }
     };
+    // Read from here on, with no wait before it is sent: what was fetched and taken took its time, and
+    // the mode is the one its tree has now, over the link that is there now.
+    let left = project.name.as_str();
+    let left =
+        crate::bots::is_bot(daemon, &caller.id) && !crate::bots::covers(daemon, &caller.id, left);
+    let linked = match left {
+        true => Err(format!(
+            "the project {} left your scope meanwhile",
+            project.name
+        )),
+        false => remote
+            .link_to(machine)
+            .map_err(|why| actioned(&why, machine, &asked.provider)),
+    };
+    let (link, key) = match linked {
+        Ok(linked) => linked,
+        Err(why) => {
+            snapshots.remove().await;
+            return Err(refused(format!("refused: {why}")));
+        }
+    };
+    let (tree, mode) = mode_sent(daemon, caller);
     let mut message = LaunchAsk {
         launch: launch.clone(),
         caller: caller.id.clone(),
@@ -439,30 +449,10 @@ async fn launch_judged(
     }
 }
 
-/// The branch a session on another machine works on, which its place there does not name: the one
-/// asked, or the project's own for its title.
-async fn new_branch(
-    project: &Project,
-    folder: &std::path::Path,
-    asked: &Asked,
-) -> Result<String, Outcome> {
-    let branch = asked.branch.clone().unwrap_or_else(|| {
-        let mut name = flottille_core::project::slug(&asked.title);
-        name.truncate(48);
-        project.default_branch(match name.trim_end_matches('-') {
-            "" => "session",
-            name => name,
-        })
-    });
-    crate::workspaces::check_branch(folder, &branch)
-        .await
-        .map_err(|f| refused(format!("refused: {}", f.message)))?;
-    if let Some(why) = project.branch_refusal(&branch)
-        && !(asked.branch.is_some() && crate::workspaces::may_resume(project, None, &branch).await)
-    {
-        return Err(refused(format!("refused: {why}: give a branch that does")));
-    }
-    Ok(branch)
+/// The branch each repository of `launch`, sent here, started from, by its path.
+pub(crate) fn bases_of(launch: &Launch) -> std::collections::BTreeMap<String, String> {
+    let starts = starts_of(&launch.asked["asked"]).into_iter();
+    starts.map(|start| (start.path, start.branch)).collect()
 }
 
 /// `why` a launch on `machine` is refused, with the window's action that would let it through,

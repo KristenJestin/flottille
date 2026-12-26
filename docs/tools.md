@@ -2286,9 +2286,15 @@ branch's name does.
   fetched (`the main checkout of app as it is (now on dev, 151 commits behind origin/dev as last
   fetched)`); left out when it takes more than two seconds to read.
 - **`"as it is"` touches nothing of the caller's**: its files, its index, its branch and its stash
-  stay as they are. An untracked file comes, an ignored one does not (no `.env` is carried over). It
-  starts a new branch: a `branch` that is there already is refused. With any other start, a `branch`
-  that is there is gone on with, as `workspace create` resumes it.
+  stay as they are. An untracked file comes, an ignored one does not (no `.env` is carried over). More
+  than 2 GiB of uncommitted work is refused before any of it is written, here as to another machine.
+  It starts a new branch: a `branch` that is there already is refused. With any other start, a
+  `branch` that is there is gone on with, as `workspace create` resumes it, and the card says so and
+  at which commit (`It goes on from the branch feat/x, which is there already, at 1a2b3c4d5`). A
+  branch nobody named (made of the workspace's name, or of the title on another machine) is never
+  gone on with: one already there is refused, on both.
+- **What is known to be refused is refused before the user is asked**: `"as it is"` with a branch
+  that is there, from a checkout on no branch or with no commit, a branch a checkout is on.
 - **A base that cannot be fetched is said**, never replaced by an older start in silence: it starts
   as `workspace create` does then (as last fetched, else the local branch: `docs/workspaces.md`,
   "The base of each branch"), and the answer says why and from what. A branch neither the remote nor
@@ -2298,13 +2304,16 @@ branch's name does.
   several. **The card says it before**: `It starts from this agent's place as it is once allowed: now
   on feat/export, 3 commits behind origin/dev as last fetched, at 1a2b3c4d5, with 2 uncommitted
   files`. The user's answer is not held to that commit nor to those files, which move on while it
-  waits: what it says is as it was when it was asked, and the answer says what it was in the end.
+  waits: what it says is as it was when it was asked, and the answer says what it was in the end: what was laid, or
+  why it was not.
 - **In a workspace that exists, or in the caller's own place, there is nothing to choose**: `base`
   is refused there. A child works in its parent's place, on another machine in a copy of it.
 - **A released version** (0.7.4 and before) launches without the choice, and is still taken, as it
   was: the message of a launch sent with its code says no `starts`, and the call of a bot's launch
   in a project of this machine does not say in its `launch` that its machine knows the choice
-  (`chosen`). Launching on one, what it does not know is not sent to it.
+  (`chosen`). Launching on one, what it does not know is not sent to it: `"base branch"` is what it does unsaid,
+  and a `base` that leaves a repository out is refused as far as that machine lists its project's
+  remotes; when it lists none, the answer says that one left out starts from its own base branch.
 
 The user's own launches (the window, the command line) choose nothing more than before.
 
@@ -2312,7 +2321,7 @@ The user's own launches (the window, the command line) choose nothing more than 
 
 The user asked that the agent they talk to may start, for them, a session like one they start
 from the window: `agent_launch {"kind": "led" | "handed", "title", "brief", workspace? |
-new_workspace?}`. The two kinds differ in who it answers to afterwards:
+new_workspace? + base}`. The two kinds differ in who it answers to afterwards:
 
 - **`led`**: an autonomous job of its own that the agent pilots. The user sees it under its pilot
   and may talk to it like any session; it asks its pilot its questions (`ask`), and the pilot is
@@ -2398,7 +2407,7 @@ pilot's subscription).
 A lead whose task needs work in another registered project (a shared library its project depends
 on, a project the user just created) starts and leads a **real session of that project**:
 `agent_launch {"kind": "led" | "handed", "project": "kit", "title", "brief", workspace? |
-new_workspace?}`. The other project's wall holds: the caller never acts in that project's places
+new_workspace? + base}`. The other project's wall holds: the caller never acts in that project's places
 itself (`fs_*`, `run`, `workspace`, git stay its own project's); the session does.
 
 - **Held for the user, every time**, in Ask, Auto and Full alike, never judged: the call is
