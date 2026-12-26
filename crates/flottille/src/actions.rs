@@ -3069,12 +3069,12 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
     {
         checked.remove("project");
     }
-    let own = (
+    let from = (
         grant.place.project.as_str(),
         grant.place.workspace.as_deref(),
     );
-    crate::tree::launch_refusal(own.0, own.1, &checked)?;
-    let starts = crate::starts::chosen(daemon, &grant.agent, own, args).await?;
+    crate::tree::launch_refusal(from.0, from.1, &checked)?;
+    let starts = crate::starts::chosen(daemon, &grant.agent, from, args).await?;
     // A child says nothing to the user, a bot's as any other.
     if bot && !root {
         return Ok(Card::of_arguments(Vec::new()));

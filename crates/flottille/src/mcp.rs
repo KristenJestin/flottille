@@ -1383,16 +1383,13 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
 pub const BOT_LAUNCH: Definition = Definition {
     name: "agent_launch",
     title: "Start a session or an agent",
-    description: "kind (required): led, a session of the user's that you pilot, which \
-        wakes you when it reports, asks, ends, fails or sits idle, \
-        never at each end of its turns; child, an agent of yours for a short read, \
-        which reports to you. task (required for led): the \
-        id of the task it serves. title: its short name, one line. Answered at once; never poll. The brief is all \
-        it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
-        \"workspace\": \"login\"} machine: one of project machines, project brought there. \
-        base, required with new_workspace or machine: where it starts, \"base branch\", \
-        \"as it is\" (the main checkout) or a branch. \
-        project: one of your scope.",
+    description: "kind (required): led, a session you pilot, which wakes you when it reports, asks, \
+        ends, fails or sits idle, never at each end of its turns; child, an agent of yours for a \
+        short read. task (required for led): its task's id. title: its short name, one line. \
+        Never poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \
+        \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: one of project \
+        machines, project brought there. base, required with new_workspace or machine: starts \
+        from \"base branch\", \"as it is\" (main checkout) or a branch. project: one of your scope.",
     read_only: false,
     idempotent: false,
     destructive: false,
