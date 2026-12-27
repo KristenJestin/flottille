@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use flottille_core::agent::{Agent, AgentState, GateMode};
 use flottille_core::approval::{self, Decision, Request, Seen};
-use flottille_core::protocol::AgentTrees;
+use flottille_core::protocol::{AgentTrees, Event};
 use flottille_core::question;
 use flottille_core::secrets;
 use flottille_core::store::{AgentChange, Store, now_ms};
@@ -1769,13 +1769,13 @@ async fn states(
     let mut blocks = Vec::new();
     for child in &children {
         let mut block = format!("- {}", line(daemon, child));
-        let messages = match full {
-            true => last_messages(daemon, &child.id),
-            false => Vec::new(),
-        };
-        if !messages.is_empty() {
+        if full && !last_messages(daemon, &child.id).is_empty() {
             match shown.of(daemon, child).await {
-                Ok(values) => block.push_str(&quoted(&messages, &values, "\n  > ")),
+                Ok(values) => {
+                    let until = readable_to(daemon, &child.id, &values).map_err(failed)?;
+                    let messages = last_messages_between(daemon, &child.id, 0, until, &values);
+                    block.push_str(&quoted(&messages, &values, "\n  > "));
+                }
                 Err(why) => block.push_str(&format!("\n  Its last messages {why}")),
             }
         }
@@ -2009,14 +2009,16 @@ fn message_id(data: &Value) -> Option<&str> {
     data["message_id"].as_str()
 }
 
-/// Whether the daemon records the event itself, beside the agent's recorder (a tool it serves, a
-/// delivery, an approval): it may come between two pieces of a message the agent is still saying.
-fn beside_the_recorder(name: &str) -> bool {
-    matches!(
-        name,
-        "agent.tool_served" | "agent.asked" | "agent.reported" | "agent.stuck"
-    ) || name.starts_with("delivery.")
-        || name.starts_with("approval.")
+/// Whether the event starts or ends a turn: no message goes on across it. Any other may be one the
+/// daemon records itself between two pieces of a message the agent is still saying (a tool it
+/// serves, a delivery, a link shown, a title).
+pub(crate) fn bounds_a_turn(name: &str) -> bool {
+    matches!(name, "agent.prompted" | "agent.turn_ended")
+}
+
+/// The text of a piece of a message.
+fn piece_of(event: &Event) -> &str {
+    event.data["text"].as_str().unwrap_or_default()
 }
 
 /// `messages` as another agent is told them, each after `mark`: masked of `values`, the secrets of
@@ -2029,6 +2031,133 @@ fn quoted(messages: &[String], values: &[String], mark: &str) -> String {
         .collect()
 }
 
+/// The pieces, oldest first, of the message the agent was saying at the event `at`, up to it; none
+/// when it was saying none. With an id, the message goes on across every event of its turn but
+/// another message; without one, across those where one of `values` may lie over the two pieces.
+fn saying(
+    daemon: &Daemon,
+    agent: &str,
+    at: u64,
+    values: &[String],
+) -> flottille_core::Result<Vec<Event>> {
+    let mut pieces: Vec<Event> = Vec::new();
+    let mut before = at.saturating_add(1);
+    let mut parted = false;
+    // Most are found at once; the outputs of the tools are never read.
+    let mut limit = 20;
+    'reading: loop {
+        let events = daemon.read(|store| store.conversation_events_before(agent, before, limit))?;
+        if events.is_empty() {
+            break;
+        }
+        for event in events.into_iter().rev() {
+            before = event.seq;
+            if event.name != "agent.message" {
+                if bounds_a_turn(&event.name) {
+                    break 'reading;
+                }
+                parted = true;
+                continue;
+            }
+            let id = message_id(&event.data);
+            let same = pieces
+                .last()
+                .is_none_or(|next| message_id(&next.data) == id);
+            if !same || (id.is_none() && parted && !secrets::goes_on(piece_of(&event), values)) {
+                break 'reading;
+            }
+            parted = false;
+            pieces.push(event);
+        }
+        limit = 200;
+    }
+    pieces.reverse();
+    Ok(pieces)
+}
+
+/// The number of the last event of the agent that a reader who must not see `values`, the secrets
+/// of its place, is shown now. The recorder knows nothing of these: the last pieces of a message
+/// still being written, from the one where a value may have started, wait for what follows them.
+/// An agent in no turn writes none.
+pub(crate) fn readable_to(
+    daemon: &Daemon,
+    agent: &str,
+    values: &[String],
+) -> flottille_core::Result<u64> {
+    if values.is_empty() {
+        return Ok(u64::MAX);
+    }
+    // Both at once: a turn that starts meanwhile is after `until`.
+    let (mut until, writes) = daemon.read(|store| {
+        let last = store.agent_page_before(agent, u64::MAX, 1)?.end;
+        let writes = store
+            .agent(agent)?
+            .is_some_and(|agent| matches!(agent.state, AgentState::Starting | AgentState::Working));
+        Ok((last.unwrap_or(0), writes))
+    })?;
+    if !writes {
+        return Ok(until);
+    }
+    let mut pieces = saying(daemon, agent, until, values)?;
+    let mut text: String = pieces.iter().map(piece_of).collect();
+    // What is left may end inside a value of its own: looked at again.
+    while let Some(at) = secrets::begun(&text, values) {
+        while text.len() > at
+            && let Some(held) = pieces.pop()
+        {
+            until = held.seq - 1;
+            text.truncate(text.len() - piece_of(&held).len());
+        }
+    }
+    Ok(until)
+}
+
+/// `pieces` of a message of the agent, each with its event's number, as a reader who must not see
+/// `values` is shown them: masked with those a value may lie across to, before and after them.
+pub(crate) fn masked_there(
+    daemon: &Daemon,
+    agent: &str,
+    pieces: &[(u64, String)],
+    known: &secrets::Secrets,
+    values: &[String],
+) -> flottille_core::Result<String> {
+    let (Some((first, _)), Some((last, end))) = (pieces.first(), pieces.last()) else {
+        return Ok(String::new());
+    };
+    let mut before = saying(daemon, agent, *first, values)?;
+    let id = before
+        .last()
+        .and_then(|piece| message_id(&piece.data).map(str::to_owned));
+    before.retain(|piece| piece.seq < *first);
+    let mut after: Vec<Event> = Vec::new();
+    let mut read = *last;
+    let mut goes_on = secrets::goes_on(end, values);
+    while goes_on {
+        let events = daemon.read(|store| store.agent_events(agent, read, 20))?;
+        goes_on = !events.is_empty();
+        for event in events {
+            read = event.seq;
+            if event.name == "agent.message" && message_id(&event.data) == id.as_deref() {
+                goes_on = secrets::goes_on(piece_of(&event), values);
+                after.push(event);
+            } else if event.name == "agent.message" || bounds_a_turn(&event.name) {
+                goes_on = false;
+            }
+            if !goes_on {
+                break;
+            }
+        }
+    }
+    let texts: Vec<&str> = before
+        .iter()
+        .map(piece_of)
+        .chain(pieces.iter().map(|(_, text)| text.as_str()))
+        .chain(after.iter().map(piece_of))
+        .collect();
+    let masked = known.mask_pieces(&texts);
+    Ok(masked[before.len()..before.len() + pieces.len()].concat())
+}
+
 /// The agent's last messages, each whole (its pieces joined) and masked, the oldest first.
 pub fn last_messages(daemon: &Daemon, agent: &str) -> Vec<String> {
     last_messages_after(daemon, agent, 0)
@@ -2037,6 +2166,18 @@ pub fn last_messages(daemon: &Daemon, agent: &str) -> Vec<String> {
 /// [`last_messages`], of those after the event `after` only. The last one is whole, whatever the
 /// number of pieces it was streamed in.
 pub fn last_messages_after(daemon: &Daemon, agent: &str, after: u64) -> Vec<String> {
+    last_messages_between(daemon, agent, after, u64::MAX, &[])
+}
+
+/// [`last_messages_after`], of those up to the event `until` only. For a reader who must not see
+/// `values`, two messages one of them may lie across are one, to be masked whole.
+fn last_messages_between(
+    daemon: &Daemon,
+    agent: &str,
+    after: u64,
+    until: u64,
+    values: &[String],
+) -> Vec<String> {
     // Pieces of one message share its id: an event the daemon recorded between them does not
     // split it. Without an id, the pieces of one follow each other among the agent's own events:
     // another of its events between them starts another message. The numbers of the store are
@@ -2047,12 +2188,18 @@ pub fn last_messages_after(daemon: &Daemon, agent: &str, after: u64) -> Vec<Stri
             .read(|store| store.agent_events(agent, last, 1))
             .is_ok_and(|next| next.first().is_some_and(|next| next.seq == seq))
     };
+    let across = |last: u64, message: &str, seq: u64| {
+        secrets::goes_on(message, values)
+            && saying(daemon, agent, seq, values)
+                .is_ok_and(|pieces| pieces.iter().any(|piece| piece.seq == last))
+    };
     let mut limit = 200;
     let messages = loop {
         let mut events = daemon
             .read(|store| store.last_agent_events(agent, "agent.message", limit))
             .unwrap_or_default();
         let all = events.len() < limit;
+        events.retain(|event| event.seq <= until);
         let read = events.len();
         events.retain(|event| event.seq > after);
         let mut messages: Vec<(u64, Option<String>, String)> = Vec::new();
@@ -2064,7 +2211,8 @@ pub fn last_messages_after(daemon: &Daemon, agent: &str, after: u64) -> Vec<Stri
                     if id == current.as_deref()
                         && (id.is_some()
                             || event.seq == *last + 1
-                            || follows(*last, event.seq)) =>
+                            || follows(*last, event.seq)
+                            || across(*last, message, event.seq)) =>
                 {
                     message.push_str(text);
                     *last = event.seq;
@@ -2099,11 +2247,13 @@ pub struct Page {
 }
 
 /// The agent's conversation after the event `after`, at most `READ_PAGE` characters of it. A
-/// message streamed in pieces is one line, led by the number of its first piece, and masked once
-/// joined; a long one goes on, whole, on the next lines, each of `LINE_CHARS` at most. A piece
-/// that carries another message id starts another line; one that carries the same id joins it
-/// across the events the daemon recorded meanwhile, whose lines follow it. Its messages are masked of
-/// `values` too, the secrets of its place when another agent reads it.
+/// message streamed in pieces is one line, led by the number of its first piece; a long one goes
+/// on, whole, on the next lines, each of `LINE_CHARS` at most. A piece that carries another message
+/// id starts another line; one that carries the same id joins it across the events recorded
+/// meanwhile, whose lines follow it. Without an id, an event between two pieces parts their lines.
+/// A message is masked whole, of `values` too, the
+/// secrets of its place when another agent reads it, before it is cut in lines and pages: a page
+/// ends between two of its pieces, and the next one masks it whole again from its first.
 pub fn conversation(
     daemon: &Daemon,
     agent: &Agent,
@@ -2117,7 +2267,7 @@ pub fn conversation(
     };
     let mut size = 0;
     // Lines that go together, unless the page is full: they end after the event `last`.
-    let mut add = |page: &mut Page, lines: Vec<(u64, String)>, last: u64| {
+    let mut add = |page: &mut Page, (lines, last): Lines| {
         let lines: Vec<String> = lines
             .into_iter()
             .map(|(first, line)| format!("#{first} {line}"))
@@ -2132,62 +2282,60 @@ pub fn conversation(
         page.after = last;
         true
     };
-    let mut said: Option<Said> = None;
-    let mut between = Between::default();
     // A reply is stored masked whole (`agents::Recorder`); masked again for one stored before.
     let known = secrets::Secrets::new(&std::env::vars_os().collect(), values);
+    let until = readable_to(daemon, &agent.id, values)?;
+    let begun = saying(daemon, &agent.id, after, values)?;
+    let id = begun
+        .first()
+        .and_then(|piece| message_id(&piece.data).map(str::to_owned));
+    let mut said = (!begun.is_empty()).then_some(Said {
+        id,
+        pieces: begun,
+        between: Vec::new(),
+    });
     let mut read = after;
     'pages: loop {
-        let events = daemon.read(|store| store.agent_events(&agent.id, read, 200))?;
+        let mut events = daemon.read(|store| store.agent_events(&agent.id, read, 200))?;
+        events.retain(|event| event.seq <= until);
         if events.is_empty() {
             break;
         }
         for event in events {
             read = event.seq;
-            if event.name == "agent.message" {
-                let piece = event.data["text"].as_str().unwrap_or_default();
+            if let Some(said) = &mut said {
                 let id = message_id(&event.data);
-                match &mut said {
-                    Some((_, last, current, text))
-                        if current.as_deref() == id
-                            && text.chars().count() + piece.chars().count() <= LINE_CHARS =>
-                    {
-                        *last = event.seq;
-                        text.push_str(piece);
+                if event.name == "agent.message" {
+                    if said.id.as_deref() == id {
+                        said.pieces.push(event);
                         continue;
                     }
-                    _ => {}
+                } else if !bounds_a_turn(&event.name) && said.goes_on(values) {
+                    let line = conversation_line(&event.name, &event.data, &known);
+                    said.between.push((event.seq, line));
+                    continue;
                 }
-                if let Some((lines, last)) = joined(&mut said, &mut between, &known)
-                    && !add(&mut page, lines, last)
-                {
+            }
+            for lines in said
+                .take()
+                .into_iter()
+                .flat_map(|said| said.lines(after, &known))
+            {
+                if !add(&mut page, lines) {
                     break 'pages;
                 }
-                said = Some((
-                    event.seq,
-                    event.seq,
-                    id.map(str::to_owned),
-                    piece.to_owned(),
-                ));
+            }
+            if event.name == "agent.message" {
+                said = Some(Said {
+                    id: message_id(&event.data).map(str::to_owned),
+                    pieces: vec![event],
+                    between: Vec::new(),
+                });
                 continue;
             }
-            if said.as_ref().is_some_and(|said| said.2.is_some())
-                && beside_the_recorder(&event.name)
-            {
-                between.0 = event.seq;
-                between
-                    .1
-                    .extend(conversation_line(&event.name, &event.data).map(|l| (event.seq, l)));
-                continue;
-            }
-            if let Some((lines, last)) = joined(&mut said, &mut between, &known)
-                && !add(&mut page, lines, last)
-            {
-                break 'pages;
-            }
-            match conversation_line(&event.name, &event.data) {
+            match conversation_line(&event.name, &event.data, &known) {
                 Some(line) => {
-                    if !add(&mut page, vec![(event.seq, line)], event.seq) {
+                    if !add(&mut page, (vec![(event.seq, line)], event.seq)) {
                         break 'pages;
                     }
                 }
@@ -2195,36 +2343,95 @@ pub fn conversation(
             }
         }
     }
-    if !page.more
-        && let Some((lines, last)) = joined(&mut said, &mut between, &known)
-    {
-        add(&mut page, lines, last);
+    if !page.more {
+        for lines in said.into_iter().flat_map(|said| said.lines(after, &known)) {
+            if !add(&mut page, lines) {
+                break;
+            }
+        }
     }
     Ok(page)
 }
 
-/// The message being joined: the numbers of its first and last pieces, its id and its text.
-type Said = (u64, u64, Option<String>, String);
+/// Lines a page holds together, each led by the number of its event, and the number of the last
+/// event they cover.
+type Lines = (Vec<(u64, String)>, u64);
 
-/// The events the daemon recorded between the pieces of a message: the last one's number, and
-/// their lines, each led by its number.
-#[derive(Default)]
-struct Between(u64, Vec<(u64, String)>);
+/// A message being joined, or several with no id that a secret may lie across: its id, its pieces,
+/// and the events recorded between them and after, each with its number and its line when it has
+/// one.
+struct Said {
+    id: Option<String>,
+    pieces: Vec<Event>,
+    between: Vec<(u64, Option<String>)>,
+}
 
-/// The line of the message joined so far, masked, and the lines that came between its pieces:
-/// they go together, after the last event they hold.
-fn joined(
-    said: &mut Option<Said>,
-    between: &mut Between,
-    known: &secrets::Secrets,
-) -> Option<(Vec<(u64, String)>, u64)> {
-    let (first, last, _, text) = said.take()?;
-    let Between(crossed, lines) = std::mem::take(between);
-    let line = conversation_line("agent.message", &json!({"text": known.mask(&text)}));
-    let lines = std::iter::once((first, line.unwrap_or_default()))
-        .chain(lines)
-        .collect();
-    Some((lines, last.max(crossed)))
+/// An event of [`Said`] by itself: its line, when it has one.
+fn alone((seq, line): &(u64, Option<String>)) -> Lines {
+    (line.iter().map(|line| (*seq, line.clone())).collect(), *seq)
+}
+
+impl Said {
+    /// Whether a piece that comes after another event is masked with these.
+    fn goes_on(&self, values: &[String]) -> bool {
+        self.id.is_some()
+            || self
+                .pieces
+                .last()
+                .is_some_and(|piece| secrets::goes_on(piece_of(piece), values))
+    }
+
+    /// What of the message, masked whole, comes after the event `after`: each line, and those of
+    /// the events that came before the next one.
+    fn lines(self, after: u64, known: &secrets::Secrets) -> Vec<Lines> {
+        let texts: Vec<&str> = self.pieces.iter().map(piece_of).collect();
+        let mut pieces = self
+            .pieces
+            .iter()
+            .map(|piece| piece.seq)
+            .zip(known.mask_pieces(&texts))
+            .filter(|(seq, _)| *seq > after)
+            .peekable();
+        let mut between = self.between.as_slice();
+        let mut all: Vec<Lines> = Vec::new();
+        while let Some((first, mut text)) = pieces.next() {
+            // What came before it goes by itself.
+            let (now, later) = between.split_at(between.partition_point(|(at, _)| *at < first));
+            all.extend(now.iter().map(alone));
+            between = later;
+            let (mut last, mut crossed) = (first, 0);
+            while let Some((seq, piece)) = pieces.peek() {
+                let ahead = between.partition_point(|(at, _)| at < seq);
+                let said: usize = between[..ahead]
+                    .iter()
+                    .flat_map(|(_, line)| line)
+                    .map(String::len)
+                    .sum();
+                // The lines a line of the message crosses go with it: they are kept few.
+                if text.chars().count() + piece.chars().count() > LINE_CHARS
+                    || said > LINE_CHARS
+                    || (self.id.is_none() && ahead > crossed)
+                {
+                    break;
+                }
+                crossed = ahead;
+                last = *seq;
+                text.push_str(piece);
+                pieces.next();
+            }
+            // A mask may be longer than what it hides.
+            let mut lines: Vec<(u64, String)> = secrets::pieces(&text, LINE_CHARS)
+                .into_iter()
+                .map(|line| (first, format!("said: {line}")))
+                .collect();
+            let (with, later) = between.split_at(crossed);
+            lines.extend(with.iter().flat_map(|event| alone(event).0));
+            between = later;
+            all.push((lines, last));
+        }
+        all.extend(between.iter().map(alone));
+        all
+    }
 }
 
 async fn read(
@@ -2246,11 +2453,6 @@ async fn read(
     };
     let Page { lines, after, more } =
         conversation(daemon, &child, after.unwrap_or(0), &values).map_err(failed)?;
-    // What it was told and called too, beside its messages.
-    let lines: Vec<String> = lines
-        .iter()
-        .map(|line| crate::late_words::mask_with(line, &values))
-        .collect();
     let mut text = format!("The conversation of {}:\n", named(&child));
     if lines.is_empty() {
         text.push_str("(nothing after this point)");
@@ -2271,9 +2473,12 @@ async fn read(
     Ok(Outcome::Done(text))
 }
 
-/// A line of a conversation, for an event that is one.
-fn conversation_line(name: &str, data: &Value) -> Option<String> {
-    let text = |field: &str| cut(data[field].as_str().unwrap_or_default(), LINE_CHARS);
+/// A line of a conversation, for an event that is one and no message, masked before it is cut.
+fn conversation_line(name: &str, data: &Value, known: &secrets::Secrets) -> Option<String> {
+    let text = |field: &str| {
+        let whole = known.mask(data[field].as_str().unwrap_or_default());
+        cut(&whole, LINE_CHARS)
+    };
     Some(match name {
         "agent.prompted" => {
             // What a compaction sends the new session again was not said to it by anyone.
@@ -2281,9 +2486,8 @@ fn conversation_line(name: &str, data: &Value) -> Option<String> {
             if sent.is_empty() {
                 return None;
             }
-            format!("sent: {}", cut(&sent, LINE_CHARS))
+            format!("sent: {}", cut(&known.mask(&sent), LINE_CHARS))
         }
-        "agent.message" => format!("said: {}", text("text")),
         "agent.tool_call" if data["update"] != true => {
             format!("tool call: {}", text("title"))
         }
@@ -3630,9 +3834,10 @@ pub fn fail_tree(daemon: &Arc<Daemon>, id: &str, reason: &str) {
         return;
     };
     let mut text = format!("failed: {reason}.");
-    let messages = last_messages(daemon, id);
     let known = crate::mcp::grant_of(daemon, &agent)
         .and_then(|grant| crate::mcp::secrets_read(&grant.place));
+    let values = known.as_deref().unwrap_or_default();
+    let messages = last_messages_between(daemon, id, 0, u64::MAX, values);
     match known {
         _ if messages.is_empty() => {}
         Ok(values) => {
@@ -5228,6 +5433,206 @@ pub(crate) mod tests {
         assert_eq!(last_messages_after(&daemon, "c1", 0), ["First.", "Second."]);
     }
 
+    /// What the agent `c1` said, from the page after `after`, read page by page to the end by a
+    /// reader who knows `values`: what each line says, and where each page stopped.
+    fn read_to_the_end(
+        daemon: &Daemon,
+        mut after: u64,
+        values: &[String],
+    ) -> (Vec<String>, Vec<u64>) {
+        let agent = daemon.read(|store| store.agent("c1")).unwrap().unwrap();
+        let (mut said, mut stops) = (Vec::new(), Vec::new());
+        loop {
+            let page = conversation(daemon, &agent, after, values).unwrap();
+            said.extend(
+                page.lines
+                    .iter()
+                    .filter_map(|line| Some(line.split_once(" said: ")?.1.to_owned())),
+            );
+            assert!(!page.more || page.after > after, "a page that never ends");
+            after = page.after;
+            stops.push(after);
+            if !page.more {
+                return (said, stops);
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_longer_than_a_page_is_read_whole_with_no_part_twice_nor_missing() {
+        const SECRET: &str = "hunter2-hunter2";
+        for id in [None, Some("m1")] {
+            let dir = tempfile::tempdir().unwrap();
+            let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+            // A secret across every cut, each part told from the others.
+            let whole: String = (0..40)
+                .map(|n| {
+                    format!(
+                        "{n:04}{}{SECRET}",
+                        "x".repeat(LINE_CHARS - 4 - SECRET.len())
+                    )
+                })
+                .collect();
+            let whole = format!("ten chars {whole}");
+            let pieces = secrets::pieces(&whole, LINE_CHARS);
+            assert!(pieces[..40].iter().all(|piece| !piece.ends_with(SECRET)));
+            let pieces: Vec<_> = pieces.into_iter().map(|piece| (piece, id)).collect();
+            said_with_the_daemon_recording(&daemon, &pieces, 0);
+
+            let (said, stops) = read_to_the_end(&daemon, 0, &[SECRET.to_owned()]);
+
+            assert!(stops.len() > 2, "{stops:?}");
+            assert!(said.iter().all(|line| line.chars().count() <= LINE_CHARS));
+            let masked = whole.replace(SECRET, "[masked]");
+            assert!(said.concat() == masked, "{id:?}: {stops:?}");
+            // From any number, a page of before included: what follows it, no half of a secret.
+            let events = daemon
+                .read(|store| store.agent_events("c1", 0, 100))
+                .unwrap();
+            for event in events {
+                let (rest, _) = read_to_the_end(&daemon, event.seq, &[SECRET.to_owned()]);
+                let rest = rest.concat();
+                assert!(masked.ends_with(&rest), "{id:?} after {}", event.seq);
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_still_being_written_holds_back_what_may_start_a_secret() {
+        let secret = "open sesame now".to_owned();
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+        let values = [secret];
+        let said = |text| said_with_the_daemon_recording(&daemon, &[(text, Some("m1"))], 0);
+        said("The words are ");
+        said("then open ");
+
+        let (first, stops) = read_to_the_end(&daemon, 0, &values);
+        assert_eq!(first, ["The words are "]);
+        let until = readable_to(&daemon, "c1", &values).unwrap();
+        assert_eq!(
+            last_messages_between(&daemon, "c1", 0, until, &values),
+            ["The words are "]
+        );
+        said("sesame ");
+        let (second, again) = read_to_the_end(&daemon, stops[0], &values);
+        assert!(second.is_empty(), "{second:?}");
+        assert_eq!(again, stops);
+        said("now, and it opens.");
+        let (third, _) = read_to_the_end(&daemon, again[0], &values);
+
+        assert_eq!(third, ["then [masked], and it opens."]);
+    }
+
+    #[test]
+    fn a_secret_across_another_event_of_the_agent_is_masked() {
+        let values = ["open sesame now".to_owned()];
+        for (name, id) in [
+            ("agent.link_shown", None),
+            ("agent.link_shown", Some("m1")),
+            ("agent.tool_call", Some("m1")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+            let between = || {
+                daemon
+                    .write(|store| {
+                        let event = store.append_agent_event("c1", name, json!({}), true)?;
+                        Ok(((), Some(event)))
+                    })
+                    .unwrap();
+            };
+            said_with_the_daemon_recording(&daemon, &[("They say open ", id)], 0);
+            between();
+            let (said, _) = read_to_the_end(&daemon, 0, &values);
+            assert!(said.is_empty(), "{name} {id:?}: {said:?}");
+            // A piece of the value alone, then its end.
+            said_with_the_daemon_recording(&daemon, &[("sesame ", id)], 0);
+            between();
+            said_with_the_daemon_recording(&daemon, &[("now, and wait", id)], 0);
+
+            let (said, _) = read_to_the_end(&daemon, 0, &values);
+            match id {
+                Some(_) => assert_eq!(said, ["They say [masked], and wait"], "{name}"),
+                None => assert_eq!(said, ["They say [masked]", ", and wait"], "{name}"),
+            }
+            let last = last_messages_between(&daemon, "c1", 0, u64::MAX, &values);
+            let last = quoted(&last, &values, "");
+            assert_eq!(last, "They say [masked], and wait", "{name} {id:?}");
+            let events = daemon.read(|store| store.agent_events("c1", 0, 100));
+            let events = events.unwrap();
+            let known = secrets::Secrets::new(&Default::default(), &values);
+            for event in &events {
+                let (rest, _) = read_to_the_end(&daemon, event.seq, &values);
+                let rest = rest.concat();
+                assert!("They say [masked], and wait".ends_with(&rest), "{rest}");
+            }
+            // As `session_read` shows them, each piece a message of its own.
+            let apart: Vec<String> = events
+                .iter()
+                .filter(|event| event.name == "agent.message")
+                .map(|event| {
+                    let piece = [(event.seq, piece_of(event).to_owned())];
+                    masked_there(&daemon, "c1", &piece, &known, &values).unwrap()
+                })
+                .collect();
+            assert_eq!(apart, ["They say [masked]", "", ", and wait"], "{name}");
+        }
+    }
+
+    #[test]
+    fn an_agent_in_no_turn_holds_nothing_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let idle = Agent {
+            state: AgentState::Idle,
+            ..crate::daemon::tests::an_agent("c1")
+        };
+        let daemon = a_daemon_with(dir.path(), &idle);
+        said_with_the_daemon_recording(&daemon, &[("It is open", Some("m1"))], 0);
+
+        let (said, _) = read_to_the_end(&daemon, 0, &["open sesame now".to_owned()]);
+
+        assert_eq!(said, ["It is open"]);
+    }
+
+    #[test]
+    fn a_message_that_ended_holds_nothing_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+        said_with_the_daemon_recording(&daemon, &[("It is open", None)], 0);
+        daemon
+            .write(|store| {
+                let event = store.append_agent_event("c1", "agent.turn_ended", json!({}), true)?;
+                Ok(((), Some(event)))
+            })
+            .unwrap();
+
+        let (said, _) = read_to_the_end(&daemon, 0, &["open sesame now".to_owned()]);
+
+        assert_eq!(said, ["It is open"]);
+    }
+
+    #[test]
+    fn a_secret_across_the_cut_of_what_an_agent_was_sent_is_masked() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+        let text = format!("{}hunter2-hunter2", "x".repeat(LINE_CHARS - 7));
+        daemon
+            .write(|store| {
+                let data = json!({"text": text});
+                let event = store.append_agent_event("c1", "agent.prompted", data, true)?;
+                Ok(((), Some(event)))
+            })
+            .unwrap();
+        let agent = daemon.read(|store| store.agent("c1")).unwrap().unwrap();
+
+        let page = conversation(&daemon, &agent, 0, &["hunter2-hunter2".to_owned()]).unwrap();
+
+        let line = page.lines.concat();
+        assert!(line.contains(" sent: xxx"), "{line}");
+        assert!(!line.contains("hunter2"), "{line}");
+    }
+
     #[test]
     fn a_duration_is_said_in_its_unit() {
         assert_eq!(ago(40_000), "40 s");
@@ -5237,22 +5642,22 @@ pub(crate) mod tests {
 
     #[test]
     fn a_conversation_line_keeps_what_a_parent_reads() {
+        let known = secrets::Secrets::new(&Default::default(), &[]);
+        let line = |name: &str, data: Value| conversation_line(name, &data, &known);
         assert_eq!(
-            conversation_line("agent.message", &json!({"text": "done"})).as_deref(),
-            Some("said: done")
+            line("agent.reported", json!({"text": "done"})).as_deref(),
+            Some("reported: done")
         );
         assert_eq!(
-            conversation_line(
+            line(
                 "agent.tool_served",
-                &json!({"tool": "fs_read", "outcome": "ok"})
+                json!({"tool": "fs_read", "outcome": "ok"})
             )
             .as_deref(),
             Some("fs_read (ok)")
         );
-        assert!(conversation_line("agent.thought", &json!({"text": "hm"})).is_none());
-        assert!(
-            conversation_line("agent.tool_call", &json!({"update": true, "title": "x"})).is_none()
-        );
+        assert!(line("agent.thought", json!({"text": "hm"})).is_none());
+        assert!(line("agent.tool_call", json!({"update": true, "title": "x"})).is_none());
     }
 
     /// The store accesses `serve` makes, measured as a request's are.

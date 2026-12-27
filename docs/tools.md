@@ -2670,7 +2670,8 @@ cannot be read being one that does not answer for them too (#2539):
 - **The last messages of a child that failed**: its parent is told at once that it failed, and that
   they cannot be shown yet, with the call that reads them later.
 - **The last messages and the conversation `agent_status` shows** of a child: `cannot be shown yet`
-  in their place, and they are there at a later call. It waits a second at most for a folder. It
+  in their place, and they are there at a later call. A message is masked whole before it is cut in
+  lines and pages (`docs/agents.md`, "The conversation"). It waits a second at most for a folder. It
   goes through when the caller's own place does not answer, where its children work: it says then
   each child's id and state alone, as nothing masks a command's line or a title.
 
