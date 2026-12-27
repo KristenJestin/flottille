@@ -10,8 +10,8 @@
 //! dialog of the window's host, never on the page (#1145).
 
 use gpui_design_system::{
-    Button, Field, Modal, Section, Skeleton, Type as _, awaiting, changing, follow_theme, palette,
-    presence, presence_of, space,
+    Button, Field, Modal, Section, Skeleton, Toast, Type as _, awaiting, changing, follow_theme,
+    palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -25,6 +25,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
 use crate::modals::Modals;
+use crate::opening::{For, Opened};
 
 /// The id of the dialog the folder is typed in.
 pub const MODAL: &str = "travelled-folder-dialog";
@@ -59,13 +60,12 @@ pub struct TravelledFolder {
     shell: crate::commands::ShellOf,
     /// The window's host, which draws the dialog.
     modals: Entity<Modals>,
-    /// The dialog is open.
-    editing: bool,
+    form: Opened,
     /// Made when first drawn, since a text field needs a window.
     field: Option<Entity<InputState>>,
     shown: Option<Shown>,
-    /// A write waits for the daemon.
-    waiting: bool,
+    /// The write that waits for the daemon.
+    waiting: Option<For>,
     /// Why the last write was refused, under the field.
     problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -79,10 +79,10 @@ impl TravelledFolder {
             scope: Default::default(),
             shell,
             modals,
-            editing: false,
+            form: Opened::default(),
             field: None,
             shown: None,
-            waiting: false,
+            waiting: None,
             problem: None,
             _subscriptions: Vec::new(),
         }
@@ -120,15 +120,15 @@ impl TravelledFolder {
         // Its field takes the focus, as every form's dialog gives it.
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        self.editing = true;
+        self.form.open(());
         self.modals.update(cx, |modals, cx| modals.open(MODAL, cx));
         cx.notify();
     }
 
     /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.editing {
-            self.editing = false;
+        if self.form.is_open() {
+            self.form.close();
             self.problem = None;
             cx.notify();
         }
@@ -136,7 +136,7 @@ impl TravelledFolder {
 
     /// Whether the dialog is open.
     pub fn is_open(&self) -> bool {
-        self.editing
+        self.form.is_open()
     }
 
     /// The field takes the focus when the dialog is on top.
@@ -151,24 +151,31 @@ impl TravelledFolder {
         perform_later(&self.shell, Command::TravelledFolderRead, cx);
     }
 
-    fn write(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
-        if self.waiting {
+    fn write(&mut self, folder: Option<String>, asked: For, cx: &mut Context<Self>) {
+        if self.waiting.is_some() {
             return;
         }
-        self.waiting = true;
+        self.waiting = Some(asked.clone());
         self.problem = None;
-        perform_later(&self.shell, Command::TravelledFolderSet { folder }, cx);
+        perform_later(
+            &self.shell,
+            Command::TravelledFolderSet { folder, asked },
+            cx,
+        );
         cx.notify();
     }
 
     /// Whether Save has something to write: a folder typed that is not the one kept.
     pub fn savable(&self, cx: &gpui_kit::App) -> bool {
-        let kept = self.shown.as_ref().map(|shown| shown.folder.clone());
-        !self.waiting
-            && self.shown.is_some()
-            && self
-                .typed(cx)
-                .is_some_and(|typed| !typed.trim().is_empty() && Some(&typed) != kept.as_ref())
+        self.waiting.is_none() && self.is_edited(cx)
+    }
+
+    /// Whether the field holds a folder that is not the one kept.
+    fn is_edited(&self, cx: &gpui_kit::App) -> bool {
+        match (&self.shown, self.typed(cx)) {
+            (Some(shown), Some(typed)) => !typed.trim().is_empty() && typed != shown.folder,
+            _ => false,
+        }
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -176,43 +183,51 @@ impl TravelledFolder {
             return;
         }
         let folder = self.typed(cx);
-        self.write(folder, cx);
+        let asked = self.form.ask(());
+        self.write(folder, asked, cx);
     }
 
     /// Back to Flottille's data folder.
     pub fn use_default(&mut self, cx: &mut Context<Self>) {
         if self.shown.as_ref().is_some_and(|shown| shown.own.is_some()) {
-            self.write(None, cx);
+            self.write(None, For::no_form(()), cx);
         }
     }
 
     /// The daemon's answer to a read or a write: what it keeps now, or why not. A refusal is
-    /// said under the field, and what is typed stays.
+    /// said under the field it was typed in, else in a toast, and what is typed stays.
     pub fn answered(
         &mut self,
         said: Result<Shown, String>,
-        written: bool,
+        written: Option<For>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if written {
-            self.waiting = false;
+        let mut its = false;
+        if let Some(asked) = &written {
+            self.waiting.take_if(|waiting| waiting == asked);
+            its = self.form.answered(asked, said.is_ok());
         }
+        let open = self.form.is_open();
         match said {
             Ok(shown) => {
-                self.problem = None;
-                // A write that went through closes the dialog.
-                if written {
-                    self.editing = false;
+                // What a dialog open says stays until its text changes.
+                if !open {
+                    self.problem = None;
                 }
-                if let Some(field) = self.field.clone()
-                    && (written || !self.editing)
+                if !(open && self.is_edited(cx))
+                    && let Some(field) = self.field.clone()
                 {
                     field.update(cx, |field, cx| field.set_value(&shown.folder, window, cx));
                 }
                 self.shown = Some(shown);
             }
-            Err(why) if written || self.shown.is_none() => self.problem = Some(why.into()),
+            Err(why) if written.is_some() && !its => toast(
+                Toast::failure("The folder of the projects from other machines was not kept")
+                    .detail(why),
+                cx,
+            ),
+            Err(why) if its || self.shown.is_none() => self.problem = Some(why.into()),
             Err(_) => {}
         }
         cx.notify();
@@ -249,7 +264,7 @@ impl TravelledFolder {
     /// The dialog the folder is typed in, drawn by the window's host: open while editing. A
     /// refusal is said under its field, and the dialog stays.
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
-        let open = this.read(cx).editing;
+        let open = this.read(cx).form.is_open();
         let closed = this.downgrade();
         let modal = crate::dialogs::modal_of(MODAL, "Projects from other machines", open, this, cx)
             .on_close(move |_, cx| {
@@ -333,12 +348,12 @@ impl Render for TravelledFolder {
             .child(div().min_w_0().child(value))
             .test_support();
         let change = Button::secondary(id("change"), "Change")
-            .disabled(!known)
+            .disabled(!known || self.waiting.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         // "Use the data folder" shows while a folder of the user's is kept. A presence is as
         // wide as its parent: the button keeps its own width.
         let default = Button::quiet(id("default"), "Use the data folder")
-            .disabled(self.waiting)
+            .disabled(self.waiting.is_some())
             .on_click(cx.listener(|this, _, _, cx| this.use_default(cx)));
         let default = div()
             .flex_none()

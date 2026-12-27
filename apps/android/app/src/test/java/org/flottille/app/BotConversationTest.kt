@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -121,24 +122,44 @@ class BotConversationTest {
     private fun top(tag: String) = rule.onNodeWithTag(tag).getUnclippedBoundsInRoot().top
 
     @Test
-    fun a_time_stands_over_a_message_said_long_after_the_one_before() {
+    fun the_phone_says_the_time_above_each_message_a_bot_told() {
         val phone = phone()
-        // From the message before, never from the work between.
-        phone.times[130L to 9_000L] = "Yesterday 18:40"
+        phone.said += mapOf(130L to "Yesterday 18:40", 9_000L to "16:12", 9_010L to "16:13")
+        // Long after the one before: the bot's message has its own time, and no other.
+        phone.times[130L to 9_000L] = "centred"
         start(phone)
-        val time = rule.onNodeWithText("Yesterday 18:40").assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertTrue(top("line:m:4") < time.top && time.bottom <= top("line:m:7"))
-        // Messages close in time have none.
-        listOf("line:t-m:1", "line:t-m:4", "line:t-m:8").forEach(::hidden)
+        for ((seq, said) in listOf(4 to "Yesterday 18:40", 7 to "16:12", 8 to "16:13")) {
+            val time = rule.onNodeWithTag("told-at:$seq").assertIsDisplayed().assertTextEquals(said).getUnclippedBoundsInRoot()
+            val line = rule.onNodeWithTag("line:m:$seq").getUnclippedBoundsInRoot()
+            val message = rule.onNodeWithTag("entry:$seq").getUnclippedBoundsInRoot()
+            assertTrue("at its left", (time.left - message.left).value.absoluteValue <= 1f)
+            assertTrue("nearer to its message", message.top - time.bottom < time.top - line.top)
+            assertTrue("above it", time.bottom <= message.top)
+        }
+        rule.onNodeWithText("centred").assertDoesNotExist()
+        // The user's has none, close to the one before.
+        hidden("told-at:1")
+    }
+
+    @Test
+    fun a_time_stands_over_a_message_of_the_user_said_long_after_the_one_before() {
+        val phone = phone(entries() + Entry(9, "user", "Thanks.", at = 99_000))
+        phone.times[9_010L to 99_000L] = "17:05"
+        start(phone)
+        val time = rule.onNodeWithText("17:05").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(top("line:m:8") < time.top && time.bottom <= top("line:m:9"))
+        listOf("line:t-m:4", "line:t-m:7", "line:t-m:8").forEach(::hidden)
     }
 
     @Test
     fun a_session_s_page_has_no_time_between_its_messages() {
         val phone = phone()
         phone.times[130L to 9_000L] = "Yesterday 18:40"
+        phone.said[9_000L] = "16:12"
         start(phone, "a1")
         shown("line:m:7")
         rule.onNodeWithText("Yesterday 18:40").assertDoesNotExist()
+        rule.onNodeWithText("16:12").assertDoesNotExist()
     }
 
     @Test

@@ -7,6 +7,7 @@
 //! zeroized when dropped. This crate knows no daemon and no store: the caller names the key folder
 //! and hands its keyring in.
 
+mod announced;
 mod control;
 mod ghosts;
 mod hello;
@@ -35,6 +36,10 @@ use ed25519_dalek::{SECRET_KEY_LENGTH, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+pub use announced::{
+    ANNOUNCED_DATA_LIMIT, Announced, AnnouncedEvent, ListenList, Listened, Lost, MOST_EVENT_NAMES,
+    MOST_LISTENED, Met, json_line, names_a_program, names_an_event,
+};
 pub use control::{
     Arriving, Ask, Asked, Asker, ControlError, Device, Facts, HANDSHAKE_LIMIT, HUB_PORT,
     HubSession, HubUrl, KEEPALIVE, LINE_LIMIT, LinkPacket, Notice, NoticeId, NoticeKind, PairProof,
@@ -45,9 +50,9 @@ pub use ghosts::{GHOST_EVENTS, GhostAsk, GhostNews};
 pub use hello::{Hello, NeedsUpdate, PeerState, choose, choose_hub};
 pub use link::{
     Accepting, Answers, BotScope, BotTaskRef, Call, ConnectionShare, Deliver, Endpoint,
-    FRAME_LIMIT, Git, GitFetch, GitOffer, GitPlace, GitRepository, LaunchAsk, Link, LinkError,
-    MOST_SCOPE_PROJECTS, MachineMessage, Message, Received, RepositoryIdentity, Secret, Share,
-    SharedEntry, Streamed, Traffic, UNKNOWN_MESSAGE, VaultRenamed,
+    FRAME_LIMIT, Git, GitFetch, GitOffer, GitPlace, GitRepository, LaunchAsk, LaunchStart, Link,
+    LinkError, MOST_SCOPE_PROJECTS, MachineMessage, Message, Received, RepositoryIdentity, Secret,
+    Share, SharedEntry, Streamed, Traffic, UNKNOWN_MESSAGE, VaultRenamed,
 };
 pub use members::{
     Action, Change, ChangeHash, Colour, Icon, ListError, MANAGING_HEADROOM, MOST_CHANGES, Member,

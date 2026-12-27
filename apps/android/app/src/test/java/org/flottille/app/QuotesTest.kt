@@ -340,6 +340,38 @@ class QuotesTest {
     }
 
     @Test
+    fun two_quoted_messages_in_flight_are_told_apart() {
+        val before = listOf(Entry(1, "agent", "Merged this morning."), Entry(2, "agent", "Tests"))
+        val phone = ada(before)
+        open(phone)
+        // The same words after another passage: their quotes alone tell them apart.
+        quote(1, "Merged this morning.")
+        answer(0, "thanks")
+        send()
+        quote(2, "Tests")
+        answer(1, "thanks")
+        send()
+        chip(1, "sending:0").assertContentDescriptionEquals("Quote 1: Merged")
+        chip(1, "sending:1").assertContentDescriptionEquals("Quote 1: Tests")
+
+        // The conversation shows the second one first: the first is being sent still.
+        fun shows(entries: List<Entry>) {
+            val page = phone.pages.getValue("b1").copy(entries = before + entries)
+            phone.state.value = phone.state.value.copy(conversation = page)
+            rule.waitForIdle()
+        }
+        fun thanks(seq: Long, passage: String, of: Long) = Entry(
+            seq, "user", "> $passage\n\nthanks", parts = listOf(Part("", 1, passage, "b1", of), Part(" thanks")),
+        )
+        shows(listOf(thanks(3, "Tests", 2)))
+        rule.onNodeWithTag("sending:1").assertDoesNotExist()
+        chip(1, "sending:0").assertContentDescriptionEquals("Quote 1: Merged")
+
+        shows(listOf(thanks(3, "Tests", 2), thanks(4, "Merged", 1)))
+        rule.onNodeWithTag("sending:0").assertDoesNotExist()
+    }
+
+    @Test
     fun a_quote_sent_to_a_session_shows_its_chip_in_the_message() {
         start(phone(entries = messages() + quoting(4, "a1", 2, "Migrations")))
         chip(1, "entry:4").assertIsDisplayed()

@@ -392,6 +392,23 @@ the wrong code first).
     unbroken word and a long spaced sentence (`window_cards.rs`, and the suite of each part that
     has its own cards). A text that can leave its card gets an id and `.test_support()`, so that
     the guard sees it; a new card gets its test.
+17. **An answer closes the form it was asked from, and no other.** A machine may be slow: the form
+    was closed, and opened again for something else, before the answer came. A form's dialog is an
+    `Opened` (`src/opening.rs`), never a `bool`: `open(on)` is another opening, `ask(what)` gives
+    the `For` the request carries in its `Command` (or its `Then`) and its `Outcome` brings back,
+    and `answered(&asked, done)` closes that opening alone and says whether it was still open. If
+    not, what is being typed stays, and a refusal is a toast. What was asked travels in the `For`,
+    never a secret. A thing saved and not read again since is an `Unread`: Edit on it waits for
+    what it is now, never filled with what it was, which its Save would write back. The row says so
+    meanwhile (`said_opening`, a tag "Opening…"; the Edit of a card, that word), and going to
+    another page or Escape forgets it (`forget_edit`). A form that shows one value has its Edit
+    disabled while its save waits. The saves belong to the window, not to the page: every page
+    makes its `Unread::of` the same name ("atlas/tasks"), and one made again before the answer
+    finds what the one before it saved; a read is numbered (`providers::next_read`), and one
+    asked before the last taken is dropped. **[test]** a
+    scan refusing any line that closes a form by hand outside `close` and `.on_close(..)`, with
+    those that may, listed; one `a_late_<answer>_does_not_close_<form>_opened_since` per form, and one
+    `<a form>_of_a_page_made_again_shows_what_was_saved` (`window_page_made_again.rs`).
 
 The components that hold them:
 

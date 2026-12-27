@@ -31,7 +31,12 @@ it (`docs/design.md` §3, §11).
   (gone already, a parent's pid taken since by another process), gets every request answered
   with the error `refused`, "refused: this client was started by an agent; agents act only
   through their tools", for 10 seconds at most, and nothing it sends is done. The daemon's log
-  says it once per connection. The user's own clients (the command line, the window, the pilot
+  says it once per connection. **What a run left open is still an agent's once the daemon
+  restarted**, though it no longer descends from it: each run is given the state folder of its
+  daemon (`FLOTTILLE_RUN_OF`), and a client is refused the same way when it, or a process it
+  descends from, started with this daemon's (`/proc/<pid>/environ`). That holds for all a run
+  opened, a terminal or an editor included, as before the restart: the refusal then says to use a
+  terminal the user opened. No process id is kept, and nothing is stopped. The user's own clients (the command line, the window, the pilot
   door an outside agent starts) do not descend from the daemon and are not affected.
 - Any command but `flottille daemon` starts the daemon in the background when nobody listens on
   the socket, then talks to it. The daemon started this way writes its output to
@@ -390,6 +395,10 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.show` | read |
 | `bot.notebook` | read |
 | `bot.tasks` | read |
+| `bot.listens` | read |
+| `bot.listen_pause` | drive |
+| `bot.listen_resume` | drive |
+| `bot.listen_remove` | drive |
 | `bot.set` | drive |
 | `bot.send` | drive |
 | `bot.remove` | drive |
@@ -1730,7 +1739,8 @@ pictures decoded and written off the runtime's threads.
   session's composer) or `project` (`target` is the project's name, the first message of a new
   session). `not-found` when the agent or the project does not exist, when the session was
   forgotten (it ended and cannot be resumed, or its kept week is over) or its project is gone:
-  such a composer has no draft, and the window says nothing of it. `invalid-params` for another
+  such a composer has no draft, and the window says nothing of it. A bot's composer is a `session`'s,
+  `target` the bot's id; `bot.remove` forgets its draft. `invalid-params` for another
   `kind`. `machine` names the machine the session or the project is of, when it is not this
   one's (a window that shows another machine's pages): such a draft is kept by this daemon, under
   that machine's name, and never sent to it; this daemon knows nothing of the session or the
@@ -3209,7 +3219,7 @@ does it with `agent_send` (`docs/tools.md`).
 
 #### `agent.tree`
 
-`{"agent"}`. The whole tree of the agent's root, each agent before its children:
+`{"agent", "to_agent"?}` (`to_agent` as for `agent.status`). The whole tree of the agent's root, each agent before its children:
 `{"agents": [{"agent", "doing", "waiting_on", "needs_user", "questions", "context", "context_tokens", "queued", "answering", "extensions", "attention", "asks", "launcher_questions"}]}`.
 The sessions an agent of the tree leads (`led_by`, its lasting launches) are its children too,
 each after its launcher's own children and followed by its own tree, at any depth (#1537,
@@ -3262,7 +3272,7 @@ and `launcher_questions` those questions as `questions` gives them, which the us
 
 #### `agent.read`
 
-`{"agent", "after"?}`. A page of the agent's conversation, any agent of a tree: `{"agent", "name",
+`{"agent", "after"?, "to_agent"?}` (`to_agent` as for `agent.status`). A page of the agent's conversation, any agent of a tree: `{"agent", "name",
 "lines", "after", "more"}`. `lines` are what the agent was sent, what it said, its tool calls, its
 turns' ends and its reports, each led by `#<n>`, the number of its event (a reply streamed in
 pieces is one line, led by its first piece's, and masked once joined; two messages are two lines),
@@ -3315,11 +3325,22 @@ trees as their ghosts hold them, that machine on or off. `not-found` when no mac
 
 #### `agent.status`
 
-`{"agent"}`. What one agent is and does, for a client that shows one agent: `{"agent", "name",
+`{"agent", "to_agent"?}`. What one agent is and does, for a client that shows one agent: `{"agent", "name",
 "line", "doing", "waiting_on", "needs_user", "questions", "messages"}`. `agent` is the agent in
 short as in `agent.tree`, `line` a sentence of what it is and does with its last sign of activity
 and its context use, `doing`, `waiting_on`, `needs_user` and `questions` as in `agent.tree`, and `messages` its last
 messages, the oldest first, each cut at 600 characters.
+
+`to_agent: true` says that an agent outside Flottille reads the answer, not the user: `flottille mcp`
+sends it, with `agent.status`, `agent.read`, `agent.tree` and `agent.trees`, and no other client
+does (#2541). The texts of the answer are then masked of the secrets of the places of the agents it
+tells of, each waited for a second at most. An agent whose place cannot be read is given by its
+`agent` (`id`, `role`, `project`, `workspace`, `parent`, `state`, `depth`), `waiting_on` and
+`needs_user`; its `line` and `doing` say its state, and that the rest `cannot be shown yet`, as does the one
+line of `agent.read`, whose `after` stays the one asked; `can no longer be shown` once its workspace was
+removed. Left out, the answer is the user's, as it
+always was. A daemon of before refuses it as an unknown field: the door then asks without it, and
+shows the agents' states alone.
 
 #### `agent.list`
 
@@ -3340,7 +3361,7 @@ of its row: this list is read again at each event by every open window.
 
 #### `agent.trees`
 
-`{"project"?, "ended"?, "before"?}`. A page of **root** agents, newest first, each with its status
+`{"project"?, "ended"?, "before"?, "to_agent"?}` (`to_agent` as for `agent.status`). A page of **root** agents, newest first, each with its status
 (as `agent.status`) and its whole tree (as `agent.tree`), in one answer: `{"trees": [{"status",
 "agents"}], "more", "hidden"}`. The live roots only, unless `ended` is true. A page holds at most 20
 roots, and fewer when they do not fit in one answer ("What one answer holds"); `more` says whether roots follow, and `before` (the id of the last root of the page before)
@@ -3856,6 +3877,8 @@ does so, so that a row says it is being checked until its own result arrives, an
 another. `problem` is why a forge's or a tracker's check could not be made: the command line's first
 error line, masked, or `no answer in N s` (`signed_in` is `null` then, and a sign-in is never
 offered: `docs/forges.md`, "The programs it needs"), else `null`.
+A program that could not be looked for, since a folder of the `PATH` does not answer, is `found` with
+no `path`, its `problem` starting with `no answer in`: it is never said not installed.
 `kind` is `agent` or `forge`; `host` the one a forge program is checked for (the first a project
 names, else `github.com`, `gitlab.com` or `bitbucket.org`; the Jira site for `acli`, `null` when no
 project names one), `null` for an agent. `signed_in` is what the program's own status says
@@ -4270,6 +4293,44 @@ request held for them), as its own window says it; `model` the model it runs on 
 (`{"key", "url"}`), `null` when it has none. A session of another machine is drawn from the ghost
 this machine keeps of it, as that machine's own tree says it. Read only: the bot makes and moves its
 tasks with `bot_task`, and no method changes one for the user.
+
+#### `bot.listens`
+
+`{"bot"?}` → `{"listens": [listen…], "deaf"}`: what the bot listens to, every bot's of this machine
+when it is left out, the oldest first (`docs/bots.md`, "What it listens to"). `deaf` is why this
+machine hears nothing of its own (it has no session bus), `null` when it does or nobody asked yet;
+what the user's other machines hear still comes. A listen is:
+
+```json
+{"id": 3, "bot": "3f9a1c2b7d04", "title": "Practice under 60", "program": "app.timer",
+ "events": ["Finished"], "condition": {"field": "score", "is": "less", "value": 60},
+ "only_when": "score < 60", "note": "Score is out of 100.", "paused": false,
+ "made_at": 1794900000000,
+ "last": [{"name": "Finished", "data": "{\"score\":78}", "value": "78", "at": 1795000200000,
+   "machine": null, "held": "condition", "count": 1}],
+ "too_many": null, "lost": null}
+```
+
+- `events` is `null` for all of them; `condition` and `only_when`, its words, `null` with none.
+- `last`: its last three events, the newest first. `data` is their JSON as text, cut at 300
+  characters, empty when the program sent none; `value` that of the condition's field, `null` when
+  it is not there; `machine` the other machine it was announced on. `held` is why it woke nobody,
+  `null` when it did: `condition`, `too_many` (told with the next wake), `offline` (the bot's agent
+  failed: told once it is back). `count` is how many the row stands for: those of one name held by
+  the limit are one row.
+- `too_many`: `{"held_back", "since", "woken"}` while events were held back by the limit of 6 wakes
+  an hour, less than an hour ago: how many, since when, and how often the bot was woken in the last
+  hour.
+- `lost`: `{"count", "since"}` while announcements of the program were lost less than an hour ago, too
+  many at once or not of bugle's form: how many, any of which may be one it waits for, and since
+  when.
+
+#### `bot.listen_pause`, `bot.listen_resume`, `bot.listen_remove`
+
+`{"listen": <id>}` → `{"listen"}`, as it is now, or as it was when removed; `not-found` when there is
+none of that id. A paused one hears nothing, and what waited to be told is dropped, a wake the
+bot has not read yet included; so it is of one removed. Only the bot
+makes and changes one (`listen`). `bot_listen.changed` says each change.
 
 #### `bot.send`
 

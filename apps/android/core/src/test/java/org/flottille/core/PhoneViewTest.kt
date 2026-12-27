@@ -223,7 +223,7 @@ class PhoneViewTest {
                     org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u, led = false, parent = "b1"),
                 ),
                 runs = listOf(org.flottille.core.ffi.RunView(run = "r1", line = "pnpm dev", url = "http://localhost:5173/")),
-                bot = false, tasks = emptyList(), tasksRead = false, tidying = null, waits = null,
+                bot = false, tasks = emptyList(), tasksRead = false, tidying = null, waits = null, listens = emptyList(), deaf = null,
             ),
             requests = listOf(
                 RequestView(
@@ -322,6 +322,7 @@ class PhoneViewTest {
                     ),
                 ),
                 tasksRead = true, tidying = "Tidying its memory…", waits = "Read right after",
+                listens = listOf(org.flottille.core.ffi.ListenView(id = 5uL, title = "Backup failed", paused = true, kept = "{}")), deaf = "server hears no program itself",
             ),
         ).toPhoneView()
         assertEquals(
@@ -334,6 +335,7 @@ class PhoneViewTest {
         val page = view.conversation!!
         assertTrue(page.bot && page.tasksRead)
         assertEquals("Tidying its memory…" to "Read right after", page.tidying to page.waits)
+        assertEquals(listOf(Listen(5, "Backup failed", paused = true, kept = "{}")) to "server hears no program itself", page.listens to page.deaf)
         // A bot's work is the core's to say, carried as it is.
         assertEquals(
             listOf(

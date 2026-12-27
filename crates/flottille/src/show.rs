@@ -271,7 +271,7 @@ pub fn verdict(daemon: &Daemon, grant: &Grant, args: &Value) -> Verdict {
 
 /// Says the link in an event; the user opens it, or not. A path is checked where it leads now,
 /// as the read the gate let through (`approved`).
-pub fn show(
+pub async fn show(
     daemon: &Arc<Daemon>,
     grant: &Grant,
     args: Value,
@@ -281,8 +281,7 @@ pub fn show(
         Ok(asked) => asked,
         Err(why) => return Outcome::Refused(why),
     };
-    let env = std::env::vars_os().collect();
-    let title = title.map(|title| secrets::mask_also(&title, &env, &grant.place.secret_values()));
+    let title = title.map(|title| crate::mcp::masked(&title, &grant.place));
     let mut opened = "They open it with a click; nothing opened by itself.";
     let (named, data) = match link {
         Link::Url { url, host } => (
@@ -291,7 +290,16 @@ pub fn show(
                 "title": title, "host": host}),
         ),
         Link::Path(named) => {
-            let found = match checked(daemon, grant, approved, &named) {
+            // The disk is looked at off the runtime's thread, as long as the gate looked at it.
+            let read = json!({"path": named});
+            let (of, by) = (daemon.clone(), grant.clone());
+            let look = move || checked(&of, &by, approved, &named);
+            let looked = crate::mcp::looked_at(&grant.place, "fs_read", &read, look).await;
+            // Its session may have ended, or been replaced, meanwhile.
+            if let Some(refused) = crate::mcp::stale(daemon, grant, "web") {
+                return refused;
+            }
+            let found = match looked.and_then(|found| found) {
                 Ok(found) => found,
                 // The read's own refusal says it whole; what the path is not, ours.
                 Err(why) if why.starts_with("refused: ") => return Outcome::Refused(why),

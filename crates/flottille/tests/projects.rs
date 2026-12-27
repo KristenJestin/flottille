@@ -347,6 +347,19 @@ fn a_shown_project_says_the_branch_each_repository_is_on() {
             .is_none(),
         "a listing runs no git"
     );
+
+    // Moved by hand since, to a branch then to none, and back.
+    let branch = |at: usize| {
+        let shown = user.call("project.show", json!({"name": "app"})).unwrap();
+        shown["repositories"][at]["branch"].clone()
+    };
+    let lib = app.join("lib");
+    user.git(&lib, &["checkout", "--quiet", "-b", "feature/y"]);
+    assert_eq!(branch(1), "feature/y");
+    user.git(&lib, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(branch(1), Value::Null);
+    user.git(&lib, &["checkout", "--quiet", "feature/x"]);
+    assert_eq!((branch(1), branch(0)), (json!("feature/x"), json!("main")));
 }
 
 #[test]

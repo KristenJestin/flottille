@@ -25,8 +25,7 @@ through [`flottille mcp`](#the-pilot-door).
 - **Exit code**: 0 when the command did what it was asked, 1 when it did not. The reason is one
   sentence on the standard error, `flottille: <sentence>`: the sentence of the daemon's refusal
   when it refused. Nothing was done then. 2 when the command line itself is not understood, 3 with
-  `--no-start` when no daemon runs, 4 from `flottille bot face --sheet` for an expression that has no
-  sheet.
+  `--no-start` when no daemon runs.
 - **`--no-start`**, on every command that talks to the daemon: start none. When none runs, or the one
   that runs is finishing before it goes, the command says so on the standard error (`flottille: no
   daemon is running, and --no-start starts none`) and ends with exit code 3. A daemon that starts, or
@@ -1836,6 +1835,34 @@ past which it compacts at rest whatever its window, 20000 at least, 120000 until
 (`docs/bots.md`, "Its compaction"). `--apart on` sets it apart from your other bots: it writes to
 none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots between them").
 
+### `flottille bot listens [<bot>]`
+
+What the bot listens to of what your other programs announce, every bot's when it is left out
+(`docs/bots.md`, "What it listens to"): each subscription by its number, its bot, its title, the
+program, its events, its condition, its note and its last three events, each held back or not; and
+whether this machine hears programs at all. The bot makes them itself: ask it, in words.
+
+```
+$ flottille bot listens Ada
+3  Ada  Practice under 60: app.timer Finished, only when score < 60
+    Note: Score is out of 100.
+    2026-12-27T14:05:00Z  Finished {"score":51}
+    2026-12-26T18:30:00Z  Finished {"score":78}, held back by its condition
+```
+
+### `flottille bot listen pause <subscription>`
+
+Pauses one, by its number: it wakes its bot no more, and what is announced meanwhile is not told
+later.
+
+### `flottille bot listen resume <subscription>`
+
+Resumes one that was paused.
+
+### `flottille bot listen remove <subscription>`
+
+Removes one: it is over.
+
 ### `flottille bot remove <bot>`
 
 Removes the bot, its conversation and its settings.
@@ -1864,20 +1891,27 @@ says what to play:
 
 ```
 $ flottille bot face Ada --expression asking --size 76 --sheet ada-asking.png --json
-{"columns": 7, "expression": "asking", "frames": 48, "height": 76, "loops": true,
- "play": [{"image": 0, "ms": 2200}, {"image": 1, "ms": 33}, …], "width": 76}
+{"columns": 9, "expression": "asking", "frames": 67, "height": 76, "loops": true,
+ "pause": [1800, 5200], "scenes": [
+  {"name": "asks", "play": [{"image": 0, "ms": 37}, {"image": 1, "ms": 37}, …], "weight": 3},
+  {"name": "looks aside", "play": [{"image": 0, "ms": 37}, …], "weight": 2}, …],
+ "tempo": [0.9, 1.15], "width": 76}
 ```
 
 `width` and `height` are a picture's, in pixels of the PNG: `--size` times `--scale` (1 to 4, 1
 unless given; a picture is 512 px at most). `columns` pictures a row, `frames` in all, `image`
-counting from 0 at the top left, along the row then down. `play` is what to show, in order, and for
-how many milliseconds: a picture may come back, and a long one is a pause, in which there is nothing
-to draw. It begins and ends on picture 0, the face at rest. `loops` says whether to start again at
-its end, or to stay there (`done`). `unread`, `asking`, `busy`, `awake`, `done` and `error` have a
-sheet, and `expression` is the one drawn. Any other is refused by its name with **exit code 4**, its
-own: there is nothing wrong, show the still. Every real failure ends with 1, as anywhere. On one
-machine, one version of Flottille writes the same bytes for the same look, expression, size and
-scale (`docs/reference/face.md`, "Alive, with no port").
+counting from 0 at the top left, along the row then down. Each of `scenes` is a short thing the face
+does: `play` is what to show, in order, and for how many milliseconds, from picture 0, the face at
+rest, back to it. The first is the one to play as the expression comes; then, for as long as `loops`
+is true, one of the others by chance, `weight` its share of the chances (0: it is only the first),
+after a pause of `pause[0]` to `pause[1]` milliseconds on picture 0, its times multiplied by a
+number drawn from `tempo[0]` to `tempo[1]`. `loops` false (`done`) plays the first once. `name` is
+for a person. The whole player is in `docs/reference/face.md`, "Alive, with no port".
+
+Every expression has its sheet, and `expression` is the one drawn. `offline` is quite still, as in
+the window: one picture, which its one scene shows, once, so that a program plays it as any other.
+On one machine, one version of Flottille writes the same bytes for the same look, expression, size
+and scale (`docs/reference/face.md`, "Alive, with no port").
 
 **An existing file is replaced**, whole: the sheet is written beside it (`.sheet.….new`) and renamed
 over it, so that a program reading it has the old one or the new one, never a part, and a disk that
@@ -2453,7 +2487,8 @@ while it finishes before it goes (its bots compacting), "Restarting in a moment�
 The window writes its own log, `$XDG_STATE_HOME/flottille/window.log` (moved to `window.log.1`
 past half a megabyte, the one before dropped), masked as every log is: its connections to the
 daemon (made, lost, which subscription resumed after which event), the errors of its event
-streams, and each page's follow starting, catching up, stopping and starting again.
+streams, each page's follow starting, catching up, stopping and starting again, and the first
+request of each kind the daemon refuses, by its method and why, without its arguments.
 `--log-level debug` adds every request of a page and its answer (`info` by default).
 
 A page follows its session on a connection of its own. When that follow breaks in any way (the
@@ -2581,7 +2616,19 @@ The door serves these tools, always in this order. Agents are named by `agent_id
 under Claude Code's two minutes after which a call moves to the background) and nothing new, the
 call waits and returns **as soon as one event arrives**; it answers empty (`No event after <n>
 yet…`) at the end of the wait. A result holds at most 100 events and stays under 40,000
-characters, every long text of an event cut; it ends with the number to ask next.
+characters, every long text of an event cut; it ends with the number to ask next. The texts of an
+agent's events (what it was sent, said, thought and called, its title, why it failed) are left out,
+as they may hold a secret of its project (#2541): the event, its agent, its number and its kind stay,
+and its line names the tools that show the rest masked, `agent_read` and `agent_status`. What an agent
+reports or asks is there, masked as it was made.
+
+What an agent did and said is shown to the outside agent **masked of the secrets of that agent's
+place** too (its `.env` files, #2541), where this command line and the window show the user what it
+said. The door waits a second at most for a place to answer; of an agent
+whose place cannot be read, it shows the state alone and says that the rest `cannot be shown yet`
+(`docs/tools.md`, "Words said from a place that does not answer"), or, once its workspace was removed,
+that it `can no longer be shown`. A daemon that runs on since
+before an update, too old to mask them, has its agents' states shown alone too.
 
 What the door **never** does: give the outside agent Flottille's file or command tools, or answer
 an approval. A request the gate holds stays the user's, whatever asks: `approvals_list` shows what

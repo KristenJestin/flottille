@@ -645,7 +645,7 @@ async fn remove_marked(
 }
 
 /// `project.show`: the project, and the branch each repository's checkout in the project folder
-/// is on (`null` when it is on none), read by git outside the projects' lock.
+/// is on (`null` when it is on none), read by git outside the projects' lock, once until it moves.
 pub async fn show(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
     let mut project = call(&daemon, "project.show", params)?;
     // A project that follows a default which cannot be followed gets the data folder: it says so.
@@ -665,18 +665,77 @@ pub async fn show(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Val
             repository["branch"] = Value::Null;
             continue;
         }
-        let head = git::run(
+        // Looked at before git is asked: a move meanwhile has it asked again.
+        let head = Head::of(&checkout);
+        if let Some(branch) = BRANCHES.known(&checkout, head) {
+            repository["branch"] = branch.into();
+            continue;
+        }
+        let said = git::run(
             &checkout,
             &["symbolic-ref", "--quiet", "--short", "HEAD"],
             Class::Read,
         )
         .await;
-        repository["branch"] = match head {
-            Ok(head) if head.success => head.stdout.trim().into(),
+        repository["branch"] = match said {
+            Ok(said) if said.success => {
+                let branch = said.stdout.trim();
+                BRANCHES.keep(&checkout, head, branch);
+                branch.into()
+            }
             _ => Value::Null,
         };
     }
     Ok(project)
+}
+
+/// The branch each checkout was last on, as git said it: a session's page asks for its project's
+/// after every turn (#2512).
+static BRANCHES: Branches = Branches(std::sync::Mutex::new(BTreeMap::new()));
+
+/// Each branch git said, by its checkout, with the `HEAD` it was said of.
+struct Branches(std::sync::Mutex<BTreeMap<PathBuf, (Head, String)>>);
+
+/// The `HEAD` file of a checkout as it is now: git writes another in its place at each move, so
+/// one that is the same file, written at the same time, says the same branch.
+#[derive(Clone, Copy, PartialEq)]
+struct Head {
+    file: (u64, u64),
+    written: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Head {
+    /// None for a checkout whose `HEAD` is elsewhere (`.git` is a file), or says no branch by
+    /// itself (the `reftable` format keeps it in its tables): git is asked each time.
+    fn of(checkout: &Path) -> Option<Head> {
+        use std::os::unix::fs::MetadataExt;
+        let head = checkout.join(".git/HEAD");
+        let at = std::fs::symlink_metadata(&head)
+            .ok()
+            .filter(|at| at.is_file())?;
+        let said = std::fs::read_to_string(&head).ok()?;
+        (said.trim_end() != "ref: refs/heads/.invalid").then(|| Head {
+            file: (at.dev(), at.ino()),
+            written: (at.mtime(), at.mtime_nsec()),
+            changed: (at.ctime(), at.ctime_nsec()),
+        })
+    }
+}
+
+impl Branches {
+    fn known(&self, checkout: &Path, head: Option<Head>) -> Option<String> {
+        let kept = self.0.lock().unwrap();
+        let (of, branch) = kept.get(checkout)?;
+        (Some(*of) == head).then(|| branch.clone())
+    }
+
+    fn keep(&self, checkout: &Path, head: Option<Head>, branch: &str) {
+        if let Some(head) = head {
+            let kept = (head, branch.to_owned());
+            self.0.lock().unwrap().insert(checkout.to_owned(), kept);
+        }
+    }
 }
 
 /// The folder of a repository of the project; none when it is not its own repository: git would
@@ -1915,6 +1974,7 @@ pub fn take_travelled(
     settings: &Value,
     from: &str,
     classed: Option<&str>,
+    led: &git::held::Led,
 ) -> std::result::Result<Project, Failure> {
     let came = came(name, settings, from)?;
     // Read before the file is: `rewrite` holds the projects.
@@ -1950,7 +2010,7 @@ pub fn take_travelled(
             .filter_map(|table| table.get("path").and_then(toml_edit::Item::as_str))
             .filter(|path| !project.repositories.iter().any(|r| r.path == *path));
         for path in added {
-            if let Some(why) = refused_repository(&others, project, path) {
+            if let Some(why) = refused_repository(&others, led, project, path) {
                 return Err(Failure::refused(why));
             }
         }
@@ -1961,8 +2021,14 @@ pub fn take_travelled(
 /// Why a repository a launch adds at `path` to `project` is refused, as one the user adds is
 /// (`add_repository`): a path out of its folder, a link leading out of it, or a repository of
 /// another project of `others`. Nothing there yet is not refused, unless a folder on its way
-/// leads out (`stays_inside`): its code comes from the launch's machine.
-pub fn refused_repository(others: &[Project], project: &Project, path: &str) -> Option<String> {
+/// leads out (`stays_inside`): its code comes from the launch's machine. `led` is where the others'
+/// repositories are ([`led`]): none of them is read here.
+pub fn refused_repository(
+    others: &[Project],
+    led: &git::held::Led,
+    project: &Project,
+    path: &str,
+) -> Option<String> {
     if repository_path(path).as_deref() != Some(path) {
         return Some(format!("{path} is not a folder of {}", project.name));
     }
@@ -1983,7 +2049,7 @@ pub fn refused_repository(others: &[Project], project: &Project, path: &str) -> 
                 .filter(move |r| other.name != project.name || r.path != path)
                 .map(move |r| (other, checkout_folder(other, &r.path)))
         })
-        .find(|(_, folder)| std::fs::canonicalize(folder).ok().as_ref() == Some(&inside));
+        .find(|(_, folder)| led.at(folder) == inside);
     elsewhere.map(|(other, _)| {
         format!(
             "{path} is a repository of the project {} already",
@@ -2019,6 +2085,16 @@ pub fn leads_inside(folder: &Path, path: &str) -> std::result::Result<PathBuf, (
         true => Ok(inside),
         false => Err(()),
     }
+}
+
+/// Where the repositories of every project really are, read off the runtime's thread.
+pub async fn led(daemon: &Daemon) -> git::held::Led {
+    let folders = all(daemon).into_iter().flat_map(|project| {
+        let paths = project.repositories.iter();
+        let folders: Vec<PathBuf> = paths.map(|r| checkout_folder(&project, &r.path)).collect();
+        folders
+    });
+    git::held::Led::of(folders).await
 }
 
 fn checkout_folder(project: &Project, path: &str) -> PathBuf {
@@ -2408,6 +2484,35 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    /// #2512: git is asked for a checkout's branch once, then once more after each move.
+    #[test]
+    fn the_branch_of_a_checkout_is_kept_until_its_head_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path();
+        std::fs::create_dir(checkout.join(".git")).unwrap();
+        // As git writes it: beside, then in its place.
+        let write = |said: &str| {
+            std::fs::write(checkout.join(".git/HEAD.lock"), said).unwrap();
+            std::fs::rename(checkout.join(".git/HEAD.lock"), checkout.join(".git/HEAD")).unwrap();
+        };
+        let branches = Branches(Default::default());
+        write("ref: refs/heads/main\n");
+        let head = Head::of(checkout);
+        assert_eq!(branches.known(checkout, head), None);
+        branches.keep(checkout, head, "main");
+        assert_eq!(
+            branches.known(checkout, Head::of(checkout)).as_deref(),
+            Some("main")
+        );
+        write("ref: refs/heads/next\n");
+        assert_eq!(branches.known(checkout, Head::of(checkout)), None);
+        // A `HEAD` that does not say its branch is never trusted.
+        write("ref: refs/heads/.invalid\n");
+        assert!(Head::of(checkout).is_none());
+        branches.keep(checkout, None, "next");
+        assert_eq!(branches.known(checkout, None), None);
+    }
 
     /// Another change of the file comes between its reading and its writing: the edit is played
     /// once more on what it is now, and refused when that happens again.

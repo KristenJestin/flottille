@@ -119,6 +119,7 @@ impl Live {
 struct Going {
     run: Run,
     output: Mutex<Output>,
+    masked: Mutex<Masked>,
     end: watch::Sender<Option<End>>,
     stop: Notify,
     /// Who stopped it, when someone did.
@@ -261,6 +262,26 @@ pub(crate) struct Output {
     pub(crate) cut: u64,
 }
 
+/// What a run printed, masked, as it was last read, and what it was made of: a window asks for it
+/// at each refresh, and a server that says nothing has the same 64 KiB each time (#2512).
+#[derive(Default)]
+struct Masked {
+    /// All it had printed, and how many of the vault's values there were.
+    of: Option<(u64, usize)>,
+    text: String,
+}
+
+impl Masked {
+    /// The text of `of`, made by `mask` unless it is the one kept.
+    fn of(&mut self, of: (u64, usize), mask: impl FnOnce() -> String) -> &str {
+        if self.of != Some(of) {
+            self.text = mask();
+            self.of = Some(of);
+        }
+        &self.text
+    }
+}
+
 #[derive(Clone, Copy)]
 struct End {
     state: RunState,
@@ -339,6 +360,11 @@ impl Output {
             self.kept.drain(..drop);
             self.cut += drop as u64;
         }
+    }
+
+    /// How many bytes were printed, those cut included.
+    fn printed(&self) -> u64 {
+        self.cut + self.kept.len() as u64
     }
 
     /// What is kept, masked of the secrets of `env` and of `values`: once its start was cut, of
@@ -2499,7 +2525,7 @@ fn start(
             writer: cloned(&writer)?,
         }),
     };
-    let mut command = command(&words, &run.folder, &env, &run.id, writer)?;
+    let mut command = command(daemon, &words, &run.folder, &env, &run.id, writer)?;
     // A run in Full is the user's own, as in their terminal: confined in no way.
     if !outside && !full {
         crate::landlock::confined_but(&mut command, display.as_ref());
@@ -2553,6 +2579,7 @@ fn start(
     let going = Arc::new(Going {
         run,
         output: Mutex::new(output),
+        masked: Mutex::default(),
         end: watch::Sender::new(None),
         stop: Notify::new(),
         stopped_as: Mutex::new(None),
@@ -2625,6 +2652,7 @@ fn cloned(writer: &std::io::PipeWriter) -> Result<std::io::PipeWriter, String> {
 
 /// A command of the run `id`, ready to spawn: in a session of its own, writing to `writer`.
 fn command(
+    daemon: &Daemon,
     words: &[String],
     folder: &Path,
     env: &BTreeMap<OsString, OsString>,
@@ -2637,6 +2665,7 @@ fn command(
         .env_clear()
         .envs(env)
         .env(crate::children::MARKER, id)
+        .env(crate::children::OWNER, &daemon.paths.state)
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(cloned(&writer)?)
@@ -2654,20 +2683,30 @@ fn heading(words: &[String], folder: Option<&Path>) -> String {
 }
 
 /// Starts the next command of a run of several, whose last one, `ended`, ended well; `None` when
-/// the run was stopped meanwhile: nothing more of it starts. One that cannot start is the one the
-/// run is at all the same. Only the user's own runs have several, so it is confined in no way
-/// (`start`).
+/// the run was stopped meanwhile: nothing more of it starts. One that cannot start, its folder
+/// not answering (`answers`) or its program gone, is the one the run is at all the same. Only the
+/// user's own runs have several, so it is confined in no way (`start`).
 fn next_command(
     daemon: &Daemon,
     going: &Going,
     left: &mut Left,
     next: &UserCommand,
     ended: u32,
+    answers: Result<(), String>,
 ) -> Result<Option<(tokio::process::Child, u32)>, String> {
     let agent = going.run.agent.as_deref();
-    let refused = crate::workspaces::no_run_in(daemon, agent, &next.folder);
+    let refused = answers
+        .err()
+        .or_else(|| crate::workspaces::no_run_in(daemon, agent, &next.folder));
     let writer = cloned(&left.writer)?;
-    let mut command = command(&next.words, &next.folder, &going.env, &going.run.id, writer)?;
+    let mut command = command(
+        daemon,
+        &next.words,
+        &next.folder,
+        &going.env,
+        &going.run.id,
+        writer,
+    )?;
     let spawn = |command: &mut tokio::process::Command| -> Result<_, String> {
         let child = crate::children::spawn(command)
             .map_err(|e| format!("cannot run {}: {e}", next.words[0]))?;
@@ -3143,11 +3182,13 @@ async fn follow(
                 let (Some(next), Some(after)) = (next, left.as_mut()) else { break status };
                 // What the one that ended wrote goes above the next one's.
                 drain(&going, &reader, &mut buffer);
-                // Its spawn waits for the child to enter its folder: it is seen to answer first.
-                let started = match crate::git::held::answers(&next.folder).await {
-                    Ok(()) => next_command(&daemon, &going, after, &next, pid),
-                    Err(why) => Err(why),
+                // Its spawn waits for the child to enter its folder: it is seen to answer first, a
+                // stop heard meanwhile.
+                let answers = tokio::select! {
+                    answers = crate::git::held::answers(&next.folder) => answers,
+                    () = going.stop.notified() => break None,
                 };
+                let started = next_command(&daemon, &going, after, &next, pid, answers);
                 match started {
                     Ok(Some(started)) => {
                         before.insert(pid);
@@ -3436,6 +3477,13 @@ fn ran_said(going: &Going, end: End) -> String {
 
 fn masked_output(going: &Going) -> String {
     let output = going.output.lock().unwrap();
+    // Counted before it is masked: a value the vault is given meanwhile has it masked again.
+    let of = (output.printed(), secrets::vault_values());
+    let mut masked = going.masked.lock().unwrap();
+    masked.of(of, || mask_output(going, &output)).to_owned()
+}
+
+fn mask_output(going: &Going, output: &Output) -> String {
     // A file of secrets as git has it in a revision: every value of it is one.
     if split_line(&going.run.line).is_ok_and(|words| gate::prints_a_secret_revision(&words)) {
         let mut values = secrets::file_values(&String::from_utf8_lossy(&output.kept));
@@ -4984,7 +5032,7 @@ pub(crate) async fn service_start(
     let words = split_line(&service.line)?;
     let of = folder.clone();
     let read = crate::git::held::read_in(&folder, crate::git::Class::Read, move || {
-        let secrets = || crate::place::read_secrets_of(&[of.as_path()]);
+        let secrets = || crate::place::read_secrets_of(std::slice::from_ref(&of));
         of.is_dir().then(secrets).transpose()
     });
     let Some(secret_values) = read.await?? else {
@@ -6035,6 +6083,23 @@ mod tests {
                 .map(|n| format!("line {n}\n").len() as u64)
                 .sum::<u64>()
         );
+    }
+
+    /// #2512: the output of a run that printed nothing since is not masked again.
+    #[test]
+    fn an_output_is_masked_again_only_once_more_is_printed_or_the_vault_holds_more() {
+        let mut kept = Masked::default();
+        let mut output = Output::default();
+        output.push(b"listening\n");
+        assert_eq!(kept.of((output.printed(), 0), || "first".into()), "first");
+        assert_eq!(kept.of((output.printed(), 0), || unreachable!()), "first");
+        // Cut from its start, it may be as long as before: what it printed is counted whole.
+        output.push(&b"x\n".repeat(OUTPUT_KEPT));
+        let printed = output.printed();
+        assert!(printed > output.kept.len() as u64);
+        assert_eq!(kept.of((printed, 0), || "second".into()), "second");
+        assert_eq!(kept.of((printed, 1), || "masked".into()), "masked");
+        assert_eq!(kept.of((printed, 1), || unreachable!()), "masked");
     }
 
     #[test]

@@ -124,6 +124,10 @@ pub async fn end_session(leader: u32) {
 /// another's once their session's leader is gone.
 pub const MARKER: &str = "FLOTTILLE_RUN";
 
+/// The variable that says, beside [`MARKER`], whose run it is: the state folder of the daemon that
+/// started it. It outlives that daemon, and the run's record, which goes with its session.
+pub const OWNER: &str = "FLOTTILLE_RUN_OF";
+
 /// This boot's id (`/proc/sys/kernel/random/boot_id`), empty when it cannot be read: a pid and a
 /// start time say nothing of a process of another boot.
 pub fn boot() -> &'static str {
@@ -144,13 +148,18 @@ pub fn marked(pid: u32, run: &str, at: u64) -> bool {
 /// Whether the environment `pid` started with holds the marker of the run `run`. One of another
 /// user, or that ended, cannot be read, and does not.
 fn carries(pid: u32, run: &str) -> bool {
+    started_with(pid, MARKER, run.as_bytes())
+}
+
+/// Whether the environment `pid` started with sets `name` to `value`.
+fn started_with(pid: u32, name: &str, value: &[u8]) -> bool {
     let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
         return false;
     };
-    let wanted = format!("{MARKER}={run}");
+    let wanted = [name.as_bytes(), b"=", value].concat();
     environ
         .split(|byte| *byte == 0)
-        .any(|entry| entry == wanted.as_bytes())
+        .any(|entry| entry == wanted)
 }
 
 /// The sessions a run about to be stopped started besides its own: what `end_left` ends.
@@ -664,9 +673,102 @@ pub fn descends_from(pid: u32, ancestor: u32) -> bool {
     }
 }
 
+/// Whether the process `client`, or one it descends from, was started by a run of the daemon of
+/// the state folder `state`, this daemon or one before it ([`OWNER`]): what a run left open is no
+/// longer a descendant of the daemon started since. A client gone already counts as one, as for
+/// [`descends_from`]; an environment that cannot be read (another user's) says nothing.
+pub fn left_by_a_run(client: u32, state: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(asked) = stat(client) else {
+        return true;
+    };
+    // Walked again from the client when a process of its ancestry ended as it was read.
+    for _ in 0..WALKS {
+        let (mut pid, mut started) = (client, asked.started);
+        loop {
+            let ours = started_with(pid, OWNER, state.as_os_str().as_bytes());
+            // Read after: its number may be another process's by now, whose environment says
+            // nothing of it.
+            let Some(process) =
+                stat(pid).filter(|now| now.started == started && !matches!(now.state, 'Z' | 'X'))
+            else {
+                break;
+            };
+            if ours {
+                return true;
+            }
+            // Up to init, or to a process with no parent in sight.
+            if process.parent == 0 {
+                return false;
+            }
+            let Some(parent) = stat(process.parent).filter(|it| it.started <= started) else {
+                break;
+            };
+            (pid, started) = (process.parent, parent.started);
+        }
+        let there = stat(client)
+            .is_some_and(|now| now.started == asked.started && !matches!(now.state, 'Z' | 'X'));
+        if !there {
+            return true;
+        }
+    }
+    false
+}
+
+/// How many times [`left_by_a_run`] walks up from a client whose ancestry changes meanwhile.
+const WALKS: usize = 8;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `sleep` below `shell`, once it is one: before, `env` still has the shell's environment.
+    fn sleep_below(shell: u32) -> Option<u32> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let sleep = descendants(shell).into_iter().find(|(pid, _)| {
+                std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .is_ok_and(|name| name.trim() == "sleep")
+            });
+            if let Some((pid, _)) = sleep {
+                return Some(pid);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    #[test]
+    fn what_a_run_left_open_is_known_by_the_folder_it_carries_or_its_parents_do() {
+        let state = Path::new("/state/flottille");
+        for (env, left) in [
+            (&[(MARKER, "r1"), (OWNER, "/state/flottille")][..], true),
+            // Another Flottille's run, whose tests may start this one.
+            (&[(MARKER, "r1"), (OWNER, "/elsewhere/flottille")], false),
+            // The run of a version that did not say whose it is.
+            (&[(MARKER, "r1")], false),
+            (&[], false),
+        ] {
+            // What it starts has nothing of its environment.
+            let mut shell = std::process::Command::new("sh")
+                .args(["-c", "env -i sleep 30 & wait"])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .envs(env.iter().copied())
+                .spawn()
+                .unwrap();
+            let child = sleep_below(shell.id());
+            let of = child.map(|child| [shell.id(), child].map(|pid| left_by_a_run(pid, state)));
+            if let Some(child) = child {
+                // SAFETY: kill has no memory precondition; the shell still waits for its child.
+                unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
+            }
+            let _ = shell.kill();
+            let _ = shell.wait();
+            assert_eq!(of, Some([left; 2]), "{env:?}");
+        }
+        assert!(left_by_a_run(u32::MAX, state), "one that is gone");
+    }
 
     #[test]
     fn a_process_descends_from_its_parents_not_from_its_children_and_one_gone_counts_as_one() {

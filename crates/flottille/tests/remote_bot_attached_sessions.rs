@@ -371,7 +371,7 @@ fn a_session_another_machine_s_agent_handed_tells_that_agent_each_time_through_i
     let (root, root_mcp) = pc.root("full");
     let answer = launched(
         &root_mcp,
-        json!({"kind": "handed", "machine": "server", "title": "Logout",
+        json!({"kind": "handed", "base": "as it is", "machine": "server", "title": "Logout",
             "brief": "Cover the logout."}),
     );
     let session = id_in(done(&answer));
@@ -417,7 +417,7 @@ fn a_session_another_machine_s_bot_led_goes_back_to_that_bot() {
     let ada_task = task_for(&ada_mcp, "Cover the logout");
     let answer = launched(
         &ada_mcp,
-        json!({"kind": "led", "machine": "server", "task": ada_task, "title": "Logout",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": ada_task, "title": "Logout",
             "brief": "Cover the logout."}),
     );
     let session = id_in(done(&answer));

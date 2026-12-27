@@ -9,8 +9,8 @@
 //! refused, the details not changed) and its connection is dropped.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flottille_core::protocol::attached::older;
@@ -20,6 +20,7 @@ use crate::arrange::{self, Arrangement, Change};
 use crate::commands::CommandInfo;
 use crate::kept::{Draft, DraftKey, Written};
 use crate::link::{Conn, Connect, Sign, Update, Updates};
+use crate::opening::For;
 use crate::rules::Shown;
 use crate::runs::{CommandOutput, CommandRow, Watch};
 use crate::session_link::{PullRequest, TICKET_FRESH, TicketFacts, pull_requests, ticket_facts};
@@ -127,6 +128,34 @@ pub enum RunAct {
     Dismiss,
 }
 
+/// What the user does to a subscription of a bot's, on its page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenAct {
+    /// It wakes nobody until it is resumed.
+    Pause,
+    Resume,
+    Remove,
+}
+
+impl ListenAct {
+    fn method(self) -> &'static str {
+        match self {
+            ListenAct::Pause => "bot.listen_pause",
+            ListenAct::Resume => "bot.listen_resume",
+            ListenAct::Remove => "bot.listen_remove",
+        }
+    }
+
+    /// What its toast says: done, and refused.
+    pub fn said(self) -> (&'static str, &'static str) {
+        match self {
+            ListenAct::Pause => ("Paused", "Not paused"),
+            ListenAct::Resume => ("Listening again", "Not resumed"),
+            ListenAct::Remove => ("Removed", "Not removed"),
+        }
+    }
+}
+
 impl RunAct {
     fn method(self) -> &'static str {
         match self {
@@ -215,6 +244,7 @@ pub enum Command {
     /// (`provider.add_account`, `provider.remove_account`, `provider.set_account`).
     AccountWrite {
         write: AccountWrite,
+        asked: For<crate::accounts::Writing>,
     },
     /// Reads the providers again: `providers.toml` is the user's to edit by hand too.
     ReadProviders,
@@ -229,11 +259,13 @@ pub enum Command {
     /// (`about.set`, `about.reset`).
     AboutWrite {
         fields: Option<Vec<(String, String)>>,
+        asked: For<crate::about::Writing>,
     },
     /// Saves the fields given as the values of all machines (`about.share`), signed with this
     /// device's key.
     AboutShare {
         fields: Vec<(String, String)>,
+        asked: For<crate::about::Writing>,
     },
     /// The values of all machines this machine follows (`settings.shared`), and the connections
     /// they may share (`connection.list`).
@@ -428,6 +460,9 @@ pub enum Command {
         bases: std::collections::BTreeMap<String, String>,
         /// The setup steps to run, by name; those checked by default when none.
         steps: Option<Vec<String>>,
+        /// The New workspace it is asked from, and whether the workspace becomes the composer's
+        /// place.
+        asked: For<bool>,
     },
     /// The project's repositories as their checkouts stand (`project.repositories`), or one
     /// added or removed (`project.add_repository`, `project.remove_repository`): each answers
@@ -452,6 +487,7 @@ pub enum Command {
     SaveProjectSettings {
         project: String,
         settings: Value,
+        asked: For<crate::project_settings::Saving>,
     },
     /// The tracker's dialog saved: the settings, then the tracker's key (`key.set`) and its loan
     /// to agents (`key.lend`) when the dialog changed them.
@@ -459,6 +495,7 @@ pub enum Command {
         project: String,
         settings: Value,
         key: Option<TrackerKey>,
+        asked: For<crate::project_settings::Saving>,
     },
     /// Writes one of the project's conventions, `key` of `project.set_conventions`, empty for
     /// none.
@@ -466,10 +503,14 @@ pub enum Command {
         project: String,
         key: &'static str,
         value: String,
+        asked: For<crate::conventions::Kind>,
     },
     /// Writes the user's title rule for every project (`provider.set_new_session_title_rule`),
     /// empty for none.
-    SaveTitleRule(String),
+    SaveTitleRule {
+        value: String,
+        asked: For<crate::conventions::Kind>,
+    },
     /// Reads each repository's commit checks and what its hooks propose (`project.commit_checks`).
     ReadCommitChecks(String),
     /// Writes one repository's commit checks (`project.set_commit_checks`).
@@ -478,11 +519,13 @@ pub enum Command {
         repository: String,
         pre_commit: Vec<String>,
         commit_msg: Vec<String>,
+        asked: For,
     },
     /// Writes the project's message checks (`project.set_message_checks`).
     SaveMessageChecks {
         project: String,
         checks: Vec<String>,
+        asked: For,
     },
     /// Detects the project's repositories again, against its file.
     CheckProject(String),
@@ -521,6 +564,8 @@ pub enum Command {
         folder: String,
         name: Option<String>,
         repositories: Vec<String>,
+        /// The Add a project it is asked from, with the name shown there.
+        asked: For<String>,
     },
     /// A ticket of the project's tracker, read as the user types it.
     PreviewTicket {
@@ -551,10 +596,12 @@ pub enum Command {
     CommandRead {
         project: String,
         name: String,
+        asked: For,
     },
     CommandWrite {
         project: String,
         write: CommandWrite,
+        asked: For<crate::commands::Writing>,
     },
     /// The programs, each to be checked one by one (`signin.list` without its checks, #1315).
     SignIns,
@@ -580,13 +627,17 @@ pub enum Command {
     /// The window said once that the upgrade made these keys (`key.told`).
     FeatureKeysTold(Vec<String>),
     /// An entry set or removed (`vault.set`, `vault.remove`).
-    VaultWrite(VaultWrite),
+    VaultWrite {
+        write: VaultWrite,
+        asked: For<crate::vault::Writing>,
+    },
     /// The machines an entry may be shared with: the user's others that are online.
     ShareMachines,
     /// The entry `name` shared with the machine `machine` (`vault.share`), signed by this device.
     VaultShare {
         name: String,
         machine: String,
+        asked: For,
     },
     /// The card of the request `ask` for a vault entry dismissed.
     VaultDismiss {
@@ -642,6 +693,7 @@ pub enum Command {
         project: String,
         method: &'static str,
         params: Value,
+        asked: For<crate::tasks::Writing>,
     },
     /// Runs a task for the user, in the place `from` says.
     RunTask {
@@ -673,6 +725,7 @@ pub enum Command {
     ServiceWrite {
         method: &'static str,
         params: Value,
+        asked: For<crate::services::Writing>,
     },
     /// Starts a service (and what it needs first), or stops it; `force` stops it even though
     /// something running needs it, which the user confirmed.
@@ -697,6 +750,7 @@ pub enum Command {
         params: Value,
         /// A change to the teardown.
         teardown: bool,
+        asked: For<crate::setup::Writing>,
     },
     /// What the project's `.claude` folder holds of skills or commands (`skill.detect`,
     /// `command.detect`).
@@ -715,10 +769,12 @@ pub enum Command {
     SkillRead {
         project: String,
         name: String,
+        asked: For,
     },
     SkillWrite {
         project: String,
         write: SkillWrite,
+        asked: For<crate::skills::Writing>,
     },
     /// The rules agents are told to work by: the user's for every project, or a project's own.
     RulesRead {
@@ -751,6 +807,7 @@ pub enum Command {
         project: Option<String>,
         place: Option<String>,
         path: Option<String>,
+        asked: For<crate::workspaces_folder::Place>,
     },
     /// What rings, and when (`notifications.settings`).
     NotificationSettingsRead,
@@ -764,6 +821,7 @@ pub enum Command {
     /// Keeps it (`travelled_folder.set`): the user's folder, or none for the data folder.
     TravelledFolderSet {
         folder: Option<String>,
+        asked: For,
     },
     /// A message to a session's root agent: the only agent the window writes to.
     Reply {
@@ -944,6 +1002,11 @@ pub enum Command {
     CancelSubscription {
         session: String,
         subscription: String,
+    },
+    /// Pauses, resumes or removes the subscription `listen` of a bot.
+    Listen {
+        listen: u64,
+        act: ListenAct,
     },
     /// Takes back the user's leave for `writer` to write to `leave_session`.
     WithdrawLeave {
@@ -1321,7 +1384,14 @@ pub enum Outcome {
         /// The page that stood in for it, as the start said it.
         stand_in: Option<String>,
     },
-    /// A workspace was created, prepared again or removed as asked.
+    /// A workspace was created, or the daemon refused it with why.
+    WorkspaceCreated {
+        project: String,
+        name: String,
+        refused: Option<String>,
+        asked: For<bool>,
+    },
+    /// A workspace was prepared again or removed as asked.
     WorkspaceDone {
         project: String,
         name: String,
@@ -1336,33 +1406,41 @@ pub enum Outcome {
         name: String,
         why: String,
     },
-    /// The project's settings as the daemon read them, or why not; `saved` when they answer a
-    /// save.
+    /// The project's settings as the daemon read them, or why not, with the number of what asked
+    /// them (`providers::next_read`); `saved`, what the save they answer was for.
     ProjectSettings {
         project: String,
+        asked_at: u64,
         read: Result<Value, String>,
-        saved: bool,
+        saved: Option<For<crate::project_settings::Saving>>,
     },
     /// One of the project's conventions as saved, empty for none, or why nothing was.
     Convention {
         project: String,
         key: &'static str,
         saved: Result<String, String>,
+        asked: For<crate::conventions::Kind>,
     },
     /// The title rule new sessions follow once the user's was saved, empty for none, and
     /// whether it is all machines' (this machine's emptied under it), or why nothing was saved.
-    TitleRule(Result<(String, bool), String>),
+    TitleRule {
+        saved: Result<(String, bool), String>,
+        asked: For<crate::conventions::Kind>,
+    },
     /// Each repository's commit checks and proposals, read or after the save of `saved`'s
     /// repository, or why nothing was read or written.
     CommitChecks {
         project: String,
+        /// As of the project's settings.
+        asked_at: u64,
         read: Result<Value, String>,
-        saved: Option<String>,
+        saved: Option<(String, For)>,
     },
     /// The project's message checks as saved, or why nothing was.
     MessageChecks {
         project: String,
         saved: Result<Vec<String>, String>,
+        asked: For,
     },
     /// The project's repositories, read, added to or removed from, or why not.
     Repositories {
@@ -1414,6 +1492,7 @@ pub enum Outcome {
     ProjectAdded {
         folder: String,
         read: Result<Value, String>,
+        asked: For<String>,
     },
     /// A ticket as the project's tracker says it (`project.ticket`'s answer), or why not.
     TicketPreview {
@@ -1445,6 +1524,7 @@ pub enum Outcome {
     },
     /// A Claude account was added, removed or chosen, or the daemon refused with why.
     AccountWritten {
+        asked: For<crate::accounts::Writing>,
         refused: Option<String>,
     },
     /// The daemon's answer to a start check asked again.
@@ -1463,6 +1543,7 @@ pub enum Outcome {
     CommandRead {
         project: String,
         name: String,
+        asked: For,
         read: Result<CommandInfo, String>,
     },
     /// The programs, as `signin.list` answers them, or why they cannot be read: each says it is
@@ -1484,12 +1565,15 @@ pub enum Outcome {
         what: &'static str,
         refused: Option<String>,
     },
-    /// The vault's entries, or why they cannot be read.
+    /// The vault's entries, or why they cannot be read, with the read's number
+    /// (`providers::next_read`).
     Vault {
+        read: u64,
         listed: Result<Vec<crate::vault::VaultEntry>, String>,
     },
     /// A change to the vault was made, or refused with why.
     VaultWritten {
+        asked: For<crate::vault::Writing>,
         refused: Option<String>,
     },
     /// The keys of Flottille's features, or why they cannot be read.
@@ -1509,11 +1593,13 @@ pub enum Outcome {
     VaultShared {
         name: String,
         machine: String,
+        asked: For,
         refused: Option<String>,
     },
     /// A change to the commands was made, or refused with why.
     CommandWritten {
         project: String,
+        asked: For<crate::commands::Writing>,
         refused: Option<String>,
     },
     Skills {
@@ -1523,6 +1609,7 @@ pub enum Outcome {
     SkillRead {
         project: String,
         name: String,
+        asked: For,
         read: Result<SkillInfo, String>,
     },
     /// The values of all machines as the daemon says them, after a read (`written` none), a save
@@ -1531,10 +1618,10 @@ pub enum Outcome {
         written: Option<bool>,
         shown: Result<crate::all_settings::Shown, String>,
     },
-    /// What the user says of themselves as the daemon says it, after a read (`written` false) or a
-    /// save or a reset.
+    /// What the user says of themselves as the daemon says it, after a read, or a save or a
+    /// reset (`written`, what it was asked for).
     About {
-        written: bool,
+        written: Option<For<crate::about::Writing>>,
         shown: Result<crate::about::Shown, String>,
     },
     /// The developer mode as the daemon says it, after a read (`written` false) or a switch.
@@ -1645,10 +1732,13 @@ pub enum Outcome {
         project: String,
         shown: Result<Shown, String>,
     },
-    /// Where workspaces go as the daemon says it, after a read (`written` false) or a choice.
+    /// Where workspaces go as the daemon says it, after a read, or a choice (`written`, what it
+    /// was asked for).
     WorkspacesFolder {
         project: Option<String>,
-        written: bool,
+        /// As of a project's settings.
+        asked_at: u64,
+        written: Option<For<crate::workspaces_folder::Place>>,
         shown: Result<crate::workspaces_folder::Shown, String>,
     },
     /// What rings and when, as the daemon says it, after a read (`written` false) or a choice.
@@ -1656,10 +1746,10 @@ pub enum Outcome {
         written: bool,
         shown: Result<crate::notification_settings::Shown, String>,
     },
-    /// Where this machine makes the projects of other machines' launches, after a read
-    /// (`written` false) or a choice.
+    /// Where this machine makes the projects of other machines' launches, after a read, or a
+    /// choice (`written`, what it was asked for).
     TravelledFolder {
-        written: bool,
+        written: Option<For>,
         shown: Result<crate::travelled_folder::Shown, String>,
     },
     /// What `.claude` holds of a kind, each file with its state, or why it cannot be read.
@@ -1678,10 +1768,13 @@ pub enum Outcome {
     /// A change to the skills was made, or refused with why.
     SkillWritten {
         project: String,
+        asked: For<crate::skills::Writing>,
         refused: Option<String>,
     },
+    /// The tasks, with the read's number (`providers::next_read`).
     Tasks {
         project: String,
+        read: u64,
         listed: Result<Vec<TaskInfo>, String>,
     },
     Items {
@@ -1711,6 +1804,7 @@ pub enum Outcome {
     /// A change to the tasks was made, or refused with why.
     TaskWritten {
         project: String,
+        asked: For<crate::tasks::Writing>,
         refused: Option<String>,
     },
     /// A task was started for the user, or the daemon refused with why.
@@ -1732,11 +1826,14 @@ pub enum Outcome {
         project: String,
         answer: RunAnswer,
     },
+    /// The services, with the read's number (`providers::next_read`).
     Services {
+        read: u64,
         listed: Result<Vec<crate::services::ServiceInfo>, String>,
     },
     /// A change to the services was made, or refused with why.
     ServiceWritten {
+        asked: For<crate::services::Writing>,
         refused: Option<String>,
     },
     /// A service was started (with what started) or stopped, or the daemon refused with why.
@@ -1753,9 +1850,10 @@ pub enum Outcome {
     ServiceOutput {
         output: Option<Box<CommandOutput>>,
     },
-    /// The setup and the teardown.
+    /// The setup and the teardown, with the read's number (`providers::next_read`).
     Setup {
         project: String,
+        read: u64,
         #[allow(clippy::type_complexity)]
         listed: Result<
             (
@@ -1770,6 +1868,7 @@ pub enum Outcome {
         project: String,
         /// The change was to the teardown.
         teardown: bool,
+        asked: For<crate::setup::Writing>,
         refused: Option<String>,
     },
     /// An image read back from the daemon, `None` when it could not be.
@@ -1939,6 +2038,12 @@ pub enum Outcome {
         session: String,
         refused: Option<String>,
     },
+    /// A subscription of a bot was paused, resumed or removed as asked, or the daemon refused with
+    /// why.
+    Listened {
+        act: ListenAct,
+        refused: Option<String>,
+    },
     /// A leave was withdrawn as asked, or the daemon refused with why.
     LeaveWithdrawn {
         session: String,
@@ -2008,6 +2113,43 @@ pub struct Actions {
     /// How this window signs what only the user's device may ask, when it was given its own
     /// (`Shell::sign_with`); the process's (`link::sign_with`) otherwise.
     sign: Option<Sign>,
+    /// How many choices the daemon answered: a read of the settings one was kept during is made
+    /// again (#2517).
+    choices: Arc<Mutex<u64>>,
+}
+
+/// A read of what the user chooses in the window: one begun before a choice was kept may answer
+/// after it, with what was before.
+fn reads_choices(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::CompactionRead
+            | Command::DeveloperRead
+            | Command::HiddenRead { .. }
+            | Command::NotificationSettingsRead
+            | Command::SessionsRead
+            | Command::ToolResultsRead
+    )
+}
+
+/// A choice what [`reads_choices`] reads says.
+fn is_a_choice(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::CompactionSet { .. }
+            | Command::DeveloperSet { .. }
+            | Command::FiltersSet { .. }
+            | Command::HideBot { .. }
+            | Command::HideProject { .. }
+            | Command::NotificationSettingsSet { .. }
+            | Command::OutlineSet { .. }
+            | Command::RemindSet { .. }
+            | Command::ResumeSet { .. }
+            | Command::SessionsSet { .. }
+            | Command::TimingsSet { .. }
+            | Command::ToolResultsSet { .. }
+            | Command::UnchangedSet { .. }
+    )
 }
 
 impl Actions {
@@ -2078,6 +2220,7 @@ impl Actions {
             updates,
             bounds,
             sign: None,
+            choices: Arc::default(),
         }
     }
 
@@ -2216,8 +2359,17 @@ impl Actions {
             command => command,
         };
         let (updates, bounds) = (self.updates.clone(), self.bounds);
-        if let (Some(_), Command::VaultShare { name, machine }) = (&shown, &command) {
-            let (connect, name, machine) = (self.connect.clone(), name.clone(), machine.clone());
+        if let (
+            Some(_),
+            Command::VaultShare {
+                name,
+                machine,
+                asked,
+            },
+        ) = (&shown, &command)
+        {
+            let connect = self.connect.clone();
+            let (name, machine, asked) = (name.clone(), machine.clone(), asked.clone());
             std::thread::Builder::new()
                 .name("flottille-action".into())
                 .spawn(move || {
@@ -2229,6 +2381,7 @@ impl Actions {
                     let outcome = Outcome::VaultShared {
                         name,
                         machine,
+                        asked,
                         refused,
                     };
                     let _ = updates.unbounded_send(Update::Done(outcome));
@@ -2250,11 +2403,29 @@ impl Actions {
             }
             _ => self.connect.clone(),
         };
+        let choices = self.choices.clone();
         std::thread::Builder::new()
             .name("flottille-action".into())
             .spawn(move || {
-                let outcome = perform(&connect, sign, command, bounds);
-                let _ = updates.unbounded_send(Update::Done(outcome));
+                let choice = is_a_choice(&command);
+                let mut command = command;
+                loop {
+                    let again = reads_choices(&command).then(|| command.clone());
+                    let before = *choices.lock().unwrap();
+                    let outcome = perform(&connect, sign.clone(), command, bounds);
+                    // Held while the answer is given: a choice answered first is seen here, and
+                    // one answered later comes after this read.
+                    let mut answered = choices.lock().unwrap();
+                    if let Some(again) = again
+                        && *answered != before
+                    {
+                        command = again;
+                        continue;
+                    }
+                    *answered += u64::from(choice);
+                    let _ = updates.unbounded_send(Update::Done(outcome));
+                    return;
+                }
             })
             .expect("a thread for a window's action");
     }
@@ -3411,7 +3582,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::NewSessionModeSet { refused }
         }
-        Command::AccountWrite { write } => {
+        Command::AccountWrite { write, asked } => {
             let (method, params) = match write {
                 AccountWrite::Add { name, folder } => (
                     "provider.add_account",
@@ -3430,7 +3601,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Ok(_)) => None,
                 Ok(Err(why)) | Err(why) => Some(why),
             };
-            Outcome::AccountWritten { refused }
+            Outcome::AccountWritten { asked, refused }
         }
         Command::JudgeNoticed => {
             // Shown or not, the notice goes once it was seen: the providers say it.
@@ -3516,12 +3687,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }
         }
         Command::AboutRead => Outcome::About {
-            written: false,
+            written: None,
             shown: answer(ask_alone(connect, "about.show", json!({}), bounds.quick))
                 .map(|shown| crate::about::Shown::of(&shown)),
         },
-        Command::AboutWrite { fields } => {
-            let asked = match fields {
+        Command::AboutWrite { fields, asked } => {
+            let said = match fields {
                 Some(fields) => ask_alone(
                     connect,
                     "about.set",
@@ -3536,11 +3707,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 None => ask_alone(connect, "about.reset", json!({}), bounds.quick),
             };
             Outcome::About {
-                written: true,
-                shown: answer(asked).map(|shown| crate::about::Shown::of(&shown)),
+                written: Some(asked),
+                shown: answer(said).map(|shown| crate::about::Shown::of(&shown)),
             }
         }
-        Command::AboutShare { fields } => {
+        Command::AboutShare { fields, asked } => {
             let params = Value::Object(
                 fields
                     .into_iter()
@@ -3548,7 +3719,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     .collect(),
             );
             Outcome::About {
-                written: true,
+                written: Some(asked),
                 shown: signed_by_device(connect, sign, None, "about.share", params, bounds.quick)
                     .map(|shown| crate::about::Shown::of(&shown)),
             }
@@ -3801,19 +3972,23 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             branch,
             bases,
             steps,
-        } => workspace_outcome(
-            ask_alone(
+            asked,
+        } => Outcome::WorkspaceCreated {
+            refused: answer(ask_alone(
                 connect,
                 "workspace.create",
                 json!({"project": project, "name": name, "ticket": ticket,
                     "repositories": repositories, "branch": branch, "bases": bases,
                     "steps": steps}),
                 bounds.slow,
-            ),
+            ))
+            .err(),
             project,
             name,
-        ),
+            asked,
+        },
         Command::ReadProjectSettings(project) => Outcome::ProjectSettings {
+            asked_at: crate::providers::next_read(),
             read: answer(ask_alone(
                 connect,
                 "project.settings",
@@ -3821,13 +3996,15 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             )),
             project,
-            saved: false,
+            saved: None,
         },
         Command::SaveTracker {
             project,
             settings,
             key,
+            asked,
         } => {
+            let asked_at = crate::providers::next_read();
             let mut read = answer(ask_alone(
                 connect,
                 "project.set_settings",
@@ -3850,12 +4027,18 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 }
             }
             Outcome::ProjectSettings {
+                asked_at,
                 read,
                 project,
-                saved: true,
+                saved: Some(asked),
             }
         }
-        Command::SaveProjectSettings { project, settings } => Outcome::ProjectSettings {
+        Command::SaveProjectSettings {
+            project,
+            settings,
+            asked,
+        } => Outcome::ProjectSettings {
+            asked_at: crate::providers::next_read(),
             read: answer(ask_alone(
                 connect,
                 "project.set_settings",
@@ -3863,13 +4046,15 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             )),
             project,
-            saved: true,
+            saved: Some(asked),
         },
         Command::SaveConvention {
             project,
             key,
             value,
+            asked,
         } => Outcome::Convention {
+            asked,
             saved: answer(ask_alone(
                 connect,
                 "project.set_conventions",
@@ -3880,8 +4065,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             key,
         },
-        Command::SaveTitleRule(value) => Outcome::TitleRule(
-            answer(ask_alone(
+        Command::SaveTitleRule { value, asked } => Outcome::TitleRule {
+            asked,
+            saved: answer(ask_alone(
                 connect,
                 "provider.set_new_session_title_rule",
                 json!({"title_rule": value}),
@@ -3896,8 +4082,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     saved["from"] == "all",
                 )
             }),
-        ),
+        },
         Command::ReadCommitChecks(project) => Outcome::CommitChecks {
+            asked_at: crate::providers::next_read(),
             read: answer(ask_alone(
                 connect,
                 "project.commit_checks",
@@ -3912,7 +4099,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             repository,
             pre_commit,
             commit_msg,
+            asked,
         } => Outcome::CommitChecks {
+            asked_at: crate::providers::next_read(),
             read: answer(ask_alone(
                 connect,
                 "project.set_commit_checks",
@@ -3925,9 +4114,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             )),
             project,
-            saved: Some(repository),
+            saved: Some((repository, asked)),
         },
-        Command::SaveMessageChecks { project, checks } => Outcome::MessageChecks {
+        Command::SaveMessageChecks {
+            project,
+            checks,
+            asked,
+        } => Outcome::MessageChecks {
+            asked,
             saved: answer(ask_alone(
                 connect,
                 "project.set_message_checks",
@@ -4029,7 +4223,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             folder,
             name,
             repositories,
+            asked,
         } => Outcome::ProjectAdded {
+            asked,
             read: answer(ask_alone(
                 connect,
                 "project.add",
@@ -4098,7 +4294,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 project,
             }
         }
-        Command::CommandRead { project, name } => {
+        Command::CommandRead {
+            project,
+            name,
+            asked,
+        } => {
             let read = ask_alone(
                 connect,
                 "command.show",
@@ -4106,6 +4306,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::CommandRead {
+                asked,
                 read: read
                     .and_then(|read| read)
                     .map(|read| CommandInfo::of(&read)),
@@ -4169,8 +4370,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             bounds.quick,
         ),
         Command::Vault => {
+            let read = crate::providers::next_read();
             let listed = ask_alone(connect, "vault.list", json!({}), bounds.quick);
             Outcome::Vault {
+                read,
                 listed: listed.and_then(|listed| listed).map(|listed| {
                     listed["entries"]
                         .as_array()
@@ -4204,7 +4407,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 listed: feature_keys(connect, bounds.quick),
             }
         }
-        Command::VaultWrite(write) => {
+        Command::VaultWrite { write, asked } => {
             let (method, params) = match write {
                 VaultWrite::Set {
                     name,
@@ -4232,7 +4435,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Ok(_)) => None,
                 Ok(Err(why)) | Err(why) => Some(why),
             };
-            Outcome::VaultWritten { refused }
+            Outcome::VaultWritten { asked, refused }
         }
         Command::ShareMachines => {
             let listed = ask_alone(connect, "remote.machines", json!({}), bounds.quick)
@@ -4250,11 +4453,16 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 });
             Outcome::ShareMachines { listed }
         }
-        Command::VaultShare { name, machine } => {
+        Command::VaultShare {
+            name,
+            machine,
+            asked,
+        } => {
             let refused = share(connect, sign, &name, &machine, bounds.quick).err();
             Outcome::VaultShared {
                 name,
                 machine,
+                asked,
                 refused,
             }
         }
@@ -4282,13 +4490,21 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::VaultAccepted { ask, done, refused }
         }
-        Command::CommandWrite { project, write } => {
+        Command::CommandWrite {
+            project,
+            write,
+            asked,
+        } => {
             let (method, params) = command_write(&project, write);
             let refused = match ask_alone(connect, method, params, bounds.quick) {
                 Ok(Ok(_)) => None,
                 Ok(Err(why)) | Err(why) => Some(why),
             };
-            Outcome::CommandWritten { project, refused }
+            Outcome::CommandWritten {
+                project,
+                asked,
+                refused,
+            }
         }
         Command::RulesRead { project } => {
             let shown = ask_alone(
@@ -4304,6 +4520,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }
         }
         Command::WorkspacesFolderRead { project } => {
+            let asked_at = crate::providers::next_read();
             let shown = ask_alone(
                 connect,
                 "workspaces_folder.show",
@@ -4311,10 +4528,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::WorkspacesFolder {
+                asked_at,
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::workspaces_folder::Shown::of(&shown, project.is_some())),
-                written: false,
+                written: None,
                 project,
             }
         }
@@ -4342,17 +4560,20 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             place,
             path,
+            asked,
         } => {
             let params = match &project {
                 Some(project) => json!({"project": project, "own": path}),
                 None => json!({"place": place, "path": path}),
             };
+            let asked_at = crate::providers::next_read();
             let shown = ask_alone(connect, "workspaces_folder.set", params, bounds.quick);
             Outcome::WorkspacesFolder {
+                asked_at,
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::workspaces_folder::Shown::of(&shown, project.is_some())),
-                written: true,
+                written: Some(asked),
                 project,
             }
         }
@@ -4362,10 +4583,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::travelled_folder::Shown::of(&shown)),
-                written: false,
+                written: None,
             }
         }
-        Command::TravelledFolderSet { folder } => {
+        Command::TravelledFolderSet { folder, asked } => {
             let shown = ask_alone(
                 connect,
                 "travelled_folder.set",
@@ -4376,7 +4597,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 shown: shown
                     .and_then(|shown| shown)
                     .map(|shown| crate::travelled_folder::Shown::of(&shown)),
-                written: true,
+                written: Some(asked),
             }
         }
         Command::RulesWrite { project, text } => {
@@ -4481,7 +4702,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 kind,
             }
         }
-        Command::SkillRead { project, name } => {
+        Command::SkillRead {
+            project,
+            name,
+            asked,
+        } => {
             let read = ask_alone(
                 connect,
                 "skill.show",
@@ -4489,20 +4714,30 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::SkillRead {
+                asked,
                 read: read.and_then(|read| read).map(|read| SkillInfo::of(&read)),
                 project,
                 name,
             }
         }
-        Command::SkillWrite { project, write } => {
+        Command::SkillWrite {
+            project,
+            write,
+            asked,
+        } => {
             let (method, params) = skill_write(&project, write);
             let refused = match ask_alone(connect, method, params, bounds.quick) {
                 Ok(Ok(_)) => None,
                 Ok(Err(why)) | Err(why) => Some(why),
             };
-            Outcome::SkillWritten { project, refused }
+            Outcome::SkillWritten {
+                project,
+                asked,
+                refused,
+            }
         }
         Command::Tasks { project } => {
+            let read = crate::providers::next_read();
             let listed = ask_alone(
                 connect,
                 "task.list",
@@ -4510,6 +4745,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::Tasks {
+                read,
                 listed: listed.and_then(|listed| listed).map(|listed| {
                     listed["tasks"]
                         .as_array()
@@ -4584,12 +4820,17 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             method,
             params,
+            asked,
         } => {
             let refused = match ask_alone(connect, method, params, bounds.quick) {
                 Ok(Ok(_)) => None,
                 Ok(Err(why)) | Err(why) => Some(why),
             };
-            Outcome::TaskWritten { project, refused }
+            Outcome::TaskWritten {
+                project,
+                asked,
+                refused,
+            }
         }
         Command::RunTask {
             project,
@@ -4671,8 +4912,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             answer: ask_run(connect, act, &run, read, bounds.quick),
         },
         Command::Services => {
+            let read = crate::providers::next_read();
             let listed = ask_alone(connect, "service.list", json!({}), bounds.quick);
             Outcome::Services {
+                read,
                 listed: listed.and_then(|listed| listed).map(|listed| {
                     listed["services"]
                         .as_array()
@@ -4683,12 +4926,16 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 }),
             }
         }
-        Command::ServiceWrite { method, params } => {
+        Command::ServiceWrite {
+            method,
+            params,
+            asked,
+        } => {
             let refused = match ask_alone(connect, method, params, bounds.quick) {
                 Ok(Ok(_)) => None,
                 Ok(Err(why)) | Err(why) => Some(why),
             };
-            Outcome::ServiceWritten { refused }
+            Outcome::ServiceWritten { asked, refused }
         }
         Command::ServiceAct { name, start, force } => {
             // A start waits for what the service needs to be ready.
@@ -4734,6 +4981,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             }
         }
         Command::Setup { project } => {
+            let read = crate::providers::next_read();
             let listed = ask_alone(
                 connect,
                 "setup.list",
@@ -4741,6 +4989,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 bounds.quick,
             );
             Outcome::Setup {
+                read,
                 listed: listed.and_then(|listed| listed).map(|listed| {
                     let steps = listed["steps"]
                         .as_array()
@@ -4764,6 +5013,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             method,
             params,
             teardown,
+            asked,
         } => {
             let refused = match ask_alone(connect, method, params, bounds.quick) {
                 Ok(Ok(_)) => None,
@@ -4772,6 +5022,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             Outcome::SetupWritten {
                 project,
                 teardown,
+                asked,
                 refused,
             }
         }
@@ -5218,6 +5469,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::SubscriptionCancelled { session, refused }
+        }
+        Command::Listen { listen, act } => {
+            let asked = json!({"listen": listen});
+            let refused = match ask_alone(connect, act.method(), asked, bounds.quick) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::Listened { act, refused }
         }
         Command::WithdrawLeave {
             session,
@@ -5891,6 +6150,58 @@ mod tests {
                 stand_in: None,
             })
         );
+    }
+
+    /// A daemon on socket pairs that keeps one setting, whether command output is filtered: it
+    /// reads it at once, and gives the first answer to a read only once `answer` says so.
+    fn filtering(answer: std::sync::mpsc::Receiver<()>, read: Sender<()>) -> Connect {
+        let filters = Arc::new(std::sync::Mutex::new(false));
+        let first = Arc::new(std::sync::Mutex::new(Some((answer, read))));
+        Arc::new(move || {
+            let (window, daemon) = UnixStream::pair()?;
+            let (filters, first) = (filters.clone(), first.clone());
+            std::thread::spawn(move || {
+                let mut writer = daemon.try_clone().unwrap();
+                for line in BufReader::new(daemon).lines() {
+                    let Ok(line) = line else { return };
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    if let Some(set) = request["params"]["filters"].as_bool() {
+                        *filters.lock().unwrap() = set;
+                    }
+                    let result = json!({"unchanged": true, "outline": true,
+                        "filters": *filters.lock().unwrap()});
+                    if request["method"] == "tool_results.show"
+                        && let Some((answer, read)) = first.lock().unwrap().take()
+                    {
+                        read.send(()).unwrap();
+                        answer.recv().unwrap();
+                    }
+                    writeln!(writer, "{}", json!({"id": request["id"], "result": result})).unwrap();
+                }
+            });
+            Ok(window)
+        })
+    }
+
+    #[test]
+    fn a_setting_read_before_a_choice_was_kept_is_read_again() {
+        let (answer, late) = channel();
+        let (read, began) = channel();
+        let (sender, mut updates) = unbounded();
+        let actions = Actions::spawn(filtering(late, read), sender);
+        let filters = |outcome: Option<Outcome>| match outcome {
+            Some(Outcome::ToolResults { written, shown }) => (written, shown.unwrap().3),
+            other => panic!("{other:?}"),
+        };
+        actions.send(Command::ToolResultsRead);
+        began.recv().unwrap();
+        actions.send(Command::FiltersSet { filters: true });
+        let kept = filters(next(&mut updates, Duration::from_secs(5)));
+        assert_eq!(kept, (true, true));
+
+        answer.send(()).unwrap();
+        let shown = filters(next(&mut updates, Duration::from_secs(5)));
+        assert_eq!(shown, (false, true), "the choice was undone");
     }
 
     #[test]
