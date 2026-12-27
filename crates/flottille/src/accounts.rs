@@ -404,6 +404,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 .map_err(|error| Failure::new("unavailable", error.to_string()))??;
             // Another account may take its name.
             crate::providers::forget_limits(daemon, &provider, Some(&name));
+            crate::quota::account_removed(daemon, &provider, &name);
             true
         }
         _ => edit(&daemon.paths, &provider, |settings| {

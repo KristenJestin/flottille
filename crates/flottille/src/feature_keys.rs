@@ -138,15 +138,21 @@ fn project_names(daemon: &Daemon) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How long the removal of a project waits for the keyring, its name held meanwhile.
+const KEYRING_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The key of the tracker of the project `project` goes with it: its keyring item first, then its
-/// row. A keyring that refuses leaves both, said in the log; the list never shows it.
+/// row. A keyring that refuses, or that waits for the user to unlock it, leaves both, said in the
+/// log; the list never shows it.
 pub async fn forget_project(daemon: &Daemon, project: &str) {
     let feature = uses::tracker(project);
     let _writing = writing(&feature).await;
     if !has(daemon, &feature) {
         return;
     }
-    if let Err(why) = daemon.vault.delete_item(Item::Feature(&feature)).await {
+    let deleting = daemon.vault.delete_item(Item::Feature(&feature));
+    let deleted = tokio::time::timeout(KEYRING_WAIT, deleting).await;
+    if let Err(why) = deleted.unwrap_or_else(|_| Err("it does not answer".to_owned())) {
         eprintln!("flottille daemon: the key of {feature} stays in the keyring: {why}");
         return;
     }

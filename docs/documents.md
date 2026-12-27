@@ -5,12 +5,10 @@ as the conversation goes on. A **document** is a text it hands instead: Markdown
 and keeps, each version of it kept too (#2248, decided with the maintainer on a prototype,
 2026-12-22).
 
-**Built** (#2387): the store, the versions, the merge, the agent's tool, the command line; and in
-the window (#2424, #2418) the card, the document read and corrected beside its conversation, its
-versions.
-**Not yet**: a document of a machine that is off (its last copy read, a correction that waits for
-its return); then Share, the search and the phone. A document of another machine is
-reached as everything there is while it is on: `flottille --machine <name> document …`.
+**Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
+the documents of the user's other machines; and in the window (#2424, #2418) the card, the document
+read and corrected beside its conversation, its versions. **Not yet**: the last copy of a document
+of a machine that is off, read there; then Share, the search and the phone.
 
 ## Where it is
 
@@ -83,6 +81,33 @@ memory, never writes over the user's words. (Decided in the review of #2394.)
 One case is left as it is: a passage the user **added**, that the agent words otherwise in a whole
 text, is two passages, nothing saying that one is the other; quoted, it is one.
 
+## Machines are one
+
+- **A document stays on its machine**, and each of the user's other machines keeps its last copy
+  (`document_copies`): once a link to a runner is made it asks for those that changed since
+  (`MachineMessage::Documents`), then has each as it changes for as long as the link lasts. The copy
+  only reflects, and goes when the document does, when its machine is no runner of the user's any
+  more, and with all the others when this machine leaves the hub. 500 a machine and 32 MiB of texts,
+  the last changed.
+- **The list is every machine's**, each with its machine.
+- **It is read, corrected, compared and removed there**: `flottille document` asks its machine, by
+  itself. While that machine is off its last copy is read, and it is said.
+- **What the user writes waits** while its machine is off, as a message of theirs to it does
+  (`docs/remote.md`, "What the user writes to a machine that is off"), 30 days at most: a correction,
+  a passage chosen (kept or taken), a version restored. The copy reads with them meanwhile, and until
+  the text that has them is back from that machine.
+  - A correction carries the text it was written from, so it is merged there with what was written
+    since, by the very code of one machine, always as a version of its own.
+  - A version restored is on its machine alone (a copy is of the last one): the copy says that
+    something waits, and reads as before until then. The passages the waiting corrections leave to
+    choose are numbered there: they are chosen once they are merged.
+  - Its removal, and the older versions, are asked there: refused until that machine is back.
+- **A correction dropped is never lost**: its document was removed there meanwhile, that machine did
+  not link for 30 days, or refused it. Its text is left as a Markdown file in Flottille's data
+  (`$XDG_DATA_HOME/flottille/corrections/`, the user's only), and the notice names the document and
+  the file.
+- A machine of before (0.7.x) has no document and refuses the question: nothing is asked again.
+
 ## What the agent reads
 
 - **The corrections, once**, beside the user's next message (the delivery `document-corrected`):
@@ -110,15 +135,21 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
 - **At its right, its outline and its versions**, in sight when the document is 940 px wide, else
   behind the button that says its version. A title of the outline scrolls the text there.
 - **A version** clicked says what it changed since the one before: the whole text, the words taken
-  out and put in marked in it. The bar above chooses any two versions, restores the last of the two
+  out and put in marked in it, a step's box before and after, a table's columns by their names, a
+  passage that only changed place said "Moved", and the Markdown as it is written where no word
+  changed (a link's address, a title's level). The first is shown as it was. The bar above chooses any two versions, restores the last of the two
   when the document says something else by now, and goes back to the text; so does Escape.
 - **The rail** of a bot and of a session has a Documents section, open as the others: a line each,
   its title, its kind and when it changed, the last changed first. A bot's says what to ask it for
   while it handed none; a session's is there once it handed one.
 - **The text is the field**: a click puts the caret in it, with no mode to enter. What is written
   goes into the Markdown there, and the rest is not written again. It saves by itself once the user
-  pauses, or as the page is left; the header says `Saving…`, then `Saved`, which goes. The agent
+  pauses; the header says `Saving…`, then `Saved`, which goes. The agent
   reads it beside the user's next message, which a line over the composer says until then.
+- **Nothing written is lost.** What is not saved yet is the window's, not the page's: a document
+  closed, a page left and a save that fails (tried again by itself, later and later, the header says
+  it) keep it, and the window waits for it a moment as it closes. For a machine that is off it waits
+  as said above, and the header says so.
 - **A line in the margin** marks each passage the user corrected since the agent's last version.
 - **What both wrote** stays the user's, the agent's words shown under it in a card, what is new in
   them marked: **Keep mine**, or **Take the bot's** (a session's: the agent's). A line over the text

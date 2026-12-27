@@ -169,6 +169,23 @@ impl Decision {
 const REQUEST_CHARS: usize = 8_000;
 /// What it gives of each text of its call: enough to know it, the rest being read whole.
 const CALL_CHARS: usize = 500;
+/// What opens the line of a request that says the first message of the session it starts.
+pub const FIRST_MESSAGE: &str = "Its first message: ";
+
+/// `call`, the arguments of a call of `tool` as an event holds them: the brief of a launch that
+/// makes its agent's workspace is left out, saying how long it is. The secrets of that workspace
+/// are not known yet, and an event is never written again: the brief is read in the request, or
+/// from the agent.
+pub fn without_brief(tool: &str, call: &mut Value, cut: &mut crate::bounded::Cut) {
+    if tool == "agent_launch"
+        && (call["new_workspace"].is_string() || call["machine"].is_string())
+        && let Some(brief) = call["brief"].as_str()
+    {
+        let left = crate::bounded::left_out(brief, cut);
+        call["brief"] = left.into();
+    }
+}
+
 const REQUEST_ITEMS: usize = 100;
 const REQUEST_BYTES: usize = 64 * 1024;
 
@@ -216,6 +233,30 @@ impl Request {
             "created_at": self.created_at,
             "decided_at": self.decided_at,
         })
+    }
+
+    /// As its events hold it: [`Request::to_json`], without the brief of the launch it asks
+    /// ([`without_brief`]), which `cut` counts, so that a client offers to read the request whole.
+    pub fn to_event(&self) -> Value {
+        let mut held = self.clone();
+        let mut left = crate::bounded::Cut::default();
+        without_brief(&self.tool, &mut held.shown, &mut left);
+        if left.chars == 0 {
+            return self.to_json();
+        }
+        for said in &mut held.says {
+            if let Some(brief) = said.strip_prefix(FIRST_MESSAGE) {
+                // The same text, counted once.
+                let brief = crate::bounded::left_out(brief, &mut Default::default());
+                *said = format!("{FIRST_MESSAGE}{brief}");
+            }
+        }
+        let mut event = held.to_json();
+        let chars = event["cut"]["chars"].as_u64().unwrap_or(0) + left.chars as u64;
+        let items = event["cut"]["items"].as_u64().unwrap_or(0);
+        event["cut"] = json!({"chars": chars, "items": items});
+        event["words"] = self.words().into();
+        event
     }
 
     /// What it shows, whole, named by a hash: an answer says by it which words it answers, so that

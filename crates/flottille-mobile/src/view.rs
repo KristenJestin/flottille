@@ -9,14 +9,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flottille_link::{Members, PeerState, PublicKey, Role};
+use flottille_protocol::Quote;
 use flottille_protocol::attached;
 use flottille_protocol::memory_given;
-use flottille_protocol::prompt::{is_replay, sections};
+use flottille_protocol::pictures::by_section;
+use flottille_protocol::prompt::{is_replay, same_message, sections};
+use flottille_protocol::quote;
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
 use flottille_protocol::work::{self, Row};
 
+use crate::face::FaceLook;
 use crate::tunnel::{TunnelEnd, TunnelView};
 use serde_json::Value;
 
@@ -215,15 +219,11 @@ pub struct BotView {
     pub bot: String,
     pub name: String,
     /// Its look, one of the four: a colour (`#rrggbb`), an icon of the window's set, a picture
-    /// (`Core::bot_picture` reads it), or a face, its head and its colour by their names
-    /// (`docs/bots.md`, "Its face"), empty for another look.
+    /// (`Core::bot_picture` reads it), or a face (`docs/bots.md`, "Its face").
     pub colour: String,
     pub icon: String,
     pub picture: bool,
-    pub face_head: String,
-    pub face_colour: String,
-    /// Whether the face has a mouth.
-    pub face_mouth: bool,
+    pub face: Option<FaceLook>,
     /// `working` (a turn runs), `at_rest`, or `offline` (its process down, or its machine not
     /// linked): it comes back by itself.
     pub state: String,
@@ -327,6 +327,10 @@ pub struct ConversationView {
     pub tasks: Vec<TaskView>,
     /// Whether its tasks were read: until then a card's state and its count are skeletons.
     pub tasks_read: bool,
+    /// What its composer says while a bot tidies its memory, as the window's; none otherwise.
+    pub tidying: Option<String>,
+    /// What a message sent to the bot says, in place of `Sending…`, while it waits for that.
+    pub waits: Option<String>,
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -373,6 +377,58 @@ pub struct Entry {
     /// The memory an agent was given, as a list: what a `memory` delivery unfolds to in place of
     /// its `text`. Empty for the rest.
     pub given: Vec<GivenLine>,
+    /// A message of the user that quotes: what they wrote, cut at its quotes, which is drawn in
+    /// place of `text` (the same as the agent read it). Empty for the rest, and for an older
+    /// window's, whose quotes have no place in its words.
+    pub parts: Vec<Part>,
+}
+
+/// A part of a message that quotes: words, or the quote that stands there.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Part {
+    pub words: String,
+    /// The number its chip says (`Quote 1`); 0 for words.
+    pub number: u32,
+    /// The passage quoted, and where it was written: the agent whose conversation holds it (empty
+    /// when it is not said) and the number of its entry.
+    pub quote: String,
+    pub agent: String,
+    pub seq: u64,
+}
+
+/// The parts of a message whose record beside the prompt (`typed` of `agent.prompted`) says that
+/// it quoted; none otherwise.
+fn parts(typed: &Value) -> Vec<Part> {
+    let quotes: Vec<Quote> = serde_json::from_value(typed["quotes"].clone()).unwrap_or_default();
+    if quotes.is_empty() {
+        return Vec::new();
+    }
+    // An attached file is said by its number and its name, as in any message.
+    let text = attached::named(typed["text"].as_str().unwrap_or_default());
+    quote::pieces(&text, &quotes)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|piece| match piece {
+            quote::Piece::Words(words) => Part {
+                words: words.to_owned(),
+                number: 0,
+                quote: String::new(),
+                agent: String::new(),
+                seq: 0,
+            },
+            quote::Piece::Quote(number, quote) => Part {
+                words: String::new(),
+                number: number as u32,
+                quote: quote.text.clone(),
+                agent: quote
+                    .from
+                    .as_ref()
+                    .map(|it| it.agent.clone())
+                    .unwrap_or_default(),
+                seq: quote.from.as_ref().map_or(0, |it| it.seq),
+            },
+        })
+        .collect()
 }
 
 /// One line of the memory an agent was given (`flottille_protocol::memory_given`).
@@ -668,6 +724,8 @@ pub(crate) struct View {
     notices: Vec<NoticeView>,
     dismissed: Vec<DismissedView>,
     said: Vec<String>,
+    /// What [`View::say_once`] said.
+    told: std::collections::HashSet<String>,
 }
 
 /// The session whose page is on screen.
@@ -686,6 +744,12 @@ struct Followed {
     /// A bot's tasks by id, as `bot.tasks` and `bot_task.changed` gave them; read once `tasks_read`.
     tasks: BTreeMap<u64, Value>,
     tasks_read: bool,
+    /// The bot tidies its memory, and whether a message written now waits for it (`agent.tree`,
+    /// `bot.tidying`).
+    tidying: Option<bool>,
+    /// `bot.tidying` said it since the page is followed: a tree read before it, and applied after,
+    /// no longer does.
+    tidying_heard: bool,
 }
 
 impl Followed {
@@ -1004,6 +1068,14 @@ impl View {
         }
     }
 
+    /// [`View::say`], a sentence said already left unsaid: what a machine cannot do is said once, not
+    /// at each link to it.
+    pub(crate) fn say_once(&mut self, sentence: String) {
+        if self.told.insert(sentence.clone()) {
+            self.say(sentence);
+        }
+    }
+
     /// The name of the bot `id` of `machine`, when the phone holds it.
     pub(crate) fn bot_name(&self, machine: &str, id: &str) -> Option<String> {
         self.bots
@@ -1062,7 +1134,7 @@ impl View {
                 (machine.to_owned(), id.to_owned()),
                 Session {
                     project: text(&agent["project"]),
-                    title: text(&agent["title"]),
+                    title: shown_title(agent),
                     state: text(&agent["state"]),
                     last,
                     created: agent["created_at"].as_u64().unwrap_or(last),
@@ -1093,8 +1165,11 @@ impl View {
             .flatten()
             .filter_map(|request| request["number"].as_u64())
             .collect();
-        self.requests
-            .retain(|(of, number), _| of != machine || held.contains(number));
+        // A part of the list says nothing of the others.
+        if requests["partial"] != true {
+            self.requests
+                .retain(|(of, number), _| of != machine || held.contains(number));
+        }
         let linked = now_millis();
         for request in requests["requests"].as_array().into_iter().flatten() {
             let at = request["created_at"].as_u64().unwrap_or(linked);
@@ -1117,6 +1192,8 @@ impl View {
             bot: self.is_bot(machine, agent),
             tasks: BTreeMap::new(),
             tasks_read: false,
+            tidying: None,
+            tidying_heard: false,
         });
     }
 
@@ -1132,9 +1209,12 @@ impl View {
     pub(crate) fn bots(&mut self, machine: &str, listed: &Value) {
         let bots = listed["bots"].as_array().cloned().unwrap_or_default();
         let own: Vec<&Value> = bots.iter().filter(|bot| bot["machine"].is_null()).collect();
-        self.bots.retain(|(of, id), _| {
-            of != machine || own.iter().any(|bot| bot["id"].as_str() == Some(id))
-        });
+        // A part of the list says nothing of the others.
+        if listed["partial"] != true {
+            self.bots.retain(|(of, id), _| {
+                of != machine || own.iter().any(|bot| bot["id"].as_str() == Some(id))
+            });
+        }
         for bot in &bots {
             let Some(id) = bot["id"].as_str() else {
                 continue;
@@ -1310,6 +1390,13 @@ impl View {
                 continue;
             }
             let root = text(&entry["agent"]["id"]);
+            if root == agent
+                && let Some(followed) = &mut self.followed
+                && !followed.tidying_heard
+            {
+                let tidying = &entry["agent"]["tidying"];
+                followed.tidying = tidying.is_object().then(|| tidying["holds"] == true);
+            }
             let mut before: HashMap<u64, u64> = HashMap::new();
             self.asks.retain(|(at, asked), ask| {
                 let kept = at != machine || ask.agent != root;
@@ -1440,6 +1527,15 @@ impl View {
                     .to_owned();
                 }
             }
+            "bot.tidying" => {
+                if let Some(followed) = &mut self.followed
+                    && followed.machine == machine
+                    && data["bot"].as_str() == Some(followed.agent.as_str())
+                {
+                    followed.tidying = (data["tidying"] == true).then(|| data["holds"] == true);
+                    followed.tidying_heard = true;
+                }
+            }
             // A moment: one read late, as the phone catches up, is not played.
             "bot.reaction" if now_millis().saturating_sub(at) <= FRESH_MS => {
                 if let Some(held) = data["bot"]
@@ -1514,6 +1610,12 @@ impl View {
             "agent.detached" => {
                 if let Some(session) = self.sessions.get_mut(&key) {
                     session.led_by = None;
+                }
+            }
+            // The title its first messages give a session none named: its machine says it.
+            "agent.prompted" if data["shown_title"].is_string() => {
+                if let Some(session) = self.sessions.get_mut(&key) {
+                    session.title = text(&data["shown_title"]);
                 }
             }
             "agent.titled" => {
@@ -2019,7 +2121,7 @@ impl View {
                     .map(|session| session.title.clone())
                     .or_else(|| self.bots.get(&key).map(|bot| bot.name.clone()))
                     .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| text(&followed.info["title"]));
+                    .unwrap_or_else(|| shown_title(&followed.info));
                 ConversationView {
                     machine: followed.machine.clone(),
                     agent: followed.agent.clone(),
@@ -2036,6 +2138,9 @@ impl View {
                     bot: followed.bot,
                     tasks: task_views(&followed.machine, &followed.tasks),
                     tasks_read: followed.tasks_read,
+                    tidying: followed.tidying.map(|_| words::TIDIES_MEMORY.to_owned()),
+                    waits: (followed.tidying == Some(true))
+                        .then(|| words::READ_ONCE_TIDIED.to_owned()),
                 }
             }),
             requests: self
@@ -2084,9 +2189,7 @@ impl View {
                         None => text(&held.look["icon"]),
                     },
                     picture: held.look["picture"] == true,
-                    face_head: text(&held.look["face"]["head"]),
-                    face_colour: text(&held.look["face"]["colour"]),
-                    face_mouth: held.look["face"]["mouth"] == true,
+                    face: FaceLook::said(&held.look["face"]),
                     state: if linked {
                         held.state.clone()
                     } else {
@@ -2340,6 +2443,8 @@ fn entries<'a>(
     let mut message: Option<String> = None;
     // The entries of what a bot told the user (`agent.told`): its messages, never its work.
     let mut told = HashSet::new();
+    // The user's messages that have an entry, by what names each.
+    let mut said = HashSet::new();
     // The calls that told it, which are no work to see.
     let mut tells = HashSet::new();
     // The exchanges between bots, each with the entry that says it.
@@ -2377,6 +2482,7 @@ fn entries<'a>(
                     led_to: 0,
                     at: event["at"].as_u64().unwrap_or_default(),
                     given: Vec::new(),
+                    parts: Vec::new(),
                 });
                 message = None;
             }
@@ -2385,7 +2491,7 @@ fn entries<'a>(
             continue;
         }
         if event["name"] == "agent.prompted" {
-            entries.extend(delivered(event, child, children));
+            entries.extend(delivered(event, child, children, &mut said));
             message = None;
             continue;
         }
@@ -2482,6 +2588,7 @@ fn entries<'a>(
                 led_to: 0,
                 at: event["at"].as_u64().unwrap_or_default(),
                 given: Vec::new(),
+                parts: Vec::new(),
             }),
         }
         message = if piece { id } else { None };
@@ -2547,10 +2654,16 @@ fn row<'a>(entry: &'a Entry, told: &HashSet<u64>) -> Row<'a> {
 }
 
 /// The entries of one prompt, a delivery each, as the window draws them: the user's words (and a
-/// root's brief, which the user wrote) are the user's message, with the prompt's pictures; any
-/// other delivery is said in one line, its body folded under it. What replays the conversation
-/// after a compaction is not news, and is left out.
-fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
+/// root's brief, which the user wrote) are the user's message, with the pictures it was sent with;
+/// any other delivery is said in one line, its body folded under it. What replays the conversation
+/// after a compaction is not news, and is left out, as is a message of the user's given again
+/// (`said`: those that have an entry).
+fn delivered(
+    event: &Value,
+    child: bool,
+    children: &[ChildView],
+    said: &mut HashSet<String>,
+) -> Vec<Entry> {
     let data = &event["data"];
     let seq = event["seq"].as_u64().unwrap_or_default();
     let found = sections(data["text"].as_str().unwrap_or_default());
@@ -2563,18 +2676,51 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
     // One id per delivery: when they do not line up, nothing is known of which is a replay.
     let aligned = ids.len() == found.len();
     let replays = |at: usize| aligned && is_replay(ids[at]);
-    let mut images: Vec<String> = data["images"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(text)
-        .collect();
+    let mut pictures = by_section(data);
+    // Pictures with no text at all, as a daemon of before said them.
+    let bare: Vec<String> = match found.is_empty() {
+        true => data["images"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(text)
+            .collect(),
+        false => Vec::new(),
+    };
+    // Pictures with no words of their own: a message of theirs.
+    let alone = |images: Vec<String>| Entry {
+        seq,
+        kind: "user".into(),
+        text: String::new(),
+        images,
+        link: String::new(),
+        delivery: String::new(),
+        summary: String::new(),
+        files: Vec::new(),
+        task: 0,
+        work: false,
+        led_to: 0,
+        at: event["at"].as_u64().unwrap_or_default(),
+        given: Vec::new(),
+        parts: Vec::new(),
+    };
     let mut out = Vec::new();
+    if !bare.is_empty() {
+        out.push(alone(bare));
+    }
     for (at, (kind, body)) in found.into_iter().enumerate() {
         // Another bot's message is in its exchange's line (`bot.talked`).
         if replays(at) || kind == "bot" {
             continue;
         }
+        if !child
+            && matches!(kind.as_str(), "" | "user" | "brief")
+            && aligned
+            && !said.insert(same_message(ids[at]).to_owned())
+        {
+            continue;
+        }
+        let images = std::mem::take(&mut pictures[at]);
         let entry = |kind: &str, text: String, delivery: &str, summary: String| Entry {
             seq,
             kind: kind.to_owned(),
@@ -2589,10 +2735,14 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
             led_to: 0,
             at: event["at"].as_u64().unwrap_or_default(),
             given: Vec::new(),
+            parts: Vec::new(),
         };
         out.push(match kind.as_str() {
             // An attached file is said by its number and its name, not by where the machine has it.
-            "" | "user" => entry("user", attached::named(&body), "", String::new()),
+            "" | "user" => Entry {
+                parts: parts(&data["typed"][at]),
+                ..entry("user", attached::named(&body), "", String::new())
+            },
             "brief" if !child => entry("user", attached::named(&body), "", String::new()),
             "subscription" => {
                 let line = woken_by(&body);
@@ -2651,26 +2801,11 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                 entry("delivery", body, label, line)
             }
         });
-    }
-    // The pictures went with the user's words: a message of its own when they came alone.
-    if !images.is_empty() {
-        match out.iter_mut().find(|entry| entry.kind == "user") {
-            Some(mine) => mine.images = std::mem::take(&mut images),
-            None => out.push(Entry {
-                seq,
-                kind: "user".into(),
-                text: String::new(),
-                images,
-                link: String::new(),
-                delivery: String::new(),
-                summary: String::new(),
-                files: Vec::new(),
-                task: 0,
-                work: false,
-                led_to: 0,
-                at: event["at"].as_u64().unwrap_or_default(),
-                given: Vec::new(),
-            }),
+        match out.last_mut() {
+            Some(mine) if mine.kind == "user" => mine.images = images,
+            // What an allowed call answered with, whose line holds no picture.
+            _ if !images.is_empty() => out.push(alone(images)),
+            _ => {}
         }
     }
     out
@@ -2888,6 +3023,15 @@ fn launch_said(launch: &Value) -> Option<&'static str> {
     }
 }
 
+/// The title of a session as its machine says every client shows it, empty while it has none; its
+/// own `title` for a child, and for a session of a machine of before.
+fn shown_title(agent: &Value) -> String {
+    match agent["shown_title"].as_str() {
+        Some(shown) => shown.to_owned(),
+        None => text(&agent["title"]),
+    }
+}
+
 /// Whether an agent of `agent.list` or `agent.created` is a session, the root of a tree: never a
 /// child, here or one an agent of another machine launched, which has no parent there and is at
 /// depth 1 all the same. A machine of before says no depth.
@@ -2918,6 +3062,50 @@ mod tests {
         );
         let listed: Vec<&str> = view.sessions.keys().map(|(_, id)| id.as_str()).collect();
         assert_eq!(listed, vec!["a1"]);
+    }
+
+    /// #2502: the phone shows the title the machine decided, as the window and the command line do
+    /// (`window_whole_list`, the test of this name), from the list then from the events.
+    #[test]
+    fn a_session_has_the_same_title_in_the_window_on_the_phone_and_on_the_command_line() {
+        let mut view = View::default();
+        let agents = serde_json::json!({"agents": [
+            {"id": "led", "parent": null, "title": "The launch's title", "project": "app",
+                "shown_title": "Write the guide"},
+            {"id": "unnamed", "parent": null, "title": null, "project": "app",
+                "shown_title": "Fix the export"},
+            {"id": "silent", "parent": null, "title": null, "project": "app", "shown_title": ""},
+            {"id": "before", "parent": null, "title": "Of a machine of before", "project": "app"},
+        ]});
+        view.load("server", &agents, &serde_json::json!({"requests": []}));
+        let title = |view: &View, id: &str| {
+            let state = view.state();
+            let mut sessions = state.projects.into_iter().flat_map(|p| p.sessions);
+            sessions.find(|session| session.agent == id).unwrap().title
+        };
+        assert_eq!(title(&view, "led"), "Write the guide");
+        assert_eq!(title(&view, "unnamed"), "Fix the export");
+        assert_eq!(title(&view, "silent"), "");
+        assert_eq!(title(&view, "before"), "Of a machine of before");
+
+        let mut say = |name: &str, data: Value| {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": name, "at": 1, "data": data}),
+            );
+        };
+        say(
+            "agent.prompted",
+            serde_json::json!({"agent": "silent", "shown_title": "Read the logs"}),
+        );
+        say(
+            "agent.titled",
+            serde_json::json!({"agent": "led", "title": "The guide", "by": "user"}),
+        );
+        // A turn of a session that was named, or of a machine of before, says no title.
+        say("agent.prompted", serde_json::json!({"agent": "led"}));
+        assert_eq!(title(&view, "silent"), "Read the logs");
+        assert_eq!(title(&view, "led"), "The guide");
     }
 
     /// The phone's projects as the Sessions tab draws them: each one's sessions and its group.
@@ -3078,6 +3266,51 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_message_that_quotes_is_cut_at_its_quotes_a_bot_s_as_a_session_s() {
+        let read = "[flottille:user]\nI agree with\n> Merged this\n\nbut not yet";
+        let quotes = serde_json::json!([
+            {"text": "Merged this", "from": {"agent": "b1", "seq": 4}}
+        ]);
+        let events = [prompted(
+            7,
+            serde_json::json!({"text": read, "typed": [
+                {"text": "I agree with [Quote 1] but not yet", "commands": [], "quotes": quotes}
+            ]}),
+        )];
+        for bot in [true, false] {
+            let shown = entries(events.iter(), false, &[], bot);
+            assert_eq!(shown.len(), 1);
+            let drawn: Vec<(&str, u32, &str, &str, u64)> = shown[0]
+                .parts
+                .iter()
+                .map(|part| {
+                    let (words, quote) = (part.words.as_str(), part.quote.as_str());
+                    (words, part.number, quote, part.agent.as_str(), part.seq)
+                })
+                .collect();
+            assert_eq!(
+                drawn,
+                [
+                    ("I agree with ", 0, "", "", 0),
+                    ("", 1, "Merged this", "b1", 4),
+                    (" but not yet", 0, "", "", 0),
+                ]
+            );
+        }
+
+        // An older window's, its answer beside the passage, stays as the agent read it.
+        let old = [prompted(
+            8,
+            serde_json::json!({"text": "[flottille:user]\n> q1\n\na1\n\nand this", "typed": [
+                {"text": "and this", "commands": [], "quotes": [{"text": "q1", "answer": "a1"}]}
+            ]}),
+        )];
+        let shown = entries(old.iter(), false, &[], true);
+        assert!(shown[0].parts.is_empty());
+        assert_eq!(shown[0].text, "> q1\n\na1\n\nand this");
     }
 
     #[test]
@@ -4377,7 +4610,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_whose_look_is_a_face_gives_its_head_and_its_colour() {
+    fn a_bot_whose_look_is_a_face_gives_all_that_it_wears() {
         let mut view = linked_to(&["server"]);
         let mut ada = bot("b1", "Ada", "at_rest", 10);
         ada["look"] = serde_json::json!({"face": {"head": "dome", "colour": "teal"}});
@@ -4387,32 +4620,38 @@ mod tests {
         );
         let bots = view.state().bots;
         assert_eq!(
-            (bots[0].face_head.as_str(), bots[0].face_colour.as_str()),
-            ("dome", "teal")
+            bots[0].face,
+            Some(FaceLook {
+                head: "dome".into(),
+                colour: "teal".into(),
+                ..FaceLook::default()
+            }),
+            "nothing more than the look says"
         );
         assert_eq!(bots[0].colour, "", "a face is no colour look");
-        assert_eq!(
-            (bots[1].face_head.as_str(), bots[1].face_colour.as_str()),
-            ("", ""),
-            "a colour look has no face"
-        );
-
-        assert!(!bots[0].face_mouth, "no mouth unless the look says so");
+        assert_eq!(bots[1].face, None, "a colour look has no face");
 
         // A new look, as its machine says it.
         let mut cloud = bot("b1", "Ada", "at_rest", 10);
-        cloud["look"] =
-            serde_json::json!({"face": {"head": "cloud", "colour": "purple", "mouth": true}});
+        cloud["look"] = serde_json::json!({"face": {"head": "cloud", "colour": "purple", "mouth": true,
+                "eyes": "lashes", "top": "cat", "mark": "freckles", "temper": "shy"}});
         view.apply(
             "server",
             &serde_json::json!({"name": "bot.updated", "at": 30, "data": {"bot": cloud}}),
         );
         let bots = view.state().bots;
         assert_eq!(
-            (bots[0].face_head.as_str(), bots[0].face_colour.as_str()),
-            ("cloud", "purple")
+            bots[0].face,
+            Some(FaceLook {
+                head: "cloud".into(),
+                colour: "purple".into(),
+                mouth: true,
+                eyes: "lashes".into(),
+                top: "cat".into(),
+                mark: "freckles".into(),
+                temper: "shy".into(),
+            })
         );
-        assert!(bots[0].face_mouth, "with its mouth");
     }
 
     #[test]
@@ -4893,6 +5132,48 @@ mod tests {
         view.state().conversation.unwrap()
     }
 
+    #[test]
+    fn the_composer_says_that_the_bot_tidies_its_memory_while_it_does() {
+        use serde_json::json;
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.follow("server", "b1");
+        let said = |view: &View| {
+            let page = view.state().conversation.unwrap();
+            (page.tidying, page.waits, page.working)
+        };
+        let tidies = Some("Tidying its memory…".to_owned());
+        let waits = Some("Tidying its memory, reads this right after".to_owned());
+        // Opened while it does, on a machine that says it.
+        view.tree(
+            "server",
+            "b1",
+            &json!({"agents": [{"agent": {"id": "b1", "parent": null, "tidying": {"holds": false}}}]}),
+        );
+        assert_eq!(said(&view), (tidies.clone(), None, false));
+        let tell = |view: &mut View, tidying: bool, holds: bool| {
+            view.apply(
+                "server",
+                &json!({"name": "bot.tidying", "at": 30, "data": {"bot": "b1", "agent": "b1",
+                    "tidying": tidying, "holds": holds}}),
+            );
+        };
+        tell(&mut view, true, true);
+        assert_eq!(said(&view), (tidies, waits, false));
+        tell(&mut view, false, false);
+        assert_eq!(said(&view), (None, None, false));
+        // A tree its machine gave before that, read late.
+        view.tree(
+            "server",
+            "b1",
+            &json!({"agents": [{"agent": {"id": "b1", "parent": null, "tidying": {"holds": true}}}]}),
+        );
+        assert_eq!(said(&view), (None, None, false));
+    }
+
     /// What a bot did in one conversation: each kind of row the window hides or keeps.
     fn a_bot_s_day() -> Value {
         use serde_json::json;
@@ -4985,6 +5266,60 @@ mod tests {
                 ("link", "Pull request", false),
                 ("dropped", "Dropped \"Add the export\": a duplicate", false),
                 ("agent", "Merged.", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_sent_to_a_bot_shows_once_in_its_own_message() {
+        use serde_json::json;
+        let page = bot_page(json!([
+            prompted(
+                1,
+                json!({
+                    "text": "[flottille:user]\nold [Image 1: a.png]\n\n[flottille:user]\nfirst\n\n\
+                        [flottille:user]\nlook [Image 1: b.png]\n\n[flottille:child-report]\nDone.",
+                    "deliveries": ["brief-b1-1-replay", "user-1", "user-2", "report-1"],
+                    "images": ["b-0.png"],
+                    "delivery_images": [[], [], ["b-0.png"], []],
+                })
+            ),
+            // Stored before the daemon said which: the markers do. Its first message is given back
+            // by the turn that failed, the other came meanwhile.
+            prompted(
+                2,
+                json!({
+                    "text": "[flottille:user]\nlook [Image 1: b.png]\n\n\
+                        [flottille:user]\nand this [Image 1: c.png]",
+                    "deliveries": ["user-2", "user-3"],
+                    "images": ["b-0.png", "c-0.png"],
+                })
+            ),
+            // The turn was cut: what it held is given again.
+            prompted(
+                3,
+                json!({
+                    "text": "[flottille:resume]\nYour last turn was cut. [Image 1: c.png]",
+                    "deliveries": ["resume-b1-0-cut-9"],
+                    "images": ["c-0.png"],
+                })
+            ),
+        ]));
+        let said: Vec<(&str, Vec<&str>)> = page
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .map(|entry| {
+                let images = entry.images.iter().map(String::as_str).collect();
+                (entry.text.as_str(), images)
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("first", vec![]),
+                ("look [Image 1: b.png]", vec!["b-0.png"]),
+                ("and this [Image 1: c.png]", vec!["c-0.png"]),
             ]
         );
     }

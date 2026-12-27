@@ -22,6 +22,8 @@ bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
 base64 = "0.22.1"
+# The bots' face, which depends on nothing.
+flottille-face = { version = "0.1.0", path = "../flottille-face" }
 flottille-link = { version = "0.1.0", path = "../flottille-link" }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
 serde = { version = "1.0.229", features = ["derive"] }

@@ -492,6 +492,39 @@ pub fn known(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
+/// When something resets, in the machine's local time: `at 13:00` today, else its whole date, `on
+/// 28 Dec 2026, 09:00`. `None` for an instant no calendar has.
+pub fn reset_said(at: u64, now: u64) -> Option<String> {
+    reset_said_in(at, now, &jiff::tz::TimeZone::system())
+}
+
+/// What parts the title of a usage limit's notification from when it resets.
+pub const IT_RESETS: &str = ", it resets ";
+
+/// The title of a usage limit's notification, `title`, its reset `at` said in this machine's local
+/// time: another machine's may be in another zone.
+pub fn reset_retold(title: &str, at: u64, now: u64) -> String {
+    match (title.split_once(IT_RESETS), reset_said(at, now)) {
+        (Some((limit, _)), Some(when)) => format!("{limit}{IT_RESETS}{when}"),
+        _ => title.to_owned(),
+    }
+}
+
+fn reset_said_in(at: u64, now: u64, zone: &jiff::tz::TimeZone) -> Option<String> {
+    let local = |ms: u64| {
+        let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
+        Some(at.to_zoned(zone.clone()))
+    };
+    let at = local(at)?;
+    let today = local(now).is_some_and(|now| now.date() == at.date());
+    let when = if today {
+        "at %H:%M"
+    } else {
+        "on %-d %b %Y, %H:%M"
+    };
+    Some(at.strftime(when).to_string())
+}
+
 /// The usage limits of a provider's account on one line, as every client says them (`limits` of
 /// `provider.list`): `5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on
 /// 28 Dec 2026, 09:00`, in the machine's local time, the day said when it is not today's. `None`
@@ -506,25 +539,16 @@ fn limits_said_in(
     now: u64,
     zone: &jiff::tz::TimeZone,
 ) -> Option<String> {
-    let local = |ms: u64| {
-        let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
-        Some(at.to_zoned(zone.clone()))
-    };
     let said: Vec<String> = limits
         .as_array()?
         .iter()
         .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
         .filter_map(|window| {
             let used = flottille_protocol::words::limit_said(window)?;
-            let resets = window["resets_at"].as_u64().and_then(local).map(|at| {
-                let today = local(now).is_some_and(|now| now.date() == at.date());
-                let when = if today {
-                    "at %H:%M"
-                } else {
-                    "on %-d %b %Y, %H:%M"
-                };
-                format!(", resets {}", at.strftime(when))
-            });
+            let resets = window["resets_at"]
+                .as_u64()
+                .and_then(|at| reset_said_in(at, now, zone))
+                .map(|when| format!(", resets {when}"));
             Some(used + &resets.unwrap_or_default())
         })
         .collect();
@@ -569,6 +593,21 @@ mod tests {
             Some("Weekly limit: 11% used, resets at 10:00")
         );
         assert_eq!(said(serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn a_reset_told_by_another_machine_is_said_in_the_user_s_time() {
+        let now = 1_797_930_000_000;
+        let at = now + 4 * 86_400_000;
+        let told = "Claude's usage limit is reached, it resets on 1 Jan 2020, 05:00";
+        assert_eq!(
+            reset_retold(told, at, now),
+            format!(
+                "Claude's usage limit is reached, it resets {}",
+                reset_said(at, now).unwrap()
+            )
+        );
+        assert_eq!(reset_retold("Failed", at, now), "Failed");
     }
 
     #[test]

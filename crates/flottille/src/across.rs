@@ -235,7 +235,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn key_of(machine: &str) -> Option<PublicKey> {
+pub(crate) fn key_of(machine: &str) -> Option<PublicKey> {
     serde_json::from_value(json!(machine)).ok()
 }
 
@@ -1331,9 +1331,18 @@ pub(crate) fn keep_write(
     name: &str,
     request: flottille_link::Request,
 ) -> Result<(), String> {
+    // Named by its nonce, which no other request has: each command numbers its own from 1, and one
+    // kept under another's number would take its place.
+    let nonce: String = request
+        .signed
+        .nonce
+        .0
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let outgoing = Outgoing {
         seq: 0,
-        id: format!("write-{}-{}", &machine[..machine.len().min(16)], request.id),
+        id: format!("write-{}-{nonce}", &machine[..machine.len().min(16)]),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
@@ -1355,6 +1364,7 @@ pub(crate) fn keep_write(
                 .map(|()| (Ok(()), None))
         })
         .map_err(|error| format!("it cannot be kept: {error}"))??;
+    crate::documents_away::say(daemon, &outgoing);
     send_kept(daemon, machine);
     Ok(())
 }
@@ -1573,10 +1583,13 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                             }
                             crate::bot_talk::settled(daemon, said, taken);
                         }
-                        None => answered_there(daemon, machine, &name, &outgoing, answer),
+                        None => answered_there(daemon, machine, &name, &outgoing, answer.clone()),
                     }
                     stop_taken(daemon, machine, &outgoing);
-                    forget(daemon, &outgoing.id);
+                    if !crate::documents_away::taken(daemon, &outgoing, &answer) {
+                        forget(daemon, &outgoing.id);
+                    }
+                    crate::documents_away::say(daemon, &outgoing);
                 }
                 // Never taken there, whatever the times it is sent: dropped, and said.
                 Err(LinkError::Declined { reason, .. }) => {
@@ -1584,10 +1597,23 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                         "flottille daemon: {name} refused a message kept for it, which is \
                          dropped: {reason}"
                     );
+                    // The user's words are in a file before they are nowhere else.
+                    let words = match crate::documents_away::leave_words(daemon, &outgoing) {
+                        Ok(words) => words,
+                        Err(error) => {
+                            eprintln!(
+                                "flottille daemon: a correction {name} refused stays kept: its \
+                                 text cannot be written in a file: {error}"
+                            );
+                            retry(daemon, machine);
+                            return;
+                        }
+                    };
                     // Told below, as a delivery: its caller waits no more.
                     ANSWERS.lock().unwrap().remove(&outgoing.id);
                     stop_taken(daemon, machine, &outgoing);
                     forget(daemon, &outgoing.id);
+                    crate::documents_away::say(daemon, &outgoing);
                     if told_stand_ins(&outgoing) {
                         continue;
                     }
@@ -1597,10 +1623,9 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                         crate::bot_talk::settled(daemon, said, false);
                         continue;
                     }
-                    let _ = daemon.emit(
-                        "remote.delivery_dropped",
-                        dropped(daemon, &outgoing, Some(&reason), None),
-                    );
+                    let mut said = dropped(daemon, &outgoing, Some(&reason), None);
+                    said["file"] = json!(words.map(|file| file.display().to_string()));
+                    let _ = daemon.emit("remote.delivery_dropped", said);
                 }
                 // The link went: what is left goes when it comes back.
                 Err(_) => return,
@@ -1813,6 +1838,21 @@ fn dropped(
             title = session_title(daemon, &outgoing.machine, &agent);
             ("close".to_owned(), agent)
         }
+        Ok(MachineMessage::Write(request)) if crate::documents_away::is_document_s(&request) => {
+            let mut said = crate::documents_away::dropped(daemon, &outgoing.machine, &request)
+                .unwrap_or_default();
+            for (key, value) in [
+                ("machine", json!(outgoing.name)),
+                ("launch", json!(outgoing.launch)),
+                ("agent", json!("")),
+                ("kept_at", json!(outgoing.at)),
+                ("refused", json!(refused)),
+                ("unkept", json!(unkept)),
+            ] {
+                said[key] = value;
+            }
+            return said;
+        }
         Ok(MachineMessage::Write(request)) => {
             let params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();
             let agent = params["agent"]
@@ -1863,8 +1903,36 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
     }
     let answered = now_ms().saturating_sub(ANSWERS_KEPT.as_millis() as u64);
     let _ = daemon.write(|store| store.forget_served_calls(answered).map(|()| ((), None)));
+    // The words of a correction are in a file before it is dropped: kept while they cannot be.
+    let mut words = BTreeMap::new();
+    let mut but = Vec::new();
+    for outgoing in daemon
+        .read(|store| store.outgoing(None))
+        .unwrap_or_default()
+        .iter()
+        .filter(|outgoing| outgoing.at < before)
+    {
+        match crate::documents_away::leave_words(daemon, outgoing) {
+            Ok(None) => {}
+            Ok(Some(file)) => {
+                words.insert(outgoing.id.clone(), file);
+            }
+            Err(error) => {
+                eprintln!(
+                    "flottille daemon: a correction kept 30 days for {} stays kept: its text \
+                     cannot be written in a file: {error}",
+                    outgoing.name
+                );
+                but.push(outgoing.id.clone());
+            }
+        }
+    }
     let old = daemon
-        .write(|store| store.drop_outgoing_before(before).map(|old| (old, None)))
+        .write(|store| {
+            store
+                .drop_outgoing_before(before, &but)
+                .map(|old| (old, None))
+        })
         .unwrap_or_default();
     // A mode is sent again whenever its machine links, and the user was told it waits.
     let said =
@@ -1881,10 +1949,14 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
             crate::bot_talk::settled(daemon, said, false);
             continue;
         }
-        let _ = daemon.emit(
-            "remote.delivery_dropped",
-            dropped(daemon, outgoing, None, None),
+        crate::documents_away::say(daemon, outgoing);
+        let mut said = dropped(daemon, outgoing, None, None);
+        said["file"] = json!(
+            words
+                .get(&outgoing.id)
+                .map(|file| file.display().to_string())
         );
+        let _ = daemon.emit("remote.delivery_dropped", said);
         unstopped(daemon, outgoing);
     }
 }
@@ -1893,7 +1965,18 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
 pub(crate) fn dropped_text(data: &Value) -> String {
     let machine = data["machine"].as_str().unwrap_or("another machine");
     let agent = data["agent"].as_str().unwrap_or_default();
+    // Where the user finds the words of a correction again, first said.
+    let left = data["file"]
+        .as_str()
+        .map(|file| format!(" Your text is in {file}."))
+        .unwrap_or_default();
     let what = match data["kind"].as_str().unwrap_or_default() {
+        kind if data["document"].is_string() => {
+            format!(
+                "Your {kind} of \"{}\"",
+                data["title"].as_str().unwrap_or_default()
+            )
+        }
         // The session is named as its owner knows it: its title, else its id.
         "close" => {
             let session = data["title"].as_str().filter(|title| !title.is_empty());
@@ -1918,9 +2001,12 @@ pub(crate) fn dropped_text(data: &Value) -> String {
         return format!("{what} of {machine} was not sent: {why}.");
     }
     match data["refused"].as_str() {
-        Some(why) => format!("{what} of {machine} was dropped: {machine} refused it ({why})."),
+        Some(why) => {
+            format!("{what} of {machine} was dropped: {machine} refused it ({why}).{left}")
+        }
         None => format!(
-            "{what} of {machine} was dropped: {machine} did not link to this machine for 30 days."
+            "{what} of {machine} was dropped: {machine} did not link to this machine for 30 \
+             days.{left}"
         ),
     }
 }
@@ -5145,7 +5231,7 @@ fn hold_file(name: &str) -> Option<std::path::PathBuf> {
 
 /// In a test build, waits while the file the variable `name` names exists, `<file>.reached` saying
 /// it does.
-async fn held_while(name: &str) {
+pub(crate) async fn held_while(name: &str) {
     if let Some(file) = hold_file(name)
         && file.exists()
     {
@@ -7461,6 +7547,22 @@ fn place_known(daemon: &Daemon, agent: &Agent) -> Place {
 /// (`cuts_masked`).
 pub(crate) fn masked_for(daemon: &Daemon, agent: &Agent, text: &str, cut_end: bool) -> String {
     cuts_masked(text, &known_for(daemon, agent), cut_end)
+}
+
+/// Masks what is kept of the brief of `agent`, whose workspace is ready, of the secrets of its
+/// place, which its setup may have written: `agent` as it is then. One code for a launch of this
+/// machine and of another. Read off the runtime's thread: why it cannot be, when the place does
+/// not answer.
+pub(crate) async fn brief_masked(daemon: &Daemon, agent: &Agent) -> Result<Agent, String> {
+    let values = place_known(daemon, agent).secrets().await?;
+    let known = Secrets::new(&std::env::vars_os().collect(), &values);
+    daemon
+        .write(|store| {
+            store.mask_brief(&agent.id, &|text| cuts_masked(text, &known, false))?;
+            Ok((store.agent(&agent.id)?, None))
+        })
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("there is no agent {}", agent.id))
 }
 
 /// The agent of this machine named `id`; `None` when there is none. Refused for now only when

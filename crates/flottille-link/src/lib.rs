@@ -8,6 +8,7 @@
 //! and hands its keyring in.
 
 mod control;
+mod documents;
 mod ghosts;
 mod hello;
 mod link;
@@ -41,6 +42,7 @@ pub use control::{
     Paired, Pairing, PresenceOf, Pushed, RELAY_PACKET, RelayPort, Relays, SILENCE, Session, Stream,
     Tls, ToDevice, Transcript, arrive, relays_in_memory,
 };
+pub use documents::{DocumentNews, DocumentsAsk, MOST_DOCUMENT_BYTES, MOST_DOCUMENTS};
 pub use ghosts::{GHOST_EVENTS, GhostAsk, GhostNews};
 pub use hello::{Hello, NeedsUpdate, PeerState, choose, choose_hub};
 pub use link::{
@@ -67,8 +69,9 @@ pub use ring::{Ring, RingAct, RingAction, RingHere, RingSays};
 pub use serial::hidden;
 pub use sessions::{
     BotList, BotReaction, CARD_ROLE_LIMIT, CardList, FaceList, InFront, LightBot, LightCard,
-    LightFace, LightPilot, LightProject, LightRoutines, LightSession, MOST_BOTS, MOST_SESSIONS,
-    PilotList, ProjectList, ProjectWords, RoutineList, STATES, SessionList, TITLE_LIMIT, WordList,
+    LightFace, LightLook, LightPilot, LightProject, LightRoutines, LightSession, LookList,
+    MOST_BOTS, MOST_SESSIONS, PilotList, ProjectList, ProjectWords, RoutineList, STATES,
+    SessionList, TITLE_LIMIT, WordList,
 };
 pub use shared::{
     Bytes, MOST_VALUES, NAME_LIMIT, SEALED_LIMIT, SHARED_NAMES, SHARED_NAMES_BEFORE, Sealed,

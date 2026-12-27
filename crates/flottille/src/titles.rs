@@ -3,18 +3,23 @@
 //! user renames it (`agent.rename`), and the user's title always wins. An agent calls it on its
 //! own only in its first turn, so a call in a later turn the user started answers them and is
 //! their rename (#1788).
-//! Until either, the session keeps the first line of its first message. A child's title is its
-//! `agent_launch` title.
+//! Until either, the session keeps the first line of its first message that says its work, or of
+//! the first later one of the user that does. A child's title is its `agent_launch` title.
+//!
+//! The title a session is shown with is decided here alone ([`shown`]) and given to every client
+//! as `shown_title` (#2502).
 //!
 //! The user may say how titles are made, in a title rule (#1889): one for every project
 //! (`new_session_title_rule` of `providers.toml`), replaced by a project's own (`title_rule` of its
 //! file). A root reads it beside its title guidance and an agent that launches reads it in
 //! `agent_launch`'s guide, never in a listed description; the limits above stay whatever it says.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use flottille_core::agent::Agent;
 use flottille_core::secrets;
+use flottille_protocol::titles::{given, title_in, title_of};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -82,6 +87,103 @@ pub fn launch_guidance(rule: &str) -> String {
         "The user's rule for titles, for the title you give (led, handed or a child), within its \
          few words: {}.",
         rule.trim_end_matches('.')
+    )
+}
+
+/// For each session whose first message says no work: the last of its prompts looked through, and
+/// the title one of them gave (`""` while none did). A title found never changes, so each prompt is
+/// read once while the daemon runs, however often the sessions are listed.
+pub type Later = crate::locks::Lock<HashMap<String, (u64, String)>>;
+
+/// The title each of `agents` that is a session is shown with, by its id, `""` while nothing says
+/// its work: the one it was given (`flottille_protocol::titles::given`), else the one its first
+/// message gives, masked, else the one a later message of the user does. A child and a bot are
+/// none.
+pub(crate) fn shown<'a>(
+    daemon: &Daemon,
+    agents: impl IntoIterator<Item = &'a Agent>,
+) -> flottille_core::Result<HashMap<String, String>> {
+    let mut titles = HashMap::new();
+    let mut silent = Vec::new();
+    let mut known = None;
+    for agent in agents {
+        if !is_session(agent) {
+            continue;
+        }
+        let title = match given_to(agent) {
+            Some(title) => title.to_owned(),
+            None => match title_of(agent.brief.as_deref().unwrap_or_default()) {
+                title if title.is_empty() => {
+                    silent.push(agent.id.clone());
+                    continue;
+                }
+                title => known
+                    .get_or_insert_with(|| {
+                        secrets::Secrets::new(&std::env::vars_os().collect(), &[])
+                    })
+                    .mask(&title),
+            },
+        };
+        titles.insert(agent.id.clone(), title);
+    }
+    if silent.is_empty() {
+        return Ok(titles);
+    }
+    let mut later: Vec<(String, (u64, String))> = {
+        let kept = daemon.agents.later_titles.lock().unwrap();
+        silent
+            .into_iter()
+            .map(|id| {
+                let read = kept.get(&id).cloned().unwrap_or_default();
+                (id, read)
+            })
+            .collect()
+    };
+    daemon.read(|store| {
+        for (id, (upto, title)) in later.iter_mut().filter(|(_, (_, title))| title.is_empty()) {
+            let (found, last) =
+                store.first_in_agent_events(id, "agent.prompted", *upto, |data| {
+                    title_in(data["text"].as_str().unwrap_or_default())
+                })?;
+            *upto = last;
+            *title = found.unwrap_or_default();
+        }
+        Ok(())
+    })?;
+    daemon
+        .agents
+        .later_titles
+        .lock()
+        .unwrap()
+        .extend(later.iter().cloned());
+    titles.extend(later.into_iter().map(|(id, (_, title))| (id, title)));
+    Ok(titles)
+}
+
+/// The title the session `agent` is shown with as the turn `prompt` starts, for the clients that
+/// follow the events alone; `None` for one that was given a title, and while nothing says its work.
+pub(crate) fn as_prompted(daemon: &Daemon, agent: &str, prompt: &str) -> Option<String> {
+    let agent = daemon.read(|store| store.agent(agent)).ok().flatten()?;
+    if !is_session(&agent) || given_to(&agent).is_some() {
+        return None;
+    }
+    shown(daemon, [&agent])
+        .ok()?
+        .remove(&agent.id)
+        .filter(|title| !title.is_empty())
+        .or_else(|| title_in(prompt))
+}
+
+fn is_session(agent: &Agent) -> bool {
+    agent.parent_here().is_none() && agent.role != crate::roles::BOT.name
+}
+
+fn given_to(agent: &Agent) -> Option<&str> {
+    given(
+        agent.title.as_deref(),
+        agent.titled_by.is_some(),
+        agent.launched_by.as_deref(),
+        agent.detached_from.is_some(),
     )
 }
 

@@ -183,7 +183,9 @@ impl Inner {
             Some(run) => (run, None),
             None => {
                 let port = port.expect("checked above");
-                let listed = self.call(machine, "run.list", json!({})).await?;
+                let listed = self
+                    .whole(machine, &self.link_of(machine)?, "run.list", json!({}))
+                    .await?;
                 (run_for_port(&listed, port, machine)?, Some(port))
             }
         };

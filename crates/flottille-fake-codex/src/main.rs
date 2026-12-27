@@ -29,6 +29,10 @@
 //! stops it, in its `config.toml` it is ignored and named in a `configWarning`, the
 //! first three by name.
 //!
+//! `refresh` is the login a `codex debug models` is given by the login server, after `catalogue_ms`
+//! too: written then in its `auth.json`, through the link when it is one. One ended before never
+//! writes it, and the server has voided the one there.
+//!
 //! `check` is what it gets wrong under Flottille's start check (`check.rs`), where it offers what it
 //! offers an agent.
 //!
@@ -37,7 +41,8 @@
 //! `account/rateLimits/read` answers (without it, the request is refused,
 //! or fails with the code `limits_error`). A prompt plays the first turn whose
 //! `when` is in its text; a prompt matching none is answered `ok`. A turn whose `error` is given
-//! (`{"message", "codexErrorInfo"}`) ends `failed` with it. A turn's `then` is the steps of a
+//! (`{"message", "codexErrorInfo"}`) ends `failed` with it. A turn that is `once` is played once:
+//! the next prompt it matches plays the turn after it. A turn's `then` is the steps of a
 //! turn Codex starts on its own once that one completed (its id `own-<n>`). With `answer_late`,
 //! the answer to `turn/start` comes after the turn completed, as Codex may send it. With
 //! `resume_error`, every `thread/resume` fails as one of a thread that has none does.
@@ -135,6 +140,12 @@ fn debug_models(script: &Value, args: &[String], record: &Record) -> Option<i32>
         && !args.contains(&"--bundled".to_owned())
     {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+    if let Some(login) = script["refresh"].as_str()
+        && !args.contains(&"--bundled".to_owned())
+    {
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap_or_default());
+        std::fs::write(home.join("auth.json"), login).unwrap();
     }
     if served.is_some_and(|served| served == "broken") {
         eprintln!("Error: failed to load the model catalog");
@@ -335,6 +346,7 @@ fn main() {
         script,
         interrupted,
         next: 0,
+        played: Vec::new(),
     };
     for prompt in incoming {
         fake.play(&prompt, &answered);
@@ -507,6 +519,8 @@ struct Fake {
     script: Value,
     interrupted: Arc<Mutex<bool>>,
     next: u64,
+    /// The turns played that are `once`, by their place in the script.
+    played: Vec<usize>,
 }
 
 impl Fake {
@@ -551,17 +565,27 @@ impl Fake {
 
     fn play(&mut self, prompt: &Prompt, answered: &Receiver<Value>) {
         let matched = without_digest(&prompt.text);
-        let script = self.script["turns"]
+        let found = self.script["turns"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|t| {
-                t["when"]
-                    .as_str()
-                    .is_some_and(|when| matched.contains(when))
+            .enumerate()
+            .find(|(at, t)| {
+                !self.played.contains(at)
+                    && t["when"]
+                        .as_str()
+                        .is_some_and(|when| matched.contains(when))
             })
-            .cloned()
-            .unwrap_or_else(|| json!({"do": [{"say": "ok"}]}));
+            .map(|(at, t)| (at, t.clone()));
+        let script = match found {
+            Some((at, script)) => {
+                if script["once"] == true {
+                    self.played.push(at);
+                }
+                script
+            }
+            None => json!({"do": [{"say": "ok"}]}),
+        };
         self.turn(&prompt.thread, &prompt.turn, &script, answered);
         if let Some(answer) = &prompt.answer {
             send(&self.out, answer.clone());

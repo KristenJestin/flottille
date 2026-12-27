@@ -99,6 +99,8 @@ fun FButton(
         ButtonKind.Danger -> Triple(palette.fail, palette.fail.copy(alpha = 0.82f), palette.onFail)
     }
     val background by animateColorAsState(if (pressed) pressedFill else fill, Motion.spec(Motion.HOVER), label = "button fill")
+    // One button whose kind follows a state (Update, Stop) moves from one to the other.
+    val inked by animateColorAsState(ink, Motion.spec(Motion.HOVER), label = "button ink")
     val enabledAlpha by animateFloatAsState(if (enabled) 1f else 0.45f, Motion.spec(Motion.HOVER), label = "button enabled")
     val size by animateFloatAsState(if (pressed && enabled) Motion.PRESSED else 1f, Motion.spec(Motion.PRESS), label = "button size")
     Box(
@@ -115,7 +117,7 @@ fun FButton(
     ) {
         // A label that changes (Start, Starting…) cross-fades, never jumps.
         Crossfade(targetState = text, animationSpec = Motion.spec(Motion.HOVER), label = "button label") { shown ->
-            Label(shown, style = Type.Body.copy(fontWeight = FontWeight.Medium), color = ink)
+            Label(shown, style = Type.Body.copy(fontWeight = FontWeight.Medium), color = inked)
         }
     }
 }

@@ -1238,6 +1238,30 @@ pub fn file_values(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The values of the files holding secrets that a diff in `text` shows, as they were and as they
+/// are: those of its lines below the header of such a file (`diff --git a/.env b/.env`,
+/// `+++ b/.env`), up to the next file or the next commit.
+pub fn diff_values(text: &str) -> Vec<String> {
+    let secret = |header: &str| {
+        let path = header.split('\t').next().unwrap_or(header).trim_end();
+        let name = path.rsplit(['/', ' ']).next().unwrap_or(path);
+        secret_file(name.trim_matches('"'))
+    };
+    let mut values = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        // A line of a file starts with its mark: these are never one.
+        if line.starts_with("diff ") || line.starts_with("commit ") {
+            inside = line.starts_with("diff ") && secret(line);
+        } else if (line.starts_with("--- ") || line.starts_with("+++ ")) && secret(line) {
+            inside = true;
+        } else if inside {
+            values.extend(file_values(line.trim_start_matches(['+', '-', ' '])));
+        }
+    }
+    values
+}
+
 /// How a file writes a private key.
 #[derive(Clone, Copy, PartialEq)]
 enum KeyFormat {
@@ -1907,6 +1931,19 @@ mod tests {
         for (text, masked) in table {
             assert_eq!(mask(text, &env), masked, "{text}");
         }
+    }
+
+    #[test]
+    fn a_diff_of_a_secret_file_gives_its_values_of_both_moments_and_of_no_other_file() {
+        let text = "commit 1234\n\n    TITLE=not-a-secret\n\n\
+                    diff --git a/api/.env b/api/.env\n--- a/api/.env\n+++ b/api/.env\n\
+                    @@ -1,2 +1,2 @@\n-TOKEN=old-value\n+TOKEN=\"new-value\"\n KEPT=same-value\n\
+                    diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n\
+                    @@ -1 +1 @@\n-LEVEL=plain-words\n";
+        assert_eq!(diff_values(text), ["old-value", "new-value", "same-value"]);
+        let plain = "--- .env.old\t2026-01-01\n+++ .env\t2026-01-02\n-TOKEN=old-value\n";
+        assert_eq!(diff_values(plain), ["old-value"]);
+        assert!(diff_values("TOKEN=told-by-a-program\n").is_empty());
     }
 
     #[test]

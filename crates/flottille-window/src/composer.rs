@@ -1274,6 +1274,7 @@ pub fn agents_label(n: usize) -> String {
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let p = palette(cx);
         // The machine in front is off: what it says, and the way out, which is the picker.
         let machine_off = crate::machines::held(cx)

@@ -491,6 +491,10 @@ pub fn asked(tool: &str, call: &Value) -> String {
             "Launch a child in a new workspace {}",
             field("new_workspace").unwrap_or_default()
         ),
+        // Never its brief: its workspace's secrets may not be known yet.
+        ("agent_launch", _, _) => {
+            format!("Launch \"{}\"", field("title").unwrap_or_default())
+        }
         (tool, _, _) => format!("{tool} {}", one_line(call)),
     }
 }
@@ -901,6 +905,13 @@ mod tests {
     fn a_held_call_is_asked_in_a_few_words() {
         assert_eq!(asked("fs_read", &json!({"path": ".env"})), "Read .env");
         assert_eq!(asked("run", &json!({"line": "npm test"})), "Run npm test");
+        assert_eq!(
+            asked(
+                "agent_launch",
+                &json!({"brief": "Write them all.", "machine": "server", "title": "The tests"})
+            ),
+            "Launch \"The tests\""
+        );
         assert_eq!(
             asked("conn_almanac", &json!({"action": "lookup"})),
             "Call lookup on the connection almanac"

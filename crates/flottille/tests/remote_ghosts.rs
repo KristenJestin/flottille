@@ -392,6 +392,56 @@ fn a_ghost_catches_up_after_a_gap_without_reloading_everything() {
 }
 
 #[test]
+fn a_ghost_with_an_event_that_cannot_be_read_still_says_it_has_earlier_ones() {
+    let (_hub, pc, server) = pc_and_server();
+    let agent = session(&server, "Write the release notes");
+    eventually("pc's ghost holds the first reply", || {
+        ghost_holds(&pc, &agent, REPLY)
+    });
+    assert_eq!(ghost(&pc, &agent).unwrap()["more"], false);
+
+    // While pc is off, the session says more than a ghost keeps; one event cannot be read.
+    off(&pc);
+    server.wait_for("pc", "offline");
+    let mut store =
+        rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .busy_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let writing = store
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    for n in 0..3000 {
+        let data = match n {
+            1500 => "not json".to_owned(),
+            _ => json!({"agent": agent, "text": format!("piece {n}.")}).to_string(),
+        };
+        writing
+            .execute(
+                "INSERT INTO events (at, name, data) VALUES (1, 'agent.told', ?1)",
+                [data],
+            )
+            .unwrap();
+        writing
+            .execute(
+                "INSERT INTO agent_events (seq, agent, name) VALUES (?1, ?2, 'agent.told')",
+                rusqlite::params![writing.last_insert_rowid(), agent],
+            )
+            .unwrap();
+    }
+    writing.commit().unwrap();
+    pc.user.status();
+    pc.wait_for("server", "online");
+
+    eventually("the ghost holds the last events", || {
+        ghost_holds(&pc, &agent, "piece 2999.")
+    });
+    let kept = ghost(&pc, &agent).unwrap();
+    assert_eq!(kept["more"], true, "it has earlier ones");
+    assert_eq!(kept["events"].as_array().unwrap().len(), 1999);
+}
+
+#[test]
 fn a_ghost_of_an_off_machine_still_opens_and_says_since_when() {
     let (_hub, pc, server) = pc_and_server();
     let agent = session(&server, "Write the release notes");

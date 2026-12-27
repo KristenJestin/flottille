@@ -300,7 +300,10 @@ impl Message {
 /// requests and the ticket, which the commands Flottille ships read, once; then each command with
 /// its description and its instructions, in the order of its first use, once; then the text as it
 /// was written, each command marked at its place. Any other text is sent as it is.
-pub fn message_for(
+///
+/// The file of a command is read off the runtime's thread: what the caller knew of the agent
+/// before is looked at again after.
+pub async fn message_for(
     daemon: &Daemon,
     project: &str,
     workspace: Option<&str>,
@@ -311,22 +314,39 @@ pub fn message_for(
     };
     // A command that points at a file reads it now: a file changed is read changed. One that
     // cannot be read sends nothing, rather than the bare `/name` as text.
-    let expanded = commands::expanded(text, &project.commands, |name, command| {
-        match &command.path {
-            None => Ok(command.instructions.clone()),
-            Some(path) => claude_folder::command_text(
-                &project.folder,
-                path,
-                &crate::claude_import::guard,
-            )
-            .map_err(|why| {
-                format!(
-                    "the command {name} reads {path} each time it is used, and {why}; nothing \
-                     was sent"
+    let expand = |text: &str, project: &Project| {
+        commands::expanded(text, &project.commands, |name, command| {
+            match &command.path {
+                None => Ok(command.instructions.clone()),
+                Some(path) => claude_folder::command_text(
+                    &project.folder,
+                    path,
+                    &crate::claude_import::guard,
                 )
-            }),
+                .map_err(|why| {
+                    format!(
+                        "the command {name} reads {path} each time it is used, and {why}; nothing \
+                         was sent"
+                    )
+                }),
+            }
+        })
+    };
+    // A message that reads no file asks nothing of the project's folder, answering or not.
+    let of_a_file = |name: &str| {
+        let command = project.commands.get(name);
+        command.is_some_and(|command| command.path.is_some())
+    };
+    let expanded = match commands::used(text, of_a_file).is_empty() {
+        true => expand(text, &project),
+        false => {
+            let (text, of) = (text.to_owned(), project.clone());
+            let read = move || expand(&text, &of);
+            crate::git::held::read_in(&project.folder, crate::git::Class::Read, read)
+                .await
+                .and_then(|expanded| expanded)
         }
-    })
+    }
     .map_err(Failure::refused)?;
     let Some(expanded) = expanded else {
         return Ok(Message::plain(text));

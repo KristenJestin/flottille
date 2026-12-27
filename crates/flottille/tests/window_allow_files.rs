@@ -629,6 +629,35 @@ fn a_successful_allow_scrolls_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_card_asked_again_while_it_folds_away_stays_with_its_steps_to_do(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (agent, number) = held_on_server(&pc, &server);
+    let (shell, cx) = window(&server, cx);
+    open_page(&shell, &agent, cx);
+    the_card_lists_its_files(&shell, number, cx);
+    let page = page_of(&shell, cx).expect("the session's page");
+    let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
+    let cards = waiting.read_with(cx, |waiting, _| waiting.cards().to_vec());
+    cx.update(|window, cx| window.click(id(format!("allow-{number}")), cx));
+    let deadline = Instant::now() + WAIT;
+    while !pending(&server).is_empty() {
+        step(&shell, cx);
+        assert!(Instant::now() < deadline, "the launch was never allowed");
+    }
+
+    // The request leaves the list, then is back in it, asked again.
+    waiting.update(cx, |waiting, cx| waiting.set(Vec::new(), cx));
+    waiting.update(cx, |waiting, cx| waiting.set(cards.clone(), cx));
+    advance(cx, Duration::from_secs(2));
+
+    assert_eq!(
+        waiting.read_with(cx, |waiting, _| waiting.cards().to_vec()),
+        cards
+    );
+    assert_eq!(word(cx, number, 0).as_deref(), Some("Waiting"));
+}
+
+#[gpui_kit::test]
 fn the_user_s_own_scroll_after_a_failed_allow_is_left_alone(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     let (agent, number) = held_on_server(&pc, &server);

@@ -379,6 +379,52 @@ fn a_document_stays_when_its_session_closes() {
 }
 
 #[test]
+fn a_list_longer_than_one_answer_is_read_whole_the_last_changed_first() {
+    let user = user();
+    let (_, mcp) = session(&user);
+    let first = handed(&user, &mcp, PLAN);
+    // 200 more made before it, of 10,000 characters each: twice what one answer holds.
+    let mut db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let writing = db.transaction().unwrap();
+    for n in 1..=200 {
+        writing
+            .execute(
+                "INSERT INTO documents (id, agent, project, title, kind, known, created_at) \
+                 SELECT ?1, agent, project, ?2, kind, known, created_at - ?3 FROM documents \
+                 WHERE id = ?4",
+                rusqlite::params![format!("d{n:03}"), "x".repeat(10_000), n, first],
+            )
+            .unwrap();
+        writing
+            .execute(
+                "INSERT INTO document_versions SELECT ?1, number, writer, said, text, given, \
+                 at - ?2 FROM document_versions WHERE document = ?3",
+                rusqlite::params![format!("d{n:03}"), n, first],
+            )
+            .unwrap();
+    }
+    writing.commit().unwrap();
+
+    let page = user.call("document.list", json!({})).unwrap();
+    assert_eq!(page["more"], true);
+    assert!(page["documents"].as_array().unwrap().len() < 201);
+    let (ok, said) = run(&user, &["document", "list", "--json"]);
+    assert!(ok, "{said}");
+    let listed: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(listed["more"], false);
+    let ids: Vec<&str> = listed["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|document| document["id"].as_str().unwrap())
+        .collect();
+    let made: Vec<String> = (1..=200).map(|n| format!("d{n:03}")).collect();
+    assert_eq!(ids[0], first);
+    assert_eq!(ids[1..], made);
+}
+
+#[test]
 fn the_corrections_are_read_once() {
     let user = user();
     let (bot, mcp) = bot(&user);

@@ -201,6 +201,209 @@ fn has(id: &'static str, cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui_kit::test]
+fn a_session_s_row_out_of_sight_is_not_built_and_is_there_once_scrolled_to(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    project(&user, "app");
+    let ids: Vec<String> = (0..9)
+        .map(|n| start(&user, "app", &format!("note {n}")))
+        .collect();
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    let row = |cx: &mut VisualTestContext, at: usize| {
+        cx.update(|window, _| {
+            window
+                .try_find(session_id(&ids[at]))
+                .map(|row| row.bounds())
+        })
+    };
+    // The newest first, the oldest last.
+    until(&shell, cx, "the sessions", |cx| {
+        row(cx, 8).is_some() && row(cx, 0).is_some()
+    });
+    settle(cx);
+    let first = row(cx, 8).unwrap();
+
+    // A low window: the last rows are more than half of it under its edge.
+    cx.simulate_resize(size(px(1280.), px(240.)));
+    settle(cx);
+    assert_eq!(row(cx, 8), Some(first), "the first where it was");
+    assert_eq!(row(cx, 0), None, "the last is not built");
+    // And that costs nothing at rest: no frame is drawn, none asked.
+    cx.update(|window, _| window.reset_layout_stats());
+    settle(cx);
+    let frames = cx.update(|window, _| window.layout_stats().frames);
+    assert!(frames <= 1, "{frames} frames at rest");
+
+    // Scrolled to, it is there in the frame that brings it, where it is drawn and clicked.
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: gpui_kit::point(px(100.), px(200.)),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let last = row(cx, 0).expect("the last row is built as it comes");
+    assert!(
+        last.top() > px(0.) && last.bottom() < px(240.),
+        "in sight: {last:?}"
+    );
+    settle(cx);
+    assert_eq!(row(cx, 0), Some(last), "and stays where it came");
+
+    // Back up, slowly: many small turns of the wheel, as a trackpad gives, which GPUI shows from a
+    // layer it painted once. Every row of the window is there at each.
+    let height = first.size.height;
+    let mut top = last.top() - height * 8.;
+    for _ in 0..80 {
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(100.), px(200.)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(6.))),
+            ..Default::default()
+        });
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        top = (top + px(6.)).min(first.top());
+        for at in 0..9 {
+            let y = top + height * (8 - at) as f32;
+            if y > px(80.) && y + height < px(240.) {
+                assert!(row(cx, at).is_some(), "row {at}, at {y}");
+            }
+        }
+    }
+    settle(cx);
+    // Down once more: the row that came is one that is clicked.
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: gpui_kit::point(px(100.), px(200.)),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(session_id(&ids[0]), cx));
+    until(&shell, cx, "its page", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+    });
+}
+
+#[gpui_kit::test]
+fn no_workspace_turns_for_ever_wherever_the_project_s_page_is_scrolled(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    for n in 0..8 {
+        let name = format!("work-{n}");
+        let made = json!({"project": "app", "name": name, "offline": true});
+        user.call("workspace.create", made).unwrap();
+        // Some hold sessions, whose rows rise as their block is built; the others say none.
+        if n % 3 == 0 {
+            user.call(
+                "agent.start",
+                json!({"project": "app", "message": "note", "workspace": name}),
+            )
+            .unwrap();
+        }
+    }
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    until(&shell, cx, "the project", |cx| {
+        cx.update(|window, _| window.try_find(project_id("app")).is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(project_id("app"), cx));
+    until(&shell, cx, "its places", |cx| {
+        cx.update(|window, _| window.try_find("place-main").is_some())
+    });
+    settle(cx);
+    cx.simulate_resize(size(px(1280.), px(240.)));
+    settle(cx);
+    // To its end, back a little, to the middle, to the top, and to the end again.
+    for by in [-5000., 30., 300., 5000., -200., -5000.] {
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(700.), px(150.)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
+            ..Default::default()
+        });
+        settle(cx);
+        cx.update(|window, _| window.reset_layout_stats());
+        for _ in 0..300 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        let frames = cx.update(|window, _| window.layout_stats().frames);
+        // A block that turned at each frame would have it draw all of them; what is left is a
+        // motion of the page's own that ends.
+        assert!(frames <= 30, "scrolled by {by}: {frames} frames in 300");
+    }
+}
+
+#[gpui_kit::test]
+fn a_workspace_that_comes_back_into_sight_is_there_at_its_full_height(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    for n in 0..8 {
+        user.call(
+            "workspace.create",
+            json!({"project": "app", "name": format!("work-{n}"), "offline": true}),
+        )
+        .unwrap();
+    }
+    // In the project's folder, the first block of its page.
+    for n in 0..3 {
+        start(&user, "app", &format!("note {n}"));
+    }
+    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
+    until(&shell, cx, "the project", |cx| {
+        cx.update(|window, _| window.try_find(project_id("app")).is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(project_id("app"), cx));
+    let block = |cx: &mut VisualTestContext, name: &str| {
+        cx.update(|window, _| {
+            window
+                .try_find(gpui_kit::ElementId::Name(format!("place-{name}").into()))
+                .map(|b| b.bounds())
+        })
+    };
+    // The newest workspace first: the last ones may be under the edge already.
+    until(&shell, cx, "its places", |cx| {
+        block(cx, "main").is_some() && block(cx, "work-7").is_some()
+    });
+    settle(cx);
+    let tall = block(cx, "main").expect("the first place").size.height;
+    assert!(tall > px(100.), "its three sessions: {tall:?}");
+    cx.simulate_resize(size(px(1280.), px(240.)));
+    settle(cx);
+    let turn = |cx: &mut VisualTestContext, by: f32| {
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(700.), px(150.)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
+            ..Default::default()
+        });
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    };
+    turn(cx, -5000.);
+    settle(cx);
+    assert_eq!(block(cx, "main"), None, "out of sight, not built");
+
+    // Back up: as tall as it was from the frame that brings it, its sessions with it.
+    let mut turns = 0;
+    let back = loop {
+        turn(cx, 20.);
+        turns += 1;
+        assert!(turns < 200, "it never came back");
+        if let Some(back) = block(cx, "main") {
+            break back;
+        }
+    };
+    assert_eq!(back.size.height, tall, "at once");
+    settle(cx);
+    assert_eq!(
+        block(cx, "main").map(|b| b.size.height),
+        Some(tall),
+        "and it stays so"
+    );
+}
+
+#[gpui_kit::test]
 fn stop_takes_send_s_place_while_the_agent_works_and_the_swap_moves(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");

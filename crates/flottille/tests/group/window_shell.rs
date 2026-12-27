@@ -69,10 +69,14 @@ mod window_dialogs_drawn_again;
 mod window_drafts;
 #[path = "../window_every_machine.rs"]
 mod window_every_machine;
+#[path = "../window_face_maker.rs"]
+mod window_face_maker;
 #[path = "../window_first_frame.rs"]
 mod window_first_frame;
 #[path = "../window_folds.rs"]
 mod window_folds;
+#[path = "../window_frames.rs"]
+mod window_frames;
 #[path = "../window_health_check.rs"]
 mod window_health_check;
 #[path = "../window_hidden_bots.rs"]
@@ -187,6 +191,8 @@ mod window_vault_share;
 mod window_web_key;
 #[path = "../window_whats_new.rs"]
 mod window_whats_new;
+#[path = "../window_whole_list.rs"]
+mod window_whole_list;
 #[path = "../window_words_whole.rs"]
 mod window_words_whole;
 #[path = "../windows.rs"]

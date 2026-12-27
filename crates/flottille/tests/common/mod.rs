@@ -1280,6 +1280,8 @@ fn command_for(program: &Path, dir: &Path, env: &[(String, String)], args: &[&st
         .env("FLOTTILLE_X11_SOCKETS", dir.join("x11"))
         // No wait for the checks a pull request change may start, unless a test asks for it.
         .env("FLOTTILLE_CHECKS_WAIT_MS", "0")
+        // A bot past its ceiling compacts as its turn ends, unless a test asks for its quiet time.
+        .env("FLOTTILLE_BOT_QUIET_MS", "0")
         // No round of the items unless a test asks for it (`with_fetcher`).
         .env("FLOTTILLE_TEST_NO_FETCH", "1")
         // Never GitHub's releases: nothing listens there. A test of the update serves its own

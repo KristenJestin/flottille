@@ -374,9 +374,15 @@ pub fn kept_close(
     Ok((member.clone(), agent.to_owned()))
 }
 
-/// The methods of what the user writes to a session or a bot, which another machine keeps while
-/// the one it is for is off (`docs/remote.md`, "Machines are one").
-pub const KEPT_WRITES: [&str; 2] = ["agent.send", "bot.send"];
+/// The methods of what the user writes (to a session, to a bot, in a document), which another
+/// machine keeps while the one it is for is off (`docs/remote.md`, "Machines are one").
+pub const KEPT_WRITES: [&str; 5] = [
+    "agent.send",
+    "bot.send",
+    "document.edit",
+    "document.choose",
+    "document.restore",
+];
 
 /// Checks a message the user wrote while `machine`, this one, was off, kept by another machine
 /// and sent when it linked again: signed by a member that may write (a runner or a controller),

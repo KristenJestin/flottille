@@ -24,7 +24,7 @@ const LOOKED_AT: usize = 200;
 const QUOTED_CHARS: usize = 600;
 
 /// Whether the delivery `id` takes up a turn that was cut.
-fn takes_up(id: &str) -> bool {
+pub fn takes_up(id: &str) -> bool {
     // `-died-`: as versions up to 0.7.3 stored it.
     id.starts_with("resume-") && (id.contains("-cut-") || id.contains("-died-"))
 }

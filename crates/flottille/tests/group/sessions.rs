@@ -23,6 +23,10 @@ mod compaction;
 mod conversation;
 #[path = "../cross_project.rs"]
 mod cross_project;
+#[path = "../far_calls.rs"]
+mod far_calls;
+#[path = "../far_folders.rs"]
+mod far_folders;
 #[path = "../inactive.rs"]
 mod inactive;
 #[path = "../items.rs"]
@@ -55,6 +59,8 @@ mod pinned_sessions;
 mod questions;
 #[path = "../quotes.rs"]
 mod quotes;
+#[path = "../replaced_secrets.rs"]
+mod replaced_secrets;
 #[path = "../restart.rs"]
 mod restart;
 #[path = "../review.rs"]

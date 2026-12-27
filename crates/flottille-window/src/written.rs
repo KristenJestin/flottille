@@ -1,7 +1,7 @@
 //! The text of a document as the user writes it (`docs/documents.md`, "When both write"): the
-//! kit's Markdown field on it, what of it is saved, the line in the margin of what they corrected
-//! since the agent's last version, and the passages both wrote, the user's words in the text and
-//! the others under them until one is chosen.
+//! kit's Markdown field on it, the line in the margin of what they corrected since the agent's last
+//! version, and the passages both wrote, the user's words in the text and the others under them
+//! until one is chosen. What of it is left to save is the window's (`corrections.rs`).
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -9,11 +9,11 @@ use std::rc::Rc;
 
 use flottille_core::document::merge;
 use flottille_core::document::reading::{self, Mark};
-use gpui_design_system::{Button, MarkdownField, Type as _, palette, space};
+use gpui_design_system::{Button, MarkdownField, PassageKind, Type as _, palette, space};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, HighlightStyle, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, Styled as _, StyledText, Task,
-    TestSupportExt as _, WeakEntity, Window, div, px, relative,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, HighlightStyle,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    StyledText, Task, TestSupportExt as _, WeakEntity, Window, div, px, relative,
 };
 use serde_json::Value;
 
@@ -46,6 +46,11 @@ pub struct Choice {
 }
 
 impl Choice {
+    /// What names its card.
+    fn name(&self) -> SharedString {
+        format!("choice-{}", self.id).into()
+    }
+
     pub fn all(choices: &Value) -> Vec<Choice> {
         let text = |value: &Value| value.as_str().map(str::to_owned);
         let choices = choices.as_array().into_iter().flatten();
@@ -63,16 +68,31 @@ impl Choice {
     }
 }
 
-/// The text of a document open, and what of it its machine knows.
+/// What draws a card under a passage.
+type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// What of a passage tells it from the others.
+type Seen = (PassageKind, String);
+
+/// The text of a document open, as it is written.
 pub struct Written {
     field: Entity<MarkdownField>,
     /// The text as its machine has it, which the next correction is written from.
-    known: String,
+    pub known: String,
     /// What the agent handed last.
     handed: Option<String>,
-    /// A correction is on its way.
-    saving: bool,
-    save: Option<Task<()>>,
+    /// Its machine is off and has yet to take a correction: what it says meanwhile is older.
+    pub waits: bool,
+    /// The passages as they were last, which say where each went as the user writes.
+    seen: Vec<Seen>,
+    /// Those the user corrected, those the agent just wrote, and the cards of those both wrote.
+    marked: HashSet<usize>,
+    lit: HashSet<usize>,
+    cards: Vec<(usize, SharedString, Draw)>,
+    /// What it said before the agent's version that came, until what is new in it is lit.
+    news: Option<String>,
+    /// The passages being compared, away from the window's thread: a newer text takes its place.
+    looking: Option<Task<()>>,
     unlight: Option<Task<()>>,
 }
 
@@ -106,13 +126,20 @@ impl Written {
             })
     }
 
-    pub fn new(field: Entity<MarkdownField>, text: &str) -> Written {
+    /// `known`: the text as its machine has it, which the field's may be a correction of.
+    pub fn new(field: Entity<MarkdownField>, known: &str, cx: &App) -> Written {
+        let seen = seen(&field, cx);
         Written {
             field,
-            known: text.to_owned(),
+            known: known.to_owned(),
             handed: None,
-            saving: false,
-            save: None,
+            waits: false,
+            seen,
+            marked: HashSet::new(),
+            lit: HashSet::new(),
+            cards: Vec::new(),
+            news: None,
+            looking: None,
             unlight: None,
         }
     }
@@ -122,146 +149,216 @@ impl Written {
     }
 
     /// The words of each passage.
-    pub fn passages(&self, cx: &App) -> Vec<String> {
-        self.field.read(cx).passages().map(|p| p.words).collect()
+    pub fn passages(&self) -> Vec<String> {
+        self.seen.iter().map(|(_, words)| words.clone()).collect()
     }
 
-    fn text(&self, cx: &App) -> String {
+    /// Its titles: the passage each is, its level and its words.
+    pub fn titles(&self) -> impl Iterator<Item = (usize, u8, &str)> {
+        let passages = self.seen.iter().enumerate();
+        passages.filter_map(|(at, (kind, words))| match kind {
+            PassageKind::Title(level) => Some((at, *level, words.as_str())),
+            _ => None,
+        })
+    }
+
+    /// The text as it is kept.
+    pub fn text(&self, cx: &App) -> String {
         merge::normal(&self.field.read(cx).text())
     }
 
-    /// Its machine says the text is `text`: it goes in, unless the user wrote since, whose
-    /// correction is merged with it once it is saved. What the agent wrote is lit a moment.
+    /// Its machine says the text is `text`, of which nothing the user wrote is left to save. What
+    /// the agent wrote is lit a moment.
     pub fn read(&mut self, text: &str, by_agent: bool, cx: &mut Context<DocumentPage>) {
         if by_agent {
             // Its last version is what it handed: nothing is corrected since.
             self.handed = None;
         }
-        let now = self.text(cx);
-        if self.saving || now != self.known {
-            return;
-        }
         self.known = text.to_owned();
-        if now != text {
+        let was = self.text(cx);
+        if was != text {
             self.field.update(cx, |field, cx| field.set_text(text, cx));
+            self.moved(cx);
             if by_agent {
-                let news = changed(&now, text, &self.field, cx);
-                self.field.update(cx, |field, cx| field.set_lit(news, cx));
-                let field = self.field.downgrade();
-                self.unlight = Some(cx.spawn(async move |_, cx| {
-                    cx.background_executor().timer(LIT).await;
-                    field
-                        .update(cx, |field, cx| field.set_lit(HashSet::new(), cx))
-                        .ok();
-                }));
+                self.news = Some(was);
             }
         }
-        self.mark(cx);
+        self.look(cx);
     }
 
     /// What the agent handed last, whose passages the user's differ from.
-    pub fn handed_is(&mut self, handed: &str, cx: &mut App) {
+    pub fn handed_is(&mut self, handed: &str, cx: &mut Context<DocumentPage>) {
         self.handed = Some(handed.to_owned());
-        self.mark(cx);
+        self.look(cx);
     }
 
     /// The user wrote: `of_agent`, the version they correct is the agent's own.
-    pub fn corrected(&mut self, of_agent: bool, cx: &mut App) {
+    pub fn corrected(&mut self, of_agent: bool, cx: &mut Context<DocumentPage>) {
         if self.handed.is_none() && of_agent {
             self.handed = Some(self.known.clone());
         }
-        self.mark(cx);
+        self.moved(cx);
+        self.look(cx);
     }
 
-    fn mark(&self, cx: &mut App) {
-        let marked = match &self.handed {
-            Some(handed) => changed(handed, &self.text(cx), &self.field, cx),
-            None => HashSet::new(),
+    /// Passages came or went: what is beside the others goes with them, at once.
+    fn moved(&mut self, cx: &mut App) {
+        let now = seen(&self.field, cx);
+        let was = std::mem::replace(&mut self.seen, now);
+        let now = &self.seen;
+        if was.len() == now.len() || now.is_empty() {
+            return;
+        }
+        let same = |(a, b): &(&Seen, &Seen)| a == b;
+        let first = was.iter().zip(now).take_while(same).count();
+        let ends = was[first..].iter().rev().zip(now[first..].iter().rev());
+        let last = ends.take_while(same).count();
+        let (after, end) = (was.len() - last, now.len() - last);
+        let to = |at: usize| match at {
+            at if at < first => at,
+            at if at >= after => at - after + end,
+            at => at.min(end.max(first + 1) - 1),
         };
+        self.marked = self.marked.iter().map(|at| to(*at)).collect();
+        self.lit = self.lit.iter().map(|at| to(*at)).collect();
+        for (at, ..) in &mut self.cards {
+            *at = to(*at);
+        }
+        let (marked, lit, cards) = (self.marked.clone(), self.lit.clone(), self.cards.clone());
+        self.field.update(cx, |field, cx| {
+            field.set_marked(marked, CORRECTED, cx);
+            field.set_lit(lit, cx);
+            if !cards.is_empty() {
+                field.set_under(cards, cx);
+            }
+        });
+    }
+
+    /// Looks for what the user corrected since the agent's last version, and for what the agent
+    /// just wrote.
+    fn look(&mut self, cx: &mut Context<DocumentPage>) {
+        let (handed, news) = (self.handed.clone(), self.news.clone());
+        if handed.is_none() && news.is_none() {
+            self.looking = None;
+            return self.looked(HashSet::new(), None, cx);
+        }
+        let text = self.field.read(cx).text();
+        let sources = self.field.read(cx).passages().map(|p| p.source).collect();
+        let looking = cx.background_spawn(async move {
+            let rows = rows(&text, sources);
+            let marked = handed.map(|handed| changed(&handed, &text, &rows));
+            let lit = news.map(|news| changed(&news, &text, &rows));
+            (marked.unwrap_or_default(), lit)
+        });
+        self.looking = Some(cx.spawn(async move |page, cx| {
+            let (marked, lit) = looking.await;
+            page.update(cx, |page, cx| {
+                if let Some(written) = page.written() {
+                    written.looked(marked, lit, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn looked(
+        &mut self,
+        marked: HashSet<usize>,
+        lit: Option<HashSet<usize>>,
+        cx: &mut Context<DocumentPage>,
+    ) {
+        self.marked = marked.clone();
         self.field
             .update(cx, |field, cx| field.set_marked(marked, CORRECTED, cx));
-    }
-
-    /// The save that waits for a pause, in place of the one before.
-    pub fn saves(&mut self, save: Task<()>) {
-        self.save = Some(save);
-    }
-
-    pub fn is_saving(&self) -> bool {
-        self.saving
-    }
-
-    /// What is to be saved: the text it was written from, and the text. None while another is on
-    /// its way, or when there is nothing new.
-    pub fn to_save(&mut self, cx: &App) -> Option<(String, String)> {
-        let text = self.text(cx);
-        if self.saving || text == self.known {
-            return None;
-        }
-        self.saving = true;
-        Some((self.known.clone(), text))
-    }
-
-    /// The correction was taken (the text it was) or refused: whether there is more to save.
-    pub fn saved(&mut self, saved: Result<String, ()>, cx: &App) -> bool {
-        self.saving = false;
-        if let Ok(text) = saved {
-            self.known = text;
-        }
-        self.text(cx) != self.known
-    }
-
-    /// The passage of the field a choice is about.
-    pub fn place_of(&self, choice: &Choice, cx: &App) -> Option<usize> {
-        let text = self.field.read(cx).text();
-        let at = match &choice.mine {
-            Some(_) => choice.at,
-            // Deleted: under what is before the place it had.
-            None => choice.at.saturating_sub(1),
+        let Some(lit) = lit else {
+            return;
         };
-        rows(&text, &self.field, cx).get(at).copied()
+        self.news = None;
+        self.lit = lit.clone();
+        self.field.update(cx, |field, cx| field.set_lit(lit, cx));
+        self.unlight = Some(cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(LIT).await;
+            page.update(cx, |page, cx| {
+                if let Some(written) = page.written() {
+                    written.lit = HashSet::new();
+                    let field = written.field.clone();
+                    field.update(cx, |field, cx| field.set_lit(HashSet::new(), cx));
+                }
+            })
+            .ok();
+        }));
     }
 
-    /// Shows the other words of each choice under the user's. `agent`: its name, and what takes
-    /// its words.
+    /// The passage of the field a choice is shown under.
+    pub fn place_of(&self, choice: &Choice) -> Option<usize> {
+        let name = choice.name();
+        let card = self.cards.iter().find(|(_, card, _)| *card == name);
+        card.map(|(at, ..)| *at)
+    }
+
+    /// Shows the other words of each choice under the user's; a card there already stays where it
+    /// is. `agent`: its name, and what takes its words.
     pub fn show_choices(
-        &self,
+        &mut self,
         choices: &[Choice],
         agent: (SharedString, &'static str),
         page: WeakEntity<DocumentPage>,
         cx: &mut App,
     ) {
-        type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
-        let under: Vec<(usize, SharedString, Draw)> = choices
-            .iter()
+        if choices.is_empty() && self.cards.is_empty() {
+            return;
+        }
+        let text = self.field.read(cx).text();
+        let sources = self.field.read(cx).passages().map(|p| p.source).collect();
+        // Both wrote few passages, if any: read here, as they are shown.
+        let rows = rows(&text, sources);
+        // Where they are is said of the text its machine has: of another, they stay.
+        let same = merge::normal(&text) == self.known;
+        self.cards = (choices.iter())
             .map(|choice| {
-                let at = self.place_of(choice, cx).unwrap_or(usize::MAX);
-                let (choice, agent, page) = (choice.clone(), agent.clone(), page.clone());
-                let name = SharedString::from(format!("choice-{}", choice.id));
+                let at = match choice.mine {
+                    Some(_) => choice.at,
+                    // Deleted: under what is before the place it had.
+                    None => choice.at.saturating_sub(1),
+                };
+                let there = rows.get(at).copied();
+                let at = match self.place_of(choice).filter(|_| !same) {
+                    Some(at) => at,
+                    None => there.unwrap_or(self.seen.len().saturating_sub(1)),
+                };
+                let (name, choice) = (choice.name(), choice.clone());
+                let (agent, page) = (agent.clone(), page.clone());
                 let draw: Draw = Rc::new(move |_, cx| card(&choice, &agent, &page, cx));
                 (at, name, draw)
             })
             .collect();
+        let cards = self.cards.clone();
         self.field
-            .update(cx, |field, cx| field.set_under(under, cx));
+            .update(cx, |field, cx| field.set_under(cards, cx));
     }
 }
 
-/// The passage of the field each passage of the merge is, by where both are written.
-fn rows(text: &str, field: &Entity<MarkdownField>, cx: &App) -> Vec<usize> {
-    let sources: Vec<Range<usize>> = field.read(cx).passages().map(|p| p.source).collect();
-    merge::places(text)
+fn seen(field: &Entity<MarkdownField>, cx: &App) -> Vec<Seen> {
+    let passages = field.read(cx).passages();
+    passages.map(|p| (p.kind, p.words)).collect()
+}
+
+/// The passage of the field each passage of the merge is, by where both are written: `sources`,
+/// where the field's are in `text`.
+fn rows(text: &str, sources: Vec<Range<usize>>) -> Vec<usize> {
+    // The text as it is kept starts at its first words.
+    let before = text.len() - text.trim_start_matches('\n').len();
+    merge::places(&merge::normal(text))
         .into_iter()
         .map(|start| {
-            let next = sources.partition_point(|source| source.end <= start);
+            let next = sources.partition_point(|source| source.end <= start + before);
             next.min(sources.len().saturating_sub(1))
         })
         .collect()
 }
 
 /// The passages of the field, whose text is `after`, that `before` had not or had otherwise.
-fn changed(before: &str, after: &str, field: &Entity<MarkdownField>, cx: &App) -> HashSet<usize> {
-    let rows = rows(after, field, cx);
+fn changed(before: &str, after: &str, rows: &[usize]) -> HashSet<usize> {
     merge::placed(before, after)
         .into_iter()
         .filter(|placed| !matches!(placed.change, merge::Changed::Moved(_)))

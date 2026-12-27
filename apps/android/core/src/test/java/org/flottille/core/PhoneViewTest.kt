@@ -3,6 +3,7 @@ package org.flottille.core
 import org.flottille.core.ffi.ArgumentView
 import org.flottille.core.ffi.AskView
 import org.flottille.core.ffi.BlockedView
+import org.flottille.core.ffi.FaceLook as Worn
 import org.flottille.core.ffi.MachineView
 import org.flottille.core.ffi.MemberView
 import org.flottille.core.ffi.ProjectView
@@ -214,15 +215,15 @@ class PhoneViewTest {
                 machine = "server", agent = "a1", title = "Fix the login", mode = "full", state = "working", working = true,
                 child = false, ended = false, more = true,
                 entries = listOf(
-                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList()),
-                    org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList()),
-                    org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList()),
+                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = listOf(org.flottille.core.ffi.Part("look", 0u, "", "", 0uL), org.flottille.core.ffi.Part("", 1u, "Merged", "a1", 2uL))),
+                    org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList()),
+                    org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList()),
                 ),
                 children = listOf(
                     org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u, led = false, parent = "b1"),
                 ),
                 runs = listOf(org.flottille.core.ffi.RunView(run = "r1", line = "pnpm dev", url = "http://localhost:5173/")),
-                bot = false, tasks = emptyList(), tasksRead = false,
+                bot = false, tasks = emptyList(), tasksRead = false, tidying = null, waits = null,
             ),
             requests = listOf(
                 RequestView(
@@ -254,7 +255,7 @@ class PhoneViewTest {
             ),
             page,
         )
-        assertEquals(Entry(3, "user", "look [Image 1: shot.png]", listOf("shot.png"), at = 9), page.entries.first())
+        assertEquals(Entry(3, "user", "look [Image 1: shot.png]", listOf("shot.png"), at = 9, parts = listOf(Part("look"), Part("", 1, "Merged", "a1", 2))), page.entries.first())
         assertEquals(Entry(4, "link", "The app", emptyList(), "http://localhost:5173/", at = 9), page.entries[1])
         assertEquals(Entry(5, "delivery", "Done.", delivery = "report", summary = "Report from docs-pass", files = emptyList(), at = 9), page.entries.last())
         assertEquals(Child("c1", "Check", "running", "worker", 1, parent = "b1"), page.children.single())
@@ -290,12 +291,12 @@ class PhoneViewTest {
             bots = listOf(
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b1", name = "Ada", colour = "#4f8cf7", icon = "", picture = false,
-                    state = "working", default = true, waiting = 2u, faceHead = "", faceColour = "", faceMouth = false,
+                    state = "working", default = true, waiting = 2u, face = null,
                     showWork = false, expression = "unread", unreadSince = 9uL, reaction = org.flottille.core.ffi.BotReactionView(error = true, nth = 2uL),
                 ),
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b2", name = "Bea", colour = "", icon = "", picture = false,
-                    state = "at_rest", default = false, waiting = 0u, faceHead = "dome", faceColour = "teal", faceMouth = true,
+                    state = "at_rest", default = false, waiting = 0u, face = Worn("dome", "teal", true, "lashes", "cat", "freckles", "shy"),
                     showWork = true, expression = "awake", unreadSince = null, reaction = null,
                 ),
             ),
@@ -304,8 +305,8 @@ class PhoneViewTest {
                 machine = "server", agent = "b1", title = "Ada", mode = "ask", state = "working", working = true,
                 child = false, ended = false, more = false,
                 entries = listOf(
-                    org.flottille.core.ffi.Entry(seq = 6uL, kind = "task", text = "Add the export", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 3uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList()),
-                    org.flottille.core.ffi.Entry(seq = 7uL, kind = "thought", text = "The export first.", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = true, ledTo = 8uL, at = 9uL, given = listOf(org.flottille.core.ffi.GivenLine(kind = "memory", text = "Three lines", about = "memo"))),
+                    org.flottille.core.ffi.Entry(seq = 6uL, kind = "task", text = "Add the export", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 3uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList()),
+                    org.flottille.core.ffi.Entry(seq = 7uL, kind = "thought", text = "The export first.", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = true, ledTo = 8uL, at = 9uL, given = listOf(org.flottille.core.ffi.GivenLine(kind = "memory", text = "Three lines", about = "memo")), parts = emptyList()),
                 ),
                 children = emptyList(), runs = emptyList(), bot = true,
                 tasks = listOf(
@@ -320,18 +321,19 @@ class PhoneViewTest {
                         proofFile = org.flottille.core.ffi.FileLink(src = "logo.svg", shown = 12uL, name = "logo.svg", folder = false, program = false, refused = "", machine = ""),
                     ),
                 ),
-                tasksRead = true,
+                tasksRead = true, tidying = "Tidying its memory…", waits = "Read right after",
             ),
         ).toPhoneView()
         assertEquals(
             listOf(
                 Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2, expression = "unread", unreadSince = 9, reaction = BotReaction(error = true, nth = 2)),
-                Bot("server", "b2", "Bea", faceHead = "dome", faceColour = "teal", faceMouth = true, showWork = true),
+                Bot("server", "b2", "Bea", face = FaceLook("dome", "teal", true, "lashes", "cat", "freckles", "shy"), showWork = true),
             ),
             view.bots,
         )
         val page = view.conversation!!
         assertTrue(page.bot && page.tasksRead)
+        assertEquals("Tidying its memory…" to "Read right after", page.tidying to page.waits)
         // A bot's work is the core's to say, carried as it is.
         assertEquals(
             listOf(

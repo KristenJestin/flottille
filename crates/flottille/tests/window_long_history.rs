@@ -7,6 +7,7 @@
 
 use crate::remote::{Machine, TestHub, eventually, pc_and_server_on};
 use crate::window_any_machine::{present, project, runner, settle, toasts, until, window};
+use crate::window_whole_list::{Read, connect, read_with};
 
 use std::time::Duration;
 
@@ -131,20 +132,20 @@ fn a_message_past_what_a_link_carries_is_read_cut(cx: &mut gpui_kit::TestAppCont
     );
 }
 
-/// Holds for the user, from the session `id` of `machine`, `count` requests that each say
-/// a text of `chars` characters: a listed request gives it whole up to 8,000, its call far less.
+/// Holds for the user, from the session `id` of `machine`, `count` launches of sessions that each
+/// say a text of `chars` characters: a listed request gives it whole up to 8,000, its call far less.
 fn held(machine: &Machine, id: &str, count: usize, chars: usize) {
     let store =
         rusqlite::Connection::open(machine.user.path("state/flottille/flottille.db")).unwrap();
     store.busy_timeout(Duration::from_secs(5)).unwrap();
     for n in 0..count {
-        let call = json!({"command": "echo hello"}).to_string();
+        let call = json!({"kind": "led", "title": "Login", "brief": "Fix the login."}).to_string();
         let says = json!(["x".repeat(chars)]).to_string();
         store
             .execute(
                 "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, says, \
                  reasons, sensitive, identity, held_by, forwards, state, created_at) VALUES (?1, \
-                 ?2, 'run', ?3, ?3, ?4, '[]', 0, ?2, 'user', '[]', 'pending', 1790000000000)",
+                 ?2, 'agent_launch', ?3, ?3, ?4, '[]', 0, ?2, 'user', '[]', 'pending', 1790000000000)",
                 rusqlite::params![id, format!("held-{n}"), call, says],
             )
             .unwrap();
@@ -176,7 +177,7 @@ fn projects_and_bots_stay_shown_when_the_requests_are_past_what_a_link_carries(
         bytes > flottille_link::FRAME_LIMIT,
         "the 200 requests weigh {bytes} bytes as listed: they fit in a frame"
     );
-    assert_eq!(listed["more"], true, "what does not fit is left out");
+    assert_eq!(listed["more"], true, "one answer does not hold them");
     let (shell, cx) = window(&pc, cx);
     open_reports(&shell, cx);
 
@@ -188,10 +189,33 @@ fn projects_and_bots_stay_shown_when_the_requests_are_past_what_a_link_carries(
     until(&shell, cx, "the server's bot", |cx| {
         shell.read_with(cx, |s, _| s.snapshot().bots.iter().any(|b| b.id == bot))
     });
-    // What was cut is said.
-    until(&shell, cx, "the toast of what was cut", |cx| {
-        toasts(&shell, cx)
+    settle(&shell, cx);
+    assert!(
+        !toasts(&shell, cx)
             .iter()
-            .any(|title| title == "Part of server could not be read")
-    });
+            .any(|title| title.contains("could not be read")),
+        "everything was read"
+    );
+
+    // What the window reads of the server: the project, the bot and every request, by pages.
+    let shown = |released: bool| {
+        let read = Read::default();
+        let shown = read_with(&connect(&pc.user, Some(pc.device()), released, &read));
+        assert!(shown.projects.iter().any(|p| p.name == "reports"));
+        assert!(shown.bots.iter().any(|b| b.id == bot));
+        let session = shown.sessions.iter().find(|s| s.id == id);
+        (session.expect("its session").held, shown.not_read)
+    };
+    assert_eq!(shown(false), (200, Vec::new()));
+
+    // A server of a version before the pages gives those one answer holds, and it is said.
+    let (held, not_read) = shown(true);
+    assert!(held > 0 && held < 200, "{held}");
+    assert_eq!(
+        not_read,
+        [
+            "Some requests that wait for you are not shown: the Flottille of that machine is too \
+             old to give them all. Update it there to see them."
+        ]
+    );
 }

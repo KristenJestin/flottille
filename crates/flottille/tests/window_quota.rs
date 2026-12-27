@@ -1,7 +1,7 @@
 //! A spent quota in the window (`docs/design.md` §5.9), on GPUI's test platform in front of a real
 //! daemon whose agent is the fake ACP agent answering with Claude's words: the session's state said
 //! once, `Out of quota, resets at 13:00`, in the sidebar and the rail; the composer's chip
-//! `Resume at 13:00` for this session alone; and the setting of Settings, Agents, off by
+//! `Resume at 13:00` for this session alone; and the setting of Settings, Agents, on by
 //! default. Each unfolds and folds away, and the page rests. No window opens on a screen.
 
 use crate::common;
@@ -34,6 +34,11 @@ fn user() -> User {
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     user
+}
+
+/// The reset as the window says it: `at 13:00`, or its whole date when it is not today.
+fn when(reset: u64) -> String {
+    flottille_core::provider::reset_said(reset, flottille_window::shell::now_ms()).unwrap()
 }
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
@@ -189,7 +194,7 @@ fn a_session_out_of_quota_says_it_once_in_the_sidebar_and_the_rail(cx: &mut Test
     let (id, reset) = spent(&user);
     let (shell, cx) = window(&user, cx);
     let page = open_session(&shell, &id, cx);
-    let words = format!("Out of quota, resets at {}", clock(reset));
+    let words = format!("Out of quota, resets {}", when(reset));
 
     until(&shell, cx, "the sidebar says it", |cx| {
         mark_said(&shell, &id, cx) == words
@@ -234,7 +239,8 @@ fn a_session_out_of_quota_says_what_it_waits_for_on_its_row(cx: &mut TestAppCont
     let (id, reset) = spent(&user);
     let (shell, cx) = window(&user, cx);
     let _page = open_session(&shell, &id, cx);
-    let words = format!("out of quota until {}", clock(reset));
+    let day_and_hour = when(reset).split_once(' ').unwrap().1.to_owned();
+    let words = format!("out of quota until {day_and_hour}");
 
     until(&shell, cx, "the row says it", |cx| {
         label(cx, &format!("session-waits-{id}")).as_deref() == Some(words.as_str())
@@ -242,7 +248,7 @@ fn a_session_out_of_quota_says_what_it_waits_for_on_its_row(cx: &mut TestAppCont
     // The mark's tooltip keeps its own words.
     assert_eq!(
         mark_said(&shell, &id, cx),
-        format!("Out of quota, resets at {}", clock(reset))
+        format!("Out of quota, resets {}", when(reset))
     );
 }
 
@@ -256,7 +262,7 @@ fn the_composer_chip_shows_in_the_toolbar_only_while_the_reset_is_known(cx: &mut
     until(&shell, cx, "the chip is offered", |cx| {
         offer(&page, cx).is_some()
     });
-    assert_eq!(offer(&page, cx), Some(false), "off, as the setting is");
+    assert_eq!(offer(&page, cx), Some(true), "on, as the setting is");
     // It fades in, in its own room.
     one_frame(cx);
     assert!(present(cx, "reply-quota"), "fading in");
@@ -395,18 +401,18 @@ fn toggling_the_composer_chip_resumes_for_this_session_alone(cx: &mut TestAppCon
     until(&shell, cx, "the chip is offered", |cx| {
         offer(&page, cx).is_some()
     });
-    assert_eq!(offer(&page, cx), Some(false), "off, as the setting is");
+    assert_eq!(offer(&page, cx), Some(true), "on, as the setting is");
     settle(cx);
 
     cx.update(|window, cx| window.click("reply-quota", cx));
-    assert_eq!(offer(&page, cx), Some(true), "on at once");
+    assert_eq!(offer(&page, cx), Some(false), "off at once");
     until(&shell, cx, "the daemon takes it", |_| {
-        quota(&user, &id)["resume"] == true
+        quota(&user, &id)["resume"] == false
     });
     assert_eq!(
         user.call("sessions.show", json!({})).unwrap()["resume"],
-        false,
-        "the setting stays off"
+        true,
+        "the setting stays on"
     );
     settle(cx);
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
@@ -429,24 +435,24 @@ fn open_sessions_tab(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entit
 }
 
 #[gpui_kit::test]
-fn the_app_setting_is_off_by_default_and_turns_the_composer_s_switch_on(cx: &mut TestAppContext) {
+fn the_app_setting_is_on_by_default_and_turns_the_composer_s_switch_off(cx: &mut TestAppContext) {
     let user = user();
     let (id, _) = spent(&user);
     let (shell, cx) = window(&user, cx);
     let settings = open_sessions_tab(&shell, cx);
 
-    assert_eq!(settings.read_with(cx, |p, _| p.resume_said()), Some(false));
+    assert_eq!(settings.read_with(cx, |p, _| p.resume_said()), Some(true));
     assert_eq!(
         label(cx, "sessions-resume-switch").as_deref(),
         Some("Resume when the quota resets")
     );
     cx.update(|window, cx| window.click("sessions-resume-switch", cx));
-    until(&shell, cx, "the daemon says on", |cx| {
-        settings.read_with(cx, |p, _| p.resume_said() == Some(true))
+    until(&shell, cx, "the daemon says off", |cx| {
+        settings.read_with(cx, |p, _| p.resume_said() == Some(false))
     });
     assert_eq!(
         user.call("sessions.show", json!({})).unwrap()["resume"],
-        true
+        false
     );
     settle(cx);
     // GPUI Fast may ask for one frame after the last draw, to check what it kept under the pointer:
@@ -457,7 +463,7 @@ fn the_app_setting_is_off_by_default_and_turns_the_composer_s_switch_on(cx: &mut
 
     // The session follows the setting.
     let page = open_session(&shell, &id, cx);
-    until(&shell, cx, "the switch is offered, on", |cx| {
-        offer(&page, cx) == Some(true)
+    until(&shell, cx, "the switch is offered, off", |cx| {
+        offer(&page, cx) == Some(false)
     });
 }

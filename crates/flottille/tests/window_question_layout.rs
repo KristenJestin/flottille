@@ -19,6 +19,7 @@ use flottille_window::tree::session_id;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::seen::seen;
+use gpui_design_system::skeleton::blocks_drawn;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -146,6 +147,15 @@ fn asked_by<'a>(message: &str, cx: &'a mut TestAppContext) -> Asked<'a> {
         .unwrap();
     let ask = page.read_with(cx, |page, cx| {
         page.ask_dock().read(cx).shown().unwrap().read(cx).seq()
+    });
+    // What the page reads beside its conversation has come: a skeleton that waits for it pulses ten
+    // times a second, which draws the page more than what a test counts.
+    until(&shell, cx, "what the page reads", |cx| {
+        let drawn = blocks_drawn();
+        for _ in 0..8 {
+            frame(16, cx);
+        }
+        blocks_drawn() == drawn
     });
     // Its row pulses while the wait is new, by design.
     cx.executor().advance_clock(PULSE_SPAN);

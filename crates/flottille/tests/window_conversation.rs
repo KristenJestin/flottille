@@ -2261,6 +2261,27 @@ fn bubble_height(delivery: &str, cx: &mut VisualTestContext) -> f32 {
     })
 }
 
+#[gpui_kit::test]
+fn a_message_read_is_never_shown_in_both_places(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, _, delivery, cx) =
+        with_a_waiting_message(&user, &lead, "work a while", "and update the docs", cx);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut after = 0;
+    while after < 40 {
+        let over = has(queued_id(&delivery), cx);
+        let read = drawn_record(&page, "and update the docs", cx);
+        assert!(!(over && read), "drawn in both places");
+        assert!(over || read, "drawn nowhere");
+        after += usize::from(read);
+        assert!(Instant::now() < deadline, "never read");
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        draw_alone(cx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The case a bot takes at once (#2118, `window_bot_no_queue`): a session keeps its queue.
 #[gpui_kit::test]
 fn a_message_written_to_a_session_in_a_step_still_shows_its_queue(cx: &mut TestAppContext) {

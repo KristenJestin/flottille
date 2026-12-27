@@ -1036,7 +1036,8 @@ fn shell_syntax_is_refused_with_the_sentence() {
             text,
             format!(
                 "Flottille runs a command without a shell, and “{token}” is shell syntax: \
-                 {instead}"
+                 {instead}\nThe user can run it: write it in your message to them, in a block \
+                 marked `sh`, which their click runs in a shell; you are told of its end."
             ),
             "{line}"
         );

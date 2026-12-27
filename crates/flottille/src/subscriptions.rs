@@ -1922,6 +1922,8 @@ pub fn resume_at_start(daemon: &Arc<Daemon>) {
 struct List {
     /// A root, or any agent of its tree.
     tree: Option<String>,
+    /// The page after this place.
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1946,7 +1948,8 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
     let params = if params.is_null() { json!({}) } else { params };
     match method {
         "subscription.list" => {
-            let List { tree } = serde_json::from_value(params)?;
+            let List { tree, cursor } = serde_json::from_value(params)?;
+            crate::fits::made_place(cursor.as_deref())?;
             let ids = match tree {
                 None => None,
                 Some(agent) => {
@@ -1962,7 +1965,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                     )?)
                 }
             };
-            let mut subscriptions: Vec<Value> = all(daemon)
+            let subscriptions: Vec<Value> = all(daemon)
                 .iter()
                 .filter(|s| ids.as_ref().is_none_or(|ids| ids.contains(&s.agent)))
                 .map(|s| {
@@ -1985,8 +1988,18 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                     listed
                 })
                 .collect();
-            let more = crate::fits::fit(&mut subscriptions, 0, crate::fits::Keep::First);
-            Ok(json!({"subscriptions": subscriptions, "more": more}))
+            let page = crate::fits::page(
+                subscriptions,
+                cursor.as_deref(),
+                |listed| {
+                    crate::fits::made_at(
+                        listed["created_at"].as_u64().unwrap_or(0),
+                        listed["id"].as_str().unwrap_or_default(),
+                    )
+                },
+                Value::clone,
+            );
+            Ok(crate::fits::answer("subscriptions", page))
         }
         "subscription.cancel" => {
             let Cancel { subscription } = serde_json::from_value(params)?;

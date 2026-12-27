@@ -29,6 +29,7 @@ use crate::claude::{Found, found_block};
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
 };
+use crate::opening::{For, Opened, Unread};
 
 /// How many entries of a folder the picker lists.
 const LISTED: usize = 200;
@@ -125,10 +126,21 @@ struct Fields {
 
 /// What a write was, for the toast its answer says.
 #[derive(Clone, Debug, PartialEq)]
-enum Writing {
+pub enum Writing {
     Added(String),
     Saved(String),
     Removed(String),
+}
+
+impl Writing {
+    /// What says it was refused, in a toast: no form is there to say it.
+    pub fn refused(&self) -> String {
+        match self {
+            Writing::Added(name) => format!("The skill {name} was not added"),
+            Writing::Saved(name) => format!("The skill {name} was not saved"),
+            Writing::Removed(name) => format!("The skill {name} was not removed"),
+        }
+    }
 }
 
 pub struct SkillsSection {
@@ -142,18 +154,18 @@ pub struct SkillsSection {
     menus: HashMap<String, Entity<Menu>>,
     /// Why the list cannot be read.
     problem: Option<SharedString>,
-    open: bool,
+    form: Opened,
     /// The skill being edited; `None` for a new one.
     editing: Option<String>,
     /// A text Flottille keeps, rather than a path of the project.
     as_text: bool,
     /// The skill being read to be edited.
-    reading: Option<String>,
+    reading: Opened<String>,
+    /// The skills saved and not answered, on which Edit waits.
+    unread: Unread,
     fields: Option<Fields>,
     /// The folder the picker shows, relative to the project's.
     browsing: PathBuf,
-    saving: bool,
-    writing: Option<Writing>,
     form_error: Option<SharedString>,
     confirming: Option<String>,
     /// What the confirmation names, kept while it fades away.
@@ -175,14 +187,13 @@ impl SkillsSection {
             rows: Listing::default(),
             menus: HashMap::new(),
             problem: None,
-            open: false,
+            form: Opened::default(),
             editing: None,
             as_text: false,
-            reading: None,
+            reading: Opened::default(),
+            unread: Unread::default(),
             fields: None,
             browsing: PathBuf::new(),
-            saving: false,
-            writing: None,
             form_error: None,
             confirming: None,
             asked: String::new(),
@@ -208,7 +219,7 @@ impl SkillsSection {
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.form.is_open()
     }
 
     pub fn is_confirming(&self) -> bool {
@@ -390,36 +401,47 @@ impl SkillsSection {
             .and_then(Path::parent)
             .map(Path::to_owned)
             .unwrap_or_default();
-        self.open = true;
-        self.saving = false;
+        self.form.open(());
+        self.close_reading();
         self.form_error = None;
         cx.notify();
     }
 
+    /// Another form is opened: the skill being read to be edited no longer opens over it.
+    fn close_reading(&mut self) {
+        self.reading.close();
+        self.unread.forget();
+    }
+
     /// Reads the skill whole (a text skill's text), then opens it for editing.
+    /// One whose save is not answered yet is read once it is: read before, it would be what it was.
     pub fn edit(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.reading = Some(name.to_owned());
+        if self.unread.waits(name) {
+            return;
+        }
+        self.reading.open(name.to_owned());
         self.problem = None;
         let command = Command::SkillRead {
             project: self.project.clone(),
             name: name.to_owned(),
+            asked: self.reading.ask(()),
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
     }
 
-    /// The daemon's reading of the skill to edit.
+    /// The daemon's reading of the skill to edit. Another form opened since it was asked stays.
     pub fn read_whole(
         &mut self,
+        asked: &For,
         name: &str,
         read: Result<SkillInfo, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.reading.as_deref() != Some(name) {
+        if !self.reading.answered(asked, true) {
             return;
         }
-        self.reading = None;
         match read {
             Ok(info) => self.fill(Some(&info), window, cx),
             Err(why) => {
@@ -440,7 +462,7 @@ impl SkillsSection {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
+        self.form.close();
         self.form_error = None;
         cx.notify();
     }
@@ -514,12 +536,14 @@ impl SkillsSection {
                 Writing::Added(name),
             ),
         };
+        if let Writing::Saved(name) = &writing {
+            self.unread.saving(name, name);
+        }
         let command = Command::SkillWrite {
             project: self.project.clone(),
             write,
+            asked: self.form.ask(writing),
         };
-        self.saving = true;
-        self.writing = Some(writing);
         self.form_error = None;
         perform_later(&self.shell, command, cx);
         cx.notify();
@@ -535,41 +559,47 @@ impl SkillsSection {
         }
         self.confirming = None;
         self.problem = None;
-        self.writing = Some(Writing::Removed(name.to_owned()));
         let command = Command::SkillWrite {
             project: self.project.clone(),
             write: SkillWrite::Remove {
                 name: name.to_owned(),
             },
+            asked: For::no_form(Writing::Removed(name.to_owned())),
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
     }
 
     /// The daemon's answer to an add, an edit or a removal: a toast says it; a refusal of the
-    /// dialog's stays under its fields.
-    pub fn written(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        self.saving = false;
-        let writing = self.writing.take();
+    /// dialog it was asked from stays under its fields, and another opened since is left as it is.
+    pub fn written(
+        &mut self,
+        asked: For<Writing>,
+        refused: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let its = self.form.answered(&asked, refused.is_none());
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.answered(name, 0);
+            // Read from here on, it is as saved.
+            if let Some([name, _]) = self.unread.read(1) {
+                self.edit(&name, cx);
+            }
+        }
         match refused {
             None => {
-                self.open = false;
-                self.form_error = None;
-                let said = match writing {
-                    Some(Writing::Added(name)) => Toast::success(format!("Skill {name} added"))
+                let said = match asked.what {
+                    Writing::Added(name) => Toast::success(format!("Skill {name} added"))
                         .detail("Agents created from now on see it."),
-                    Some(Writing::Saved(name)) => Toast::success(format!("Skill {name} saved"))
+                    Writing::Saved(name) => Toast::success(format!("Skill {name} saved"))
                         .detail("Agents created from now on read it so."),
-                    Some(Writing::Removed(name)) => Toast::success(format!("Skill {name} removed"))
+                    Writing::Removed(name) => Toast::success(format!("Skill {name} removed"))
                         .detail("Agents created from now on no longer see it."),
-                    None => Toast::success("Skills saved"),
                 };
                 toast(said, cx);
                 self.read(cx);
             }
-            Some(why) if !self.open => {
-                toast(Toast::failure("The skill was not removed").detail(why), cx)
-            }
+            Some(why) if !its => toast(Toast::failure(asked.what.refused()).detail(why), cx),
             Some(why) => self.form_error = Some(why.into()),
         }
         cx.notify();
@@ -610,7 +640,7 @@ impl SkillsSection {
         .line(SharedString::from(skill.description.clone()))
         .more(menu)
         .on_click(cx.listener(move |this, _, _, cx| {
-            if this.reading.is_none() {
+            if !this.reading.is_open() {
                 this.edit(&name, cx)
             }
         }))
@@ -660,7 +690,7 @@ impl SkillsSection {
             Some(name) => format!("Skill {name}"),
             None => "New skill".to_owned(),
         };
-        let modal = crate::dialogs::modal("skill-modal", title, self.open, cx)
+        let modal = crate::dialogs::modal("skill-modal", title, self.form.is_open(), cx)
             .sentence(
                 "A text an agent reads when its task needs it. It sees the name and the line; it \
                  opens the skill with a tool.",
@@ -668,7 +698,7 @@ impl SkillsSection {
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             });
-        let Some(fields) = self.fields.as_ref().filter(|_| self.open) else {
+        let Some(fields) = self.fields.as_ref().filter(|_| self.form.is_open()) else {
             return modal;
         };
         let here = Path::new(&self.folder).join(&self.browsing);
@@ -879,7 +909,7 @@ impl SkillsSection {
                         "Add"
                     },
                 )
-                .disabled(self.saving)
+                .disabled(self.form.is_waiting())
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
     }

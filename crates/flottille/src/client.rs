@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use flottille_client::{Answer, Connection};
 use flottille_core::paths::{Paths, ensure_private_dir};
 use flottille_core::protocol::{Event, WatchParams};
+use flottille_protocol::pages::{self, Pages};
 use serde_json::Value;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -29,6 +30,8 @@ const STOP_WAIT: Duration = Duration::from_secs(30);
 pub struct DaemonError {
     pub code: String,
     pub message: String,
+    /// What the error carries beside its sentence.
+    pub data: Option<Value>,
 }
 
 impl std::fmt::Display for DaemonError {
@@ -235,6 +238,28 @@ impl Client {
         answered(self.connection.ask(method, params)?)
     }
 
+    /// A list read whole, page by page; what a daemon of before cannot give of it is said on the
+    /// standard error.
+    pub fn whole(&mut self, method: &str, params: Value) -> Result<Value> {
+        let mut pages = Pages::new(method, params);
+        loop {
+            match self.connection.ask(method, pages.params())? {
+                Ok(answer) => {
+                    if !pages.add(answer) {
+                        break;
+                    }
+                }
+                Err(error) if pages.refused(&error.message) => {}
+                Err(error) => return answered(Err(error)),
+            }
+        }
+        let read = pages.read();
+        if read["more"] == true {
+            eprintln!("flottille: {}", pages::cut(method));
+        }
+        Ok(read)
+    }
+
     /// Subscribes to the events (`events.watch`).
     pub fn watch(&mut self, params: WatchParams) -> Result<Value> {
         answered(self.connection.watch(params)?)
@@ -322,6 +347,7 @@ fn answered(answer: Answer) -> Result<Value> {
         DaemonError {
             code: error.code,
             message: error.message,
+            data: error.data,
         }
         .into()
     })
@@ -433,6 +459,7 @@ fn start_daemon(paths: &Paths) -> Result<Child> {
         .env_remove("FLOTTILLE_MACHINE")
         // Started from a run, it is no server of that run's, to be ended when the run is stopped.
         .env_remove(crate::children::MARKER)
+        .env_remove(crate::children::OWNER)
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -517,6 +544,7 @@ pub fn stop(paths: &Paths, mut client: Client) -> Result<Stopped> {
                 || daemon.as_ref().is_some_and(|daemon| {
                     crate::children::descends_from(std::process::id(), daemon.0.pid)
                 })
+                || crate::children::left_by_a_run(std::process::id(), &paths.state)
             {
                 return Err(STARTED_BY_AN_AGENT.into());
             }

@@ -4,9 +4,11 @@
 //! in the order the user wrote. A quote whose marker is not in the text (a message of an older
 //! window, which carried an answer per quote) is read before the text, followed by its answer.
 //! Nothing of the window (where the passage was written) goes into the prompt: it is kept beside
-//! the message for the window alone.
+//! the message for the window alone. The daemon, the window and the phone read this.
 
-pub use flottille_protocol::{Quote, QuoteSource as Source};
+use serde_json::Value;
+
+pub use crate::{Quote, QuoteSource as Source};
 
 /// The most quotes one message carries.
 pub const MOST_QUOTES: usize = 20;
@@ -154,6 +156,46 @@ pub fn prompt(quotes: &[Quote], message: &str) -> String {
     parts.join("\n\n")
 }
 
+/// The parameters of a message (`agent.send`, `bot.send`) for a machine of before, which takes no
+/// quotes there: each passage is in its words, where it was put, as the agent reads it.
+pub fn in_words(params: &mut Value) {
+    let quotes = params.as_object_mut().and_then(|it| it.remove("quotes"));
+    let quotes: Vec<Quote> = quotes
+        .and_then(|quotes| serde_json::from_value(quotes).ok())
+        .unwrap_or_default();
+    let message = params["message"].as_str().unwrap_or_default();
+    params["message"] = prompt(&quotes, message).into();
+}
+
+/// What the user wrote, cut at its quotes: the words as they are, and each quote where its marker
+/// stands. `None` when a quote has no place in the text (an older window's, read before it).
+pub fn pieces<'a>(text: &'a str, quotes: &'a [Quote]) -> Option<Vec<Piece<'a>>> {
+    let placed = placed(text, quotes.len());
+    if placed.len() < quotes.len() {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    for found in placed {
+        if found.range.start > at {
+            pieces.push(Piece::Words(&text[at..found.range.start]));
+        }
+        pieces.push(Piece::Quote(found.number, &quotes[found.number - 1]));
+        at = found.range.end;
+    }
+    if at < text.len() {
+        pieces.push(Piece::Words(&text[at..]));
+    }
+    Some(pieces)
+}
+
+/// A part of a message that quotes ([`pieces`]): words, or a quote and its number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Words(&'a str),
+    Quote(usize, &'a Quote),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +271,21 @@ mod tests {
             prompt(&quotes, "[Quote 1][Quote 2] then"),
             "> first\n\n> second\n\nthen"
         );
+    }
+
+    #[test]
+    fn a_message_is_cut_at_the_quotes_that_stand_in_it() {
+        let quotes = [quote("first", ""), quote("second", "")];
+        assert_eq!(
+            pieces("see [Quote 2] and [Quote 1]", &quotes),
+            Some(vec![
+                Piece::Words("see "),
+                Piece::Quote(2, &quotes[1]),
+                Piece::Words(" and "),
+                Piece::Quote(1, &quotes[0]),
+            ])
+        );
+        assert_eq!(pieces("see [Quote 1]", &quotes), None, "one has no place");
     }
 
     #[test]

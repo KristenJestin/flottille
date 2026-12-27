@@ -2473,6 +2473,7 @@ dependencies = [
  "flate2",
  "flottille-client",
  "flottille-core",
+ "flottille-face",
  "flottille-hub",
  "flottille-link",
  "flottille-protocol",
@@ -2536,6 +2537,7 @@ name = "flottille-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flottille-face",
  "flottille-protocol",
  "image",
  "jiff 0.2.38",
@@ -2550,6 +2552,13 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
+]
+
+[[package]]
+name = "flottille-face"
+version = "0.1.0"
+dependencies = [
+ "flottille-core",
 ]
 
 [[package]]
@@ -2670,6 +2679,7 @@ name = "flottille-mobile"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flottille-face",
  "flottille-hub",
  "flottille-link",
  "flottille-protocol",
@@ -2696,6 +2706,7 @@ dependencies = [
  "base64 0.22.1",
  "flottille-client",
  "flottille-core",
+ "flottille-face",
  "flottille-link",
  "flottille-protocol",
  "futures",
@@ -3344,7 +3355,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-alpha.feat-2418-text-in-place.68#2198f2f0e95aebb96169f5c01a3de908c2bf863d"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-alpha.feat-2418-text-in-place.72#254986baa8667ce1b1127d2a995056d7b2dc7f1b"
 dependencies = [
  "gpui-kit",
  "markdown",

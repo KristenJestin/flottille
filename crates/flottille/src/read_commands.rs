@@ -6,6 +6,8 @@
 //! only when the gate lets the `fs_read` of that file through at once: a path outside the
 //! workspace, a sensitive place or a link leading out is left to what a `run` is today.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
@@ -15,9 +17,12 @@ use crate::mcp::{self, Grant};
 
 /// The `fs_read` a `run` call is, with the line that says so to the agent; `None` for any call
 /// that is not such a read.
+///
+/// The gate and the file are looked at off the runtime's thread (`mcp::looked_at`): a folder that
+/// does not answer leaves it the run it is, which is refused for that.
 pub async fn as_read(
-    daemon: &Daemon,
-    grant: &Grant,
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
     tool: &str,
     args: &Value,
 ) -> Option<(Value, String)> {
@@ -38,25 +43,6 @@ pub async fn as_read(
     if let Some(repository) = object.get("repository") {
         read["repository"] = repository.clone();
     }
-    // The file is opened only once the gate lets a read of it through, and does not hold the
-    // line as a run either: what a rule of the user holds or refuses, such as a program of the
-    // project's never list, stays held or refused whatever the line prints.
-    if !matches!(
-        mcp::classify(daemon, grant, "fs_read", &read),
-        Verdict::Allow
-    ) || matches!(
-        mcp::classify(daemon, grant, "run", args),
-        Verdict::Deny(_)
-            | Verdict::Ask(Ask {
-                class: Class::Base,
-                ..
-            })
-    ) {
-        return None;
-    }
-    let resolved = files::reaches(&grant.place, "fs_read", &read)
-        .into_iter()
-        .next()?;
     let repository = match &read["repository"] {
         Value::Null => String::new(),
         repository => format!(r#", "repository": {repository}"#),
@@ -70,12 +56,35 @@ pub async fn as_read(
     // The line goes before the page in the result, which is not cut: it takes its room of the
     // page, counted with the widest numbers it can hold.
     let room = files::page_budget(daemon).saturating_sub(said(u64::MAX, u64::MAX).len());
-    // The scan of a big file is not on the thread of the call.
-    let (offset, length) =
-        crate::timings::spawn_blocking(move || files::line_span(&resolved, lines, room))
-            .await
-            .ok()?
-            .ok()??;
+    let (of, line, asked) = (grant.clone(), args.clone(), read.clone());
+    let judging = daemon.clone();
+    let look = move || {
+        let (daemon, grant, args, read) = (&judging, &of, &line, &asked);
+        // The file is opened only once the gate lets a read of it through, and does not hold the
+        // line as a run either: what a rule of the user holds or refuses, such as a program of the
+        // project's never list, stays held or refused whatever the line prints.
+        if !matches!(
+            mcp::classify(daemon, grant, "fs_read", read),
+            Verdict::Allow
+        ) || matches!(
+            mcp::classify(daemon, grant, "run", args),
+            Verdict::Deny(_)
+                | Verdict::Ask(Ask {
+                    class: Class::Base,
+                    ..
+                })
+        ) {
+            return None;
+        }
+        let resolved = files::reaches(&grant.place, "fs_read", read)
+            .into_iter()
+            .next()?;
+        // The scan of a big file is not on the thread of the call.
+        files::line_span(&resolved, lines, room).ok()?
+    };
+    let (offset, length) = mcp::looked_at(&grant.place, tool, args, look)
+        .await
+        .ok()??;
     read["range"] = json!({"offset": offset, "length": length});
     Some((read, said(offset, length)))
 }

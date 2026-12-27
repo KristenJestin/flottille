@@ -270,6 +270,86 @@ fn allowed_before_the_share_tells_the_caller_nothing_was_done() {
 }
 
 #[test]
+fn a_launch_refused_once_its_file_was_shared_tells_the_caller_the_real_reason() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    needing_env(&pc);
+    signed_in_there(&pc);
+    led_there(&pc, "Ledger", "auto");
+    let request = the_request(&server);
+    // Missing when it was asked, shared since; then its project changed.
+    shared_env(&pc, &server);
+    let file = server.user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edited = text.replace("max_children = 12\n", "max_children = 3\n");
+    assert_ne!(edited, text);
+    std::fs::write(&file, edited).unwrap();
+
+    approve(&server, &request);
+
+    eventually("pc's root told", || {
+        pc.prompts()
+            .iter()
+            .any(|prompt| prompt.contains("nothing was done"))
+    });
+    let told = pc
+        .prompts()
+        .into_iter()
+        .find(|prompt| prompt.contains("nothing was done"))
+        .unwrap();
+    assert!(told.contains("changed here since"), "{told}");
+    assert!(!told.contains("before what it needs"), "{told}");
+}
+
+#[test]
+fn a_launch_asked_again_lays_the_file_its_new_card_says() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    needing_env(&pc);
+    let env = server.folder().join(".env");
+    // The server has the same repository, and a `.env` of its own.
+    let (from, to) = (pc.folder(), server.folder());
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            from.to_str().unwrap(),
+            to.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(&env, "OLD=1\n").unwrap();
+    server.register("[[setup]]\ncopy = [\".env\"]\n");
+    signed_in_there(&pc);
+    led_there(&pc, "Ledger", "ask");
+    let request = the_request(&server);
+    assert!(request["call"]["needs"].is_null(), "{request}");
+
+    // The file goes, and the setup is edited: the new card says both.
+    std::fs::remove_file(&env).unwrap();
+    server.register("[[setup]]\ncopy = [\".env\"]\n\n[[setup]]\nrun = \"sleep 0\"\n");
+    approve(&server, &request);
+    let number = request["number"].as_u64().unwrap();
+    let again = server.user.asked_again(number);
+    assert!(again["says"].to_string().contains("sleep 0"), "{again}");
+    assert_eq!(
+        again["call"]["needs"]["files"][0]["path"], ".env",
+        "{again}"
+    );
+
+    shared_env(&pc, &server);
+    server
+        .user
+        .call(
+            "approval.approve",
+            json!({"number": number, "words": again["words"]}),
+        )
+        .unwrap();
+
+    eventually("the file its card said", || {
+        std::fs::read_to_string(&env).is_ok_and(|text| text == ENV)
+    });
+}
+
+#[test]
 fn a_file_made_a_vault_entry_is_in_no_event_log_or_answer() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
     needing_env(&pc);

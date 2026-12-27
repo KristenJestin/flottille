@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 /// A reply with a block that names its language and one that does not, the second with an
 /// indented line and a trailing space, which a copy keeps.
-const REPLY: &str = "Run this:\n\n```sh\ncargo test -p app --lib\n```\n\nThen, as it is:\n\n\
+const REPLY: &str = "Run this:\n\n```console\ncargo test -p app --lib\n```\n\nThen, as it is:\n\n\
     ```\nfirst line\n  indented second \n```\n\nThat is all.";
 
 const SHELL: &str = "cargo test -p app --lib";

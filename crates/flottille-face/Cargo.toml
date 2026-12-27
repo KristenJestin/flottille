@@ -1,0 +1,14 @@
+[package]
+name = "flottille-face"
+description = "The bots' face: its numbers, its acts and what it is at a time, as outlines to fill"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Nothing: the window, the command line and the phone draw one face, each with its own toolkit.
+[dependencies]
+
+[dev-dependencies]
+# The heads, the colours and the expressions a bot's look names, which the face's are held to.
+flottille-core = { version = "0.1.0", path = "../flottille-core" }

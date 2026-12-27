@@ -63,6 +63,14 @@ const SOCKET_CHECK: Duration = Duration::from_secs(2);
 /// What a client an agent started is answered, whatever it asks.
 const REFUSED_CLIENT: &str =
     "refused: this client was started by an agent; agents act only through their tools";
+/// What a client of a program a run left open is told, which may be the user's: a terminal, an
+/// editor.
+const REFUSED_LEFT: &str = "refused: this client was started by an agent; agents act only through \
+     their tools. It comes from a program a command of Flottille's opened: if you started it \
+     yourself, do it from a terminal that you opened";
+/// How long the processes a client descends from may take to be read: one stuck in the kernel may
+/// hold a read of it, and is taken for the user's.
+const READING: Duration = Duration::from_secs(2);
 /// How long the start waits for the vault's values to be read (`vault::load`).
 const VAULT_LOAD: Duration = Duration::from_secs(5);
 /// How long a client may take nothing of what is written to it before it is let go: below the
@@ -265,6 +273,8 @@ pub fn run(paths: &Paths) -> Result<()> {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
     .map_err(Into::into);
+    // Nothing the daemon or its bridges started stays behind it.
+    crate::codex_catalogue::end_asking(paths);
     // What the user's git settings held, which may say a token (`http.extraHeader`): nothing a
     // daemon that no longer runs needs, the next one copies them again.
     let _ = std::fs::remove_dir_all(paths.runtime.join("git-settings"));
@@ -529,6 +539,10 @@ pub struct Daemon {
     pub timings: crate::timings::Timings,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
     pub inactive_checked: AtomicU64,
+    /// When agents last went on after a usage limit, and when an account's limits were last read
+    /// again for one (`quota::check`).
+    pub quota_resumed: AtomicU64,
+    pub quota_read: AtomicU64,
     /// When the memory was last cut (`memory_corrections::cut`); 0 before the first.
     pub memory_cut: AtomicU64,
     /// When the next run of a routine is due, as the store last said (`routines::check`): the
@@ -732,6 +746,8 @@ impl Daemon {
             developer: developer::Log::open(paths),
             timings: crate::timings::Timings::new(paths, developer::timings(paths)),
             inactive_checked: AtomicU64::new(0),
+            quota_resumed: AtomicU64::new(0),
+            quota_read: AtomicU64::new(0),
             memory_cut: AtomicU64::new(0),
             routine_due: AtomicU64::new(0),
             unanswered: Default::default(),
@@ -1124,6 +1140,7 @@ async fn serve(
     agents::settle_at_start(&daemon);
     // Before a bot's process starts: a bot of before ran in a project's checkout.
     crate::bots::settle(&daemon);
+    crate::bots::give_own_faces(&daemon);
     tree::brief_at_start(&daemon);
     crate::subscriptions::resume_at_start(&daemon);
     approvals::settle_at_start(&daemon);
@@ -1187,10 +1204,10 @@ async fn serve(
                         eprintln!(
                             "flottille daemon: refused a client started by an agent (pid {pid})"
                         );
-                        connections.spawn(refuse(stream));
+                        connections.spawn(refuse(stream, REFUSED_CLIENT));
                     }
                     None => {
-                        connections.spawn(connection(daemon.clone(), stream));
+                        connections.spawn(welcome(daemon.clone(), stream));
                     }
                 },
                 Err(error) => eprintln!("flottille daemon: accept: {error}"),
@@ -1276,18 +1293,36 @@ async fn wind_down(daemon: &Arc<Daemon>, connections: &mut JoinSet<()>) -> Resul
 /// `--version`), and none of them is a client of the daemon: such a client was started by an
 /// agent. A client whose ancestry cannot be read is refused too.
 fn started_by_an_agent(stream: &UnixStream, daemon_pid: u32) -> Option<u32> {
-    let pid = stream
+    let pid = client_of(stream);
+    children::descends_from(pid, daemon_pid).then_some(pid)
+}
+
+/// The pid of the client of `stream`, 0 when it is not known.
+fn client_of(stream: &UnixStream) -> u32 {
+    stream
         .peer_cred()
         .ok()
         .and_then(|credentials| credentials.pid())
         .and_then(|pid| u32::try_from(pid).ok())
-        .unwrap_or(0);
-    children::descends_from(pid, daemon_pid).then_some(pid)
+        .unwrap_or(0)
 }
 
-/// Answers each request of a refused client with the refusal, until it leaves or `REFUSED_FOR`
+/// Serves a client that does not descend from this daemon, unless it comes from what a run of a
+/// daemon before it left open (`children::left_by_a_run`), read off the runtime's thread.
+async fn welcome(daemon: Arc<Daemon>, stream: UnixStream) {
+    let pid = client_of(&stream);
+    let state = daemon.paths.state.clone();
+    let reading = crate::timings::spawn_blocking(move || children::left_by_a_run(pid, &state));
+    if let Ok(Ok(true)) = tokio::time::timeout(READING, reading).await {
+        eprintln!("flottille daemon: refused a client of what a run left open (pid {pid})");
+        return refuse(stream, REFUSED_LEFT).await;
+    }
+    connection(daemon, stream).await;
+}
+
+/// Answers each request of a refused client with the refusal `why`, until it leaves or `REFUSED_FOR`
 /// ends: nothing it sends is done, and it reads why rather than a closed connection.
-async fn refuse(stream: UnixStream) {
+async fn refuse(stream: UnixStream, why: &str) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let _ = tokio::time::timeout(REFUSED_FOR, async {
@@ -1295,7 +1330,7 @@ async fn refuse(stream: UnixStream) {
             let id = serde_json::from_str::<Value>(&line)
                 .ok()
                 .and_then(|request| request.get("id")?.as_str().map(str::to_owned));
-            let answer = Message::error(id, "refused", REFUSED_CLIENT);
+            let answer = Message::error(id, "refused", why);
             let mut line = serde_json::to_vec(&answer).expect("a message is always JSON");
             line.push(b'\n');
             if write.write_all(&line).await.is_err() {
@@ -2334,7 +2369,7 @@ pub(crate) mod tests {
             Some(std::process::id())
         );
 
-        let refusing = tokio::spawn(refuse(served));
+        let refusing = tokio::spawn(refuse(served, REFUSED_CLIENT));
         let (read, mut write) = client.into_split();
         write
             .write_all(b"{\"id\":\"1\",\"method\":\"project.list\"}\n")

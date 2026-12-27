@@ -365,6 +365,65 @@ fn the_pictures_of_a_first_message_are_given_again_to_the_session_that_replaces_
     }
 }
 
+/// The data of the `agent.prompted` events of the agent, oldest first.
+fn prompted(user: &User, id: &str) -> Vec<Value> {
+    show(user, id)["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["name"] == "agent.prompted")
+        .map(|e| e["data"].clone())
+        .collect()
+}
+
+#[test]
+fn the_turn_s_event_says_which_message_each_image_came_with() {
+    let user = User::with_fake_agent();
+    let id = busy_agent(&user, 2000);
+    for (message, images) in [
+        ("first", json!([])),
+        ("look", json!([image("image/png", PNG)])),
+    ] {
+        user.call(
+            "agent.send",
+            json!({"agent": id, "message": message, "images": images}),
+        )
+        .unwrap();
+    }
+    eventually("both are read", || prompted(&user, &id).len() == 2);
+
+    let read = &prompted(&user, &id)[1];
+    let name = &read["images"][0];
+    assert!(name.is_string(), "{read}");
+    assert_eq!(read["delivery_images"], json!([[], [name]]), "{read}");
+}
+
+#[test]
+fn a_turn_taken_up_again_names_no_image_of_the_turn_that_was_cut() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"images": true, "turns": [
+        {"when": "your last turn was cut", "do": [{"say": "Back"}]},
+        {"when": "die", "do": [{"die": 3}]}]}));
+    project(&user);
+    let id = idle_agent(&user);
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "die now", "images": [image("image/png", PNG)]}),
+    )
+    .unwrap();
+    eventually("the cut turn is taken up", || {
+        prompted(&user, &id).len() == 3
+    });
+
+    // The agent is given the image again; the conversation shows it already.
+    let given = &user.received_requests("session/prompt")[2]["params"]["prompt"];
+    let given = given.as_array().unwrap();
+    assert!(given.iter().any(|b| b["type"] == "image"), "{given:?}");
+    let events = prompted(&user, &id);
+    assert_eq!(events[1]["images"].as_array().unwrap().len(), 1);
+    assert!(events[2].get("images").is_none(), "{}", events[2]);
+}
+
 #[test]
 fn an_image_alone_is_a_message() {
     let user = User::with_fake_agent();

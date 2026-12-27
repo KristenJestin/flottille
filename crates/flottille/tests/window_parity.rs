@@ -218,6 +218,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
         "bot face",
         Script("draws a bot's face as an image for another program: the window draws it live"),
     ),
+    // The grids of New bot and of a bot's settings offer each of them.
+    ("bot looks", Window(&["bot.create", "bot.set"])),
     // ── Routines: the Routines tab of a project ──────────────────────────────────────────────
     ("routine add", Window(&["routine.add"])),
     ("routine list", Window(&["routine.list"])),

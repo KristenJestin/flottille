@@ -1360,6 +1360,10 @@ fn sensitive_glob(glob: &str) -> Option<String> {
     None
 }
 
+/// What an agent whose line needs a shell is told besides.
+const THE_USER_CAN: &str = "The user can run it: write it in your message to them, in a block \
+    marked `sh`, which their click runs in a shell; you are told of its end.";
+
 /// `run`: a task in a workspace, and a known read-only line inside the
 /// place, are harmless.
 fn run(call: &Call) -> Verdict {
@@ -1370,7 +1374,11 @@ fn run(call: &Call) -> Verdict {
             && let Some(line) = call.args["line"].as_str()
             && let Err(why) = flottille_core::command::split_line(line)
         {
-            return Verdict::Deny(why);
+            // No shell, ever, for an agent: the user may give it one (`runs::run_line_for_user`).
+            return Verdict::Deny(match why.contains("is shell syntax") {
+                true => format!("{why}\n{THE_USER_CAN}"),
+                false => why,
+            });
         }
         return Verdict::Allow;
     }
@@ -5048,6 +5056,16 @@ fn revision_path(word: &str) -> Option<&str> {
         _ => path,
     };
     Some(path).filter(|path| !path.is_empty())
+}
+
+/// Whether the line `words` has git print a file of secrets as a revision has it (`HEAD:.env`).
+pub(crate) fn prints_a_secret_revision(words: &[String]) -> bool {
+    let is_git = words.iter().any(|word| base(word) == "git");
+    let secret = |word: &String| {
+        let name = revision_path(word).and_then(|path| path.rsplit('/').next());
+        name.is_some_and(flottille_core::secrets::secret_file)
+    };
+    is_git && words.iter().any(secret)
 }
 
 /// A path that could not be followed, taken as written: `..` on the text, as a program that

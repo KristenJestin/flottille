@@ -23,6 +23,7 @@ import org.flottille.core.AskQuestion
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.FaceLook
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.Member
@@ -128,7 +129,7 @@ class BotsTest {
     /** Its state said once (#2112): a face says it alone; the row's mark says what a face cannot. */
     @Test
     fun a_face_bot_s_state_is_said_by_its_face_its_row_s_dot_and_its_ring_only() {
-        val face = ada.copy(default = false, colour = "", faceHead = "dome", faceColour = "teal")
+        val face = ada.copy(default = false, colour = "", face = FaceLook("dome", "teal"))
         val phone = phone(bots = listOf(face.copy(state = "working")))
         start(phone)
         rule.onNodeWithTag("tab:sessions").performClick()

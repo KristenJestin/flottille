@@ -177,6 +177,9 @@ pub trait Events: Send + Sync + 'static {
     fn effort_dropped(&self);
     /// The next prompt, taken from what was delivered, when there is one.
     fn pump(&self) -> Option<Prompt>;
+    /// `prompt`, taken before, as it goes to the agent now: what is next in its place when what it
+    /// asked is no longer asked.
+    fn still_asked(&self, prompt: Prompt) -> Option<Prompt>;
     /// The user asked to reload the agent's tools since this process was given them.
     fn reloading(&self) -> bool;
     /// An image a prompt carries, as its MIME type and its bytes in base64.
@@ -582,6 +585,8 @@ async fn drive(
     let mut turn: Option<Turn> = None;
     // A compaction that came while a turn ran: its new session starts once the turn ended.
     let mut compacting: Option<Box<crate::compaction::Compacted>> = None;
+    // The deliveries the turn that runs was given.
+    let mut playing: Vec<String> = Vec::new();
     loop {
         if turn.is_none()
             && let Some(compacted) = compacting.take()
@@ -609,6 +614,7 @@ async fn drive(
         }
         if turn.is_none()
             && let Some(prompt) = turns.queued.pop_front()
+            && let Some(prompt) = events.still_asked(prompt)
         {
             if held && let Some(pending) = events.pending() {
                 held = apply_pending(&cx, &native_id, &mut options, events, &pending).await;
@@ -649,6 +655,7 @@ async fn drive(
             }
             let names: Vec<String> = sent.iter().map(|(name, ..)| name.clone()).collect();
             events.turn_started(&text, &names, &prompt.typed, &prompt.deliveries);
+            playing = prompt.deliveries;
             turns.running = true;
             let mut given: Vec<(usize, ContentBlock)> = sent
                 .into_iter()
@@ -713,6 +720,17 @@ async fn drive(
                 Some(Order::Compact(compacted)) => compacting = Some(compacted),
                 // What was delivered is pumped at the top of the loop, once no turn runs.
                 Some(Order::Ring) => {}
+                Some(order @ (Order::Cut(_) | Order::CutFor(_))) => {
+                    let cut = match &order {
+                        Order::Cut(delivery) => playing.contains(delivery),
+                        Order::CutFor(delivery) => !playing.contains(delivery),
+                        _ => false,
+                    };
+                    if turn.is_some() && cut {
+                        cx.send_notification(CancelNotification::new(native_id.clone()))
+                            .map_err(acp)?;
+                    }
+                }
                 Some(Order::Cancel(answer)) => {
                     let running = turn.is_some();
                     if running {

@@ -4,6 +4,12 @@
 //! text for every client of a machine, so that two never say different things of the same request
 //! or the same task.
 
+/// What a bot's composer says while the bot files its memory and starts its new session.
+pub const TIDIES_MEMORY: &str = "Tidying its memory…";
+
+/// What a message to a bot says when it waits for that, in place of `Sending…`.
+pub const READ_ONCE_TIDIED: &str = "Tidying its memory, reads this right after";
+
 /// Why a base card comes back whatever the mode, said on it.
 pub const BASE_SAYS: &str = "Flottille always asks you for this, in Ask and in Auto: it may lose \
                              work or reach what must stay private, so no judge decides it.";
