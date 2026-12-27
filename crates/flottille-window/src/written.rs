@@ -443,7 +443,7 @@ fn card(
         text.truncate(text.trim_end().len());
         marks.retain_mut(|(range, _): &mut (Range<usize>, HighlightStyle)| {
             range.end = range.end.min(text.len());
-            !range.is_empty()
+            range.start < range.end
         });
         div()
             .id(ElementId::Name(

@@ -1184,8 +1184,8 @@ fn what_is_undone_in_a_document_is_saved_as_it_was(cx: &mut TestAppContext) {
     saved(&shell, cx, &user, &id, &mine);
     settle(&shell, cx);
 
-    // A word at a time, as in the composer.
-    for _ in 0..4 {
+    // A word or a blank at a time.
+    for _ in 0..6 {
         cx.simulate_keystrokes("ctrl-z");
     }
 
