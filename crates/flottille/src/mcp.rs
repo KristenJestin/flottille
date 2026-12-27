@@ -2340,11 +2340,14 @@ impl Masks {
     }
 
     /// [`Masks::read`] for a call of `tool`: what an agent says ([`speaks`]) is read by others, so
-    /// that a place gone, or a secret file that cannot be read, is one that does not answer.
-    /// [`STATUS`] waits for no folder.
+    /// that a place gone, or a secret file that cannot be read, is one that does not answer. So is
+    /// a document it hands, kept and copied to the user's other machines. [`STATUS`] waits for no
+    /// folder.
     async fn to_play(tool: &str, place: &Place) -> Result<Masks, String> {
         match tool {
-            _ if speaks(tool) => Masks::read_strictly(place).await,
+            _ if speaks(tool) || tool == crate::documents::TOOL => {
+                Masks::read_strictly(place).await
+            }
             STATUS => {
                 let read = |place: Place| async move { place.secrets().await };
                 place.at_once(read).await.map(Masks::with)

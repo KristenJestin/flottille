@@ -100,4 +100,7 @@ first, the user's only once none of the agent's is left to go, and never the las
 agent's last. Each has these bounds for their own words: a correction is never refused for the
 length of the agent's text. When what both wrote is past them, the one who writes is told, and the
 agent asked to shorten its own. Both texts are masked as a message is before they are kept; the
-answer of a correction says when something of it was.
+answer of a correction says when something of it was. The agent's is masked whole, of the secrets of
+its place too, read as strictly as for a `report` (`docs/tools.md`, "Words said from a place that
+does not answer"): from a place whose secrets cannot be read, `document` is refused, saying why, and
+nothing is kept. Its agent, which has its text still, calls it again once the place answers.

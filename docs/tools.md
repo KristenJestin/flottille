@@ -2686,7 +2686,8 @@ cannot be read being one that does not answer for them too (#2539):
   each child's id and state alone, as nothing masks a command's line or a title.
 
 `session_read` reads them as strictly: a session whose place cannot be read is refused, `cannot be
-shown yet`, until it can.
+shown yet`, until it can. So is a `document` an agent hands from such a place (`docs/documents.md`,
+"Bounds").
 
 So are three more (#2541):
 
