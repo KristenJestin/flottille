@@ -209,6 +209,15 @@ pub enum MachineMessage {
     /// the receiver renames the copy the sender shared with it, if it holds one, as the user would
     /// there. Kept by the sender until it is answered. Answered `{}`, or refused.
     VaultRenamed(VaultRenamed),
+    /// What the sender's bots listen to of what programs announce (`docs/bots.md`, "What it listens
+    /// to"): sent by a runner when a link is made and again when it changes, kept by the receiver
+    /// beside its sessions. A message of its own for the reason of `projects`. Answered `{}`, or
+    /// refused.
+    Listens(crate::ListenList),
+    /// Events a program announced on the sender, for the receiver's bots that listen to it: only to
+    /// a machine that said so (`listens`), kept by the sender until it is answered, each event
+    /// taken once. Answered `{}`, `{"later": why}`, or refused.
+    Announced(Box<crate::Announced>),
 }
 
 /// The names of a vault entry before and after the user renamed it.
