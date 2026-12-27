@@ -1577,26 +1577,30 @@ fn a_version_that_came_while_words_were_typed_then_undone_is_shown(cx: &mut Test
 #[gpui_kit::test]
 fn a_page_come_back_to_has_what_was_saved_and_handed_meanwhile(cx: &mut TestAppContext) {
     let user = user();
-    let (ada, mcp) = bot(&user);
-    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
-    let session = user
-        .call(
-            "agent.run",
-            json!({"project": "app", "message": "Start here."}),
-        )
-        .unwrap()["agent"]["id"]
+    let (ada, _) = bot(&user);
+    let before = user.received_requests("session/new").len();
+    let started = json!({"project": "app", "message": "Start here."});
+    let session = user.call("agent.run", started).unwrap()["agent"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
+    let (url, authorization) = server_of(&user, before);
+    idle(&user, &session);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
     let (shell, cx) = window(&user, 1760., cx);
     until(&shell, cx, "the session", |cx| {
         present(cx, session_id(&session))
     });
-    shell.update_in(cx, |shell, window, cx| shell.open_bot(&ada, window, cx));
-    on_its_page(&shell, cx, &id, 1);
-    opened(&shell, cx, &id, 1);
+    settle(&shell, cx);
+    click(&shell, cx, session_id(&session));
+    until(&shell, cx, "its document", |cx| present(cx, row_id(&id)));
+    settle(&shell, cx);
+    click(&shell, cx, row_id(&id));
+    until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
+    settle(&shell, cx);
     written_after(&shell, cx, 1, " A calm week.");
-    cx.update(|window, cx| window.click(session_id(&session), cx));
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&ada, window, cx));
     until(&shell, cx, "the other page", |cx| !present(cx, page::PAGE));
     let mine = WEEK.replace("closed.", "closed. A calm week.");
     until(&shell, cx, "it is saved", |_| text_of(&user, &id) == mine);
@@ -1604,7 +1608,7 @@ fn a_page_come_back_to_has_what_was_saved_and_handed_meanwhile(cx: &mut TestAppC
     change(&mcp, &id, &next, "One word.");
     settle(&shell, cx);
 
-    shell.update_in(cx, |shell, window, cx| shell.open_bot(&ada, window, cx));
+    cx.update(|window, cx| window.click(session_id(&session), cx));
 
     until(&shell, cx, "both", |cx| {
         let said = lines(&shell, cx);
