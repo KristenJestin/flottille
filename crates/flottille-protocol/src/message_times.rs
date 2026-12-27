@@ -38,16 +38,7 @@ pub fn between(before: Moment, at: Moment, now: Moment, twelve: bool) -> Option<
 /// When a message said at `at` was, read at `now` on a clock of twelve hours or of twenty-four:
 /// `16:12` today, `Yesterday 18:40`, `Monday 14:05` within the week, `12 December 14:05` before.
 pub fn said(at: Moment, now: Moment, twelve: bool) -> String {
-    let minutes = at.local().rem_euclid(86_400) / 60;
-    let (hour, minute) = (minutes / 60, minutes % 60);
-    let time = match twelve {
-        true => format!(
-            "{}:{minute:02} {}",
-            (hour + 11) % 12 + 1,
-            if hour < 12 { "AM" } else { "PM" }
-        ),
-        false => format!("{hour:02}:{minute:02}"),
-    };
+    let time = clock(at, twelve);
     match now.day() - at.day() {
         0 => time,
         1 => format!("Yesterday {time}"),
@@ -60,6 +51,20 @@ pub fn said(at: Moment, now: Moment, twelve: bool) -> String {
             let (day, month) = day_and_month(at.day());
             format!("{day} {month} {time}")
         }
+    }
+}
+
+/// The time of day of `at`, on a clock of twelve hours or of twenty-four: `16:12`, `4:12 PM`.
+pub fn clock(at: Moment, twelve: bool) -> String {
+    let minutes = at.local().rem_euclid(86_400) / 60;
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    match twelve {
+        true => format!(
+            "{}:{minute:02} {}",
+            (hour + 11) % 12 + 1,
+            if hour < 12 { "AM" } else { "PM" }
+        ),
+        false => format!("{hour:02}:{minute:02}"),
     }
 }
 

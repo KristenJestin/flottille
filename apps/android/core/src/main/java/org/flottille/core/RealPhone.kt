@@ -148,6 +148,10 @@ class RealPhone(
 
     override suspend fun removeBot(machine: String, bot: String) = guarded { core.removeBot(machine, bot) }
 
+    override suspend fun pauseListen(machine: String, listen: Long, paused: Boolean) = guarded { core.pauseListen(machine, listen, paused) }
+
+    override suspend fun removeListen(machine: String, listen: Long) = guarded { core.removeListen(machine, listen) }
+
     override suspend fun reply(machine: String, bot: String, text: String, delivery: String) =
         guarded { core.reply(machine, bot, text, delivery) }
 
@@ -219,6 +223,9 @@ class RealPhone(
 
     override fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =
         FlottilleCore.timeSaid(at, now, zone, twelve)
+
+    override fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid =
+        FlottilleCore.listenSaid(listen, bot, now, zone, twelve)
 
     override fun isLocal(url: String): Boolean = FlottilleCore.isLocal(url)
 
@@ -325,6 +332,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 tasksRead = page.tasksRead,
                 tidying = page.tidying,
                 waits = page.waits,
+                listens = page.listens.map { Listen(it.id.toLong(), it.title, it.paused, it.kept) },
+                deaf = page.deaf,
             )
         },
         requests = requests.map {

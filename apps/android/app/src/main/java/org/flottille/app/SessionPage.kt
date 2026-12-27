@@ -690,11 +690,13 @@ fun SessionPage(
                 view.asks.filter { it.machine == key.machine }.map { it.agent }).toSet()
             TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting)
         }
+        val listening = rememberListening(phone, key, page, bot?.name.orEmpty(), readOnly, zone, now, onToast)
         Sheet(visible = railOpen && bot != null, title = "Tasks and agents", tag = "bot-rail-sheet", onClose = { railOpen = false }) {
             BotRail(
                 page?.tasks.orEmpty(),
                 page?.children.orEmpty(),
                 key.agent,
+                listening,
                 onOpen = { machine, agent ->
                     railOpen = false
                     onOpenSession(machine, agent)
@@ -703,6 +705,7 @@ fun SessionPage(
                 onFile = opening.file,
             )
         }
+        ListenRemoval(listening)
         Sheet(visible = menuOpen && menu, title = "Session actions", tag = "session-menu", onClose = { menuOpen = false }) {
             SwitchRow(PIN_ENTRY, on = row?.pinned == true, onChange = { pin(it) }, tag = "pin")
         }
