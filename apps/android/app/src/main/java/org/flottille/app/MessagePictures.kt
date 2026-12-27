@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,12 +74,17 @@ internal const val UNREADABLE = "This picture could not be read"
 /** What is kept of the pictures read, all together. */
 private const val KEPT_BYTES = 24 * 1024 * 1024
 
+/** What is kept of their thumbnails, decoded, all together. */
+private const val KEPT_LOOKS = 16 * 1024 * 1024
+
 /** How wide a thumbnail's picture is decoded, in pixels. */
 private const val THUMBNAIL_WIDE = 400
 
 /**
  * The pictures of the conversation [key], read from its machine. The last ones read are kept in
- * memory while its page is open: they show and open while the machine is off ([online]).
+ * memory while its page is open: they show and open while the machine is off ([online]). So are their
+ * thumbnails, for one that comes back into sight. A picture is decoded on [decoding], never on the
+ * thread that draws, which a large one would hold.
  */
 internal class MessagePictures(
     private val phone: Phone,
@@ -89,14 +95,27 @@ internal class MessagePictures(
     /** The most pixels a picture is decoded to on its width: the screen's narrow side. */
     private val wide: Int,
     private val onToast: State<(String) -> Unit>,
+    private val decoding: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val kept = object : LruCache<String, ByteArray>(KEPT_BYTES) {
         override fun sizeOf(name: String, bytes: ByteArray) = bytes.size
+    }
+    private val looks = object : LruCache<String, ImageBitmap>(KEPT_LOOKS) {
+        override fun sizeOf(name: String, look: ImageBitmap) = look.width * look.height * 4
     }
     private var opening: Job? = null
 
     suspend fun bytes(name: String): ByteArray =
         kept[name] ?: phone.picture(key.machine, key.agent, name).also { kept.put(name, it) }
+
+    /** The thumbnail of the picture [name] when it is kept. */
+    fun look(name: String): ImageBitmap? = looks[name]
+
+    /** The thumbnail of the picture [name], read and decoded unless it is kept; none when it is no picture. */
+    suspend fun thumbnail(name: String): ImageBitmap? = look(name) ?: run {
+        val bytes = bytes(name)
+        withContext(decoding) { decode(bytes, THUMBNAIL_WIDE) }?.also { looks.put(name, it) }
+    }
 
     /** Where the picture [number] of the message [id] is drawn: its thumbnail, or its chip in the words. */
     fun spot(id: String, number: Int, chip: Boolean) =
@@ -112,7 +131,7 @@ internal class MessagePictures(
             val name = entry.images[number - 1]
             try {
                 val bytes = bytes(name)
-                val image = withContext(Dispatchers.Default) { decode(bytes, wide) }
+                val image = withContext(decoding) { decode(bytes, wide) }
                 if (image == null) {
                     onToast.value(UNREADABLE)
                 } else {
@@ -164,10 +183,10 @@ private fun Thumbnail(pictures: MessagePictures, entry: Entry, id: String, numbe
     val palette = LocalPalette.current
     val name = entry.images[number - 1]
     val online by pictures.online
-    val look by produceState<ImageBitmap?>(null, pictures, name, online) {
+    val look by produceState(pictures.look(name), pictures, name, online) {
         if (value != null) return@produceState
         value = try {
-            decode(pictures.bytes(name), THUMBNAIL_WIDE)
+            pictures.thumbnail(name)
         } catch (refused: PhoneException) {
             null
         }

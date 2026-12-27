@@ -2115,7 +2115,8 @@ recreated.
   it grows from its thumbnail when that is in sight, else from the chip. A bar says `Image 1 of 2`
   and its name; one tap hides or shows it, a double tap zooms where it is and back, and the cross,
   Back or a drag sends the picture back to its place. A rotation keeps it open. The last pictures
-  read (24 MiB) are kept in memory while the page is open: they open while the machine is off, where
+  read (24 MiB) and their thumbnails (16 MiB, decoded aside from the thread that draws) are kept in
+  memory while the page is open: they open while the machine is off, where
   one that was not read says why it does not.
   **A message is Markdown** (#1794), the user's and the agent's, drawn from the text the daemon
   sent (masked already, nothing else read): emphasis, code, lists, headings, quotes, links opened by

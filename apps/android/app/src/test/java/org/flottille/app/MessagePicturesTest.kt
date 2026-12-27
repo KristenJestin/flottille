@@ -2,6 +2,7 @@ package org.flottille.app
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -23,6 +24,12 @@ import androidx.compose.ui.test.swipe
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.runBlocking
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
@@ -33,6 +40,8 @@ import org.flottille.core.PhoneView
 import org.flottille.core.Project
 import org.flottille.core.SessionRow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -258,6 +267,26 @@ class MessagePicturesTest {
         chip().performClick()
         whole()
         rule.onNodeWithTag("picture-viewer").assertIsDisplayed()
+    }
+
+    @Test
+    fun a_thumbnail_is_decoded_once_and_off_the_thread_that_draws() = runBlocking {
+        val decodes = AtomicInteger()
+        val aside = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                decodes.incrementAndGet()
+                Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val pictures = MessagePictures(
+            phone(message()), SessionKey("server", "a1"), mutableStateOf(true), PictureViewer(), this, 720, mutableStateOf({ _: String -> }), aside,
+        )
+        val first = pictures.thumbnail("a-0.png")
+        assertNotNull(first)
+        // It comes back into sight: the same one, at once.
+        assertSame(first, pictures.thumbnail("a-0.png"))
+        assertSame(first, pictures.look("a-0.png"))
+        assertEquals(1, decodes.get())
     }
 
     @Test
