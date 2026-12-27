@@ -1404,19 +1404,31 @@ pub(crate) fn keep_write(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let outgoing = Outgoing {
+    let mut outgoing = Outgoing {
         seq: 0,
         id: format!("write-{}-{nonce}", &machine[..machine.len().min(16)]),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
-        message: serde_json::to_value(MachineMessage::Write(Box::new(request))).unwrap_or_default(),
+        message: serde_json::to_value(MachineMessage::Write(Box::new(request.clone())))
+            .unwrap_or_default(),
         back: false,
         at: now_ms(),
     };
     daemon
         .write(|store| {
             let kept = store.outgoing(Some(machine))?;
+            // Under its own number: the machine never takes it for the one whose place it has.
+            if let Some((before, message)) = crate::documents_away::goes_on(&kept, &request) {
+                let both = Outgoing {
+                    message: serde_json::to_value(message)?,
+                    ..outgoing.clone()
+                };
+                if store.take_place_of_outgoing(&before, &both)? {
+                    outgoing = both;
+                    return Ok((Ok(()), None));
+                }
+            }
             if kept.len() >= MOST_KEPT {
                 return Ok((
                     Err(format!("{MOST_KEPT} messages wait for {name} already")),
@@ -1553,7 +1565,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
     let Some(key) = key_of(machine) else {
         return;
     };
-    loop {
+    'kept: loop {
         let mut kept = daemon
             .read(|store| store.outgoing(Some(machine)))
             .unwrap_or_default();
@@ -1592,6 +1604,19 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                         .map(|()| ((), None))
                 });
                 if written.is_err() {
+                    return;
+                }
+            }
+            match crate::documents_away::leaves(daemon, &outgoing) {
+                Ok(true) => {}
+                // Read again: another has its place, before those that follow.
+                Ok(false) => continue 'kept,
+                Err(error) => {
+                    eprintln!(
+                        "flottille daemon: what is written in a document of {name} is sent again \
+                         later: {error}"
+                    );
+                    retry(daemon, machine);
                     return;
                 }
             }
@@ -1899,6 +1924,19 @@ fn dropped(
     refused: Option<&str>,
     unkept: Option<&str>,
 ) -> Value {
+    if let Some(mut said) = crate::documents_away::dropped(daemon, outgoing) {
+        for (key, value) in [
+            ("machine", json!(outgoing.name)),
+            ("launch", json!(outgoing.launch)),
+            ("agent", json!("")),
+            ("kept_at", json!(outgoing.at)),
+            ("refused", json!(refused)),
+            ("unkept", json!(unkept)),
+        ] {
+            said[key] = value;
+        }
+        return said;
+    }
     let mut title = None;
     let (kind, agent) = match serde_json::from_value::<MachineMessage>(outgoing.message.clone()) {
         Ok(MachineMessage::Deliver(deliver)) => (deliver.kind, deliver.agent),
@@ -1908,21 +1946,6 @@ fn dropped(
             let agent = params["agent"].as_str().unwrap_or_default().to_owned();
             title = session_title(daemon, &outgoing.machine, &agent);
             ("close".to_owned(), agent)
-        }
-        Ok(MachineMessage::Write(request)) if crate::documents_away::is_document_s(&request) => {
-            let mut said = crate::documents_away::dropped(daemon, &outgoing.machine, &request)
-                .unwrap_or_default();
-            for (key, value) in [
-                ("machine", json!(outgoing.name)),
-                ("launch", json!(outgoing.launch)),
-                ("agent", json!("")),
-                ("kept_at", json!(outgoing.at)),
-                ("refused", json!(refused)),
-                ("unkept", json!(unkept)),
-            ] {
-                said[key] = value;
-            }
-            return said;
         }
         Ok(MachineMessage::Write(request)) => {
             let params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();

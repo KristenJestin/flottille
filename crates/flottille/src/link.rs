@@ -2982,11 +2982,17 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
             // In a task of its own: the message is served as any request of the user's.
             Message::Machine(MachineMessage::Write(request)) => {
                 let (remote, request, peer) = (remote.clone(), (**request).clone(), link.peer());
-                tokio::spawn(async move {
-                    let answered = remote.written(&peer, request).await;
-                    crate::across::held_while("FLOTTILLE_TEST_HELD_WRITE_FILE").await;
-                    received.answer(crate::across::answer_of(answered, "a message"));
-                });
+                tokio::spawn(remote.take_written(peer, request, None, received));
+            }
+            Message::Machine(MachineMessage::Corrected(both)) => {
+                let (remote, both, peer) = (remote.clone(), (**both).clone(), link.peer());
+                match both.check() {
+                    Ok(()) => {
+                        let last = both.last.clone();
+                        tokio::spawn(remote.take_written(peer, last, Some(both), received));
+                    }
+                    Err(refused) => received.answer(Err(refused.to_string())),
+                }
             }
             // Each in a task of its own: a bundle offered is read back on this same link.
             Message::Machine(MachineMessage::Git(git)) => {
@@ -3615,13 +3621,28 @@ impl Remote {
 }
 
 impl Remote {
+    /// Answers `received`, which holds what [`Remote::written`] serves.
+    async fn take_written(
+        self: Arc<Self>,
+        from: PublicKey,
+        request: flottille_link::Request,
+        corrected: Option<flottille_link::Corrected>,
+        received: flottille_link::Received,
+    ) {
+        let answered = self.written(&from, request, corrected).await;
+        crate::across::held_while("FLOTTILLE_TEST_HELD_WRITE_FILE").await;
+        received.answer(crate::across::answer_of(answered, "a message"));
+    }
+
     /// What the user wrote to a session or a bot of this machine while it was off, kept by
     /// another machine and sent now (`docs/remote.md`, "Machines are one"): served once, as the
-    /// method it was signed as, through the very path a request of theirs takes.
+    /// method it was signed as, through the very path a request of theirs takes. `corrected`: the
+    /// corrections it is the last of, served as the one they make.
     async fn written(
         self: &Arc<Self>,
         from: &PublicKey,
         request: flottille_link::Request,
+        corrected: Option<flottille_link::Corrected>,
     ) -> Result<Value, crate::across::Refused> {
         use crate::across::Refused;
         let Some(daemon) = self.daemon() else {
@@ -3641,7 +3662,10 @@ impl Remote {
         })
         .await
         .map_err(|_| Refused::Now("the message could not be checked".to_owned()))??;
-        let mut params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();
+        let mut params: Value = match &corrected {
+            Some(both) => both.params(),
+            None => serde_json::from_str(&request.signed.params).unwrap_or_default(),
+        };
         let document = crate::documents_away::is_document_s(&request)
             .then(|| params["document"].as_str().map(str::to_owned))
             .flatten();

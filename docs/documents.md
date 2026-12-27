@@ -97,6 +97,12 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
   the text that has them is back from that machine.
   - A correction carries the text it was written from, so it is merged there with what was written
     since, by the very code of one machine, always as a version of its own.
+  - **What they go on writing is one version there**, as on one machine (#2579): a correction written
+    from the one that waits takes its place, in the order it had, and what is sent is the last text,
+    written from what the first was. Not one from a file, nor one that drops most of the words of the
+    one that waits, nor one after a passage chosen or a version restored: each is a version of its
+    own, in the order it was written. One that left for its machine is never replaced, its answer
+    known or not. Two too long to travel together (1 MiB, the four texts) wait each on its own.
   - A version restored is on its machine alone (a copy is of the last one): the copy says that
     something waits, and reads as before until then. The passages the waiting corrections leave to
     choose are numbered there: they are chosen once they are merged.
