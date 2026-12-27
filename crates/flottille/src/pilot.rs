@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use flottille_core::paths::Paths;
 use flottille_core::protocol::{
-    AgentName, AgentRun, AgentSend, AgentTrees, WatchParams, WorkspaceCreate,
+    AgentName, AgentRead, AgentRun, AgentSend, AgentTrees, WatchParams, WorkspaceCreate,
 };
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
@@ -351,8 +351,8 @@ fn weight(text: &str) -> usize {
 ///
 /// Nothing is masked of secrets again here: the daemon masks the texts it stores (an agent's
 /// messages, reports and questions, the arguments and reasons of a request, a failure's output;
-/// `docs/events.md`), and the door only shows what the daemon answers, so there is nothing
-/// unmasked left to leak.
+/// `docs/events.md`), and what an agent did and said of the secrets of its place too, as this door
+/// asks it to ([`ask_words`]).
 fn shown(outcome: Outcome) -> (String, bool) {
     let (text, limit, error) = match outcome {
         Outcome::Done(text) | Outcome::Held(text) => (text, RESULT_LIMIT, false),
@@ -425,6 +425,42 @@ fn ask(
         serde_json::to_value(params).map_err(|error| Outcome::Failed(error.to_string()))?;
     let mut client = Client::connect_or_start(paths).map_err(failure)?;
     client.request(method, params).map_err(failure)
+}
+
+/// What is said of the words of an agent of a daemon that cannot mask them.
+const OLDER: &str = "cannot be shown here: the Flottille it runs on is older than this one, and does \
+                     not mask the secrets of its project";
+
+/// [`ask`] for what agents did and said, `asked` saying that an agent reads it (`to_agent`). A daemon
+/// of before (one that runs on after an update) refuses that: it is asked as
+/// before then, and what it answers is given without a word of theirs.
+fn ask_words(
+    paths: &Paths,
+    method: &str,
+    asked: impl serde::Serialize,
+) -> std::result::Result<Value, Outcome> {
+    let mut params =
+        serde_json::to_value(asked).map_err(|error| Outcome::Failed(error.to_string()))?;
+    match ask(paths, method, &params) {
+        Err(Outcome::Refused(why)) if why.contains("unknown field `to_agent`") => {}
+        answer => return answer,
+    }
+    if let Some(params) = params.as_object_mut() {
+        params.remove("to_agent");
+    }
+    let mut answer = ask(paths, method, &params)?;
+    if method == "agent.read" {
+        // Nothing of it was read: it is read on from where it was asked.
+        return Ok(json!({
+            "agent": params["agent"],
+            "name": format!("agent {}", text(&params, "agent")),
+            "lines": [format!("What it was told and said {OLDER}.")],
+            "after": params["after"].as_u64().unwrap_or(0),
+            "more": false,
+        }));
+    }
+    crate::tree::states_alone(&mut answer, OLDER);
+    Ok(answer)
 }
 
 /// [`ask`], for a list: read whole.
@@ -657,12 +693,13 @@ fn agent_read(paths: &Paths, args: Value) -> Done {
         after: Option<u64>,
     }
     let asked: Read = arguments("agent_read", args)?;
-    let page = ask(
+    let page = ask_words(
         paths,
         "agent.read",
-        AgentName {
+        AgentRead {
             agent: asked.agent_id.clone(),
             after: asked.after,
+            to_agent: true,
         },
     )
     .map_err(|outcome| unknown_agent(outcome, &asked.agent_id))?;
@@ -850,12 +887,13 @@ fn agent_status(paths: &Paths, args: Value) -> Done {
                  agent: leave agent_id out to list them, or leave ended and before out",
             ));
         }
-        let status = ask(
+        let status = ask_words(
             paths,
             "agent.status",
-            AgentName {
+            AgentRead {
                 agent: id.clone(),
                 after: None,
+                to_agent: true,
             },
         )
         .map_err(|outcome| unknown_agent(outcome, id))?;
@@ -876,7 +914,7 @@ fn trees(
     listing: &Listing,
     before: Option<String>,
 ) -> std::result::Result<Value, Outcome> {
-    ask(
+    ask_words(
         paths,
         "agent.trees",
         AgentTrees {
@@ -884,6 +922,7 @@ fn trees(
             ended: listing.ended,
             before: before.clone(),
             needs_user: false,
+            to_agent: true,
         },
     )
     .map_err(|outcome| match &before {
@@ -910,12 +949,13 @@ fn agents_list(paths: &Paths, args: Value) -> Done {
                  out, or leave agent_id out to list the trees",
             ));
         }
-        let tree = ask(
+        let tree = ask_words(
             paths,
             "agent.tree",
-            AgentName {
+            AgentRead {
                 agent: id.clone(),
                 after: None,
+                to_agent: true,
             },
         )
         .map_err(|outcome| unknown_agent(outcome, id))?;
@@ -1130,6 +1170,55 @@ mod tests {
         assert!(cursor > 0 && cursor < EVENTS_PAGE as u64);
         assert!(text.contains(&format!("#{cursor} ")));
         assert!(!text.contains(&format!("#{} ", cursor + 1)));
+    }
+
+    /// A daemon of before, which refuses what it does not know of a request: `answer` to any other.
+    fn daemon_of_before(folder: &std::path::Path, answer: Value) -> Paths {
+        use std::io::{BufRead, BufReader, Write};
+        let paths = Paths {
+            runtime: folder.to_owned(),
+            state: folder.to_owned(),
+            config: folder.to_owned(),
+            data: folder.to_owned(),
+        };
+        let listener = std::os::unix::net::UnixListener::bind(paths.socket()).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let asked: Value = serde_json::from_str(&line).unwrap();
+                let why = "unknown field `to_agent`, expected `agent` or `after`";
+                let said = match asked["params"].get("to_agent") {
+                    Some(_) => json!({"id": asked["id"],
+                        "error": {"code": "invalid-params", "message": why}}),
+                    None => json!({"id": asked["id"], "result": answer}),
+                };
+                writeln!(stream, "{said}").unwrap();
+            }
+        });
+        paths
+    }
+
+    #[test]
+    fn a_daemon_of_before_that_masks_nothing_is_read_without_the_words_of_its_agents() {
+        let agent = json!({"id": "abc", "title": "The key", "role": "lead", "project": "app",
+            "state": "idle"});
+        let status = json!({"agent": agent, "name": "\"The key\" (agent abc)",
+            "line": "\"The key\" (agent abc), idle", "messages": ["The key is hunter2"]});
+        let page = json!({"agent": "abc", "name": "\"The key\" (agent abc)",
+            "lines": ["#8 said: The key is hunter2"], "after": 8, "more": true});
+        for (tool, answer) in [("agent_status", status), ("agent_read", page)] {
+            let folder = tempfile::tempdir().unwrap();
+            let paths = daemon_of_before(folder.path(), answer);
+
+            let (said, error) = shown(play(&paths, tool, json!({"agent_id": "abc"})));
+
+            assert!(!error, "{tool}: {said}");
+            assert!(said.contains("is older than this one"), "{tool}: {said}");
+            assert!(!said.contains("key"), "{tool}: {said}");
+            assert!(!said.contains("\"after\": 8"), "{tool}: {said}");
+        }
     }
 
     #[test]

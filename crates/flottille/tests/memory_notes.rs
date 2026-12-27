@@ -1910,3 +1910,95 @@ fn a_turn_end_missed_by_the_writer_is_caught_up() {
     });
     assert_eq!(note_of(&user, "N-1")["state"], "dropped");
 }
+
+const PLACE_SECRET: &str = "hunter2-hunter2";
+
+/// `user_with` a writer that looks again often, and a project `app` whose `.env` holds [`PLACE_SECRET`]:
+/// that file.
+fn with_a_secret(script: Value) -> (User, std::path::PathBuf) {
+    let user = user_with(script, "FLOTTILLE_MEMORY_WRITER_SWEEP_MS", "100");
+    project(&user, "app");
+    let secrets = user.path("work/app/.env");
+    std::fs::write(&secrets, format!("WHERE={PLACE_SECRET}\n")).unwrap();
+    (user, secrets)
+}
+
+#[test]
+fn the_memory_s_model_reads_no_secret_of_a_conversation_s_place() {
+    let (user, _) = with_a_secret(json!({"turns": [
+        {"when": BATCH, "do": [writes(json!({"action": "write", "type": "preference",
+            "title": "Exports are signed",
+            "fields": {"user_said": "always sign the export with [masked]"}, "notes": ["N-1"]}))]},
+        {"when": "NOTE", "do": [note("The user signs the exports"), {"say": "ok"}]}
+    ]}));
+
+    let told = format!("NOTE always sign the export with {PLACE_SECRET}");
+    root(&user, "app", &told);
+
+    // What it quotes of what it read is the user's still.
+    let kept = entries_once(&user, "preference", 1);
+    let sources = kept[0]["sources"].to_string();
+    assert!(sources.contains("message"), "{kept:?}");
+    let given = writer_prompts(&user).concat();
+    assert!(given.contains("sign the export with [masked]"), "{given}");
+    assert!(!given.contains(PLACE_SECRET), "{given}");
+}
+
+#[test]
+fn a_conversation_whose_place_cannot_be_read_is_written_later() {
+    let (user, secrets) = with_a_secret(json!({"turns": [
+        drops(1),
+        {"when": "NOTE", "do": [note("The user signs the exports"), {"say": "ok"}]}
+    ]}));
+    // A read that fails: a link to itself.
+    std::fs::remove_file(&secrets).unwrap();
+    std::os::unix::fs::symlink(".env", &secrets).unwrap();
+
+    root(
+        &user,
+        "app",
+        &format!("NOTE sign the export with {PLACE_SECRET}"),
+    );
+
+    eventually("the note put off", || {
+        let waits = waiting(&user)["notes"][0]["waits"].to_string();
+        waits.contains("cannot be read") && waits.contains("tried again later")
+    });
+    // Longer than three failures would last: it is tried still, and said once.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(waiting(&user)["notes"][0]["failures"], 1);
+    assert_eq!(events_named(&user, "memory.writer_waiting").len(), 1);
+    assert!(writer_prompts(&user).is_empty(), "the writer ran");
+    let written = user.path("written");
+    std::fs::write(&written, format!("WHERE={PLACE_SECRET}\n")).unwrap();
+    std::fs::rename(written, &secrets).unwrap();
+    no_note_waiting(&user);
+    let given = writer_prompts(&user).concat();
+    assert!(given.contains("sign the export with [masked]"), "{given}");
+    assert!(!given.contains(PLACE_SECRET), "{given}");
+}
+
+#[test]
+fn a_note_of_a_removed_workspace_is_filed_without_the_messages_nothing_masks() {
+    let (user, _) = with_a_secret(json!({"turns": [
+        drops(1), {"when": "HELLO", "do": [{"say": "hello"}]}
+    ]}));
+    let id = root(&user, "app", "HELLO sign with the-other-secret");
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let by = json!({"agent": id, "session": id, "place": "removed"}).to_string();
+    store
+        .execute(
+            "INSERT INTO memory_notes (project, agent, noted_by, at, text) \
+             VALUES ('app', ?1, ?2, 1000, 'a note')",
+            [&id, &by],
+        )
+        .unwrap();
+
+    no_note_waiting(&user);
+
+    let given = writer_prompts(&user).concat();
+    assert!(given.contains("a note"), "{given}");
+    assert!(given.contains("(not shown: the workspace"), "{given}");
+    assert!(!given.contains("the-other-secret"), "{given}");
+}

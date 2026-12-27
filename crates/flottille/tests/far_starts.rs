@@ -963,3 +963,64 @@ fn session_read_shows_no_secret_of_a_place_whose_secrets_cannot_be_read() {
     readable(&user.path("work/app"));
     assert!(read().text.contains(SHOWN), "{}", read().text);
 }
+
+#[test]
+fn the_outside_server_shows_no_secret_of_an_agent_s_place() {
+    let (user, hangs) = with_a_secret(user("20000"));
+    says_the_secret(&user);
+    let (id, _) = session(&user, None);
+    user.call("agent.send", json!({"agent": id, "message": "TELL"}))
+        .unwrap();
+    let outside = Mcp::pilot(&user);
+    let asks = [
+        ("agent_status", json!({"agent_id": id})),
+        ("agent_status", json!({})),
+        ("agent_read", json!({"agent_id": id})),
+    ];
+    let read = |(tool, args): &(&str, Value)| {
+        let said = outside.call(tool, args.clone());
+        assert!(!said.error, "{tool} {args}: {}", said.text);
+        said.text
+    };
+    eventually("its message", || read(&asks[0]).contains("the key was"));
+    let shown = |what: &str| {
+        for ask in &asks {
+            let said = read(ask);
+            assert!(said.contains(what), "{ask:?}: {said}");
+            assert!(!said.contains(SECRET), "{ask:?}: {said}");
+            assert_eq!(what == SHOWN, said.contains("The disk is gone"), "{said}");
+            assert!(said.contains(&id), "{ask:?}: {said}");
+        }
+        // The user's own clients show them what they said, whatever its place does.
+        let named = json!({"agent": id});
+        for (method, args) in [
+            ("agent.status", &named),
+            ("agent.read", &named),
+            ("agent.trees", &json!({})),
+        ] {
+            let said = user.call(method, args.clone()).unwrap().to_string();
+            assert!(said.contains(SAID), "{method}: {said}");
+        }
+        let printed = user.run(&["agent", "read", &id]);
+        let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
+        assert!(printed.contains(SAID), "{printed}");
+    };
+
+    shown(SHOWN);
+
+    unreadable(&user.path("work/app"));
+    shown("cannot be shown yet");
+    for args in [json!({}), json!({"agent_id": id})] {
+        let listed = read(&("agents_list", args));
+        assert!(listed.contains("cannot be shown yet"), "{listed}");
+        assert!(listed.contains(&id), "{listed}");
+    }
+    readable(&user.path("work/app"));
+    shown(SHOWN);
+    never_answers(&hangs);
+    let asked = Instant::now();
+    shown("cannot be shown yet");
+    assert!(asked.elapsed() < Duration::from_secs(15), "it waited");
+    answers_again(&hangs);
+    eventually("its words again", || read(&asks[0]).contains(SHOWN));
+}

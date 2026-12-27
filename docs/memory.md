@@ -371,7 +371,8 @@ bot's notes and a session's are never filed together.
 - the notes of the batch, each with its agent, its session's title, its place, branch, time,
   sources and outside mark;
 - the user's messages of that session since the last batch it filed (masked), so that it can quote
-  the user;
+  the user; left out when a workspace they may have been written in was removed, as nothing masks them
+  any more;
 - the types, with their sentences;
 - the project's name, so that the clean check's refusals make sense to it.
 
@@ -432,6 +433,12 @@ or its provider becomes ready again (the daemon already reads providers' readine
 "Providers"); then the notes waiting are filed, oldest first. The memory's tab says it: `12 notes
 waiting: Claude is not signed in`, with the last error and **File now**. A quota spent waits for its
 reset (`design.md` §5.9). The memory turned off keeps its notes; they are filed once it is on again.
+
+The notes and the messages are masked of the secrets of the places they were said from: that of the
+note, and those its agent and its session are in (#2541). **A place that cannot be read** (`tools.md`,
+"Words said from a place that does not answer") puts the batch off, and no run is made: it is tried
+again as a batch whose run failed is, at the project's next batch or ten minutes later, however long
+the place stays silent, since that is no failure of the writer. The tab says why it waits.
 
 A turn whose end the writer did not see (its events lagged) is found by a look each minute, and its
 notes filed then.

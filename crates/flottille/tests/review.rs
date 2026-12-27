@@ -3384,3 +3384,87 @@ fn what_a_stopped_review_had_found_is_cut_to_one_limit_the_verifier_s_report_fir
     let told = delivered(&user);
     assert!(!told.contains("nothing confirmed"), "{told}");
 }
+
+const SECRET: &str = "hunter2-hunter2";
+
+/// A review that runs in a workspace whose `.env` holds [`SECRET`]: its bugs pass said it, and never
+/// reports; its pilot dies once the file `die` is in the workspace. The session, and the
+/// workspace's folder.
+fn review_that_said_a_secret(user: &User) -> (String, PathBuf) {
+    let said = format!("The key is {SECRET}. {}", "It reads the login. ".repeat(20));
+    user.fake_script(json!({"turns": [
+        // Started again after its death, it dies of what it is given again, until it fails.
+        {"when": "[flottille:resume]", "do": [{"die": 3}]},
+        {"when": "of the change of workspace", "do": [{"hold": "die"}, {"die": 3}]},
+        {"when": "The change, in each repository", "do": [{"say": said}, {"hang": true}]}
+    ]}));
+    let ignored = |folder: &std::path::Path| {
+        std::fs::write(folder.join(".gitignore"), ".env\ndie\n").unwrap();
+    };
+    let folder = project_with(user, ignored);
+    change(user, &folder);
+    std::fs::write(folder.join(".env"), format!("WHERE={SECRET}\n")).unwrap();
+    let (session, _) = session(user);
+    start(user, &session);
+    let bugs = json!({"action": "run_pass", "pass": "bugs"});
+    let pass = agent_id(&ok(pilot(user).call("review", bugs))).unwrap();
+    eventually("what the pass said", || {
+        let status = user.call("agent.status", json!({"agent": pass})).unwrap();
+        status["messages"].to_string().contains(SECRET)
+    });
+    (session, folder)
+}
+
+#[test]
+fn what_a_review_without_its_report_found_shows_no_secret_of_its_place() {
+    let user = User::with_fake_agent();
+    let (session, folder) = review_that_said_a_secret(&user);
+
+    std::fs::write(folder.join("die"), "").unwrap();
+
+    let told = prompted(&user, &["[flottille:review]", "ended without its findings"]);
+    assert!(told.contains("The key is [masked]."), "{told}");
+    assert!(!told.contains(SECRET), "{told}");
+    let review = reviews(&user, &session).pop().unwrap();
+    assert_eq!(review["state"], "failed", "{review}");
+    let summary = review["summary"].as_str().unwrap();
+    assert!(summary.contains("The key is [masked]."), "{summary}");
+}
+
+#[test]
+fn a_review_that_ends_in_a_place_that_cannot_be_read_is_told_once_without_its_words() {
+    let user = User::with_fake_agent();
+    let (session, folder) = review_that_said_a_secret(&user);
+    // A read that fails: a link to itself.
+    std::fs::remove_file(folder.join(".env")).unwrap();
+    std::os::unix::fs::symlink(".env", folder.join(".env")).unwrap();
+
+    std::fs::write(folder.join("die"), "").unwrap();
+
+    let told = prompted(&user, &["[flottille:review]", "ended without its findings"]);
+    assert!(told.contains("cannot be shown yet"), "{told}");
+    assert!(!told.contains("The key is"), "{told}");
+    // Its words are told no more once it can be read.
+    let written = folder.join("die");
+    std::fs::write(&written, format!("WHERE={SECRET}\n")).unwrap();
+    std::fs::rename(written, folder.join(".env")).unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    let told = prompts(&user);
+    let told = told.iter().filter(|p| p.contains("[flottille:review]"));
+    assert_eq!(told.count(), 1);
+    let review = reviews(&user, &session).pop().unwrap();
+    assert!(!review["summary"].to_string().contains(SECRET), "{review}");
+}
+
+#[test]
+fn what_a_stopped_review_had_found_shows_no_secret_of_its_place() {
+    let user = User::with_fake_agent();
+    let (session, _) = review_that_said_a_secret(&user);
+
+    let stopped = user.call("review.stop", json!({"agent": session})).unwrap();
+
+    let found = stopped["stopped"][0]["found"].as_str().unwrap();
+    assert!(found.contains("The key is [masked]."), "{found}");
+    let told = prompted(&user, &["[flottille:review]", "The key is"]);
+    assert!(!told.contains(SECRET), "{told}");
+}
