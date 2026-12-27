@@ -443,8 +443,8 @@ pub fn compared(text: &str, changes: &[Change]) -> Vec<Compared> {
         let Some(passage) = passages.get(at) else {
             break;
         };
-        let kind = passage.kind;
-        let mark = place(&mut items, passage);
+        let kind = shown_as(passage);
+        let mark = place(&mut items, passage, kind);
         let level = match kind {
             Kind::Heading => passage.depth,
             Kind::Item => items.len().saturating_sub(1),
@@ -501,6 +501,15 @@ pub fn compared(text: &str, changes: &[Change]) -> Vec<Compared> {
     made
 }
 
+/// What a passage is drawn as: an item of a list in a quote is a passage of the quote, whose bar and
+/// list its Markdown says together.
+fn shown_as(passage: &merge::Said) -> Kind {
+    match passage.kind {
+        Kind::Item if passage.text.trim_start().starts_with('>') => Kind::Other,
+        kind => kind,
+    }
+}
+
 fn marks(runs: &[Run]) -> bool {
     runs.iter().any(|(mark, _)| *mark != Mark::Kept)
 }
@@ -541,8 +550,8 @@ impl Own<'_> {
 
 /// Where a passage stands among the items before it, and its number when it is one of an ordered
 /// list.
-fn place(items: &mut Vec<(usize, usize)>, passage: &merge::Said) -> Option<String> {
-    let depth = match passage.kind {
+fn place(items: &mut Vec<(usize, usize)>, passage: &merge::Said, kind: Kind) -> Option<String> {
+    let depth = match kind {
         Kind::Heading | Kind::Head | Kind::Row => {
             items.clear();
             return None;
@@ -570,7 +579,7 @@ fn place(items: &mut Vec<(usize, usize)>, passage: &merge::Said) -> Option<Strin
 /// A passage of the former text that the new one no longer has.
 fn taken_out(before: &str, last: Option<&Compared>, under: usize, columns: &[Column]) -> Compared {
     let own = merge::passages(before).into_iter().next();
-    let (kind, depth) = own.map_or((Kind::Other, 0), |own| (own.kind, own.depth));
+    let (kind, depth) = own.map_or((Kind::Other, 0), |own| (shown_as(&own), own.depth));
     let in_table = last.is_some_and(|last| matches!(last.kind, Kind::Head | Kind::Row));
     let out = |text: String| vec![(Mark::Removed, text)];
     // A row alone is a line of bars to the parser: the table it stood in says what it was.
@@ -614,8 +623,10 @@ fn taken_out(before: &str, last: Option<&Compared>, under: usize, columns: &[Col
 }
 
 /// The cells of a table's row, as they are written; of its head, not the line under it.
-fn cells(row: &str) -> Vec<String> {
-    let line = row.trim_start().lines().next().unwrap_or_default().trim();
+pub fn cells(row: &str) -> Vec<String> {
+    let line = row.lines().next().unwrap_or_default();
+    // Of a table in a quote, without the quote's mark.
+    let line = line.trim_start_matches(['>', ' ', '\t']).trim_end();
     if line.is_empty() {
         return Vec::new();
     }
@@ -751,6 +762,20 @@ mod tests {
         assert_eq!((nested[0].done, nested[1].done), (Some(true), None));
         assert!(found[5].text.ends_with("| site | 3 |"));
         assert!(blocks("").is_empty());
+    }
+
+    #[test]
+    fn a_list_in_a_quote_is_the_quote_s() {
+        let found = compared("- One\n\n> - a\n> - b\n", &[]);
+        let said: Vec<(Kind, &Body)> = found.iter().map(|one| (one.kind, &one.body)).collect();
+        assert_eq!(
+            said[1..],
+            [
+                (Kind::Other, &Body::Same(None, "> - a".into())),
+                (Kind::Other, &Body::Same(None, "> - b".into())),
+            ]
+        );
+        assert_eq!(cells("> | app | 8 |"), ["app", "8"]);
     }
 
     #[test]
