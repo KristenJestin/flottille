@@ -87,16 +87,15 @@ fn write(
         characters: text.text.chars().count(),
     };
     daemon.write_all(|store| {
-        store.write_document(&document, &text, known)?;
         let mut events = Vec::new();
         if by == By::Agent {
             let data = json!({"agent": document.agent, "document": document.id,
                 "title": document.title, "kind": document.kind,
                 "version": document.version.number, "said": document.version.said});
-            events.push(store.append_agent_event(&document.agent, HANDED, data, false)?);
+            events.push((HANDED, data, Some(document.agent.as_str())));
         }
-        events.push(store.append_event(CHANGED, said_changed(&document))?);
-        Ok(((), events))
+        events.push((CHANGED, said_changed(&document), None));
+        Ok(((), store.write_document(&document, &text, known, events)?))
     })?;
     Ok(document)
 }
@@ -446,11 +445,8 @@ fn choose(daemon: &Daemon, asked: Choose) -> Result<Value, Failure> {
     if !asked.take {
         now.document.choices.retain(|choice| !there(choice));
         daemon.write(|store| {
-            store.set_document_choices(&now.document)?;
-            Ok((
-                (),
-                store.append_event(CHANGED, said_changed(&now.document))?,
-            ))
+            let said = (CHANGED, said_changed(&now.document));
+            Ok(((), store.set_document_choices(&now.document, said)?))
         })?;
         return Ok(json!({"document": now.document.to_json(), "changed": false}));
     }

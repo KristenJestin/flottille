@@ -163,8 +163,9 @@ pub struct Remote {
     refused: Mutex<Refused>,
     /// The closes of sessions of this machine served, so that one is served once.
     closes: Mutex<flottille_link::ClosesServed>,
-    /// The messages kept by another machine that were served, each once.
-    writes: Mutex<flottille_link::ClosesServed>,
+    /// The numbers of the messages kept by another machine that are being served; those served are
+    /// in the store.
+    writes: Mutex<HashSet<[u8; 16]>>,
     /// Held while the peers' file is read and written again: apart from `peers`, so that a link
     /// coming in is not judged after a write to the disk.
     writing: Mutex<()>,
@@ -467,7 +468,7 @@ impl Remote {
             links: Default::default(),
             refused: Mutex::new(Refused::new(Instant::now())),
             closes: Mutex::new(flottille_link::ClosesServed::default()),
-            writes: Mutex::new(flottille_link::ClosesServed::default()),
+            writes: Mutex::default(),
             writing: Mutex::new(()),
             control: std::sync::OnceLock::new(),
             heard: tokio::sync::watch::Sender::new(Some(tokio::time::Instant::now())),
@@ -3457,7 +3458,7 @@ impl Remote {
             params: json!({"agent": agent}),
         };
         let signed = serde_json::to_string(&request).unwrap_or_default();
-        let mut serving = match self.start(accepted, signed, &from).await {
+        let mut serving = match self.start(accepted, signed, &from, None).await {
             Ok(serving) => serving,
             Err(refused) => {
                 self.closes.lock().unwrap().release(&request);
@@ -3496,9 +3497,9 @@ impl Remote {
         request: flottille_link::Request,
     ) -> Result<Value, crate::across::Refused> {
         use crate::across::Refused;
-        if self.daemon().is_none() {
+        let Some(daemon) = self.daemon() else {
             return Err(Refused::Now("the daemon is stopping".to_owned()));
-        }
+        };
         let checking = (self.clone(), request.clone());
         let member = crate::timings::spawn_blocking(move || {
             let (remote, request) = checking;
@@ -3519,20 +3520,45 @@ impl Remote {
             .flatten();
         // Until which copy of the document its sender shows what it wrote as its own.
         let taken = || {
-            let mark = document.as_deref().and_then(|id| {
-                let daemon = self.daemon()?;
-                daemon.read(|store| store.document_revision(id)).ok()?
-            });
+            let mark = document
+                .as_deref()
+                .and_then(|id| daemon.read(|store| store.document_revision(id)).ok()?);
             Ok(mark.map_or_else(|| json!({}), |mark| json!({"mark": mark})))
         };
-        // Sent again: what the user wrote in a document is merged, and theirs to lose otherwise.
-        let not_now = |why: String| {
-            self.writes.lock().unwrap().release(&request);
-            Err(Refused::Now(why))
+        // One at a time, then once: served before this daemon started, it is in the store with
+        // what it changed, and is answered what it was.
+        let Some(_writing) = Writing::of(self, &request) else {
+            return Err(Refused::Now("the message is being served".to_owned()));
         };
-        if !self.writes.lock().unwrap().serve(&request, wall_now()) {
-            return taken();
+        let served = flottille_core::store::Served {
+            nonce: crate::across::hex(&request.signed.nonce.0),
+            until: request
+                .signed
+                .at
+                .saturating_add(flottille_link::CLOSE_LASTS.as_millis() as u64),
+        };
+        let known = || {
+            daemon
+                .read(|store| store.served_write(&served.nonce))
+                .map_err(|error| Refused::Now(format!("the store cannot be read: {error}")))
+        };
+        match known()? {
+            Some(Some(why)) => return Err(Refused::Never(why)),
+            Some(None) => return taken(),
+            None => {}
         }
+        // Kept beside what it changed, which its own events marked: what changed nothing, and what
+        // was refused, is served too.
+        let answered = |refused: Option<&str>| {
+            let kept = daemon.write(|store| {
+                store
+                    .answered_write(&served, refused)
+                    .map(|()| ((), None::<flottille_core::protocol::Event>))
+            });
+            if let Err(error) = kept {
+                eprintln!("flottille daemon: a message served cannot be kept as such: {error}");
+            }
+        };
         // It waited: whatever its client asked, the words before it stay in a version.
         if request.signed.method == "document.edit" {
             params["apart"] = json!(true);
@@ -3545,17 +3571,19 @@ impl Remote {
             params,
         };
         let signed = serde_json::to_string(&request).unwrap_or_default();
-        let mut serving = match self.start(accepted, signed, &from).await {
+        let mut serving = match self
+            .start(accepted, signed, &from, Some(served.clone()))
+            .await
+        {
             Ok(serving) => serving,
             Err(refused) => {
-                let why = serde_json::to_value(&*refused)
-                    .ok()
-                    .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "the message could not be served".to_owned());
-                return match document {
-                    Some(_) => not_now(why),
-                    None => Err(Refused::Never(why)),
-                };
+                // It never reached the daemon.
+                return Err(Refused::Now(
+                    serde_json::to_value(&*refused)
+                        .ok()
+                        .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned))
+                        .unwrap_or_else(|| "the message could not be served".to_owned()),
+                ));
             }
         };
         let line = serving.lines.next_line().await.ok().flatten();
@@ -3564,17 +3592,43 @@ impl Remote {
             .and_then(|line| serde_json::from_str(line).ok())
             .unwrap_or_default();
         if answer["error"].is_null() && line.is_some() {
+            answered(None);
             return taken();
         }
         let why = answer["error"]["message"]
             .as_str()
             .map_or_else(|| "the message was not answered".to_owned(), str::to_owned);
-        // This daemon stopped as it served it, or was too busy: no refusal of the document's.
-        let refused = line.is_some() && answer["error"]["code"] != "unavailable";
-        match document {
-            Some(_) if !refused => not_now(why),
-            _ => Err(Refused::Never(why)),
+        // This daemon stopped as it served it, or was too busy to change a document: no refusal.
+        let busy = document.is_some() && answer["error"]["code"] == "unavailable";
+        if line.is_some() && !busy {
+            answered(Some(&why));
+            return Err(Refused::Never(why));
         }
+        match known()? {
+            Some(_) => taken(),
+            None => Err(Refused::Now(why)),
+        }
+    }
+}
+
+/// A message kept by another machine, while it is served.
+struct Writing<'a> {
+    remote: &'a Remote,
+    nonce: [u8; 16],
+}
+
+impl Writing<'_> {
+    /// None when it is being served already.
+    fn of<'a>(remote: &'a Remote, request: &flottille_link::Request) -> Option<Writing<'a>> {
+        let nonce = request.signed.nonce.0;
+        let new = remote.writes.lock().unwrap().insert(nonce);
+        new.then(|| Writing { remote, nonce })
+    }
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.remote.writes.lock().unwrap().remove(&self.nonce);
     }
 }
 
@@ -3937,7 +3991,10 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
                 return;
             }
             let method = accepted.method.clone();
-            match remote.start(accepted, request.to_string(), &from).await {
+            match remote
+                .start(accepted, request.to_string(), &from, None)
+                .await
+            {
                 Err(refused) => {
                     let _ = answer.send(&message_bytes(&refused)).await;
                 }
@@ -4251,7 +4308,7 @@ impl Remote {
         from: &str,
     ) -> Result<Serving, Box<flottille_core::protocol::Message>> {
         let accepted = self.accept(request)?;
-        self.start(accepted, request.to_string(), from).await
+        self.start(accepted, request.to_string(), from, None).await
     }
 
     /// `request` as a link or a client of this machine carried it, checked
@@ -4279,12 +4336,14 @@ impl Remote {
 
     /// A request `accept` took, served on a connection of its own as one of a local client's, the
     /// member that signed it named in the log and in the events its serving emits; `signed` is the
-    /// request as it was signed, which a method that carries the user's consent further sends on.
+    /// request as it was signed, which a method that carries the user's consent further sends on;
+    /// `served` what marks it in the store, when it is served once.
     async fn start(
         &self,
         accepted: flottille_link::Accepted,
         signed: String,
         from: &str,
+        served: Option<flottille_core::store::Served>,
     ) -> Result<Serving, Box<flottille_core::protocol::Message>> {
         use flottille_core::protocol::Message as Answer;
         let id = Some(accepted.id.clone());
@@ -4316,6 +4375,7 @@ impl Remote {
                 device: accepted.device.name.clone(),
                 key: signer,
                 signed,
+                served,
             },
         ));
         let (read, mut write) = ours.into_split();

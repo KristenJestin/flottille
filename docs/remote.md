@@ -883,8 +883,12 @@ to update rather than refuse each other's frames without saying why.
   (`MachineMessage::Write`). It is answered at once `{"waits": "server is offline since 22:14"}`,
   and the window draws the message where it was written, marked `Queued · server is offline since
   22:14`, until its record comes. The client names its delivery (`agent.send {delivery}`,
-  `user-<hex>`): the record is known by it, and a message sent twice is stored once; the receiver
-  also serves each kept message once. A message whose pictures travel before it (an upload) cannot
+  `user-<hex>`): the record is known by it, and a message sent twice is stored once. **The
+  receiver serves each kept message once**, its restarts included (#2425): the number (nonce) of the
+  signed request goes into its store (`served_writes`) with the first event of what it changed, in the
+  same transaction, whatever the method, and is forgotten once the request can no longer come (30
+  days). One that comes again, its answer lost, does nothing and is answered as the first time: taken,
+  or refused with the same words. A message whose pictures travel before it (an upload) cannot
   wait and is refused, as anything else the user sends there is (an answer to a request, a new
   session), with since when. **The close of a session** ("One list of every machine") is kept the
   same way.

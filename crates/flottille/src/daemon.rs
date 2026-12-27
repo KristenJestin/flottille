@@ -100,6 +100,9 @@ pub(crate) struct Asked {
     /// The request as the device signed it, checked already: what a method that carries the
     /// user's consent further sends on (`vault.share`), for the next machine to check it again.
     pub signed: String,
+    /// What marks it served in the store, with what it changes: a request another machine kept
+    /// while this one was off, and may send again.
+    pub served: Option<flottille_core::store::Served>,
 }
 
 /// The request a device signed that is being served, when it is one.
@@ -918,8 +921,12 @@ impl Daemon {
         }
     }
 
-    /// `query`, its time added to the store's of the request being served.
+    /// `query`, its time added to the store's of the request being served, which what it writes
+    /// marks served when it is served once.
     fn in_store<T>(&self, query: impl FnOnce() -> T) -> T {
+        let asked = asked();
+        let served = asked.as_ref().and_then(|asked| asked.served.as_ref());
+        let query = || flottille_core::store::serving(served, query);
         if !self.timings.on() {
             return query();
         }
