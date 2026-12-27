@@ -157,6 +157,11 @@ struct Runner {
     /// The agent whose `agent.show` is answered page by page, as its daemon does, and how many
     /// events a page holds.
     paged: Arc<Mutex<Option<(Value, usize)>>>,
+    /// It answers a write it took already, and keeps those for a machine that is off (`kept_by` of
+    /// the daemon's `link.rs`); one of before refuses both.
+    keeps: Arc<std::sync::atomic::AtomicBool>,
+    /// The methods it takes and does not answer: the answer is lost on the way.
+    lost: Arc<Mutex<Vec<String>>>,
     /// The methods it refuses, with the code and the sentence it says: a daemon's own refusal.
     refusals: Arc<Mutex<HashMap<String, (String, String)>>>,
     links: Arc<Mutex<Vec<Link>>>,
@@ -199,6 +204,8 @@ impl Runner {
             taken: Arc::default(),
             answers: Arc::new(Mutex::new(answers)),
             paged: Arc::default(),
+            keeps: Arc::default(),
+            lost: Arc::default(),
             refusals: Arc::default(),
             links: Arc::default(),
             requests: Arc::new(Mutex::new(Requests::new(SystemTime::now()))),
@@ -413,14 +420,25 @@ impl Runner {
                     Ok(accepted) => accepted,
                     Err(why) => {
                         let id = request["id"].clone();
-                        let refused =
-                            json!({"id": id, "error": {"code": "refused", "message": why}});
+                        let writes = request["signed"]["method"]
+                            .as_str()
+                            .is_some_and(|method| flottille_link::KEPT_WRITES.contains(&method));
+                        let kept = writes && runner.keeps.load(Ordering::SeqCst);
+                        let refused = match request["machine"] == runner.name.as_str() {
+                            true if kept => json!({"id": id, "result": {"mark": 3}}),
+                            false if kept => json!({"id": id, "result": {"waits": "it is off"}}),
+                            _ => json!({"id": id, "error": {"code": "refused", "message": why}}),
+                        };
                         stream.send(&line(refused)).await;
                         stream.end().await;
                         return;
                     }
                 };
                 if accepted.method != "events.watch" {
+                    if runner.lost.lock().unwrap().contains(&accepted.method) {
+                        stream.end().await;
+                        return;
+                    }
                     let refusal = runner
                         .refusals
                         .lock()
@@ -6426,7 +6444,7 @@ async fn the_phone_reads_a_document_from_its_card_with_its_versions() {
         json!({"document": week(5, "user", 9_900), "changed": true}),
     );
     let restored = phone.restore_document("server".into(), "d1".into(), 1);
-    assert_eq!(restored.await.unwrap(), 5);
+    assert_eq!(restored.await.unwrap(), Some(5));
     assert_eq!(
         params_of(&runner.taken("document.restore")[0]),
         json!({"document": "d1", "version": 1})
@@ -6521,16 +6539,337 @@ async fn a_document_of_a_machine_that_is_off_reads_from_its_last_copy() {
     let newer = read().await.unwrap();
     assert!(newer.last_copy && newer.versions.is_empty());
     assert_eq!((newer.text.as_str(), newer.at), ("Twelve merged.\n", 6_000));
-    // What is asked of its machine is refused, saying so.
-    let refused = phone
-        .restore_document("laptop".into(), "d1".into(), 1)
-        .await;
-    assert!(refused.unwrap_err().to_string().contains("laptop"));
+    // What the user puts back there waits for it.
+    let restored = phone.restore_document("laptop".into(), "d1".into(), 1);
+    assert_eq!(restored.await.unwrap(), None);
 
     // It is back.
     *laptop.members.lock().unwrap() = members;
     until(&phone, "the laptop back", online).await;
     assert!(!read().await.unwrap().last_copy);
+    eventually(|| laptop.taken("document.restore").len() == 1).await;
+    place.served.stop().await;
+}
+
+/// `holds` within ten seconds.
+async fn eventually(holds: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !holds() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("it never happened");
+}
+
+const NINE: &str = "# The week\n\nNine merged.\n\n- One waits\n";
+
+/// The document `d1` of `runner` says `text`, the version `number` of its agent's.
+fn says(runner: &Runner, number: u64, text: &str) {
+    runner.answer(
+        "document.show",
+        json!({"document": week(number, "agent", number * 1_000), "version": number,
+            "text": text, "given": null, "choices": []}),
+    );
+}
+
+/// The user makes `words` of the passage `place` of `from`.
+async fn correct(
+    phone: &Core,
+    machine: &str,
+    from: &str,
+    place: u32,
+    words: &str,
+) -> flottille_mobile::DocumentCorrection {
+    let title = "The week".to_owned();
+    phone
+        .correct_document(
+            machine.into(),
+            "d1".into(),
+            title,
+            from.into(),
+            place,
+            words.into(),
+        )
+        .await
+        .unwrap()
+}
+
+/// The corrections `runner` was sent, each once however often it came: its nonce and its params.
+fn edits(runner: &Runner) -> Vec<Value> {
+    let mut nonces = Vec::new();
+    let mut found = Vec::new();
+    for took in runner.taken("document.edit") {
+        let nonce = took.0["signed"]["nonce"].clone();
+        if !nonces.contains(&nonce) {
+            nonces.push(nonce);
+            found.push(params_of(&took));
+        }
+    }
+    found
+}
+
+/// The laptop, linked, whose document says `NINE`; its members, to put it off with.
+async fn with_a_laptop(place: &Place) -> (Runner, Arc<Core>) {
+    let laptop = place.runner("laptop", 2).await;
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "the laptop online", |view| {
+        machine(view, "laptop").online
+    })
+    .await;
+    laptop.watched().await;
+    says(&laptop, 1, NINE);
+    (laptop, phone)
+}
+
+async fn turned_off(phone: &Core, runner: &Runner) -> Option<Members> {
+    let members = runner.members.lock().unwrap().take();
+    runner.cut();
+    let name = runner.name.clone();
+    until(phone, "it is off", |view| !machine(view, &name).online).await;
+    members
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passage_is_corrected_from_the_text_it_was_read_in() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let (phone, _taken) = place.linked().await;
+    says(runner, 1, NINE);
+    let read = phone.document("server".into(), "d1".into()).await.unwrap();
+    let typed: Vec<(bool, u32, &str)> = (read.passages.iter())
+        .map(|it| (it.corrected, it.place, it.written.as_str()))
+        .collect();
+    assert_eq!(
+        typed,
+        [
+            (true, 0, "The week"),
+            (true, 1, "Nine merged."),
+            (true, 2, "One waits")
+        ]
+    );
+
+    runner.answer(
+        "document.edit",
+        json!({"document": week(2, "user", 2_000), "changed": true, "masked": true}),
+    );
+    let made = correct(&phone, "server", &read.text, 2, "Two wait").await;
+    let page = made.text.unwrap();
+    assert_eq!(page.text, "# The week\n\nNine merged.\n\n- Two wait\n");
+    let mine: Vec<bool> = page.passages.iter().map(|it| it.mine).collect();
+    assert_eq!(mine, [false, false, true]);
+    let settled = phone.correction_settled(made.write).await.unwrap();
+    let flottille_mobile::DocumentSettled::Saved { notices } = settled else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        edits(runner),
+        [json!({"document": "d1", "from": NINE, "text": page.text})]
+    );
+
+    // Typed as it was, there is nothing to save.
+    let made = correct(&phone, "server", NINE, 1, "Nine merged.\n").await;
+    assert_eq!(made.write, 0);
+    assert_eq!(edits(runner).len(), 1);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_typed_is_there_after_the_app_was_killed_and_goes_once_linked() {
+    let place = Place::new().await;
+    let (laptop, phone) = with_a_laptop(&place).await;
+    let read = phone.document("laptop".into(), "d1".into()).await.unwrap();
+    let members = turned_off(&phone, &laptop).await;
+    // Two of them, the second written in what the first made.
+    let first = correct(&phone, "laptop", &read.text, 1, "Ten merged.").await;
+    let settled = phone.correction_settled(first.write).await.unwrap();
+    assert_eq!(settled, flottille_mobile::DocumentSettled::Waits);
+    let first = first.text.unwrap().text;
+    let second = correct(&phone, "laptop", &first, 2, "Nobody waits").await;
+    let second = second.text.unwrap().text;
+    assert_eq!(second, "# The week\n\nTen merged.\n\n- Nobody waits\n");
+    // Killed: nothing of it is told to end.
+    drop(phone);
+
+    let phone = place.phone();
+    phone.connect(Arc::new(Taken::default())).await.unwrap();
+    until(&phone, "the server", |view| machine(view, "server").online).await;
+    assert!(edits(&laptop).is_empty());
+    // Its page reads with them, from the copy of another machine.
+    let mut copy = json!({"document": week(1, "agent", 1_000), "version": 1, "text": NINE,
+        "given": null, "choices": []});
+    copy["document"]["machine"] = json!("laptop");
+    place.runner.answer("document.show", copy);
+    let read = phone.document("laptop".into(), "d1".into()).await.unwrap();
+    assert!(read.last_copy);
+    assert_eq!(read.text, second);
+    let mine: Vec<bool> = read.passages.iter().map(|it| it.mine).collect();
+    assert_eq!(mine, [false, true, true]);
+
+    *laptop.members.lock().unwrap() = members;
+    until(&phone, "the laptop back", |view| {
+        machine(view, "laptop").online
+    })
+    .await;
+    eventually(|| edits(&laptop).len() == 2).await;
+    assert_eq!(
+        edits(&laptop),
+        [
+            json!({"document": "d1", "from": NINE, "text": first}),
+            json!({"document": "d1", "from": first, "text": second}),
+        ]
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_comes_while_the_user_types_undoes_nothing() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let (phone, _taken) = place.linked().await;
+    says(runner, 1, NINE);
+    let read = phone.document("server".into(), "d1".into()).await.unwrap();
+    // Its machine keeps the answer for itself: the correction waits, and shows.
+    runner.answer("document.edit", json!({"refused": "busy"}));
+    // The agent changed the title and took what waits away meanwhile.
+    says(runner, 2, "# Our week\n\nNine merged.\n");
+    let newer = phone.document("server".into(), "d1".into()).await.unwrap();
+    assert_eq!(newer.passages.len(), 2);
+
+    let made = correct(&phone, "server", &read.text, 1, "Ten merged.").await;
+
+    // Written from what was read then: the words are the user's, the rest the agent's.
+    assert_eq!(made.text.unwrap().text, "# Our week\n\nTen merged.\n");
+    eventually(|| !edits(runner).is_empty()).await;
+    assert_eq!(edits(runner)[0]["from"], NINE);
+    // Read again before it is taken, it is there.
+    let read = phone.document("server".into(), "d1".into()).await.unwrap();
+    assert_eq!(read.text, "# Our week\n\nTen merged.\n");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_for_a_machine_that_is_off_waits_and_is_said() {
+    let place = Place::new().await;
+    let (laptop, phone) = with_a_laptop(&place).await;
+    place.runner.keeps.store(true, Ordering::SeqCst);
+    laptop.keeps.store(true, Ordering::SeqCst);
+    let read = phone.document("laptop".into(), "d1".into()).await.unwrap();
+    let members = turned_off(&phone, &laptop).await;
+
+    let made = correct(&phone, "laptop", &read.text, 1, "Ten merged.").await;
+    assert!(made.text.unwrap().text.contains("Ten merged."));
+    let settled = phone.correction_settled(made.write).await.unwrap();
+    assert_eq!(settled, flottille_mobile::DocumentSettled::Waits);
+
+    // Another machine of the user's that is there has it too, the very request.
+    eventually(|| place.runner.taken("document.edit").len() == 1).await;
+    let left = place.runner.taken("document.edit").remove(0).0;
+    assert_eq!(left["machine"], "laptop");
+    // A choice waits as well.
+    let chosen = phone.choose_passage("laptop".into(), "d1".into(), 7, true);
+    assert!(!chosen.await.unwrap());
+
+    *laptop.members.lock().unwrap() = members;
+    until(&phone, "the laptop back", |view| {
+        machine(view, "laptop").online
+    })
+    .await;
+    eventually(|| !laptop.taken("document.choose").is_empty()).await;
+    let sent = laptop.taken("document.edit").remove(0).0;
+    assert_eq!(sent, left, "the same request, whoever brings it");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_whose_answer_is_lost_is_sent_as_it_was() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    runner.keeps.store(true, Ordering::SeqCst);
+    runner.lost.lock().unwrap().push("document.edit".into());
+    let (phone, _taken) = place.linked().await;
+    says(runner, 1, NINE);
+    let made = correct(&phone, "server", NINE, 1, "Ten merged.").await;
+    let settled = phone.correction_settled(made.write).await.unwrap();
+    assert!(matches!(
+        settled,
+        flottille_mobile::DocumentSettled::Saved { .. }
+    ));
+    let sent = runner.taken("document.edit");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].0, sent[1].0, "its machine knows it");
+
+    // A machine of before refuses it so: it is signed again.
+    runner.keeps.store(false, Ordering::SeqCst);
+    let made = correct(&phone, "server", NINE, 1, "Twelve merged.").await;
+    eventually(|| runner.taken("document.edit").len() == 3).await;
+    runner.lost.lock().unwrap().clear();
+    let settled = phone.correction_settled(made.write).await.unwrap();
+    assert!(matches!(
+        settled,
+        flottille_mobile::DocumentSettled::Saved { .. }
+    ));
+    assert_eq!(edits(runner).len(), 3);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn words_no_machine_takes_are_said_until_the_user_lets_them_go() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let (phone, _taken) = place.linked().await;
+    says(runner, 1, NINE);
+    // The document was removed meanwhile.
+    runner.refuse_as("document.edit", "not-found", "there is no document d1");
+    let made = correct(&phone, "server", NINE, 1, "Ten merged.").await;
+    let settled = phone.correction_settled(made.write).await.unwrap();
+    assert_eq!(settled, flottille_mobile::DocumentSettled::Aside);
+    runner.refuse_as("document.edit", "refused", "what you wrote is too long");
+    let made = correct(&phone, "server", NINE, 1, "Too long.").await;
+    phone.correction_settled(made.write).await.unwrap();
+
+    let said = |phone: &Core| -> Vec<(String, String, String)> {
+        let asides = phone.view().asides.into_iter();
+        asides.map(|it| (it.title, it.words, it.why)).collect()
+    };
+    let expected = [
+        (
+            "The week".to_owned(),
+            "Ten merged.".to_owned(),
+            "This document was removed.".to_owned(),
+        ),
+        (
+            "The week".to_owned(),
+            "Too long.".to_owned(),
+            "server did not take it: what you wrote is too long.".to_owned(),
+        ),
+    ];
+    assert_eq!(said(&phone), expected);
+    // Killed before they were read: they are there still.
+    drop(phone);
+    let phone = place.phone();
+    assert_eq!(said(&phone), expected);
+    let first = phone.view().asides[0].id;
+    phone.let_aside_go(first).unwrap();
+    assert_eq!(said(&phone), expected[1..]);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn words_that_wait_as_the_phone_leaves_its_hub_are_said() {
+    let place = Place::new().await;
+    let (laptop, phone) = with_a_laptop(&place).await;
+    turned_off(&phone, &laptop).await;
+    let made = correct(&phone, "laptop", NINE, 1, "Ten merged.").await;
+    phone.correction_settled(made.write).await.unwrap();
+
+    phone.leave().await.unwrap();
+
+    let asides = phone.view().asides;
+    assert_eq!(asides.len(), 1);
+    assert_eq!(asides[0].words, "Ten merged.");
+    assert!(asides[0].why.contains("removed from your hub"));
     place.served.stop().await;
 }
 

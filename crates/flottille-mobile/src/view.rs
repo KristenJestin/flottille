@@ -21,7 +21,8 @@ use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::words::{self, THE_CONVERSATION, announced_by, woken_by};
 use flottille_protocol::work::{self, Row};
 
-use crate::documents::{DocumentCard, DocumentView, Read};
+use crate::corrections::DocumentAside;
+use crate::documents::{DocumentCard, DocumentView, Read, Shown};
 use crate::face::FaceLook;
 use crate::listens::ListenView;
 use crate::tunnel::{TunnelEnd, TunnelView};
@@ -72,6 +73,9 @@ pub struct ViewState {
     /// What the core refused and the user should know, newest last (a member list that does not
     /// check).
     pub said: Vec<String>,
+    /// Words the user wrote in a document that no machine took, the first set aside first: shown
+    /// until they let them go.
+    pub asides: Vec<DocumentAside>,
 }
 
 /// A runner of the user's.
@@ -743,6 +747,9 @@ pub(crate) struct View {
     told: std::collections::HashSet<String>,
     /// The documents read last, by machine and id, the oldest first: in memory alone.
     read: Vec<(String, String, Read)>,
+    /// The document a page shows, as it was given last: what a correction is drawn on.
+    shown: Option<(String, String, Shown)>,
+    asides: Vec<DocumentAside>,
 }
 
 /// How many documents read are kept.
@@ -1039,6 +1046,7 @@ impl View {
         self.asks.retain(|(of, _), _| of != machine);
         self.answered.retain(|(of, _), _| of != machine);
         self.read.retain(|(of, _, _)| of != machine);
+        self.shown.take_if(|(of, _, _)| of == machine);
         if self.followed.as_ref().is_some_and(|f| f.machine == machine) {
             self.followed = None;
         }
@@ -1062,7 +1070,10 @@ impl View {
     /// This phone removed itself from the list: the hub does not send the list to a device it just
     /// removed, so nothing of the user's is left to show, and the user is told why.
     pub(crate) fn removed(&mut self) {
-        *self = View::default();
+        *self = View {
+            asides: std::mem::take(&mut self.asides),
+            ..View::default()
+        };
         self.say("this phone was removed from the user's hub: pair it again".to_owned());
     }
 
@@ -1391,6 +1402,22 @@ impl View {
         if self.read.len() > READ_KEPT {
             self.read.remove(0);
         }
+    }
+
+    /// A page shows `shown` of a document.
+    pub(crate) fn document_is_shown(&mut self, machine: &str, document: &str, shown: &Shown) {
+        self.shown = Some((machine.to_owned(), document.to_owned(), shown.clone()));
+    }
+
+    pub(crate) fn document_shown(&self, machine: &str, document: &str) -> Option<Shown> {
+        let shown = self.shown.as_ref();
+        shown
+            .filter(|(of, id, _)| of == machine && id == document)
+            .map(|(_, _, shown)| shown.clone())
+    }
+
+    pub(crate) fn asides(&mut self, asides: Vec<DocumentAside>) {
+        self.asides = asides;
     }
 
     /// The page is left: nothing of it is kept.
@@ -2295,6 +2322,7 @@ impl View {
             notices: self.notices.clone(),
             dismissed: self.dismissed.clone(),
             said: self.said.clone(),
+            asides: self.asides.clone(),
             listed: self.listed_projects(),
             workspaces: self
                 .workspaces

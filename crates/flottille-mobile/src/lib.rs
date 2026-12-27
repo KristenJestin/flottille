@@ -14,6 +14,7 @@
 uniffi::setup_scaffolding!();
 
 mod bot;
+mod corrections;
 mod documents;
 mod face;
 mod face_choice;
@@ -28,6 +29,7 @@ mod tunnel;
 mod view;
 
 pub use bot::{BotChanges, BotSettings, FaceChange, MemoryEntry};
+pub use corrections::{DocumentAside, DocumentCorrection, DocumentSettled};
 pub use documents::{
     DocumentAgainst, DocumentCard, DocumentChoice, DocumentCompared, DocumentPassage,
     DocumentPiece, DocumentRow, DocumentText, DocumentVersion, DocumentView, DocumentWords,
