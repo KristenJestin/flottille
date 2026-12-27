@@ -2708,6 +2708,7 @@ dependencies = [
 name = "flottille-protocol"
 version = "0.1.0"
 dependencies = [
+ "markdown",
  "serde",
  "serde_json",
 ]
