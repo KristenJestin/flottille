@@ -6,7 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use flottille_client::{Answer, Connection};
@@ -17,7 +17,11 @@ use serde_json::Value;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// How long a daemon ended by `daemon stop` has to let go of its lock, and one that waits for
+/// another daemon to let go of the store is waited for.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// Past it, a daemon that holds its lock and does not listen yet is said to be starting.
+const STARTING_AFTER: Duration = Duration::from_secs(3);
 /// How long a client waits for a daemon that migrates its store, at most (`docs/cli.md`): past it,
 /// the mark is no longer trusted, and the wait ends as any other.
 pub(crate) const UPDATE_WAIT: Duration = Duration::from_secs(5 * 60);
@@ -149,8 +153,8 @@ impl Client {
     }
 
     /// The running daemon, started when there is none, unless `--no-start` ([`NotRunning`]). One
-    /// that migrates its store first is waited for as long as it does, said once on the standard
-    /// error.
+    /// that is alive and does not listen yet (it migrates its store, or its disk is slow) is
+    /// waited for, said once on the standard error.
     pub fn connect_or_start(paths: &Paths) -> Result<Client> {
         let mut said = Vec::new();
         Client::connect_or_start_while(paths, |waiting| {
@@ -162,67 +166,91 @@ impl Client {
         })
     }
 
-    /// [`Client::connect_or_start`], calling `updating` each time it finds the daemon migrating
-    /// its store or finishing before it goes: its error ends the wait (the window's, which says
-    /// so and tries again).
+    /// [`Client::connect_or_start`], calling `waits` each time it finds why the daemon is waited
+    /// for: its error ends the wait (the window's, which says so and tries again).
     pub fn connect_or_start_while(
         paths: &Paths,
-        mut updating: impl FnMut(Waiting) -> Result<()>,
+        mut waits: impl FnMut(Waiting) -> Result<()>,
     ) -> Result<Client> {
         let began = Instant::now();
-        let mut deadline = began + START_TIMEOUT;
-        let mut daemon: Option<Child> = None;
-        let mut updated = false;
+        let limit = start_wait();
+        // Since when the daemon only starts: neither finishing nor migrating its store.
+        let mut starting = began;
+        let mut held_up = None;
+        let mut started: Option<Started> = None;
         loop {
             if let Some(client) = Client::connect(paths)? {
                 return Ok(client);
             }
+            let held = lock_held(paths);
+            if held && let Some(started) = started.as_mut() {
+                started.gate = None;
+            }
             // One that starts, or that stops, holds its lock: which of the two is waited for.
-            if never_starts() && (finishing(paths) || !lock_held(paths)) {
+            if never_starts() && (finishing(paths) || !held) {
                 return Err(NotRunning.into());
             }
             if finishing(paths) {
                 // Its bots compact before it goes, for their cap at most: then it is started.
-                updating(Waiting::Finishing)?;
-                deadline = Instant::now() + START_TIMEOUT;
-            } else if began.elapsed() < UPDATE_WAIT && store_updating(paths) {
-                updated = true;
-                updating(Waiting::Store)?;
+                waits(Waiting::Finishing)?;
+                starting = Instant::now();
+            } else if store_updating(paths) {
+                if began.elapsed() >= UPDATE_WAIT {
+                    return Err(format!(
+                        "the daemon's update of the store took more than {} minutes; its log is {}",
+                        UPDATE_WAIT.as_secs() / 60,
+                        paths.log().display()
+                    )
+                    .into());
+                }
+                waits(Waiting::Store)?;
                 // A migration takes as long as the store is large: the wait for the daemon to
                 // listen starts once it is done.
-                deadline = Instant::now() + START_TIMEOUT;
-            } else if lock_held(paths) {
+                starting = Instant::now();
+            } else if let Some(other) = held_up_by(paths) {
+                // It is not slow: nothing moves until the other one goes.
+                waits(Waiting::Another)?;
+                if held_up.get_or_insert_with(Instant::now).elapsed() > START_TIMEOUT {
+                    if never_starts() {
+                        return Err(NotRunning.into());
+                    }
+                    return Err(format!(
+                        "the daemon did not start: it waits for another one (pid {other}) to \
+                         stop, which still holds the store; its log is {}",
+                        paths.log().display()
+                    )
+                    .into());
+                }
+                starting = Instant::now();
+            } else if held {
                 // A daemon is starting, or stopping, and holds its lock before it listens: another
-                // one would only refuse to run. Its socket is waited for, until the deadline.
-            } else if match daemon.as_mut() {
-                None => true,
-                // The one this command started may have ended without the lock (it failed): try
-                // again until the deadline.
-                Some(daemon) => daemon.try_wait()?.is_some(),
-            } {
-                // `None`: another command is starting one, which is waited for as any other.
-                if let Some(started) = start_daemon_once(paths)? {
-                    daemon = Some(started);
+                // one would only refuse to run. Alive, it is slow, not dead: it is waited for.
+                if starting.elapsed() >= STARTING_AFTER {
+                    waits(Waiting::Starting)?;
+                }
+            } else {
+                match started.as_mut().map(|started| started.daemon.try_wait()) {
+                    // It has not taken its lock yet.
+                    Some(Ok(None)) => {}
+                    Some(Ok(Some(status))) if !status.success() => {
+                        return Err(started.unwrap().why_ended(paths, status).into());
+                    }
+                    Some(Err(error)) => return Err(error.into()),
+                    // None was started, or it ended well: another one served, and stopped since.
+                    None | Some(Ok(Some(_))) => {
+                        // Its gate is let go before it is taken again.
+                        drop(started.take());
+                        // `None`: another command is starting one, waited for as any other.
+                        started = start_daemon_once(paths)?;
+                    }
                 }
             }
-            if Instant::now() > deadline && updated {
-                return Err(format!(
-                    "the daemon's update of the store took more than {} minutes; its log is {}",
-                    UPDATE_WAIT.as_secs() / 60,
-                    paths.log().display()
-                )
-                .into());
-            }
-            // Its lock held all this time by a daemon that does not listen: it stops, slowly.
-            if Instant::now() > deadline && never_starts() {
-                return Err(NotRunning.into());
-            }
-            if Instant::now() > deadline {
-                return Err(format!(
-                    "the daemon did not start; its log is {}",
-                    paths.log().display()
-                )
-                .into());
+            if starting.elapsed() > limit {
+                // Its lock held all this time by a daemon that does not listen: it stops, slowly.
+                if never_starts() {
+                    return Err(NotRunning.into());
+                }
+                return Err(never_answered(paths, limit).into());
             }
             std::thread::sleep(POLL);
         }
@@ -381,6 +409,67 @@ fn finishing(paths: &Paths) -> bool {
     !marked.is_empty() && marked == locked_by(paths) && lock_held(paths)
 }
 
+/// The pid of the daemon that still holds the store, while the one holding the lock waits for it
+/// (`Paths::held_up`): its mark holds its own pid, then the other's.
+fn held_up_by(paths: &Paths) -> Option<String> {
+    let marked = std::fs::read_to_string(paths.held_up()).ok()?;
+    let (pid, other) = marked.trim().split_once(' ')?;
+    (pid == locked_by(paths) && lock_held(paths)).then(|| other.to_owned())
+}
+
+/// How long a lock held by a daemon that does not answer is waited for, by a client and by
+/// another daemon: far more than a slow disk takes, and never for ever.
+pub(crate) fn start_wait() -> Duration {
+    std::env::var("FLOTTILLE_START_WAIT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(UPDATE_WAIT, Duration::from_millis)
+}
+
+fn never_answered(paths: &Paths, limit: Duration) -> String {
+    format!(
+        "the daemon is starting, but did not answer within {} s; its log is {}",
+        limit.as_secs(),
+        paths.log().display()
+    )
+}
+
+/// How the window connects: a daemon it would wait for is not waited for here, the window says it
+/// in its top bar and tries again, until the daemon was starting for [`start_wait`].
+pub fn for_the_window(paths: Paths) -> flottille_window::link::Connect {
+    use flottille_window::link::{Finishing, StoreUpdating};
+    // Since when its tries, one after another, find the daemon starting.
+    let since: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    std::sync::Arc::new(move || {
+        let mut starting = false;
+        let connected = Client::connect_or_start_while(&paths, |waiting| match waiting {
+            Waiting::Store => Err(StoreUpdating.into()),
+            Waiting::Finishing => Err(Finishing.into()),
+            Waiting::Another => Ok(()),
+            Waiting::Starting => {
+                starting = true;
+                let since = *since.lock().unwrap().get_or_insert_with(Instant::now);
+                match since.elapsed() < start_wait() {
+                    true => Err(Finishing.into()),
+                    false => Err(never_answered(&paths, start_wait()).into()),
+                }
+            }
+        });
+        if !starting {
+            *since.lock().unwrap() = None;
+        }
+        connected.map(Client::into_stream).map_err(|error| {
+            match error.downcast::<StoreUpdating>() {
+                Ok(updating) => std::io::Error::other(*updating),
+                Err(error) => match error.downcast::<Finishing>() {
+                    Ok(finishing) => std::io::Error::other(*finishing),
+                    Err(error) => std::io::Error::other(error.to_string()),
+                },
+            }
+        })
+    })
+}
+
 /// Why a client waits for the daemon rather than reach it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Waiting {
@@ -388,6 +477,10 @@ pub enum Waiting {
     Store,
     /// It stops, and lets its bots compact before it goes: a new one starts once it went.
     Finishing,
+    /// It holds its lock and does not listen yet: its disk may be slow.
+    Starting,
+    /// It waits for another daemon, which still holds the store, to stop.
+    Another,
 }
 
 impl Waiting {
@@ -396,6 +489,8 @@ impl Waiting {
         match self {
             Waiting::Store => "Updating the store…",
             Waiting::Finishing => "Flottille is finishing, starting in a moment…",
+            Waiting::Starting => "Flottille is starting…",
+            Waiting::Another => "Waiting for another Flottille to stop, which holds the store…",
         }
     }
 }
@@ -406,11 +501,53 @@ fn lock_held(paths: &Paths) -> bool {
         .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
 }
 
+/// A daemon this command started.
+struct Started {
+    daemon: Child,
+    /// The hold on `Paths::starting`, kept until the daemon holds its lock or ended without.
+    gate: Option<File>,
+    /// Where what it writes begins in the daemon's log.
+    log_from: u64,
+}
+
+impl Started {
+    /// Why it ended before it listened: the sentence it ended with, else the panic's, else how it
+    /// ended.
+    fn why_ended(&self, paths: &Paths, status: ExitStatus) -> String {
+        let log = std::fs::read(paths.log()).unwrap_or_default();
+        let from = usize::try_from(self.log_from).unwrap_or(usize::MAX);
+        let wrote = String::from_utf8_lossy(log.get(from..).unwrap_or_default()).into_owned();
+        format!(
+            "the daemon did not start: {}; its log is {}",
+            last_words(&wrote).unwrap_or_else(|| status.to_string()),
+            paths.log().display()
+        )
+    }
+}
+
+/// What a daemon that failed said last: `main` ends with `flottille: <why>`, a panic with its
+/// message under the line that says where.
+fn last_words(wrote: &str) -> Option<String> {
+    let name = concat!(env!("CARGO_PKG_NAME"), ": ");
+    let lines: Vec<&str> = wrote.lines().collect();
+    let said = lines.iter().rposition(|line| line.starts_with(name));
+    let why = match said {
+        Some(at) => lines[at..].join(" ")[name.len()..].to_owned(),
+        None => {
+            let at = lines
+                .iter()
+                .rposition(|line| line.contains(" panicked at "))?;
+            (*lines.get(at + 1)?).to_owned()
+        }
+    };
+    Some(why.trim().to_owned()).filter(|why| !why.is_empty())
+}
+
 /// [`start_daemon`], by one client at a time: the one that holds `Paths::starting` starts it and
 /// keeps the hold until it holds its lock (or ended without), so that clients that start at once
 /// start one daemon. `None` when another client is starting one, or one listens or holds its lock
 /// already.
-fn start_daemon_once(paths: &Paths) -> Result<Option<Child>> {
+fn start_daemon_once(paths: &Paths) -> Result<Option<Started>> {
     let gate = (|| -> Result<File> {
         ensure_private_dir(&paths.runtime)?;
         Ok(OpenOptions::new()
@@ -434,23 +571,24 @@ fn start_daemon_once(paths: &Paths) -> Result<Option<Child>> {
     if lock_held(paths) || UnixStream::connect(paths.socket()).is_ok() {
         return Ok(None);
     }
-    let mut daemon = start_daemon(paths)?;
-    let deadline = Instant::now() + START_TIMEOUT;
-    while !lock_held(paths) && daemon.try_wait()?.is_none() && Instant::now() < deadline {
-        std::thread::sleep(POLL);
-    }
-    Ok(Some(daemon))
+    let (daemon, log_from) = start_daemon(paths)?;
+    Ok(Some(Started {
+        daemon,
+        gate,
+        log_from,
+    }))
 }
 
 /// Starts `flottille daemon` in its own session, detached from this terminal, its output in the
-/// daemon's log.
-fn start_daemon(paths: &Paths) -> Result<Child> {
+/// daemon's log, whose length before it is given with it.
+fn start_daemon(paths: &Paths) -> Result<(Child, u64)> {
     ensure_private_dir(&paths.state)?;
     let log = OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .open(paths.log())?;
+    let log_from = log.metadata()?.len();
     let mut command = Command::new(program_to_start(std::env::current_exe()?));
     command
         .arg("daemon")
@@ -473,7 +611,7 @@ fn start_daemon(paths: &Paths) -> Result<Child> {
             Ok(())
         });
     }
-    Ok(command.spawn()?)
+    Ok((command.spawn()?, log_from))
 }
 
 /// The program a daemon is started from: this one, or, when it was replaced while it ran
@@ -871,5 +1009,46 @@ mod tests {
             assert!(Instant::now() < deadline, "{:?}", daemon.leaders());
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// The window does not wait for a daemon that is slow to start: it is told to say it and to
+    /// try again, and why once that lasted too long.
+    #[test]
+    fn the_window_is_told_of_a_daemon_slow_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let paths = Paths {
+            runtime: folder("runtime"),
+            state: folder("state"),
+            config: folder("config"),
+            data: folder("data"),
+        };
+        ensure_private_dir(&paths.runtime).unwrap();
+        std::fs::write(paths.lock(), format!("{}\n", std::process::id())).unwrap();
+        let lock = File::open(paths.lock()).unwrap();
+        lock.try_lock().unwrap();
+
+        let error = for_the_window(paths.clone())().unwrap_err();
+
+        assert!(
+            error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<flottille_window::link::Finishing>()),
+            "{error}"
+        );
+        assert!(!paths.log().exists(), "it started another daemon");
+    }
+
+    #[test]
+    fn what_a_daemon_that_failed_said_last_is_read_in_its_log() {
+        let failed = "flottille daemon: updating the store\nflottille: file is not a database\n";
+        assert_eq!(
+            last_words(failed).as_deref(),
+            Some("file is not a database")
+        );
+        let panicked = "\nthread 'main' (7) panicked at src/daemon.rs:1:2:\nno room left\n\
+                        note: run with `RUST_BACKTRACE=1`\n";
+        assert_eq!(last_words(panicked).as_deref(), Some("no room left"));
+        assert_eq!(last_words("flottille daemon: listening\n"), None);
     }
 }
