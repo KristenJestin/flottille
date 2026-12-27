@@ -2310,11 +2310,18 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   Agents, each folded under its heading and its count; a task's line says its state's mark, its
   title, its ticket and pull request and its state, `Stuck 4 days` as the window's, and a tap
   unfolds its sessions, each opening its page on its machine; its agents that run, by the name the
-  bot gave each), nothing of its tasks above the messages, its
+  bot gave each; then, while it listens to something, **Listens to** (#2550, `docs/bots.md`, "What it
+  listens to"): each subscription folded under its title and its last sign (`2 h ago`, `Nothing heard
+  yet`, `Now, held back by its condition`, or a tag, `Paused`, `Too many`), and unfolded what it
+  listens to and its condition, the bot's note, its last three events, what the limit held back and
+  what was lost, **Pause** or **Resume**, and **Remove**, which asks first; for a viewer, neither. The
+  words are those of `flottille_protocol::listens`, on the phone's clock. A bot of a daemon of before,
+  which has no `bot.listens`, has no such section), nothing of its tasks above the messages, its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
   tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send` and says
   `Tidying its memory…` while the bot does, as the window's (`tidying` of the view state, and `waits`,
   what a message that waits for it says).
+  What another program announced reads `woken by app.timer, Finished`, what it was told under it.
   Its work (#2087) is drawn only while its **Show its work** is on, as on the window: what it told,
   the user's messages, its cards and Flottille's lines stay; a request stays where it came.
 - **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
@@ -2328,7 +2335,10 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   by its kind and ids only, as the gate's requests are; a tap opens the bot's page.
 - **Motion**: a bot's row comes and goes with `animateItem`, its state's words and its mark
   cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the rail's sheet rises and
-  falls, its sections unfold and fold under their headings, a task's line unfolds and fades in,
+  falls, its sections unfold and fold under their headings, **Listens to** unfolding whole with the
+  first subscription and folding away with the last; a subscription's line unfolds and folds away, its
+  chevron turns, its title, its sign and its times cross-fade, its inks move as it is paused, its ear
+  lights as something is heard, an event unfolds over those before it; a task's line unfolds and fades in,
   folds away when done or dropped, its mark turns to the spinner while it is in progress, its title and state cross-fade, its chevron turns and its sessions unfold
   (`PANEL`, `ENTER`); a session attached to a task unfolds and fades in under its line and on its
   card, and folds away when it leaves; a card's changed lines cross-fade, its skeleton fades into
