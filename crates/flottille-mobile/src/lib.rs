@@ -31,7 +31,7 @@ pub use face::{FaceLife, FaceLook};
 pub use face_choice::{FaceFamily, FaceOption, FaceSurprise};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
-pub use listens::{ListenHeard, ListenSaid, ListenView, NoteWords};
+pub use listens::{ListenHeard, ListenSaid, ListenView, NoteWords, listen_said};
 pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};
 pub use panic::{PANIC_FILE, keep_panics, last_panic};
 pub use start::{StartAgent, StartChoices, StartLimit, StartPlace, StartRepository};
