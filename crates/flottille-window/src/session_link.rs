@@ -625,6 +625,9 @@ pub enum SessionUpdate {
     /// A bot's page: its tasks (`bot.tasks`), read again as they change and as the sessions
     /// attached to them do.
     BotTasks(crate::bot_tasks::Tasks),
+    /// A bot's page: what it listens to (`bot.listens`), read again as it changes and as
+    /// something of it is heard.
+    BotListens(crate::listens::Listens),
     /// What the live view of the browser viewed heard (#1734): a frame, or a refusal.
     BrowserLive(crate::live_view::LiveNews),
 }
@@ -656,6 +659,7 @@ impl SessionUpdate {
             SessionUpdate::OptionsRefused(_) => "options refused".into(),
             SessionUpdate::Browsers(_) => "browsers".into(),
             SessionUpdate::BotTasks(_) => "bot tasks".into(),
+            SessionUpdate::BotListens(_) => "bot listens".into(),
             SessionUpdate::BrowserLive(_) => "browser live view".into(),
         }
     }
@@ -1209,6 +1213,8 @@ struct Stale {
     browsers: bool,
     /// A bot's tasks.
     tasks: bool,
+    /// What a bot listens to.
+    listens: bool,
     /// When the first of them was marked.
     since: Option<Instant>,
 }
@@ -1463,6 +1469,7 @@ impl Link {
         let mut attached: HashSet<String> = HashSet::new();
         if self.bot.load(Ordering::SeqCst) {
             attached = self.read_tasks(&mut conn)?;
+            self.read_listens(&mut conn)?;
             tasks_read = true;
         }
         let mut next_commands = Instant::now() + COMMANDS_EVERY;
@@ -1518,7 +1525,11 @@ impl Link {
                 if stale.browsers {
                     self.read_browsers(&mut conn)?;
                 }
-                if stale.tasks || (!tasks_read && self.bot.load(Ordering::SeqCst)) {
+                let bot_now = !tasks_read && self.bot.load(Ordering::SeqCst);
+                if stale.listens || bot_now {
+                    self.read_listens(&mut conn)?;
+                }
+                if stale.tasks || bot_now {
                     attached = self.read_tasks(&mut conn)?;
                     tasks_read = true;
                 }
@@ -1597,6 +1608,10 @@ impl Link {
                     || name == "remote.sessions")
             {
                 stale.tasks = true;
+                stale.since.get_or_insert_with(Instant::now);
+            }
+            if tasks_read && name == "bot_listen.changed" && data["bot"] == root {
+                stale.listens = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
             // A following that pauses or resumes is the follower's subscription.
@@ -2204,6 +2219,16 @@ impl Link {
             .collect();
         self.send(SessionUpdate::BotTasks(tasks));
         Ok(attached)
+    }
+
+    /// What a bot listens to, sent. A machine of before knows none of it: its page has no such
+    /// section.
+    fn read_listens(&self, conn: &mut Conn) -> Result<(), String> {
+        if let Ok(answer) = conn.ask("bot.listens", json!({"bot": self.root}))? {
+            let listens = crate::listens::Listens::of(&answer);
+            self.send(SessionUpdate::BotListens(listens));
+        }
+        Ok(())
     }
 
     fn read_browsers(&self, conn: &mut Conn) -> Result<(), String> {

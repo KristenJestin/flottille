@@ -5666,6 +5666,14 @@ impl Shell {
                     );
                 }
             },
+            Outcome::Listened { act, refused } => {
+                let (done, not_done) = act.said();
+                let said = match refused {
+                    None => Toast::success(done),
+                    Some(why) => Toast::failure(not_done).detail(why),
+                };
+                toast(said, cx);
+            }
             Outcome::Renamed { refused } => gpui_design_system::toast(
                 match refused {
                     None => gpui_design_system::Toast::success("Session renamed"),
@@ -8792,7 +8800,9 @@ impl Shell {
         }
         if let Some(page) = self.main.read(cx).session_page() {
             let conversation = page.read(cx).conversation().clone();
+            let listens = page.read(cx).bot_listen_list().clone();
             conversation.update(cx, |view, cx| view.tick(now, cx));
+            listens.update(cx, |list, cx| list.tick(now, cx));
         }
         if let Some(page) = self.project_settings.clone() {
             // The project's file is the user's to edit by hand too.

@@ -53,7 +53,8 @@ use gpui_kit::{
 };
 
 use crate::actions::{
-    Answer, AttachedFile, Command, Pasted, Picture, RepositoryStatus, RunAct, RunAnswer, RunFrom,
+    Answer, AttachedFile, Command, ListenAct, Pasted, Picture, RepositoryStatus, RunAct, RunAnswer,
+    RunFrom,
 };
 use crate::attachments::{Attachments, STILL_SCALING};
 use crate::browsers::{BrowserCard, BrowserList};
@@ -72,6 +73,7 @@ use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::leaves::LeaveList;
 use crate::link::{Connect, Updates};
 use crate::links_card::{LinksCard, Open};
+use crate::listens::ListenList;
 use crate::loading::{CONVERSATION_AFTER, ConversationLoading, Opening, SessionStarting, Start};
 use crate::mode::ModeSwitch;
 use crate::model::Place;
@@ -625,6 +627,8 @@ pub struct SessionPage {
     tree: Vec<TreeAgent>,
     /// A bot's open tasks, the Tasks section of its rail (`docs/bots.md`, "Its rail").
     bot_tasks: Entity<crate::bot_tasks::TaskList>,
+    /// What it listens to, in its rail too.
+    bot_listens: Entity<ListenList>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
     /// An agent was shown before the tree was read: `set_tree` checks that it is in it.
@@ -974,6 +978,10 @@ impl SessionPage {
             launches: HashMap::new(),
             tree: Vec::new(),
             bot_tasks: cx.new(|_| crate::bot_tasks::TaskList::new(shell.clone())),
+            bot_listens: {
+                let page = cx.entity().downgrade();
+                cx.new(|_| ListenList::new(page))
+            },
             providers: Providers::default(),
             unchecked: false,
             statuses: HashMap::new(),
@@ -1268,14 +1276,19 @@ impl SessionPage {
         // Its sessions' links open on the machine the bot runs on.
         let machine = head.as_ref().and_then(|head| head.bot.machine.clone());
         self.bot_tasks
-            .update(cx, |list, _| list.set_machine(machine));
+            .update(cx, |list, _| list.set_machine(machine.clone()));
+        if let Some(head) = &head {
+            self.bot_listens
+                .update(cx, |list, cx| list.set_bot(&head.bot.name, machine, cx));
+        }
         // Once, when it becomes a bot's page: its head is set again at each change of its state.
         if let Some(shown) = head.as_ref().map(|head| head.bot.show_work) {
             let first = self.bot.is_none();
             // Its rail is the session's, with its tasks and its agents (#2124).
             if first {
-                let tasks = self.bot_tasks.clone();
-                self.rail.update(cx, |rail, cx| rail.set_bot(tasks, cx));
+                let (tasks, listens) = (self.bot_tasks.clone(), self.bot_listens.clone());
+                self.rail
+                    .update(cx, |rail, cx| rail.set_bot(tasks, listens, cx));
             }
             self.conversation.update(cx, |view, cx| {
                 if first {
@@ -1347,6 +1360,11 @@ impl SessionPage {
     /// The bot's task `id` as its page last read it.
     pub fn bot_task(&self, id: u64, cx: &App) -> Option<crate::bot_tasks::Task> {
         self.bot_tasks.read(cx).tasks().find(id).cloned()
+    }
+
+    /// What the bot listens to, the last section of its rail.
+    pub fn bot_listen_list(&self) -> &Entity<ListenList> {
+        &self.bot_listens
     }
 
     /// The bot's open tasks, the Tasks section of its rail.
@@ -2631,6 +2649,12 @@ impl SessionPage {
         );
     }
 
+    /// The user pauses, resumes or removes what the bot listens to, on the bot's machine: the list
+    /// follows its event.
+    pub fn act_on_listen(&mut self, listen: u64, act: ListenAct, cx: &mut Context<Self>) {
+        self.perform(Command::Listen { listen, act }, cx);
+    }
+
     /// The user withdraws a leave: the daemon takes it back, and the list follows its event.
     pub fn withdraw_leave(&mut self, writer: &str, session: &str, cx: &mut Context<Self>) {
         self.perform(
@@ -3475,6 +3499,10 @@ impl SessionPage {
             SessionUpdate::OptionsRefused(reason) => {
                 let options = self.reply.read(cx).options.clone();
                 options.update(cx, |options, cx| options.refused(reason, cx));
+            }
+            SessionUpdate::BotListens(listens) => {
+                self.bot_listens
+                    .update(cx, |list, cx| list.set(listens, cx));
             }
             // The list at the top reads them, and each task's card in the conversation.
             SessionUpdate::BotTasks(tasks) => {
@@ -13245,11 +13273,15 @@ pub struct SessionRail {
     /// open at first (#1690).
     agents_open: bool,
     workspace_open: bool,
-    /// A bot's page's rail: its open tasks, then its agents, and no other section (#2124). Which
-    /// are unfolded is the shell's, which keeps it for the bot (#2251).
+    /// A bot's page's rail: its open tasks, its agents, then what it listens to, and no other
+    /// section (#2124, #2365). Which are unfolded is the shell's, which keeps it for the bot
+    /// (#2251).
     bot: Option<Entity<crate::bot_tasks::TaskList>>,
+    listens: Option<Entity<ListenList>>,
     /// How far its Tasks are scrolled within their height.
     tasks_scroll: ScrollHandle,
+    /// The same of what it listens to.
+    listens_scroll: ScrollHandle,
     /// The "⋯" of each of a bot's agents: open its conversation, stop it.
     bot_agent_menus: HashMap<String, Entity<Menu>>,
     /// The scroll to a task shown from its card, while it moves.
@@ -13363,7 +13395,9 @@ impl SessionRail {
             place_known: false,
             agents_open: true,
             bot: None,
+            listens: None,
             tasks_scroll: ScrollHandle::new(),
+            listens_scroll: ScrollHandle::new(),
             bot_agent_menus: HashMap::new(),
             scrolling: None,
             workspace_open: true,
@@ -13712,10 +13746,17 @@ impl SessionRail {
         self.renders
     }
 
-    /// Makes it a bot's rail: its tasks, then its agents.
-    fn set_bot(&mut self, tasks: Entity<crate::bot_tasks::TaskList>, cx: &mut Context<Self>) {
+    /// Makes it a bot's rail: its tasks, its agents, then what it listens to.
+    fn set_bot(
+        &mut self,
+        tasks: Entity<crate::bot_tasks::TaskList>,
+        listens: Entity<ListenList>,
+        cx: &mut Context<Self>,
+    ) {
         cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
+        cx.observe(&listens, |_, _, cx| cx.notify()).detach();
         self.bot = Some(tasks);
+        self.listens = Some(listens);
         cx.notify();
     }
 
@@ -14137,6 +14178,7 @@ impl BotSection<'_> {
                 .into_any_element(),
             list: div().opacity(unfolded).child(self.list).into_any_element(),
             open: unfolded,
+            there: 1.,
             scroll: self.scroll.clone(),
             area: Box::new(move |space, height| {
                 div()
@@ -15076,9 +15118,9 @@ impl Render for SessionRail {
                 cx,
             ));
         }
-        // A bot's rail: its open tasks, then its agents, each counted by its heading, all in sight
-        // at once (#2124, #2251), and what waits for the user, pinned under them as in a session's
-        // (#2327); nothing else of a session's.
+        // A bot's rail: its open tasks, its agents, then what it listens to when it does (#2365),
+        // each counted by its heading, all in sight at once (#2124, #2251), and what waits for the
+        // user, pinned under them as in a session's (#2327); nothing else of a session's.
         if let Some(tasks) = self.bot.clone() {
             // A task shown from its card: its section scrolls it into sight once it is drawn, its
             // line a little under the top.
@@ -15146,7 +15188,7 @@ impl Render for SessionRail {
                 return div().id("rail").size_full().test_support();
             }
             use crate::bot_tasks as ids;
-            let sections = [
+            let mut sections = vec![
                 BotSection {
                     name: ids::TASKS_SECTION,
                     heading: ids::TASKS_HEADING,
@@ -15165,21 +15207,45 @@ impl Render for SessionRail {
                     scroll: &self.agents_scroll,
                     list: agents.into_any_element(),
                 },
-            ]
-            .map(|section| {
-                let open = self
-                    .page
-                    .upgrade()
-                    .and_then(|page| page.read(cx).bot_section_open(section.name, cx))
-                    .unwrap_or(true);
-                section.drawn(open, &self.page, &rail, window, cx)
-            });
+            ];
+            // What it listens to is a section only while it listens to something: it unfolds with
+            // the first and folds away with the last.
+            let listens = self.listens.clone();
+            let count = listens.as_ref().map_or(0, |list| list.read(cx).count());
+            let there = fade("rail-listens-there", count > 0, PANEL, window, cx);
+            if let Some(list) = listens.clone().filter(|_| there > 0.) {
+                sections.push(BotSection {
+                    name: crate::listens::SECTION,
+                    heading: crate::listens::HEADING,
+                    title: "Listens to",
+                    count,
+                    area: crate::listens::AREA,
+                    scroll: &self.listens_scroll,
+                    list: list.into_any_element(),
+                });
+            }
+            let mut sections: Vec<_> = sections
+                .into_iter()
+                .map(|section| {
+                    let open = self
+                        .page
+                        .upgrade()
+                        .and_then(|page| page.read(cx).bot_section_open(section.name, cx))
+                        .unwrap_or(true);
+                    section.drawn(open, &self.page, &rail, window, cx)
+                })
+                .collect();
+            if let Some(section) = sections.get_mut(2) {
+                section.there = there;
+            }
+            let removal = listens.map(|list| ListenList::confirm(&list, cx));
             return div()
                 .id("rail")
                 .size_full()
                 .flex()
                 .flex_col()
                 .opacity(shown)
+                .children(removal)
                 .child(
                     div()
                         .flex_1()
@@ -15188,7 +15254,7 @@ impl Render for SessionRail {
                         .pt(space::SM)
                         .pb(space::XS)
                         .child(crate::rail_layout::Sections {
-                            sections: sections.into(),
+                            sections,
                             gap: space::MD,
                         }),
                 )
