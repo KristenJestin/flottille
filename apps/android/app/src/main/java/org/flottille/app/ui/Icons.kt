@@ -65,6 +65,8 @@ object Icons {
     val Eye = icon("eye", "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z", circle(12f, 12f, 3f))
     val Panel = icon("panel", "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z", "M15 5v14")
     val Ear = icon("ear", "M5 12a7 7 0 0 1 14 0", "M8.5 12a3.5 3.5 0 0 1 7 0", "M12 12v8")
+    val Sheet = icon("sheet", "M7 3.5h7l4 4v13H7z", "M14 3.5v4h4", "M9.5 12h6M9.5 15.5h6")
+    val Share = icon("share", "M12 15V4M8 7.5L12 4l4 3.5", "M6 11v8h12v-8")
     val Text = icon("text", "M5 7h14M5 12h14M5 17h9")
     val Trash = icon("trash", "M4.5 6.75h15M9.75 6.75V4.5h4.5v2.25M6.75 6.75l1.05 12.75h8.4l1.05-12.75")
     val More = icon("more", circle(5f, 12f, 1f), circle(12f, 12f, 1f), circle(19f, 12f, 1f))

@@ -125,6 +125,17 @@ fun Markdown(
     }
 }
 
+/** Markdown held whole under a finger, with no selection of its own: a passage of a document, drawn as a message is. */
+@Composable
+internal fun MarkdownPassage(source: String, onCopied: () -> Unit, onLink: (String) -> Unit) {
+    val ink = LocalPalette.current.text
+    val document = remember(source) { parser.parse(source) }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) { MarkdownBlocks(document, ink, Actions(onCopied, onLink), 0) }
+}
+
+/** The words of [source], without its marks. */
+internal fun wordsOf(source: String): String = plainText(parser.parse(source))
+
 /** A message's text, whatever draws it: a real selection, whose menu [Markdown] says. */
 @Composable
 internal fun Selectable(
@@ -182,7 +193,7 @@ private fun MarkdownBlock(node: Node, ink: Color, actions: Actions, depth: Int) 
                 BasicText(inlines(node, palette, actions), style = Body.copy(color = ink))
             }
         }
-        is Heading -> BasicText(inlines(node, palette, actions), style = heading(node.level).copy(color = ink))
+        is Heading -> BasicText(inlines(node, palette, actions), style = titleStyle(node.level).copy(color = ink))
         is BulletList -> ListBlock(node.children().map { "•" to it }, ink, actions, depth + 1)
         is OrderedList -> {
             val start = node.markerStartNumber ?: 1
@@ -215,7 +226,7 @@ private fun MarkdownBlock(node: Node, ink: Color, actions: Actions, depth: Int) 
     }
 }
 
-private fun heading(level: Int): TextStyle = when (level) {
+internal fun titleStyle(level: Int): TextStyle = when (level) {
     1 -> TextStyle(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
     2 -> TextStyle(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
     else -> TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)

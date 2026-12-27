@@ -74,6 +74,8 @@ data class Entry(
     val given: List<GivenLine> = emptyList(),
     /** A message of the user that quotes: what they wrote, cut at its quotes, drawn in place of [text]. */
     val parts: List<Part> = emptyList(),
+    /** The version of a document a `document` entry is the card of; none for the rest. */
+    val document: DocumentCard? = null,
 )
 
 /**
@@ -263,6 +265,8 @@ data class Conversation(
     val listens: List<Listen> = emptyList(),
     /** What says, under them, that the bot's machine hears no program itself; none otherwise. */
     val deaf: String? = null,
+    /** The documents the bot or the session handed, the last changed first; empty on a machine of before. */
+    val documents: List<Document> = emptyList(),
 )
 
 /**
@@ -294,6 +298,89 @@ data class NoteWords(val words: String, val code: Boolean)
 
 /** An event of a subscription's: what it [said] and [at] what time; [held] when it woke nobody. [key] tells its row from the others. */
 data class ListenHeard(val key: String, val said: String, val at: String, val held: Boolean)
+
+/**
+ * The card of a version of a document handed in a conversation (`docs/documents.md`): [line] what the
+ * document is about, [said] what the version changed; [newer] once another was handed since, which
+ * makes a line of the card; [corrected] once the user corrected it.
+ */
+data class DocumentCard(
+    val document: String,
+    val title: String,
+    val kind: String,
+    val version: Long,
+    val line: String = "",
+    val said: String = "",
+    val newer: Boolean = false,
+    val corrected: Boolean = false,
+)
+
+/** A document in the rail; its last [version] is the user's when [byUser], changed [at] ([choices] left to choose in it). */
+data class Document(
+    val id: String,
+    val title: String,
+    val kind: String,
+    val version: Long,
+    val byUser: Boolean,
+    val at: Long,
+    val choices: Int = 0,
+)
+
+/** One version of a document: what it changed in one line. */
+data class DocumentVersion(val number: Long, val byUser: Boolean, val said: String, val at: Long)
+
+/**
+ * A document as its page reads it: [text] its Markdown, whole, [author] whom its versions are of;
+ * [lastCopy] when its machine does not answer, and this is its last copy.
+ */
+data class DocumentText(
+    val title: String,
+    val author: String,
+    val version: Long,
+    val byUser: Boolean,
+    val at: Long,
+    val text: String,
+    val passages: List<DocumentPassage>,
+    val versions: List<DocumentVersion> = emptyList(),
+    val lastCopy: Boolean = false,
+)
+
+/** What a version is read against: nothing (as it was), the one before it, or the one its agent handed before it. */
+enum class DocumentAgainst { Nothing, Before, Handed }
+
+/** A version of a document against the version [from], or as it was when that is null; [said] is what it changed. */
+data class DocumentCompared(val from: Long?, val to: Long, val said: String, val passages: List<DocumentPassage>)
+
+/**
+ * What a document's page draws and holds under a finger. [kind] is `title`, `item`, `table` or
+ * `text`; [level] a title's level, or how many items it is under; [mark] stands before an item. It is
+ * its [markdown], or [words] or [rows] once compared; [change] is `added`, `removed`, `changed` or
+ * `moved`, empty when it is as it was; [mine] when the user corrected it; [choices] what both wrote of it.
+ */
+data class DocumentPassage(
+    val kind: String,
+    val level: Int = 0,
+    val mark: String = "",
+    val markdown: String = "",
+    val words: List<DocumentWords> = emptyList(),
+    val rows: List<DocumentRow> = emptyList(),
+    val change: String = "",
+    val mine: Boolean = false,
+    val choices: List<DocumentChoice> = emptyList(),
+)
+
+/** Words of a comparison: [change] is `added`, `removed` or empty. */
+data class DocumentWords(val words: String, val change: String = "")
+
+/** A row of a compared table. */
+data class DocumentRow(val cells: List<List<DocumentWords>>, val change: String = "")
+
+/**
+ * A passage both wrote, the user's words being in the text: [other] is the others, as Markdown (empty
+ * for a passage taken out), [said] whose they are, [take] the button that takes them, [kept] and
+ * [taken] what is said once it is done.
+ */
+data class DocumentChoice(val id: Long, val said: String, val other: String, val take: String, val kept: String, val taken: String)
 
 /**
  * A request of an agent's that waits for Allow or Deny. What the card says comes from the core as
@@ -372,7 +459,8 @@ class Picture(val mime: String, val bytes: ByteArray, val name: String = "", val
 
 /**
  * A passage of the conversation the user quoted to answer it, and their [answer] (empty: the quote
- * goes alone); [agent] and [seq] are where it was written, the conversation and its entry.
+ * goes alone); [agent] and [seq] are where it was written, the conversation and its entry; [agent] is
+ * empty for a passage of a document, written in no message.
  */
 data class Quote(val text: String, val answer: String, val agent: String, val seq: Long)
 
@@ -612,6 +700,18 @@ interface Phone {
 
     /** Removes what the bot listens to as [listen] (`bot.listen_remove`). */
     suspend fun removeListen(machine: String, listen: Long)
+
+    /** The document [document] of [machine] as it says now, or its last copy while that machine does not answer. */
+    suspend fun document(machine: String, document: String): DocumentText
+
+    /** The version [number] of a document [against] another, what changed marked in it. */
+    suspend fun documentVersion(machine: String, document: String, number: Long, against: DocumentAgainst): DocumentCompared
+
+    /** Takes the other words of the passage [choice] both wrote ([take]), or keeps the user's. */
+    suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean)
+
+    /** Puts the version [number] of a document back: the number of the new version. */
+    suspend fun restoreDocument(machine: String, document: String, number: Long): Long
 
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)

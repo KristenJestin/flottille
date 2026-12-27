@@ -5,6 +5,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.flottille.core.BotChanges
 import org.flottille.core.BotSettings
 import org.flottille.core.Conversation
+import org.flottille.core.DocumentAgainst
+import org.flottille.core.DocumentCompared
+import org.flottille.core.DocumentText
 import org.flottille.core.FlottilleCore
 import org.flottille.core.HubCard
 import org.flottille.core.Listen
@@ -289,6 +292,40 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** The core's own words. */
     override fun listenSaid(listen: Listen, bot: String, now: Long, zone: java.time.ZoneId, twelve: Boolean): ListenSaid =
         FlottilleCore.listenSaid(listen, bot, now, zone, twelve)
+
+    /** What each document says, by its id, and its versions against others; what was asked of them, in order. */
+    val documents = mutableMapOf<String, DocumentText>()
+    val versions = mutableMapOf<Pair<Long, DocumentAgainst>, DocumentCompared>()
+    val chosen = mutableListOf<Pair<Long, Boolean>>()
+    val restored = mutableListOf<Long>()
+
+    override suspend fun document(machine: String, document: String): DocumentText {
+        refuse("document")
+        return documents[document] ?: throw PhoneException("there is no document $document", gone = true)
+    }
+
+    override suspend fun documentVersion(machine: String, document: String, number: Long, against: DocumentAgainst): DocumentCompared {
+        refuse("documentVersion")
+        return versions[number to against] ?: throw PhoneException("the document has no version $number")
+    }
+
+    /** As its machine: nothing of that passage is left to choose. */
+    override suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) {
+        refuse("choosePassage")
+        chosen += choice to take
+        val read = documents.getValue(document)
+        val passages = read.passages.map { passage ->
+            val chosen = passage.choices.firstOrNull { it.id == choice } ?: return@map passage
+            passage.copy(markdown = if (take) chosen.other else passage.markdown, choices = passage.choices - chosen)
+        }
+        documents[document] = read.copy(passages = passages)
+    }
+
+    override suspend fun restoreDocument(machine: String, document: String, number: Long): Long {
+        refuse("restoreDocument")
+        restored += number
+        return documents.getValue(document).version + 1
+    }
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) {
         sending?.await()

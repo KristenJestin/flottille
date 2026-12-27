@@ -6,10 +6,11 @@ and keeps, each version of it kept too (#2248, decided with the maintainer on a 
 2026-12-22).
 
 **Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
-the documents of the user's other machines; and in the window (#2418) the card, the document read
-beside its conversation, its versions. **Not yet**: the text corrected in the window, with what is
-left to choose; the last copy of a document of a machine that is off, read there; then Share, the
-search and the phone.
+the documents of the user's other machines; in the window (#2418) the card, the document read
+beside its conversation, its versions; and on the phone (#2555) all of it read, chosen and shared.
+**Not yet**: the text corrected in the window, with what is left to choose; the last copy of a
+document of a machine that is off, read there; then Share and the search; a passage corrected on
+the phone.
 
 ## Where it is
 
@@ -67,7 +68,7 @@ Two passages that share no word are never one written again: one deleted, one ad
 What is left to choose stays until the user takes the agent's words or keeps theirs, writes one or
 the other themselves, or the agent no longer says it. Each has a number, never given to another
 passage of the document. The merge is a pure function of three texts
-(`flottille_core::document::merge`), with a table of cases for tests.
+(`flottille_protocol::document::merge`), with a table of cases for tests.
 
 A correction written from a text that is no longer the document's (`document.edit`'s `from`: the
 agent handed a version meanwhile) is merged the same way. When what is there now is the user's own,
@@ -146,6 +147,32 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
 - A version handed while the document is read goes in where it changed something, marked a moment,
   and the text stays where the user reads. A long one builds what is in sight.
 - A document of another machine is the same: its session's page asks that machine.
+
+## On the phone
+
+As the maintainer validated it on a prototype (2026-12-27).
+
+- **The card** is the window's. A tap opens the document over the whole page; on the line a card
+  before folds to, the version of that card as it was; on **See what changed**, what it changed.
+- **The document is its passages**, each drawn as a message's Markdown is, a table whole; those in
+  sight alone are composed. A line in the margin marks those the user corrected since the last text
+  the agent handed, in whichever client. It is read again as its machine says it changed.
+- **What both wrote** is under the user's words: `Ada wrote meanwhile`, the other words, **Keep
+  mine** and **Take Ada's** (**Take the agent's** in a session).
+- **Its versions** are behind the button that says which is shown: a tap on one says what it changed
+  since the one before, on the first, what it said. The bar above says so, with **Restore**, which
+  puts back the version compared from, or the one shown as it was.
+- **A passage held** is quoted to the bot with the next message, or copied. A quote of a document
+  names no message it was written in. **Share** copies the whole as Markdown, or hands it to the
+  phone's own sheet.
+- **Its machine is off**: the phone reads the newest of the copies the user's other machines keep
+  and of what it read itself, held in memory alone, and says from when it is. The versions, what is
+  left to choose and Restore wait for that machine.
+- **The rail** of a bot has Documents, as the window's; a session's are under its agents.
+- **Not corrected there yet**: a tap on a passage says that it is corrected in the window.
+
+What is merged, compared and cut in passages is `flottille_protocol::document`, one code for the
+daemon, the window and the phone's core.
 
 ## Bounds
 

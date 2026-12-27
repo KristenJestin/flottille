@@ -152,6 +152,31 @@ class RealPhone(
 
     override suspend fun removeListen(machine: String, listen: Long) = guarded { core.removeListen(machine, listen) }
 
+    override suspend fun document(machine: String, document: String): DocumentText =
+        guarded { core.document(machine, document) }.let { read ->
+            DocumentText(
+                read.title, read.author, read.version.toLong(), read.byUser, read.at.toLong(), read.text, read.passages.map { it.toPassage() },
+                read.versions.map { DocumentVersion(it.number.toLong(), it.byUser, it.said, it.at.toLong()) }, read.lastCopy,
+            )
+        }
+
+    override suspend fun documentVersion(machine: String, document: String, number: Long, against: DocumentAgainst): DocumentCompared {
+        val other = when (against) {
+            DocumentAgainst.Nothing -> org.flottille.core.ffi.DocumentAgainst.NOTHING
+            DocumentAgainst.Before -> org.flottille.core.ffi.DocumentAgainst.BEFORE
+            DocumentAgainst.Handed -> org.flottille.core.ffi.DocumentAgainst.HANDED
+        }
+        return guarded { core.documentVersion(machine, document, number, other) }.let { read ->
+            DocumentCompared(read.from?.toLong(), read.to.toLong(), read.said, read.passages.map { it.toPassage() })
+        }
+    }
+
+    override suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) =
+        guarded { core.choosePassage(machine, document, choice, take) }
+
+    override suspend fun restoreDocument(machine: String, document: String, number: Long): Long =
+        guarded { core.restoreDocument(machine, document, number) }
+
     override suspend fun reply(machine: String, bot: String, text: String, delivery: String) =
         guarded { core.reply(machine, bot, text, delivery) }
 
@@ -315,6 +340,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         entry.task.toLong(), entry.work, entry.ledTo.toLong(), entry.at.toLong(),
                         entry.given.map { GivenLine(it.kind, it.text, it.about) },
                         entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong()) },
+                        entry.document?.let { DocumentCard(it.document, it.title, it.kind, it.version.toLong(), it.line, it.said, it.newer, it.corrected) },
                     )
                 },
                 children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt(), it.led, it.parent) },
@@ -334,6 +360,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 waits = page.waits,
                 listens = page.listens.map { Listen(it.id.toLong(), it.title, it.paused, it.kept) },
                 deaf = page.deaf,
+                documents = page.documents.map { Document(it.id, it.title, it.kind, it.version.toLong(), it.byUser, it.at.toLong(), it.choices.toInt()) },
             )
         },
         requests = requests.map {
@@ -366,5 +393,13 @@ internal fun ViewState.toPhoneView(): PhoneView {
         },
     )
 }
+
+private fun org.flottille.core.ffi.DocumentPassage.toPassage() = DocumentPassage(
+    kind, level.toInt(), mark, markdown, words.map { it.toWords() },
+    rows.map { row -> DocumentRow(row.cells.map { cell -> cell.map { it.toWords() } }, row.change) }, change, mine,
+    choices.map { DocumentChoice(it.id.toLong(), it.said, it.other, it.take, it.kept, it.taken) },
+)
+
+private fun org.flottille.core.ffi.DocumentWords.toWords() = DocumentWords(words, change)
 
 private fun org.flottille.core.ffi.TunnelView.toTunnel() = Tunnel(tunnel, machine, run, port.toInt(), localPort.toInt())

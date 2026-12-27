@@ -17,7 +17,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -70,6 +72,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -100,6 +103,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
@@ -545,11 +549,29 @@ fun SessionPage(
         )
     }
 
+    // The document over the page, drawn from what it was open on while it leaves.
+    var reading by rememberSaveable(key, stateSaver = Reading.Kept) { mutableStateOf<Reading?>(null) }
+    var shownReading by remember(key) { mutableStateOf(reading) }
+    if (reading != null) shownReading = reading
+    val documentOpen = animateFloatAsState(if (reading != null) 1f else 0f, Motion.spec(Motion.PANEL), label = "document over the page")
+    val underDocument = covered(reading != null)
+
     // A page of the bot's settings is over this one, whole.
     var underSettings by remember(key) { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(palette.bg).testTag("page")) {
+        // Under a document it goes back a little, and says nothing to a screen reader.
+        Column(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = -24.dp.toPx() * documentOpen.value
+                    alpha = 1f - 0.6f * documentOpen.value
+                }
+                .then(if (underDocument) Modifier.clearAndSetSemantics {} else Modifier)
+                .background(palette.bg)
+                .testTag("page"),
+        ) {
             val project = view.projects.firstOrNull { p -> p.sessions.any { it.machine == key.machine && it.agent == key.agent } }?.name
             // The tree's icon has its amber dot while an agent under the session waits for the user.
             val childIds = page?.children?.map { it.agent }.orEmpty().toSet()
@@ -564,7 +586,7 @@ fun SessionPage(
                     Triple(view.members.firstOrNull { member -> member.name == it.machine }, badgeOf(machine?.state), "${it.machine}, $on")
                 },
                 listening = sending.isNotEmpty(),
-                inSight = !covered(browsing != null || underSettings),
+                inSight = !covered(browsing != null || underSettings || reading != null),
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
                 title = bot?.name ?: row?.headerLine(view.leads(row)) ?: page?.title.orEmpty(),
@@ -602,7 +624,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onDocument = { reading = it }, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -688,7 +710,18 @@ fun SessionPage(
         Sheet(visible = treeOpen, title = "Agents of this session", aside = "Read only", tag = "tree", onClose = { treeOpen = false }) {
             val waiting = (view.requests.filter { it.machine == key.machine }.map { it.agent } +
                 view.asks.filter { it.machine == key.machine }.map { it.agent }).toSet()
-            TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting)
+            TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting) {
+                val documents = page?.documents.orEmpty()
+                if (documents.isNotEmpty()) {
+                    Column(Modifier.padding(horizontal = Space.Lg, vertical = Space.Sm)) {
+                        Label("DOCUMENTS ${documents.size}", Modifier.padding(Space.Sm), style = Type.Small.copy(fontWeight = FontWeight.Medium), color = palette.mute)
+                        DocumentLines(documents, now, none = null) {
+                            treeOpen = false
+                            reading = Reading(it)
+                        }
+                    }
+                }
+            }
         }
         val listening = rememberListening(phone, key, page, bot?.name.orEmpty(), readOnly, zone, now, onToast)
         Sheet(visible = railOpen && bot != null, title = "Tasks and agents", tag = "bot-rail-sheet", onClose = { railOpen = false }) {
@@ -703,6 +736,11 @@ fun SessionPage(
                 },
                 onLink = { url -> opening.open("rail:$url", null, url, true) },
                 onFile = opening.file,
+                documents = page?.documents.orEmpty(),
+                onDocument = {
+                    railOpen = false
+                    reading = Reading(it)
+                },
             )
         }
         ListenRemoval(listening)
@@ -756,6 +794,33 @@ fun SessionPage(
             },
             onCancel = { askingFull = false },
         )
+        AnimatedVisibility(
+            visible = reading != null,
+            enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it },
+            exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it },
+        ) {
+            shownReading?.let { shown ->
+                DocumentPage(
+                    phone = phone,
+                    machine = key.machine,
+                    reading = shown,
+                    listed = page?.documents?.firstOrNull { it.id == shown.document },
+                    open = reading != null,
+                    online = online,
+                    readOnly = readOnly,
+                    zone = zone,
+                    now = now,
+                    whom = bot?.name ?: "the agent",
+                    onLook = { look -> if (reading != null) reading = Reading(shown.document, look) },
+                    onQuote = if (!composing) null else ({ passage ->
+                        if (passage.isNotBlank()) quotes += Quoting(quoted++, passage, "", 0)
+                    }),
+                    onLink = { url -> opening.open("document:$url", null, url, false) },
+                    onToast = onToast,
+                    onClose = { reading = null },
+                )
+            }
+        }
         AnimatedVisibility(
             visible = browsing != null,
             enter = slideInVertically(Motion.spec(Motion.PANEL)) { it / 8 } + fadeIn(Motion.spec(Motion.PANEL)),
@@ -1022,6 +1087,7 @@ private fun ConversationList(
     onQuote: ((Entry, String) -> Unit)?,
     onQuotedGone: () -> Unit,
     onOpenSession: (String, String) -> Unit,
+    onDocument: (Reading) -> Unit,
     onOlder: suspend () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -1284,6 +1350,7 @@ private fun ConversationList(
                                     "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening, line.entry.files.firstOrNull())
                                     "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession, { url -> opening.open("task:$url", null, url, true) }, opening.file)
                                     "dropped" -> DroppedLine(line.entry)
+                                    "document" -> line.entry.document?.let { HandedCard(it, onDocument) }
                                     else -> {
                                         val told = line.entry.seq
                                         val offered = if (showWork || told !in offers) null else {
@@ -1689,7 +1756,7 @@ private fun TreeRow(title: String, line: String, depth: Int, waits: Boolean, end
  * what each does; the ended ones folded under one line until a tap.
  */
 @Composable
-private fun TreeRows(title: String, agent: String, working: Boolean, children: List<Child>, waiting: Set<String>) {
+private fun TreeRows(title: String, agent: String, working: Boolean, children: List<Child>, waiting: Set<String>, under: @Composable () -> Unit = {}) {
     val palette = LocalPalette.current
     val isEnded = { child: Child -> child.doing.startsWith("ended") || child.doing.startsWith("failed") }
     val (ended, live) = children.partition(isEnded)
@@ -1731,6 +1798,7 @@ private fun TreeRows(title: String, agent: String, working: Boolean, children: L
                 }
             }
         }
+        under()
     }
 }
 
@@ -2229,7 +2297,7 @@ private fun ModeChoices(mode: String, onChoose: (String) -> Unit) {
 
 /**
  * A passage of the conversation quoted into the composer ([id] names its chip), where it was
- * written ([agent], [seq]) and the user's [answer], typed right after its chip. [remove] folds its
+ * written ([agent], [seq]; no agent for a passage of a document) and the user's [answer], typed right after its chip. [remove] folds its
  * chip away: from then on it is not sent, and the page forgets it once it is gone.
  */
 class Quoting(val id: Long, val text: String, val agent: String, val seq: Long) {

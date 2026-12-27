@@ -237,8 +237,8 @@ internal fun runningAgents(children: List<org.flottille.core.Child>, bot: String
  * A bot's rail, the window's, as a sheet from its page's header (`docs/bots.md`, "Its rail"): its
  * open tasks, what waits for the user first, then its agents. Its sections are unfolded at first and
  * all in sight at once, each scrolling inside past its share of the sheet; each task is folded under
- * its line. A section the user folds stays so for that bot. What it listens to is a third, there only
- * while it listens to something.
+ * its line. A section the user folds stays so for that bot. Under them the documents it handed, a tap
+ * on which opens one ([onDocument]), and what it listens to, there only while it listens to something.
  */
 @Composable
 internal fun BotRail(
@@ -249,6 +249,8 @@ internal fun BotRail(
     onOpen: (String, String) -> Unit,
     onLink: (String) -> Unit = {},
     onFile: (FileLink) -> Unit = {},
+    documents: List<org.flottille.core.Document> = emptyList(),
+    onDocument: (String) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val open = tasks.filter { it.open }.withIndex().sortedWith(compareBy<IndexedValue<Task>>({ railRank(it.value) }, { it.index })).map { it.value }
@@ -267,6 +269,9 @@ internal fun BotRail(
                 Label("No agent running.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
             }
             Unfolding(agents, id = { it.agent }) { AgentLine(it) }
+        },
+        RailPart("Documents", documents.size, "rail-documents") {
+            DocumentLines(documents, listening.now, "No document yet. Ask ${listening.bot} for a summary, a plan or a note.", onDocument)
         },
         RailPart("Listens to", listening.listens.size, "rail-listens", present = listening.listens.isNotEmpty()) { ListenLines(listening) },
     )

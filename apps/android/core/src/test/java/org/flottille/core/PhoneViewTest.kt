@@ -215,15 +215,15 @@ class PhoneViewTest {
                 machine = "server", agent = "a1", title = "Fix the login", mode = "full", state = "working", working = true,
                 child = false, ended = false, more = true,
                 entries = listOf(
-                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = listOf(org.flottille.core.ffi.Part("look", 0u, "", "", 0uL), org.flottille.core.ffi.Part("", 1u, "Merged", "a1", 2uL))),
-                    org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList()),
-                    org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList()),
+                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = listOf(org.flottille.core.ffi.Part("look", 0u, "", "", 0uL), org.flottille.core.ffi.Part("", 1u, "Merged", "a1", 2uL)), document = null),
+                    org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList(), document = null),
+                    org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList(), document = null),
                 ),
                 children = listOf(
                     org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u, led = false, parent = "b1"),
                 ),
                 runs = listOf(org.flottille.core.ffi.RunView(run = "r1", line = "pnpm dev", url = "http://localhost:5173/")),
-                bot = false, tasks = emptyList(), tasksRead = false, tidying = null, waits = null, listens = emptyList(), deaf = null,
+                bot = false, tasks = emptyList(), tasksRead = false, tidying = null, waits = null, listens = emptyList(), deaf = null, documents = emptyList(),
             ),
             requests = listOf(
                 RequestView(
@@ -305,8 +305,12 @@ class PhoneViewTest {
                 machine = "server", agent = "b1", title = "Ada", mode = "ask", state = "working", working = true,
                 child = false, ended = false, more = false,
                 entries = listOf(
-                    org.flottille.core.ffi.Entry(seq = 6uL, kind = "task", text = "Add the export", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 3uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList()),
-                    org.flottille.core.ffi.Entry(seq = 7uL, kind = "thought", text = "The export first.", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = true, ledTo = 8uL, at = 9uL, given = listOf(org.flottille.core.ffi.GivenLine(kind = "memory", text = "Three lines", about = "memo")), parts = emptyList()),
+                    org.flottille.core.ffi.Entry(seq = 6uL, kind = "task", text = "Add the export", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 3uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList(), document = null),
+                    org.flottille.core.ffi.Entry(seq = 7uL, kind = "thought", text = "The export first.", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = true, ledTo = 8uL, at = 9uL, given = listOf(org.flottille.core.ffi.GivenLine(kind = "memory", text = "Three lines", about = "memo")), parts = emptyList(), document = null),
+                    org.flottille.core.ffi.Entry(
+                        seq = 8uL, kind = "document", text = "The week", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList(),
+                        document = org.flottille.core.ffi.DocumentCard(document = "d1", title = "The week", kind = "Summary", version = 2uL, line = "Eleven merged.", said = "Numbers added", newer = false, corrected = true),
+                    ),
                 ),
                 children = emptyList(), runs = emptyList(), bot = true,
                 tasks = listOf(
@@ -323,6 +327,7 @@ class PhoneViewTest {
                 ),
                 tasksRead = true, tidying = "Tidying its memory…", waits = "Read right after",
                 listens = listOf(org.flottille.core.ffi.ListenView(id = 5uL, title = "Backup failed", paused = true, kept = "{}")), deaf = "server hears no program itself",
+                documents = listOf(org.flottille.core.ffi.DocumentView(id = "d1", title = "The week", kind = "Summary", version = 3uL, byUser = true, at = 9uL, choices = 1u)),
             ),
         ).toPhoneView()
         assertEquals(
@@ -341,9 +346,11 @@ class PhoneViewTest {
             listOf(
                 Entry(6, "task", "Add the export", task = 3, at = 9),
                 Entry(7, "thought", "The export first.", work = true, ledTo = 8, at = 9, given = listOf(GivenLine("memory", "Three lines", "memo"))),
+                Entry(8, "document", "The week", at = 9, document = DocumentCard("d1", "The week", "Summary", 2, "Eleven merged.", "Numbers added", corrected = true)),
             ),
             page.entries,
         )
+        assertEquals(Document("d1", "The week", "Summary", 3, byUser = true, at = 9, choices = 1), page.documents.single())
         assertEquals(
             Task(
                 3, "Add the export", "in_progress", "In progress", true,

@@ -172,6 +172,21 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** Removes what a bot listens to. */
     suspend fun removeListen(machine: String, listen: Long) = core.removeListen(machine, listen.toULong())
 
+    /** A document as it says now (`document.show`), or its last copy. */
+    suspend fun document(machine: String, document: String) = core.document(machine, document)
+
+    /** A version of a document against another (`document.compare`). */
+    suspend fun documentVersion(machine: String, document: String, number: Long, against: org.flottille.core.ffi.DocumentAgainst) =
+        core.documentVersion(machine, document, number.toULong(), against)
+
+    /** Takes the other words of a passage both wrote, or keeps the user's (`document.choose`). */
+    suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) =
+        core.choosePassage(machine, document, choice.toULong(), take)
+
+    /** Puts a version of a document back (`document.restore`). */
+    suspend fun restoreDocument(machine: String, document: String, number: Long): Long =
+        core.restoreDocument(machine, document, number.toULong()).toLong()
+
     /** The answers to the ask `asked`, one [Reply] per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         core.answerAsk(machine, agent, asked.toULong(), replies)
