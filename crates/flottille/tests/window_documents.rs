@@ -1413,32 +1413,29 @@ fn typing_in_a_document_of_two_thousand_lines_draws_no_slow_frame(cx: &mut TestA
     println!("opened and settled in {:?}", start.elapsed());
     written_after(&shell, cx, 1, "");
 
-    let (mut taken, mut still) = (Vec::new(), Vec::new());
+    let (mut keys, mut after) = (Vec::new(), Vec::new());
     for _ in 0..60 {
-        // The same frame drawn whole with nothing typed, for what the page itself costs.
-        let start = Instant::now();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.simulate_next_frame(cx)
-        });
-        still.push(start.elapsed());
+        // The key, with the frame that shows it; then the one after, the header's word fading.
         let start = Instant::now();
         cx.simulate_input("x");
+        keys.push(start.elapsed());
+        let start = Instant::now();
         cx.update(|window, cx| window.simulate_next_frame(cx));
-        taken.push(start.elapsed());
+        after.push(start.elapsed());
         step(&shell, cx);
     }
-    taken.sort();
-    still.sort();
+    keys.sort();
+    after.sort();
     println!(
-        "{} lines, {} bytes: the window drawn whole {:?}, a key and its frame {:?} (the longest {:?})",
+        "{} lines, {} bytes: a key and its frame {:?} (the longest {:?}), the frame after {:?}",
         long.lines().count(),
         long.len(),
-        still[30],
-        taken[30],
-        taken[59]
+        keys[30],
+        keys[59],
+        after[30]
     );
-    assert!(cfg!(debug_assertions) || taken[57] < Duration::from_millis(16));
+    let frame = Duration::from_millis(16);
+    assert!(cfg!(debug_assertions) || (keys[57] < frame && after[57] < frame));
     let mine = long.replace("many parts.", &format!("many parts.{}", "x".repeat(60)));
     until(&shell, cx, "it is saved", |_| text_of(&user, &id) == mine);
 }
