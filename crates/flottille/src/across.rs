@@ -2660,12 +2660,36 @@ fn taken_by(daemon: &Daemon, holder: &str, task: u64, session: &str, machine: Op
     if crate::subscriptions::held_for(daemon, holder, task).is_empty() {
         return;
     }
+    if let Some(stand_in) = stand_in_of(daemon, holder, session, machine) {
+        crate::subscriptions::hand_to_session(daemon, holder, task, &stand_in);
+    }
+}
+
+/// The session `session` the bot `bot` of this machine led to another one, as a delivery reaches it
+/// from here: its stand-in. `None` for one that ended, or that is none.
+pub(crate) fn reached_there(daemon: &Daemon, bot: &str, session: &str) -> Option<String> {
+    let launch = led_by_ever(daemon, bot, session).filter(|launch| launch.state != "ended")?;
+    stand_in_of(daemon, bot, session, &launch.machine)
+}
+
+/// Whether the bot `bot` of this machine launched `session` on another one with a brief that says its
+/// task's handoff waits: the brief itself is kept of a launch sent with its code alone.
+pub(crate) fn said_to_wait(daemon: &Daemon, bot: &str, session: &str) -> bool {
+    led_by_ever(daemon, bot, session).is_some_and(|launch| {
+        let brief = launch.asked["brief"].as_str();
+        launch.asked["handoff_waits"] == true || brief.is_some_and(crate::bot_handoff::said_to_wait)
+    })
+}
+
+/// The stand-in here of `session`, a session of the machine of key `machine` that serves a task of
+/// `holder`: made when it has none yet.
+fn stand_in_of(daemon: &Daemon, holder: &str, session: &str, machine: &str) -> Option<String> {
     let id = format!("{session}@{machine}");
-    let stand_in = match daemon.read(|store| store.agent(&id)) {
-        Ok(Some(kept)) => kept.id,
+    match daemon.read(|store| store.agent(&id)) {
+        Ok(Some(kept)) => Some(kept.id),
         _ => {
             let Ok(Some(held_by)) = daemon.read(|store| store.agent(holder)) else {
-                return;
+                return None;
             };
             let name = crate::link::remote_of(daemon)
                 .ok()
@@ -2685,18 +2709,17 @@ fn taken_by(daemon: &Daemon, holder: &str, task: u64, session: &str, machine: Op
                 &[],
             );
             match keep_stand_in(daemon, &agent, &name) {
-                Ok(kept) => kept.id,
+                Ok(kept) => Some(kept.id),
                 Err(Refused::Never(why) | Refused::Now(why)) => {
                     eprintln!(
-                        "flottille daemon: task {task}: what it waited for stays with its bot: \
+                        "flottille daemon: session {session}: what its task was kept stays here: \
                          {why}"
                     );
-                    return;
+                    None
                 }
             }
         }
-    };
-    crate::subscriptions::hand_to_session(daemon, holder, task, &stand_in);
+    }
 }
 
 /// The call a bot's machine makes of the machine of a session the bot attached to its task, which
@@ -6627,6 +6650,7 @@ fn launching(daemon: &Daemon, call: &AskedCall, args: &Value) -> Result<(), Stri
         workspace: None,
         workspace_id: None,
         asked: json!({"kind": word("kind"), "title": word("title"), "task": args["task"],
+            "handoff_waits": crate::bot_handoff::said_to_wait(&word("brief")),
             "mode": crate::judge::mode(daemon, &call.agent).as_str(),
             "lent": crate::bot_talk::bound(daemon, &call.agent),
             "there": {"project": project, "made": false}}),

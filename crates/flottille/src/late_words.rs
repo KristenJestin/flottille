@@ -1,4 +1,4 @@
-//! What an agent says with `report` or `ask` while its place does not answer (#2536;
+//! What an agent says with `report` or `ask`, or as its handoff, while its place does not answer (#2536;
 //! `docs/tools.md`, "Words said from a place that does not answer"). The secrets of the place, its
 //! `.env` files, cannot be read then, and its words may hold one: whom they are for is told at once
 //! that something came and why its words wait, never the words themselves. These follow, masked,
@@ -145,6 +145,42 @@ fn notice(what: &str, why: &str, lost: &str) -> String {
         "{what} cannot be shown yet, as the secrets of its place cannot be read ({why}). It comes \
          by itself once they can. Should Flottille stop before, its words are lost: {lost}."
     )
+}
+
+/// What is kept of a handoff meanwhile begins so.
+const HANDOFF_WAITS: &str = "What it wrote cannot be shown yet";
+
+/// What is kept of the handoff of a session whose place cannot be read, for `why`, until its words
+/// come ([`handoff_comes`]).
+pub(crate) fn handoff(why: &str) -> String {
+    let lost = "its branch and its pull request alone say then where the work stands";
+    notice("What it wrote", why, lost)
+}
+
+/// Whether `text`, kept of a handoff, says that its words wait ([`handoff`]).
+pub(crate) fn handoff_waits(text: &str) -> bool {
+    text.starts_with(HANDOFF_WAITS)
+}
+
+/// `tell` is given the handoff `words`, written in `place`, masked, once it answers: or why they are
+/// lost.
+pub(crate) fn handoff_comes(
+    daemon: &Arc<Daemon>,
+    place: &Place,
+    words: String,
+    tell: impl FnOnce(&Arc<Daemon>, Result<String, String>) + Send + 'static,
+) {
+    let from = SaidFrom::of(daemon, place);
+    let daemon = daemon.clone();
+    tokio::spawn(async move {
+        let read = from.came_back(&daemon).await;
+        let said = read
+            .map(|values| mask_with(&words, &values))
+            .map_err(|why| {
+                format!("what it wrote can no longer be shown, and its words are lost: {why}")
+            });
+        tell(&daemon, said);
+    });
 }
 
 /// How the words of a report of `agent` are had again once they are lost.
@@ -484,6 +520,12 @@ pub(crate) fn overtaken(store: &Store, report: &Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_kept_of_a_handoff_that_waits_is_known_for_it() {
+        assert!(handoff_waits(&handoff("work/app does not answer")));
+        assert!(!handoff_waits("Done: the form."));
+    }
 
     fn report(seq: u64, data: Value) -> Event {
         Event {

@@ -526,6 +526,18 @@ expired) and never from nothing (`docs/tools.md`, "A bot's sessions", the stop o
 - **No handoff**: a session that cannot write one (killed, its turn failed, past its time, or
   ended otherwise meanwhile) leaves none, and the task says so with why; the next session starts
   from the ticket and the branch, its brief saying that none was left.
+- **Written while the session's place does not answer** (#2539): its words may hold a secret that
+  cannot be masked yet, so they wait as those of a report do (`docs/tools.md`, "Words said from a
+  place that does not answer"): in memory alone for a handoff made with `report`; one taken from the
+  session's last message is in that session's own events already, as every message it says. The task keeps that they come, and why; the next
+  session starts without waiting for them, its brief saying so. Once they come, masked, they are
+  kept on the task and given to each session of the task started since (`handoff-words`), on
+  whatever machine; when that one has ended, the task keeps them for the one after; a session that
+  writes a handoff of its own is given none, and when no other is left to read them, the bot is told
+  them. Lost (the
+  workspace removed, a place silent for a day), the task says that there is none and why, and the
+  sessions started since are told. A stop of Flottille loses them, which is said beforehand,
+  and told the same way as it starts again.
 - A session whose task is done or dropped ends at once, as ever.
 - **On the task's card**: a quiet line `Handoff from «Login»` (`«Login» is writing its handoff`
   meanwhile, `No handoff from «Login»: <why>` when none), and under it, with **Show its work**,

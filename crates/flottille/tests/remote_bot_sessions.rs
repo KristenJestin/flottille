@@ -5,7 +5,7 @@
 //! temporary HOME and XDG folders and fake agents.
 
 use crate::remote_asks::offline;
-use crate::remote_deliveries::{off, script};
+use crate::remote_deliveries::{off, on, prompts_with, script, stored_or_prompted};
 use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pc_and_server,
     pc_and_server_with, prompted, runner_user, server_user, sign_in, titled,
@@ -925,6 +925,145 @@ fn a_session_on_another_machine_its_bot_stops_writes_a_handoff_kept_on_the_task(
     eventually("the session's end there", || {
         server.agent(&session)["state"] == "ended"
     });
+}
+
+const SECRET: &str = "hunter2-hunter2";
+const MASKED: &str = "Done: the CSV, signed with [masked].";
+
+/// A session of the server its bot stopped, whose handoff waits for the `.env` of its place, a link
+/// to itself, until [`readable`].
+struct Waiting {
+    _hub: TestHub,
+    pc: Machine,
+    server: Machine,
+    bot: String,
+    mcp: Mcp,
+    secrets: std::path::PathBuf,
+}
+
+impl Waiting {
+    fn new() -> Waiting {
+        let server = server_user(allowing()).with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+        let (_hub, pc, server) = pc_and_server(server, Some(""));
+        script(
+            &server,
+            json!([
+                {"when": "Write your handoff", "do": [
+                    {"mcp": {"tool": "report", "arguments": {
+                        "text": format!("Done: the CSV, signed with {SECRET}.")}}}
+                ]}
+            ]),
+        );
+        let (bot, first, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+        eventually("its first turn there", || {
+            server.agent(&first)["state"] == "idle"
+        });
+        let folder = server.agent(&first)["folder"].as_str().unwrap().to_owned();
+        let secrets = std::path::Path::new(&folder).join(".env");
+        std::os::unix::fs::symlink(".env", &secrets).unwrap();
+        done(&mcp.call("agent_stop", json!({"agent_id": first})));
+        let waiting = Waiting {
+            _hub,
+            pc,
+            server,
+            bot,
+            mcp,
+            secrets,
+        };
+        eventually("the handoff said to wait here", || {
+            waiting.kept()["text"]
+                .to_string()
+                .contains("cannot be shown yet")
+        });
+        waiting
+    }
+
+    /// What the task keeps of the handoff.
+    fn kept(&self) -> Value {
+        the_task(&self.pc, &self.bot)["handoff"].clone()
+    }
+
+    /// The next session the bot launches there for the task.
+    fn next(&self) -> String {
+        let task = the_task(&self.pc, &self.bot)["id"].clone();
+        let next = json!({"kind": "led", "base": "as it is", "machine": "server", "task": task,
+            "title": "Finish it", "brief": "Take the export up again."});
+        id_in(done(&launched(&self.mcp, next)))
+    }
+
+    fn attached(&self, session: &str) -> bool {
+        let sessions = &the_task(&self.pc, &self.bot)["sessions"];
+        sessions.to_string().contains(session)
+    }
+
+    fn readable(&self) {
+        // In one step: never seen missing.
+        let written = self.secrets.with_file_name("written");
+        std::fs::write(&written, format!("WHERE={SECRET}\n")).unwrap();
+        std::fs::rename(written, &self.secrets).unwrap();
+    }
+
+    fn nothing_in_clear(&self) {
+        for machine in [&self.pc, &self.server] {
+            assert_eq!(stored_or_prompted(machine, SECRET), 0, "shown in clear");
+        }
+    }
+}
+
+#[test]
+fn a_handoff_written_in_a_silent_place_there_reaches_the_task_and_its_next_session_masked() {
+    let waiting = Waiting::new();
+    let next = waiting.next();
+    prompted(&waiting.server, "Take the export up again.");
+    eventually("the next one on the task", || waiting.attached(&next));
+
+    waiting.readable();
+
+    prompted(&waiting.server, MASKED);
+    assert_eq!(waiting.kept()["text"], MASKED);
+    waiting.nothing_in_clear();
+}
+
+#[test]
+fn the_words_of_a_handoff_that_come_during_a_launch_are_given_once_to_its_session() {
+    let waiting = Waiting::new();
+    // What the server answers of the launch is slow to be recorded here.
+    let slow = waiting.pc.user.path("slow-call");
+    std::fs::write(&slow, "").unwrap();
+    let next = std::thread::scope(|scope| {
+        let launching = scope.spawn(|| waiting.next());
+        prompted(&waiting.server, "Take the export up again.");
+        waiting.readable();
+        eventually("the words kept", || waiting.kept()["text"] == MASKED);
+        assert_eq!(prompts_with(&waiting.server, MASKED), 0);
+        std::fs::remove_file(&slow).unwrap();
+        launching.join().unwrap()
+    });
+
+    prompted(&waiting.server, MASKED);
+    assert!(waiting.attached(&next));
+    a_while();
+    assert_eq!(prompts_with(&waiting.server, MASKED), 1);
+    waiting.nothing_in_clear();
+}
+
+#[test]
+fn a_handoff_whose_words_a_stop_of_flottille_there_lost_is_said_lost_to_the_bot_s_machine() {
+    let waiting = Waiting::new();
+    let next = waiting.next();
+    prompted(&waiting.server, "Take the export up again.");
+    eventually("the next one on the task", || waiting.attached(&next));
+
+    off(&waiting.server);
+    on(&waiting.server);
+
+    eventually("the handoff said lost here", || {
+        waiting.kept()["state"] == "none"
+    });
+    let why = waiting.kept()["why"].to_string();
+    assert!(why.contains("Flottille stopped before"), "{why}");
+    prompted(&waiting.server, "does not come: Flottille stopped before");
+    waiting.nothing_in_clear();
 }
 
 #[test]

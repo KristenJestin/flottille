@@ -2178,18 +2178,32 @@ tokio::task_local! {
 /// nothing of it is read again on the runtime's thread. Else they are read here, by a thread that
 /// may wait.
 pub fn secrets_of(place: &Place) -> Result<Vec<String>, String> {
+    arrived(place).unwrap_or_else(|| Ok(place.secret_values()))
+}
+
+/// [`secrets_of`] where nothing may wait: why they were not read, when they were not read before.
+pub fn secrets_read(place: &Place) -> Result<Vec<String>, String> {
+    arrived(place).unwrap_or_else(|| Err(crate::subscriptions::NOT_READ.to_owned()))
+}
+
+fn arrived(place: &Place) -> Option<Result<Vec<String>, String>> {
     let read = |arrived: &Mutex<Option<Arrived>>| {
         let arrived = arrived.lock().unwrap();
         let (tops, values) = arrived.as_ref()?;
         (place.tops() == *tops).then(|| values.clone())
     };
-    let arrived = ARRIVED.try_with(read).ok().flatten();
-    arrived.unwrap_or_else(|| Ok(place.secret_values()))
+    ARRIVED.try_with(read).ok().flatten()
 }
 
 /// Reads the secrets of `place` aside, for [`with_read`].
 pub async fn read_of(place: &Place) -> Arrived {
     (place.tops(), place.secrets().await)
+}
+
+/// [`read_of`], a place that cannot be read being one that does not answer
+/// ([`Place::secrets_there`]).
+pub async fn read_strictly(place: &Place) -> Arrived {
+    (place.tops(), place.secrets_there().await)
 }
 
 /// `then`, which masks texts of a place, with what was `read` of it ([`read_of`]): nothing waits
@@ -2235,12 +2249,23 @@ impl Masks {
         place.secrets().await.map(Masks::with)
     }
 
+    /// [`Masks::read`] for what an agent of `place` said, read by another one: a place that cannot
+    /// be read is one that does not answer ([`Place::secrets_there`]).
+    pub async fn read_strictly(place: &Place) -> Result<Masks, String> {
+        place.secrets_there().await.map(Masks::with)
+    }
+
     /// [`Masks::read`] for a call of `tool`: what an agent says ([`speaks`]) is read by others, so
     /// that a place gone, or a secret file that cannot be read, is one that does not answer.
+    /// [`STATUS`] waits for no folder.
     async fn to_play(tool: &str, place: &Place) -> Result<Masks, String> {
-        match speaks(tool) {
-            true => place.secrets_there().await.map(Masks::with),
-            false => Masks::read(place).await,
+        match tool {
+            _ if speaks(tool) => Masks::read_strictly(place).await,
+            STATUS => {
+                let read = |place: Place| async move { place.secrets().await };
+                place.at_once(read).await.map(Masks::with)
+            }
+            _ => Masks::read(place).await,
         }
     }
 
@@ -3919,7 +3944,7 @@ async fn played_through(
         Err(why) => {
             let outcome = match stale(daemon, grant, tool) {
                 Some(refused) => refused,
-                None if speaks(tool) && !given_up.is_cancelled() => {
+                None if (speaks(tool) || tool == STATUS) && !given_up.is_cancelled() => {
                     Box::pin(spoken(daemon, grant, tool, args, cancelled, (key, why))).await
                 }
                 None => Outcome::Failed(why),
@@ -4467,9 +4492,13 @@ fn speaks(tool: &str) -> bool {
     matches!(tool, "report" | "ask" | "ask_user" | "ask_parent")
 }
 
+/// The tool that says how an agent's children do: they work in its place, so that one that does not
+/// answer is when it is asked. It says then what holds no word of theirs (`tree::states`).
+const STATUS: &str = "agent_status";
+
 /// What an agent says ([`speaks`]) from a place that does not answer: it goes through, since why it
 /// can do nothing else is to be heard. Its words wait until they can be masked of the secrets of the
-/// place (`late_words`); nothing is read of it, its last commit included.
+/// place (`late_words`); nothing is read of it, its last commit included. [`STATUS`] too.
 async fn spoken(
     daemon: &Arc<Daemon>,
     grant: &Arc<Grant>,
@@ -4537,8 +4566,17 @@ fn answered_plainly(
     | Outcome::Invalid(text)
     | Outcome::Failed(text)
     | Outcome::Unknown(text)) = outcome;
+    // A child of an agent of another machine works in a place of its own, which may answer: what it
+    // said is shown whole.
+    let (text, limit) = match tool == STATUS && !error {
+        true => (
+            secrets::mask(&text, &std::env::vars_os().collect()),
+            RESULT_LIMIT,
+        ),
+        false => (text, ERROR_LIMIT),
+    };
     Played {
-        text: cut(&deliveries::escape(&text), ERROR_LIMIT),
+        text: cut(&deliveries::escape(&text), limit),
         error,
         word,
         request: None,

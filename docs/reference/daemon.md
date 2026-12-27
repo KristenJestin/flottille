@@ -77,7 +77,8 @@ and a request read them once each. Its answer is masked of what was a secret as 
 ended. `report` and `ask` go through all the same: they name no file, and why the agent can do
 nothing else is to be heard. Whom they are for is told at once that something came; the words wait
 until they can be masked (`late_words`; `docs/tools.md`, "Words said from a place that does not
-answer").
+answer"). `agent_status` goes through too, waiting a second at most (`Place::at_once`), and shows no
+word of a child whose place cannot be read.
 
 The gate looks at a call aside too, as long as a folder is waited for (`mcp::looked_at`). Past it,
 the folders the call names are asked whether they answer (`held::look_at`): one that does not is

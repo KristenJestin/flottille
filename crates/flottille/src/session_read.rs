@@ -281,9 +281,15 @@ pub async fn read(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         let Some(place) = place_read(daemon, grant, &args) else {
             break Vec::new();
         };
-        let values = match place.secrets().await {
+        // What cannot be read is not taken for no secret: what a session said there waits.
+        let values = match place.secrets_there().await {
             Ok(values) => values,
-            Err(why) => return Outcome::Failed(why),
+            Err(why) => {
+                return Outcome::Failed(format!(
+                    "the session cannot be shown yet, as the secrets of its place cannot be read \
+                     ({why}): call session_read again later"
+                ));
+            }
         };
         if tops() == Some(place.tops()) {
             break values;
