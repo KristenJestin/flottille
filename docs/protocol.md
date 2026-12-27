@@ -395,6 +395,10 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.show` | read |
 | `bot.notebook` | read |
 | `bot.tasks` | read |
+| `bot.listens` | read |
+| `bot.listen_pause` | drive |
+| `bot.listen_resume` | drive |
+| `bot.listen_remove` | drive |
 | `bot.set` | drive |
 | `bot.send` | drive |
 | `bot.remove` | drive |
@@ -4270,6 +4274,40 @@ request held for them), as its own window says it; `model` the model it runs on 
 (`{"key", "url"}`), `null` when it has none. A session of another machine is drawn from the ghost
 this machine keeps of it, as that machine's own tree says it. Read only: the bot makes and moves its
 tasks with `bot_task`, and no method changes one for the user.
+
+#### `bot.listens`
+
+`{"bot"?}` → `{"listens": [listen…], "deaf"}`: what the bot listens to, every bot's of this machine
+when it is left out, the oldest first (`docs/bots.md`, "What it listens to"). `deaf` is why this
+machine hears nothing of its own (it has no session bus), `null` when it does or nobody asked yet;
+what the user's other machines hear still comes. A listen is:
+
+```json
+{"id": 3, "bot": "3f9a1c2b7d04", "title": "Practice under 60", "program": "app.timer",
+ "events": ["Finished"], "condition": {"field": "score", "is": "less", "value": 60},
+ "only_when": "score < 60", "note": "Score is out of 100.", "paused": false,
+ "made_at": 1794900000000,
+ "last": [{"name": "Finished", "data": "{\"score\":78}", "value": "78", "at": 1795000200000,
+   "machine": null, "held": "condition", "count": 1}],
+ "too_many": null}
+```
+
+- `events` is `null` for all of them; `condition` and `only_when`, its words, `null` with none.
+- `last`: its last three events, the newest first. `data` is their JSON as text, cut at 300
+  characters, empty when the program sent none; `value` that of the condition's field, `null` when
+  it is not there; `machine` the other machine it was announced on. `held` is why it woke nobody,
+  `null` when it did: `condition`, `too_many` (told with the next wake), `offline` (the bot's agent
+  failed: told once it is back). `count` is how many the row stands for: those of one name held by
+  the limit are one row.
+- `too_many`: `{"held_back", "since", "woken"}` while events were held back by the limit of 6 wakes
+  an hour, less than an hour ago: how many, since when, and how often the bot was woken in the last
+  hour.
+
+#### `bot.listen_pause`, `bot.listen_resume`, `bot.listen_remove`
+
+`{"listen": <id>}` → `{"listen"}`, as it is now, or as it was when removed; `not-found` when there is
+none of that id. A paused one hears nothing, and what waited to be told is dropped. Only the bot
+makes and changes one (`listen`). `bot_listen.changed` says each change.
 
 #### `bot.send`
 

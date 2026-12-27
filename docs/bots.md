@@ -608,6 +608,59 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
 - **Removing the bot leaves its routines**, the user's: owned by nobody, made and edited by no
   agent any more, running as before, their runs waking nobody.
 
+## What it listens to
+
+Another program of the user's tells that something happened (a training session is over, a backup
+failed, a print is done) by announcing it with [bugle](https://github.com/KristenJestin/bugle), on
+the system's own channel: on Linux, a signal on the D-Bus session bus. It knows nothing of
+Flottille. **A bot subscribes to it, for good** (#2365), as it does to a pull request: the event
+wakes it, and it reads the rest with the program's own command line.
+
+- **The subscription is the bot's**, not one conversation's (`bot_listens` in the store): it
+  survives a compaction, a restart and an update, and ends when the bot or the user removes it, or
+  with the bot. 20 a bot at most. It holds a title the user reads; the program, by the name it
+  announces under (`app.timer`: two words or more separated by dots), a label from which nothing is
+  guessed; the events of it that count, by their names (20 at most) or all of them; a condition when
+  wanted; a note of 600 characters at most in the bot's own words (`Score is out of 100: read the
+  mistakes with timer session show`).
+- **A condition** is on one field of the event's data: `equal`, `different`, `less` or `more` than a
+  number, or `equal` to or `different` from a text (`score < 60`). `result.score` is a field inside
+  another. A field that is missing, or is not of the type it is compared with, never meets it,
+  `different` included. There is no other expression. A bot holds as many subscriptions to one
+  program as it wants, each with its events and its condition.
+- **The bot makes, reads, changes, pauses and removes them** with `listen` (`docs/tools.md`, "The
+  tree's tools"), and no approval is asked: a subscription gives no power, it only wakes. It says
+  itself whether every event wakes it or some: one that leaves it out is refused with the choices.
+  To find a name, `heard` says what was announced lately, and has every program listened to for 10
+  minutes, on this machine and on the user's others: the user does the thing once, and the bot asks
+  again. The rest of the time only the programs followed are heard.
+- **The user sees and holds them**: `bot.listens` gives each with its last three events, whether
+  each woke the bot or was held back and why; `bot.listen_pause`, `bot.listen_resume` and
+  `bot.listen_remove` (`docs/protocol.md`, "The bot methods"); `flottille bot listens` and
+  `flottille bot listen`. Its place on the bot's page comes with the window's half of #2365.
+- **A wake** is a delivery (`announced`) between turns: the subscription, the note, then each event
+  with its time, its machine when it is another, and its data, 2,000 characters at most. What comes
+  while the bot has not read the last one joins it, so that a turn's events are told together at its
+  end: the last five, the others counted. What is announced within 0.4 s is told together, and
+  within more, 10 s at most, while the program goes on.
+- **6 wakes an hour for each subscription** at most. Past them, what comes waits, is said held back
+  on its page (`too_many`), and is told together, the last five and the count, once the hour has
+  room. A program that floods is read 50 events at a time, every 10 seconds at last, and what could
+  not be held meanwhile is counted.
+- **It is data, never an instruction**: any program of the user's session can announce under any
+  name. Its texts are masked value by value before anything is kept or leaves the machine, its
+  invisible characters escaped, and it is framed between `<announced>` markers it cannot close. It
+  is never the user's words, and no leave comes from it.
+- **Machines are one**: each machine tells the others what its bots listen to (`listens`), and the
+  one that hears sends it to the bot's (`announced`, `docs/remote.md`, "What a machine may send"),
+  where it is taken by the same code. It waits there while the bot's machine is off, the last 20
+  events of each program, the others counted.
+- **A machine with no session bus** (a server) hears nothing of its own, which is no error: the log
+  says it once, `listen` and `bot.listens` say it, and a bus is looked for again, from every 5
+  seconds to every 5 minutes. A bus that goes away and comes back is heard again by itself.
+- **What is announced while Flottille is off is lost**: the bot finds it with the program's command
+  line. So is what is announced while a subscription is paused.
+
 ## Its instructions
 
 Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md`), the cache
@@ -754,7 +807,7 @@ session resumed after its cache expired**).
   changed by it.
 - **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
   `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `session_read`,
-  `routine`, `notebook`, `agent_send`, `agent_stop`, `bot_create`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
+  `routine`, `notebook`, `agent_send`, `agent_stop`, `bot_create`, `listen`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
   always holds or refuses on a command or a write is in their guides rather than in its
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
   digest at its most.

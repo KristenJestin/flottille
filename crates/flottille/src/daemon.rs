@@ -1195,6 +1195,7 @@ async fn serve(
     crate::quota::check(&daemon);
     crate::routines::check(&daemon);
     crate::unanswered::check(&daemon);
+    crate::listens::refresh(&daemon);
 
     let mut connections = JoinSet::new();
     let reason = loop {

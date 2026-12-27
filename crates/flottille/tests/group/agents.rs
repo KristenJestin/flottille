@@ -37,6 +37,8 @@ mod bot_face;
 mod bot_handoff;
 #[path = "../bot_hide.rs"]
 mod bot_hide;
+#[path = "../bot_listens.rs"]
+mod bot_listens;
 #[path = "../bot_memory.rs"]
 mod bot_memory;
 #[path = "../bot_memory_cli.rs"]
