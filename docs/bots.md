@@ -642,22 +642,37 @@ wakes it, and it reads the rest with the program's own command line.
   with its time, its machine when it is another, and its data, 2,000 characters at most. What comes
   while the bot has not read the last one joins it, so that a turn's events are told together at its
   end: the last five, the others counted. What is announced within 0.4 s is told together, and
-  within more, 10 s at most, while the program goes on.
+  within more, 10 s at most, while the program goes on. A wake its agent failed before reading is
+  told again once the bot is back. Pausing or removing the subscription, or changing its program,
+  its events or its condition, takes back a wake not read yet; another title or note does not.
 - **6 wakes an hour for each subscription** at most. Past them, what comes waits, is said held back
   on its page (`too_many`), and is told together, the last five and the count, once the hour has
-  room. A program that floods is read 50 events at a time, every 10 seconds at last, and what could
-  not be held meanwhile is counted.
+  room.
+- **What nobody waits for never hides what is waited for.** When every subscription to a program
+  names its events, four of them at most in all, each is heard by its name and the others are not
+  heard at all; else the whole program is. A program that says more than can be held (256 events
+  between two reads) loses some: they are counted on each subscription they may concern (`lost`),
+  even when none of what came met its condition, and its next wake says it. This machine listens to
+  100 programs or events at most, the oldest subscriptions first: `listen` says of one past them that
+  it is not heard.
 - **It is data, never an instruction**: any program of the user's session can announce under any
-  name. Its texts are masked value by value before anything is kept or leaves the machine, its
-  invisible characters escaped, and it is framed between `<announced>` markers it cannot close. It
-  is never the user's words, and no leave comes from it.
-- **Machines are one**: each machine tells the others what its bots listen to (`listens`), and the
-  one that hears sends it to the bot's (`announced`, `docs/remote.md`, "What a machine may send"),
-  where it is taken by the same code. It waits there while the bot's machine is off, the last 20
-  events of each program, the others counted.
+  name. Its texts are masked value by value before anything is kept or leaves the machine, then of
+  the secrets of the bot's own place before it is told or shown, its invisible characters escaped,
+  and it is framed between `<announced>` markers it cannot close. It is never the user's words, and
+  no leave comes from it.
+- **Machines are one**: each machine tells the others what its bots listen to, conditions included
+  (`listens`). The one that hears filters by them, with the code that filters on one machine, and
+  sends what is waited for to the bot's (`announced`, `docs/remote.md`, "What a machine may send"),
+  where it is taken by the same code. While the bot's machine is off it waits there: for each
+  subscription, the last five that met it, and the count of the others. What a condition holds back
+  is sent for the page alone, the last three of each name, and only while the machines are linked.
+- **What wakes nobody costs little**: it is taken every 3 seconds at most, one write for all the
+  subscriptions, and the event that says it (`bot_listen.changed`) takes the place of the one before
+  in the store.
 - **A machine with no session bus** (a server) hears nothing of its own, which is no error: the log
   says it once, `listen` and `bot.listens` say it, and a bus is looked for again, from every 5
   seconds to every 5 minutes. A bus that goes away and comes back is heard again by itself.
+- **What was just heard as Flottille stops** is told at its next start.
 - **What is announced while Flottille is off is lost**: the bot finds it with the program's command
   line. So is what is announced while a subscription is paused.
 

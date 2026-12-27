@@ -5,8 +5,10 @@
 //! temporary XDG folders. No window opens on a screen.
 
 use crate::common;
+use crate::window_page_made_again::holding;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::User;
@@ -41,17 +43,26 @@ fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    window_on(user, Arc::new(user.connector()), cx)
+}
+
+fn window_on<'a>(
+    user: &User,
+    connect: Connect,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let env = Environment {
         os_release: user.path("os-release"),
         state_home: user.path("state"),
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
-    let connect: Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(1280.), px(2400.)));
     (shell, cx)
 }
 
+/// Waits for what the daemon answers. The clock stands still meanwhile: what unfolds with the
+/// answer has no height until [`settle`], so it is looked at after, never waited for here.
 fn until(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
@@ -208,12 +219,11 @@ fn the_brave_search_key_is_set_in_the_web_tool_s_settings(cx: &mut TestAppContex
     );
 }
 
-#[gpui_kit::test]
-fn a_key_brave_refused_is_said_under_the_field(cx: &mut TestAppContext) {
+/// A user whose key Brave refused the last time a search used it.
+fn refused() -> User {
     let user = user();
     user.call("key.set", json!({"feature": "web:brave", "secret": KEY}))
         .unwrap();
-    // Brave refused it the last time a search used it.
     user.run(&["daemon", "stop"]);
     let mut kept = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
     let mut refused = kept
@@ -226,11 +236,43 @@ fn a_key_brave_refused_is_said_under_the_field(cx: &mut TestAppContext) {
     kept.put_feature_key(&refused).unwrap();
     drop(kept);
     assert_eq!(web_key(&user)["state"], "refused");
+    user
+}
+
+#[gpui_kit::test]
+fn a_key_brave_refused_is_said_under_the_field(cx: &mut TestAppContext) {
+    let user = refused();
     let (shell, cx) = window(&user, cx);
-    web_page(&shell, cx);
-    until(&shell, cx, "the refusal is said", |cx| {
-        has("web-key-refused", cx)
+    let page = web_page(&shell, cx);
+    until(&shell, cx, "the refusal is listed", |cx| {
+        page.read_with(cx, |page, cx| page.web_key_state(cx) == "refused")
     });
+    settle(cx);
+    assert!(has("web-key-refused", cx), "the refusal is said");
+    assert_eq!(
+        label("web-key-refused", cx).as_deref(),
+        Some("Key: Refused by Brave")
+    );
+}
+
+/// The daemon lists the keys after the page was drawn (#2544): the refusal unfolds under the
+/// field, where a list that came before is simply there.
+#[gpui_kit::test]
+fn a_refusal_listed_once_the_page_is_drawn_unfolds_under_the_field(cx: &mut TestAppContext) {
+    let user = refused();
+    let (connect, held) = holding(&user, "key.list");
+    held.store(true, Ordering::SeqCst);
+    let (shell, cx) = window_on(&user, connect, cx);
+    let page = web_page(&shell, cx);
+    assert!(!has("web-key-refused", cx), "the keys are not listed yet");
+
+    held.store(false, Ordering::SeqCst);
+    until(&shell, cx, "the refusal is listed", |cx| {
+        page.read_with(cx, |page, cx| page.web_key_state(cx) == "refused")
+    });
+    assert!(!has("web-key-refused", cx), "it unfolds from nothing");
+    settle(cx);
+    assert!(has("web-key-refused", cx), "the refusal is said");
     assert_eq!(
         label("web-key-refused", cx).as_deref(),
         Some("Key: Refused by Brave")

@@ -208,11 +208,44 @@ impl Secrets {
 
     /// `text` with the secrets it holds replaced by `[masked]`, as `mask_also` does.
     pub fn mask(&self, text: &str) -> String {
+        self.mask_with_cuts(text, &mut [])
+    }
+
+    /// `pieces`, which follow each other in one text, as they read in that text masked whole: a
+    /// secret over several of them is masked in the one it starts in, and gone from the next ones.
+    pub fn mask_pieces(&self, pieces: &[&str]) -> Vec<String> {
+        let mut end = 0;
+        let mut cuts: Vec<usize> = pieces
+            .iter()
+            .map(|piece| {
+                end += piece.len();
+                end
+            })
+            .collect();
+        let masked = self.mask_with_cuts(&pieces.concat(), &mut cuts);
+        let mut from = 0;
+        cuts.into_iter()
+            .map(|to| masked[std::mem::replace(&mut from, to)..to].to_owned())
+            .collect()
+    }
+
+    /// `text` masked, each of `cuts`, places in it in order, moved to where it is once masked: one
+    /// inside a secret is after its mask.
+    fn mask_with_cuts(&self, text: &str, cuts: &mut [usize]) -> String {
         let mut masked = text.to_owned();
         for value in &self.all() {
-            masked = masked.replace(value.as_str(), MASK);
+            let found: Vec<(usize, usize)> = masked
+                .match_indices(value.as_str())
+                .map(|(at, found)| (at, at + found.len()))
+                .collect();
+            if !found.is_empty() {
+                masked = mask_ranges(&masked, found, cuts);
+            }
         }
-        mask_tokens(&mask_login_fields(&mask_private_keys(&masked)))
+        for find in [private_keys, login_values, token_ranges] {
+            masked = mask_ranges(&masked, find(&masked), cuts);
+        }
+        masked
     }
 
     /// `text`, whose end a cut left out, with that end masked when it is the start of a value
@@ -255,7 +288,7 @@ impl Secrets {
             Some(at) => format!("{MASK}{}", &text[at..]),
             None => text.to_owned(),
         };
-        mask_ranges(&text, key_rest(&text).into_iter().collect())
+        mask_ranges(&text, key_rest(&text).into_iter().collect(), &mut [])
     }
 
     /// How much of `text`, a message still streaming, is settled: masked alone, it reads as it will
@@ -310,6 +343,34 @@ impl Secrets {
     }
 }
 
+/// Where one of `values` may have started at the end of `text`, which may go on: the first place
+/// from which all that is left is the start of one. The end of a value that is there whole starts
+/// none, though it may read as its start; those too short to be masked are left out.
+pub fn begun(text: &str, values: &[String]) -> Option<usize> {
+    values
+        .iter()
+        .filter(|value| value.len() >= VAULT_SHORTEST)
+        .filter_map(|value| {
+            let whole = text.match_indices(value.as_str()).last();
+            let left = text.len() - whole.map_or(0, |(at, _)| at + value.len());
+            let start = (1..value.len().min(left + 1))
+                .rev()
+                .filter(|&end| value.is_char_boundary(end))
+                .find(|&end| text.ends_with(&value[..end]))?;
+            Some(text.len() - start)
+        })
+        .min()
+}
+
+/// Whether one of `values` may lie across the end of `piece`, a part of a longer text: it starts in
+/// it, or the whole of `piece` is inside it.
+pub fn goes_on(piece: &str, values: &[String]) -> bool {
+    begun(piece, values).is_some()
+        || values
+            .iter()
+            .any(|value| value.len() >= VAULT_SHORTEST && value.contains(piece))
+}
+
 /// `masked`, a text `mask` returned, cut in pieces of `chars` characters at most: never inside a
 /// `[masked]`, which a reader of one piece would otherwise see as two strange words.
 pub fn pieces(masked: &str, chars: usize) -> Vec<&str> {
@@ -334,7 +395,7 @@ pub fn pieces(masked: &str, chars: usize) -> Vec<&str> {
 }
 
 /// Where the private key block `text` may hold before `cut` starts, a block masked to its end
-/// line (`mask_private_keys`), or `cut`. A header still coming may start one; a label of another
+/// line (`private_keys`), or `cut`. A header still coming may start one; a label of another
 /// kind does not.
 fn private_key(text: &str, cut: usize) -> usize {
     for begin in KEY_BEGINS {
@@ -381,7 +442,7 @@ fn private_key(text: &str, cut: usize) -> usize {
 }
 
 /// Where each token, JWT or URL's password of `text` is, or may be once the text goes on, from
-/// its first byte to its last: what `mask_tokens` would mask, and its start before it is whole.
+/// its first byte to its last: what `token_ranges` would mask, and its start before it is whole.
 fn tokens(text: &str) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut previous = None;
@@ -1184,32 +1245,45 @@ fn mysql_passwords(text: &str) -> Vec<LoginField> {
     found
 }
 
-/// The string value of each key that names a token, and the credentials of each header that
-/// carries them, masked.
-fn mask_login_fields(text: &str) -> String {
-    let values: Vec<(usize, usize)> = login_fields(text)
+/// Where the string value of each key that names a token is, and the credentials of each header
+/// that carries them.
+fn login_values(text: &str) -> Vec<(usize, usize)> {
+    login_fields(text)
         .into_iter()
         .chain(headers(text))
         .flat_map(|field| field.values)
         .filter(|(start, end)| end > start)
-        .collect();
-    mask_ranges(text, values)
+        .collect()
 }
 
-/// `text` with each of `values` (where a secret starts and ends) masked.
-fn mask_ranges(text: &str, mut values: Vec<(usize, usize)>) -> String {
+/// `text` with each of `values` (where a secret starts and ends) masked, and `cuts` moved as
+/// `Secrets::mask_with_cuts` says.
+fn mask_ranges(text: &str, mut values: Vec<(usize, usize)>, cuts: &mut [usize]) -> String {
+    values.sort();
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(values.len());
+    for (start, end) in values {
+        match ranges.last_mut() {
+            // Inside a value already masked, or past its end: the mask goes on to its end.
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => ranges.push((start, end)),
+        }
+    }
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
-    values.sort();
-    for (start, end) in values {
-        // Inside a value already masked, or past its end: the mask goes on to its end.
-        if start < from {
-            from = from.max(end);
-            continue;
+    let mut cuts = cuts.iter_mut().peekable();
+    for (start, end) in ranges {
+        while let Some(cut) = cuts.next_if(|cut| **cut <= start) {
+            *cut = out.len() + *cut - from;
         }
         out.push_str(&text[from..start]);
         out.push_str(MASK);
+        while let Some(cut) = cuts.next_if(|cut| **cut < end) {
+            *cut = out.len();
+        }
         from = end;
+    }
+    for cut in cuts {
+        *cut = out.len() + *cut - from;
     }
     out.push_str(&text[from..]);
     out
@@ -1392,11 +1466,11 @@ fn key_headers(text: &str) -> Vec<KeyHeader> {
     found
 }
 
-/// Each private key block, to its end line or, without one, what may be a part of the key after
+/// Where each private key block is, to its end line or, without one, what may be a part of the key after
 /// its header (`key_parts`).
-fn mask_private_keys(text: &str) -> String {
+fn private_keys(text: &str) -> Vec<(usize, usize)> {
     let headers = key_headers(text);
-    let mut out = String::with_capacity(text.len());
+    let mut keys = Vec::new();
     let mut done = 0;
     // The formats with no end line after one header: there is none after the next ones.
     let mut endless = Vec::new();
@@ -1406,11 +1480,10 @@ fn mask_private_keys(text: &str) -> String {
         if header.at < done {
             continue;
         }
-        out.push_str(&text[done..header.at]);
         if !endless.contains(&header.format) {
             if let Some((_, end)) = header.format.end(&text[header.from..]) {
-                out.push_str(MASK);
                 done = header.from + end;
+                keys.push((header.at, done));
                 found = false;
                 continue;
             }
@@ -1425,10 +1498,13 @@ fn mask_private_keys(text: &str) -> String {
         done = next.unwrap_or(text.len());
         let block = &text[header.at..done];
         let parts = key_parts(block, header.from - header.at, next.is_some(), &mut found);
-        out.push_str(&mask_ranges(block, parts));
+        keys.extend(
+            parts
+                .into_iter()
+                .map(|(start, end)| (header.at + start, header.at + end)),
+        );
     }
-    out.push_str(&text[done..]);
-    out
+    keys
 }
 
 /// The most words between two lines of a key `key_rest` reads through: a log's prefix, a remark.
@@ -1761,41 +1837,47 @@ fn userinfo(text: &str) -> Option<usize> {
     (end > 0 && text[end..].starts_with('@') && text[..end].contains(':')).then_some(end)
 }
 
-fn mask_tokens(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    'scan: while !rest.is_empty() {
+/// Where each token, JWT and URL's password of `text` is.
+fn token_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    // The character before `at`, none after what is masked: a token may start there.
+    let mut previous = None;
+    'scan: while at < text.len() {
+        let rest = &text[at..];
         if let Some(after) = rest.strip_prefix("://")
             && let Some(end) = userinfo(after)
         {
-            out.push_str("://");
-            out.push_str(MASK);
-            rest = &after[end..];
+            found.push((at + 3, at + 3 + end));
+            at += 3 + end;
+            previous = None;
             continue;
         }
-        let at_start = out.chars().last().is_none_or(|c| !token_char(c));
-        if at_start {
+        if previous.is_none_or(|c| !token_char(c)) {
             if let Some(end) = jwt(rest) {
-                out.push_str(MASK);
-                rest = &rest[end..];
+                found.push((at, at + end));
+                at += end;
+                previous = None;
                 continue;
             }
             for prefix in TOKEN_PREFIXES {
                 if let Some(after) = rest.strip_prefix(prefix) {
                     let body = after.find(|c| !token_char(c)).unwrap_or(after.len());
                     if body >= 16 {
-                        out.push_str(MASK);
-                        rest = &after[body..];
+                        let end = at + prefix.len() + body;
+                        found.push((at, end));
+                        at = end;
+                        previous = None;
                         continue 'scan;
                     }
                 }
             }
         }
         let c = rest.chars().next().expect("rest is not empty");
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
+        at += c.len_utf8();
+        previous = Some(c);
     }
-    out
+    found
 }
 
 #[cfg(test)]
@@ -1984,6 +2066,46 @@ mod tests {
         assert_eq!(pieces("ab[masked]cd", 4), ["ab", "[masked]", "cd"]);
         assert_eq!(pieces(&"é".repeat(5), 2), ["éé", "éé", "é"]);
         assert!(pieces("", 2).is_empty());
+    }
+
+    #[test]
+    fn the_pieces_of_a_text_read_as_they_do_in_it_masked_whole() {
+        let env = BTreeMap::from([("API_TOKEN".into(), "s3cr3t-token-value".into())]);
+        let secrets = Secrets::new(&env, &["open sesame".to_owned()]);
+        for text in [REPLY, "ab open sesame, open sesameopen sesame"] {
+            let masked = secrets.mask(text);
+            for cut in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                let pieces = secrets.mask_pieces(&[&text[..cut], "", &text[cut..]]);
+                assert_eq!(pieces.concat(), masked, "{cut}");
+                assert!(pieces[1].is_empty(), "{cut}");
+                assert!(!pieces[2].starts_with("sesame"), "{cut}");
+            }
+        }
+        assert_eq!(
+            secrets.mask_pieces(&["an op", "en ses", "ame opens"]),
+            ["an [masked]", "", " opens"]
+        );
+        assert!(secrets.mask_pieces(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_value_is_begun_where_the_end_of_a_text_is_its_start() {
+        let values = ["open sesame".to_owned(), "élan vital".to_owned()];
+
+        assert_eq!(begun("say open ses", &values), Some(4));
+        assert_eq!(begun("say o", &values), Some(4));
+        assert_eq!(begun("un é", &values), Some(3));
+        assert_eq!(begun("say open sesame", &values), None);
+        assert_eq!(begun("say open it", &values), None);
+        assert_eq!(begun("a", &["abc".to_owned()]), None);
+        for (piece, across) in [("say open ", true), ("n ses", true), ("say it", false)] {
+            assert_eq!(goes_on(piece, &values), across, "{piece}");
+        }
+        // A value that ends as it starts.
+        let twice = ["hunter2-hunter2".to_owned()];
+        assert_eq!(begun("is hunter2-hunter2", &twice), None);
+        assert_eq!(begun("is hunter2-hunter2h", &twice), Some(18));
+        assert_eq!(begun("is hunter2", &twice), Some(3));
     }
 
     /// `text` streamed in the pieces `pieces` cuts it into, each settled part masked as it comes and
@@ -3053,11 +3175,11 @@ mod tests {
     #[test]
     fn a_value_overlapping_an_earlier_one_extends_the_mask() {
         assert_eq!(
-            mask_ranges("abcdefghij", vec![(1, 4), (3, 8)]),
+            mask_ranges("abcdefghij", vec![(1, 4), (3, 8)], &mut []),
             "a[masked]ij"
         );
         assert_eq!(
-            mask_ranges("abcdefghij", vec![(1, 8), (3, 5)]),
+            mask_ranges("abcdefghij", vec![(1, 8), (3, 5)], &mut []),
             "a[masked]ij"
         );
     }
