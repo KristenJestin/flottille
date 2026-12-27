@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -69,7 +68,8 @@ impl Bus {
             address: format!("unix:path={}", socket.display()),
         };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
+        // Its socket is a file before it listens there.
+        while UnixStream::connect(&socket).is_err() {
             assert!(Instant::now() < deadline, "the private bus never listened");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -146,6 +146,8 @@ struct State {
     hung: bool,
     /// A `Notify` waits until it is let go: a desktop that is slow to start.
     held: bool,
+    /// A `Notify` is shown, and its answer, which says its number, waits until it is let go.
+    unanswered: bool,
     /// How many `Notify` came, held or not.
     came: usize,
 }
@@ -204,6 +206,10 @@ impl Server {
             hints,
             expire_timeout,
         });
+        drop(state);
+        while self.0.lock().unwrap().unanswered {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         id
     }
 
@@ -261,6 +267,11 @@ impl Notifications {
     /// The desktop shows nothing until it is let go.
     pub fn hold(&self, held: bool) {
         self.state.lock().unwrap().held = held;
+    }
+
+    /// The desktop shows what it is told, and says the number of none until it is let go.
+    pub fn hold_answers(&self, held: bool) {
+        self.state.lock().unwrap().unanswered = held;
     }
 
     /// How many calls of `Notify` came, shown or held.
