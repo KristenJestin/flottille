@@ -321,7 +321,7 @@ fn codexs_usage_windows_are_listed_and_follow_its_turns() {
         .find(|line| line.contains("5-hour limit: 67% used, resets "))
         .unwrap_or_else(|| panic!("{said}"));
     assert!(
-        line.contains(" · Weekly limit: 11% used, resets on "),
+        line.contains(" · Weekly limit: 11% used, resets "),
         "{line}"
     );
 

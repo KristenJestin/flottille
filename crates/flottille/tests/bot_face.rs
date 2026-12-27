@@ -1050,3 +1050,23 @@ fn a_sailor_has_a_sheet_with_no_bot_and_no_daemon() {
     assert_eq!(done["scenes"].as_array().unwrap().len(), 1, "{done}");
     assert!(!user.path("state/flottille/flottille.db").exists());
 }
+
+#[test]
+fn a_bot_at_its_usage_limit_says_until_when_and_takes_the_user_s_choice() {
+    let user = clocked();
+    let id = bot(&user, "Ada", &[]);
+    awake(&user, &id);
+    assert_eq!(listed(&user, &id)["quota"], Value::Null);
+
+    user.call("bot.send", json!({"bot": id, "message": "spend"}))
+        .unwrap();
+    eventually("it waits", || listed(&user, &id)["quota"].is_object());
+    let quota = listed(&user, &id)["quota"].clone();
+    assert_eq!(quota["limit"], "Weekly", "{quota}");
+    assert_eq!(quota["resume"], true);
+
+    // Its page's bar acts on it as on a session.
+    user.call("agent.quota_resume", json!({"agent": id, "resume": false}))
+        .unwrap();
+    assert_eq!(listed(&user, &id)["quota"]["resume"], false);
+}

@@ -492,8 +492,8 @@ pub fn known(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
-/// When something resets, in the machine's local time: `at 13:00` today, else its whole date, `on
-/// 28 Dec 2026, 09:00`. `None` for an instant no calendar has.
+/// When something resets, in the machine's local time: `at 13:00` today, else its whole date,
+/// `tomorrow 13:00`, `Monday 28 December, 09:00`. `None` for an instant no calendar has.
 pub fn reset_said(at: u64, now: u64) -> Option<String> {
     reset_said_in(at, now, &jiff::tz::TimeZone::system())
 }
@@ -511,23 +511,22 @@ pub fn reset_retold(title: &str, at: u64, now: u64) -> String {
 }
 
 fn reset_said_in(at: u64, now: u64, zone: &jiff::tz::TimeZone) -> Option<String> {
-    let local = |ms: u64| {
+    let offset = |ms: u64| {
         let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
-        Some(at.to_zoned(zone.clone()))
+        Some(i64::from(zone.to_offset(at).seconds()))
     };
-    let at = local(at)?;
-    let today = local(now).is_some_and(|now| now.date() == at.date());
-    let when = if today {
-        "at %H:%M"
-    } else {
-        "on %-d %b %Y, %H:%M"
+    offset(at)?;
+    let clock = flottille_protocol::usage_limits::Clock {
+        now,
+        offset: &|ms| offset(ms).unwrap_or(0),
+        twelve: false,
     };
-    Some(at.strftime(when).to_string())
+    Some(clock.when(at))
 }
 
 /// The usage limits of a provider's account on one line, as every client says them (`limits` of
-/// `provider.list`): `5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on
-/// 28 Dec 2026, 09:00`, in the machine's local time, the day said when it is not today's. `None`
+/// `provider.list`): `5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets
+/// Monday 28 December, 09:00`, in the machine's local time, the day said when it is not today's. `None`
 /// for a provider that gives none. A window whose reset has passed is left out: a client may show
 /// what it read a while ago.
 pub fn limits_said(limits: &serde_json::Value, now: u64) -> Option<String> {
@@ -574,7 +573,7 @@ mod tests {
             .as_deref(),
             Some(
                 "5-hour limit: 67% used, resets at 13:00 · \
-                 Weekly limit: 11% used, resets on 28 Dec 2026, 09:00"
+                 Weekly limit: 11% used, resets Monday 28 December, 09:00"
             )
         );
         assert_eq!(

@@ -44,6 +44,7 @@
 //!
 //! | Step | What the fake does |
 //! |---|---|
+//! | `{"own": "text"}` | an `assistant` message `claude` writes itself: `<synthetic>`, with no API message's id |
 //! | `{"say": "text"}` | a `message_start` stream event, a `text_delta` stream event, then an `assistant` message with the text |
 //! | `{"stream": ["a", "b"]}` | a `text_delta` stream event for each part, then one `assistant` message with them all |
 //! | `{"think": "text"}` | the same with a `thinking_delta` and a thinking block |
@@ -483,6 +484,11 @@ impl Fake {
                     json!({"type": "rate_limit_event", "session_id": self.session,
                     "uuid": "u-limit", "rate_limit_info": info}),
                 );
+            } else if let Some(text) = step["own"].as_str() {
+                self.send(json!({"type": "assistant", "parent_tool_use_id": null,
+                    "session_id": self.session,
+                    "message": {"model": "<synthetic>", "role": "assistant",
+                        "content": [{"type": "text", "text": text}]}}));
             } else if let Some(kind) = step["limit"].as_str() {
                 let mut info = json!({"status": "rejected", "rateLimitType": kind,
                     "resetsAt": 1792950000});

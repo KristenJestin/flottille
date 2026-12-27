@@ -43,9 +43,7 @@ pub fn said(at: Moment, now: Moment, twelve: bool) -> String {
         0 => time,
         1 => format!("Yesterday {time}"),
         2..=6 => {
-            // 1 January 1970 was a Thursday.
-            let weekday = WEEKDAYS[(at.day() + 3).rem_euclid(7) as usize];
-            format!("{weekday} {time}")
+            format!("{} {time}", weekday(at.day()))
         }
         _ => {
             let (day, month) = day_and_month(at.day());
@@ -68,9 +66,14 @@ pub fn clock(at: Moment, twelve: bool) -> String {
     }
 }
 
+/// The day of the week of a count of days since 1970: 1 January 1970 was a Thursday.
+pub(crate) fn weekday(days: i64) -> &'static str {
+    WEEKDAYS[(days + 3).rem_euclid(7) as usize]
+}
+
 /// The day of the month and the month of a count of days since 1970 (Howard Hinnant's
 /// `civil_from_days`).
-fn day_and_month(days: i64) -> (i64, &'static str) {
+pub(crate) fn day_and_month(days: i64) -> (i64, &'static str) {
     let doe = (days + 719_468).rem_euclid(146_097);
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);

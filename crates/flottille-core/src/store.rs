@@ -2326,7 +2326,7 @@ impl QuotaWait {
 
     pub fn to_json(&self) -> Value {
         json!({"agent": self.agent, "limited": true, "reset_at": self.reset_at,
-            "resume": self.resume, "limited_at": self.limited_at})
+            "resume": self.resume, "limited_at": self.limited_at, "again_at": self.again_at})
     }
 }
 
@@ -5633,7 +5633,8 @@ impl Store {
             (_, Some(data)) => Some(data),
             (_, None) => Some(json!({"agent": agent, "limited": false, "why": why})),
         }
-        .map(|data| append_event(&transaction, "agent.quota", data))
+        // Its conversation keeps the moment.
+        .map(|data| append_agent_event(&transaction, agent, "agent.quota", data))
         .transpose()?;
         transaction.commit()?;
         Ok((after, event))

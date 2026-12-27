@@ -526,10 +526,96 @@ pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Val
         Some(wait) if !agent.is_child() && wait.waits() => {
             // Nothing is resumed at an instant not read.
             let resume = wait.reset_at.is_some() && resumes(daemon, agent, wait);
-            json!({"reset_at": wait.reset_at, "resume": resume, "limited_at": wait.limited_at})
+            // Refused alone, it waits on no limit of its account's.
+            let limits = match wait.again_at {
+                Some(_) => Vec::new(),
+                None => limits(daemon),
+            };
+            let limit = limit_of(&limits, agent);
+            json!({"reset_at": wait.reset_at, "resume": resume, "limited_at": wait.limited_at,
+                "limit": limit.and_then(|limit| name_of(daemon, limit)),
+                "account": shown_account(agent),
+                "tried_at": (wait.tries > 0).then_some(wait.limited_at),
+                "again_at": wait.again_at, "waiting": waiting(daemon, agent)})
         }
         _ => Value::Null,
     }
+}
+
+/// The limit by the name the user reads it by: the model's (`Opus`), else what its provider's words
+/// say of it, else the length of the window of its account that was full (`Weekly`, `5-hour`).
+fn name_of(daemon: &Daemon, limit: &QuotaLimit) -> Option<String> {
+    if let Some(family) = FAMILIES.iter().find(|family| limit.model == **family) {
+        return Some(capitalised(family));
+    }
+    let said = daemon
+        .read(|store| store.events_after(limit.seq.saturating_sub(1), 1))
+        .unwrap_or_default();
+    let said = said
+        .first()
+        .and_then(|event| event.data["message"].as_str());
+    let said = said.unwrap_or_default().to_lowercase();
+    if said.contains("weekly limit") {
+        return Some("Weekly".to_owned());
+    }
+    if said.contains("session limit") || said.contains("5-hour limit") {
+        return Some("5-hour".to_owned());
+    }
+    let windows = limit.windows.as_array()?.iter();
+    let full = windows
+        .filter(|window| used(window) >= Some(100))
+        .max_by_key(|window| window["resets_at"].as_u64())?;
+    flottille_protocol::words::limit_name(full["minutes"].as_u64())
+}
+
+fn capitalised(word: &str) -> String {
+    format!("{}{}", word[..1].to_uppercase(), &word[1..])
+}
+
+/// The account `agent` runs on as the user reads it: `Claude`, `Claude · work` for one that is not
+/// the first.
+fn shown_account(agent: &Agent) -> String {
+    let provider = crate::providers::get(&agent.provider).map_or(&*agent.provider, |p| p.title);
+    match account_of(agent).as_str() {
+        "" | flottille_core::provider::DEFAULT_ACCOUNT => provider.to_owned(),
+        account => format!("{provider} · {account}"),
+    }
+}
+
+/// How many things came for `agent` while it waits: what would have woken it, neither the user's
+/// own message, which is said where it was written, nor what Flottille tells one that does nothing.
+fn waiting(daemon: &Daemon, agent: &Agent) -> usize {
+    let queued = daemon.read(|store| store.deliveries(&agent.id, "queued"));
+    let came = |delivery: &&Delivery| {
+        delivery.kind != approval::USER
+            && delivery.kind != KIND
+            && !NUDGES.contains(&delivery.kind.as_str())
+            && !deliveries::rings_nobody(&delivery.kind, &delivery.id)
+    };
+    queued.unwrap_or_default().iter().filter(came).count()
+}
+
+/// The limit of its account `agent` comes near, as its row says it (`limit_near`): the window used
+/// the most, from [`flottille_protocol::usage_limits::NEAR_PERCENT`] on. `null` for one that waits
+/// on a limit reached, one that ended, and an account whose windows are not known.
+pub fn near(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Value {
+    if agent.is_child() || agent.state.is_final() || wait.is_some_and(QuotaWait::waits) {
+        return Value::Null;
+    }
+    let now = now_ms();
+    let windows = windows_of(daemon, agent);
+    let near = windows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|window| used(window) >= Some(flottille_protocol::usage_limits::NEAR_PERCENT))
+        .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
+        .max_by_key(|window| used(window));
+    near.map_or(Value::Null, |window| {
+        json!({"limit": flottille_protocol::words::limit_name(window["minutes"].as_u64()),
+            "used": window["used_percent"], "reset_at": window["resets_at"],
+            "account": shown_account(agent)})
+    })
 }
 
 /// The number of the event of the last prompt of `id`.
@@ -750,7 +836,7 @@ fn said_of(daemon: &Daemon, limit: &QuotaLimit, now: u64) -> Value {
     let family = FAMILIES.iter().find(|family| limit.model == **family);
     let of = family.map_or_else(
         || "usage limit".to_owned(),
-        |family| format!("{}{} limit", family[..1].to_uppercase(), &family[1..]),
+        |family| format!("{} limit", capitalised(family)),
     );
     let on = match limit.account.as_str() {
         "" | flottille_core::provider::DEFAULT_ACCOUNT => String::new(),
@@ -973,6 +1059,20 @@ pub fn choose(daemon: &Daemon, agent: &Agent, resume: bool) -> Result<Value, Fai
             agent.id
         ))),
     }
+}
+
+/// `agent.quota_try`: the user has the session try now, with what waits for it, in one turn. Refused
+/// again, it waits on.
+pub fn try_now(daemon: &Arc<Daemon>, agent: &Agent) -> Result<Value, Failure> {
+    let wait = daemon
+        .read(|store| store.quota_wait(&agent.id))?
+        .filter(QuotaWait::waits)
+        .filter(|_| agent.state == AgentState::Idle)
+        .ok_or_else(|| {
+            Failure::refused(format!("agent {} does not wait for its quota", agent.id))
+        })?;
+    go(daemon, agent, &wait, TRY);
+    Ok(json!({}))
 }
 
 /// From the daemon's start and the sweep: each limit whose reset (plus the margin) has come is over;

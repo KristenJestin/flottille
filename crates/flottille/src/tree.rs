@@ -4785,6 +4785,8 @@ pub(crate) fn summary_known(
         "compacting": !hushed && crate::compaction::running(daemon, &agent.id),
         // It waits for its quota's reset (`docs/design.md` §5.9): when, and whether it resumes.
         "quota": crate::quota::shown_of(daemon, agent, known.quota.get(&agent.id)),
+        // The limit of its account it comes near, said once by a quiet line of its page.
+        "limit_near": crate::quota::near(daemon, agent, known.quota.get(&agent.id)),
         // What it is about, derived from what it took in hand and kept as last said
         // (`subject::said`): `null` while it held nothing.
         "subject": crate::subject::said(daemon, agent, said),

@@ -86,6 +86,13 @@ struct AgentQuotaResume {
     resume: bool,
 }
 
+/// `agent.quota_try`'s parameters: the session that tries now.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentQuotaTry {
+    agent: String,
+}
+
 /// A depth an agent may have, at most: a root is at 0, and a child, at 1, starts none
 /// (`docs/design.md` §5.1).
 pub const DEPTH_LIMIT: u32 = 1;
@@ -236,7 +243,7 @@ fn say_what_it_waits_for(daemon: &Daemon, agent: &str, sent: &mut Value) {
 /// The `agent.*` methods a bot's agent record answers: those of its conversation's page. The
 /// others act on a session, which a bot is not (no stop, no resume, no rename): its own are
 /// `bot.*`.
-const A_BOTS: [&str; 13] = [
+const A_BOTS: [&str; 15] = [
     "agent.show",
     "agent.page",
     // Its page reads its tree: the bot's record alone, parent of nothing.
@@ -251,6 +258,9 @@ const A_BOTS: [&str; 13] = [
     "agent.unqueue",
     "agent.send_now",
     "agent.answer",
+    // Its bar while it waits for its usage limit.
+    "agent.quota_resume",
+    "agent.quota_try",
 ];
 
 /// Answers an `agent.*` request.
@@ -470,6 +480,12 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let agent = find(daemon, &asked.agent)?;
             refuse_any_child(daemon, &agent, "chooses when it resumes")?;
             crate::quota::choose(daemon, &agent, asked.resume)
+        }
+        "agent.quota_try" => {
+            let AgentQuotaTry { agent } = serde_json::from_value(params)?;
+            let agent = find(daemon, &agent)?;
+            refuse_any_child(daemon, &agent, "tries again")?;
+            crate::quota::try_now(daemon, &agent)
         }
         "agent.unqueue" => {
             let asked: AgentUnqueue = serde_json::from_value(params)?;

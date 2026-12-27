@@ -375,6 +375,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.stop` | drive |
 | `agent.resume` | drive |
 | `agent.quota_resume` | drive |
+| `agent.quota_try` | drive |
 | `agent.reload_tools` | drive |
 | `agent.compact` | drive |
 | `agent.rename` | drive |
@@ -3192,7 +3193,22 @@ agent pins a session.
 
 `{"agent", "resume"}`: whether this session, which waits for its quota's reset, is resumed at it
 (`docs/design.md` §5.9), whatever the setting says. Answers `{"quota"}` as `agent.show` says it,
-and emits `agent.quota`. Refused for a session that does not wait and for a child.
+and emits `agent.quota`. Refused for a session that does not wait and for a child. A bot's page asks
+it too, and `agent.quota_try`.
+
+`quota` of `agent.show`, `agent.list`, `agent.tree` and of a bot is null for one that does not wait,
+else `reset_at` (null when it is not known), `resume`, whether it goes on by itself then, `limited_at`,
+`limit`, the limit's name (`Weekly`, `5-hour`, `Opus`; null when it is not known), `account`, the
+account it is of (`Claude`, `Claude · work`), `tried_at`, when its last try was refused, `again_at`,
+when one refused alone tries again, and `waiting`, how many things came for it meanwhile, the user's
+messages aside. `limit_near` of a session's line is null, else the window of its account used the most,
+from 90%: `limit`, `used` (percent), `reset_at`, `account`.
+
+#### `agent.quota_try`
+
+`{"agent"}`: this session, which waits at a usage limit, tries now with what waits for it, in one turn
+(`docs/design.md` §5.9). Answers `{}`; refused again, it waits on. Refused for a session that does not
+wait and for a child.
 
 #### `agent.options`
 
@@ -4027,7 +4043,7 @@ not offered is absent, and `{}` is only opened:
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
 | `dropped` | `An agent on another machine keeps its mode` | which, the mode and why (`remote.mode_waiting`) | it took its tree's mode, ended, or its machine was removed (`remote.mode_settled`) |
 | `limit` | `GitHub's limit is reached until 22:40` | that what was read last is shown | nothing waits any more (`forge.limit_over`); one that comes back within the hour is waiting and unread again |
-| `usage_limit` | `Claude's usage limit is reached, it resets on 27 Dec 2026, 13:00` | what its sessions do then; `resets_at`, the reset (ms) while it is known, for the client to say in its user's zone | the limit is over (`provider.limit_over`) |
+| `usage_limit` | `Claude's usage limit is reached, it resets Sunday 27 December, 13:00` | what its sessions do then; `resets_at`, the reset (ms) while it is known, for the client to say in its user's zone | the limit is over (`provider.limit_over`) |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 

@@ -413,6 +413,44 @@ fn the_user_s_message_tries_at_once() {
 }
 
 #[test]
+fn a_wait_says_its_limit_its_account_and_what_waits() {
+    let user = user();
+    let id = session(&user, "hello");
+    let said = quota(&user, &id);
+    assert_eq!(said["limit"], "Weekly", "{said}");
+    assert_eq!(said["account"], "Claude");
+    assert_eq!(said["waiting"], 0);
+    assert_eq!(said["tried_at"], Value::Null);
+    assert_eq!(said["again_at"], Value::Null);
+    assert_eq!(listed_quota(&user, &id)["limit"], "Weekly", "a list too");
+
+    let mcp = mcp(&user);
+    woken(&user, &mcp, "look at the export");
+    eventually("it is counted", || quota(&user, &id)["waiting"] == 1);
+}
+
+#[test]
+fn the_user_has_a_session_try_now() {
+    let user = user_with(json!([{"when": "refused your last turn", "do": [
+        limit("You've hit your limit · resets whenever")], "times": 1}]));
+    let id = session(&user, "unreadable");
+    assert_eq!(quota(&user, &id)["reset_at"], Value::Null);
+
+    user.call("agent.quota_try", json!({"agent": id})).unwrap();
+    eventually("it tried, in vain", || {
+        quota(&user, &id)["tried_at"].is_u64()
+    });
+    assert_eq!(prompts(&user).len(), 2);
+
+    // One that does not wait has nothing to try.
+    let other = started(&user, "work");
+    let refused = user
+        .call("agent.quota_try", json!({"agent": other}))
+        .unwrap_err();
+    assert_eq!(refused.0, "refused", "{refused:?}");
+}
+
+#[test]
 fn the_waits_hold_across_a_restart() {
     let user = user();
     let id = session(&user, "hello");
@@ -566,7 +604,7 @@ fn a_reset_with_a_date_is_said_whole() {
         told(&user)[0]["title"],
         format!(
             "Claude's usage limit is reached, it resets {}",
-            local.strftime("on %-d %b %Y, %H:%M")
+            local.strftime("%A %-d %B, %H:%M")
         )
     );
 }
