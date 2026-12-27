@@ -544,6 +544,12 @@ fn the_shell_drawn_again_leaves_the_project_s_composer_as_it_is(cx: &mut TestApp
             break;
         }
     }
+    // An answer that came late (a draft that is none, places that are the same) updates the composer
+    // and changes nothing of it: the next frame of the shell builds it once for that, and is drawn
+    // before the count.
+    composer.update(cx, |_, _| {});
+    shell.update(cx, |_, cx| cx.notify());
+    settle(cx);
     let before = renders(cx);
 
     // The shell is drawn again at each change of the sessions, its sidebar's rows: the composer
