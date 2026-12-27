@@ -344,13 +344,16 @@ impl Secrets {
 }
 
 /// Where one of `values` may have started at the end of `text`, which may go on: the first place
-/// from which all that is left is the start of one. Those too short to be masked are left out.
+/// from which all that is left is the start of one. The end of a value that is there whole starts
+/// none, though it may read as its start; those too short to be masked are left out.
 pub fn begun(text: &str, values: &[String]) -> Option<usize> {
     values
         .iter()
         .filter(|value| value.len() >= VAULT_SHORTEST)
         .filter_map(|value| {
-            let start = (1..value.len())
+            let whole = text.match_indices(value.as_str()).last();
+            let left = text.len() - whole.map_or(0, |(at, _)| at + value.len());
+            let start = (1..value.len().min(left + 1))
                 .rev()
                 .filter(|&end| value.is_char_boundary(end))
                 .find(|&end| text.ends_with(&value[..end]))?;
@@ -2086,6 +2089,11 @@ mod tests {
         assert_eq!(begun("say open sesame", &values), None);
         assert_eq!(begun("say open it", &values), None);
         assert_eq!(begun("a", &["abc".to_owned()]), None);
+        // A value that ends as it starts.
+        let twice = ["hunter2-hunter2".to_owned()];
+        assert_eq!(begun("is hunter2-hunter2", &twice), None);
+        assert_eq!(begun("is hunter2-hunter2h", &twice), Some(18));
+        assert_eq!(begun("is hunter2", &twice), Some(3));
     }
 
     /// `text` streamed in the pieces `pieces` cuts it into, each settled part masked as it comes and
