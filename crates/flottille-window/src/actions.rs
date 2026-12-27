@@ -1365,6 +1365,31 @@ pub struct Changes {
     pub capped: bool,
 }
 
+/// What a machine told of a correction.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Told {
+    Done(Value),
+    /// It answered that it does not do it.
+    Refused {
+        code: String,
+        why: String,
+    },
+    /// Nothing says whether it was done.
+    Unknown(String),
+}
+
+impl Told {
+    /// An error: what is wrong with the request is a refusal, anything else may pass.
+    fn of(code: String, why: String) -> Told {
+        match code.as_str() {
+            "refused" | "not-found" | "invalid-params" | "unknown-method" => {
+                Told::Refused { code, why }
+            }
+            _ => Told::Unknown(why),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Details(Details),
@@ -1649,6 +1674,12 @@ pub enum Outcome {
     },
     /// What a connection that holds a tunnel says of it.
     Tunnel(crate::tunnels::News),
+    /// What was told of the request `number` of a document the user corrects.
+    Corrected {
+        document: String,
+        number: u64,
+        told: Told,
+    },
     /// The daemon's answer to an [`Command::Ask`], or why there is none.
     Asked {
         then: crate::extensions::Then,
@@ -2233,35 +2264,45 @@ impl Actions {
         }
     }
 
-    /// Asks as [`Command::Ask`] does, and says on what it gives, once it is answered, whether it was
-    /// done: for the window that closes, which waits for it.
+    /// Asks `method` of a document the user corrects (`corrections.rs`), as its request `number`:
+    /// what is told of it comes as an [`Outcome::Corrected`], and on what this gives, for the
+    /// window that closes and waits for it.
     pub(crate) fn ask_told(
         &self,
-        method: &str,
+        method: &'static str,
         params: Value,
-        then: crate::extensions::Then,
-    ) -> Receiver<bool> {
-        let (told, done) = channel();
+        document: &str,
+        number: u64,
+    ) -> Receiver<Told> {
+        let (to, told) = channel();
         let (connect, updates, bounds) = (self.connect.clone(), self.updates.clone(), self.bounds);
-        let method = method.to_owned();
+        let document = document.to_owned();
         std::thread::Builder::new()
             .name("flottille-action".into())
             .spawn(move || {
-                let ask = Command::Ask {
-                    method,
-                    params,
-                    then,
+                let asked = connected(&connect)
+                    .and_then(|mut conn| conn.ask_within_coded(method, params, bounds.quick));
+                let told = match asked {
+                    Ok(Ok(answer)) => Told::Done(answer),
+                    Ok(Err(refused)) => {
+                        let unknown = refused.data.as_ref();
+                        match unknown.is_some_and(|data| data["unknown"] == true) {
+                            true => Told::Unknown(refused.message),
+                            false => Told::of(refused.code, refused.message),
+                        }
+                    }
+                    Err(why) => Told::Unknown(why),
                 };
-                let outcome = perform(&connect, None, ask, bounds);
-                let is_done = |answer: &Value| answer["unknown"].is_null();
-                let _ = told.send(matches!(
-                    &outcome,
-                    Outcome::Asked { answer: Ok(answer), .. } if is_done(answer)
-                ));
+                let _ = to.send(told.clone());
+                let outcome = Outcome::Corrected {
+                    document,
+                    number,
+                    told,
+                };
                 let _ = updates.unbounded_send(Update::Done(outcome));
             })
             .expect("a thread for a window's action");
-        done
+        told
     }
 
     pub fn send(&self, command: Command) {

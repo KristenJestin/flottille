@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use flottille_core::document::merge;
 use flottille_core::document::reading::{self, Mark};
@@ -20,6 +21,9 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::document_page::DocumentPage;
 use crate::documents::LIT;
+
+/// How long the user stops writing for before what they corrected is looked for.
+const LOOK: Duration = Duration::from_millis(150);
 
 /// The words the margin's line says.
 pub const CORRECTED: &str = "You corrected this";
@@ -168,13 +172,9 @@ impl Written {
     }
 
     /// Its machine says the text is `text`, of which nothing the user wrote is left to save. What
-    /// the agent wrote is lit a moment.
-    pub fn read(&mut self, text: &str, by_agent: bool, cx: &mut Context<DocumentPage>) {
-        if by_agent {
-            // Its last version is what it handed: nothing is corrected since.
-            self.handed = None;
-        }
-        self.known = text.to_owned();
+    /// the agent wrote is lit a moment. False when the field does not take it, a letter being
+    /// composed in it: what is written next is still written from the text it has.
+    pub fn read(&mut self, text: &str, by_agent: bool, cx: &mut Context<DocumentPage>) -> bool {
         let was = self.text(cx);
         if was != text {
             let under = self.changed_under(text, cx);
@@ -184,12 +184,21 @@ impl Written {
                 }
                 field.set_text(text, cx);
             });
+            if self.text(cx) != merge::normal(text) {
+                return false;
+            }
             self.moved(cx);
             if by_agent {
                 self.news = Some(was);
             }
         }
-        self.look(cx);
+        self.known = text.to_owned();
+        if by_agent {
+            // Its last version is what it handed: nothing is corrected since.
+            self.handed = None;
+        }
+        self.look(Duration::ZERO, cx);
+        true
     }
 
     /// What it says now down to the passage being read, then `text`: put in place first, for the
@@ -213,7 +222,7 @@ impl Written {
     /// The text as of the agent's last version, whose passages the user's differ from.
     pub fn handed_is(&mut self, handed: &str, cx: &mut Context<DocumentPage>) {
         self.handed = Some(handed.to_owned());
-        self.look(cx);
+        self.look(Duration::ZERO, cx);
     }
 
     /// The user wrote: `of_agent`, the version they correct is the agent's own.
@@ -222,7 +231,7 @@ impl Written {
             self.handed = Some(self.known.clone());
         }
         self.moved(cx);
-        self.look(cx);
+        self.look(LOOK, cx);
     }
 
     /// Passages came or went: what is beside the others goes with them, at once.
@@ -259,8 +268,8 @@ impl Written {
     }
 
     /// Looks for what the user corrected since the agent's last version, and for what the agent
-    /// just wrote.
-    fn look(&mut self, cx: &mut Context<DocumentPage>) {
+    /// just wrote, `after` a while: the whole text is compared, not at each key.
+    fn look(&mut self, after: Duration, cx: &mut Context<DocumentPage>) {
         let (handed, news) = (self.handed.clone(), self.news.clone());
         if handed.is_none() && news.is_none() {
             self.looking = Task::ready(());
@@ -268,7 +277,9 @@ impl Written {
         }
         let text = self.field.read(cx).text();
         let sources = self.field.read(cx).passages().map(|p| p.source).collect();
+        let pause = cx.background_executor().timer(after);
         let looking = cx.background_spawn(async move {
+            pause.await;
             let rows = rows(&text, sources);
             let marked = handed.map(|handed| changed(&handed, &text, &rows));
             let lit = news.map(|news| changed(&news, &text, &rows));

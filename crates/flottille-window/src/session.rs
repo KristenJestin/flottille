@@ -943,8 +943,10 @@ impl SessionPage {
         let drawer = cx.new(|_| Drawer::new("rail-drawer", Side::Right, px(RAIL), rail.clone()));
         let listed = cx.new(|_| DocumentList::new(page.clone()));
         rail.update(cx, |rail, cx| rail.set_documents(listed.clone(), cx));
-        let documents = cx
-            .new(|cx| DocumentPage::new(page.clone(), asks.clone(), opened.id.clone(), listed, cx));
+        let documents = cx.new(|cx| {
+            let on = (machine.clone(), asks.clone());
+            DocumentPage::new(page.clone(), on, opened.id.clone(), listed, cx)
+        });
         cx.subscribe(
             &documents,
             |this, _, _: &crate::document_page::Moved, cx| this.document_moved(cx),

@@ -934,17 +934,22 @@ pub fn corrections(daemon: &Daemon, agent: &str) -> Option<Told> {
 /// How many corrections of the user's wait for their next message to `agent`, which reads them
 /// beside it.
 fn untold(daemon: &Daemon, agent: &str) -> usize {
-    let counted = daemon.read(|store| {
-        let mut count = 0;
+    let corrected = daemon.read(|store| {
+        let mut corrected = Vec::new();
         for document in store.documents_corrected(agent)? {
             let known = store.document_known(&document.id)?.unwrap_or_default();
             if let Some(now) = store.document_text(&document.id, document.version.number)? {
-                count += merge::changes(&known, &now.text).len();
+                corrected.push((known, now.text));
             }
         }
-        Ok(count)
+        Ok(corrected)
     });
-    counted.unwrap_or_default()
+    // Compared once the store is let go.
+    let corrected = corrected.unwrap_or_default();
+    let counts = corrected
+        .iter()
+        .map(|(known, now)| merge::changes(known, now).len());
+    counts.sum()
 }
 
 /// The documents of `agent` a line each, for a context that starts again (a compaction): empty

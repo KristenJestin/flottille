@@ -108,36 +108,6 @@ pub struct Then {
     what: Asked,
 }
 
-impl Then {
-    /// A correction of `document`, which makes it `text`.
-    pub(crate) fn saved(session: &str, document: &str, text: &str) -> Then {
-        Then::of(session, document, Asked::Saved(text.to_owned()))
-    }
-
-    /// A passage of `document` both wrote is chosen.
-    pub(crate) fn chosen(session: &str, document: &str) -> Then {
-        Then::of(session, document, Asked::Chosen)
-    }
-
-    fn of(session: &str, document: &str, what: Asked) -> Then {
-        Then {
-            session: session.to_owned(),
-            document: document.to_owned(),
-            asked: 0,
-            what,
-        }
-    }
-
-    /// The document corrected and the text it was made, when that is what was asked: the answer is
-    /// the window's (`corrections.rs`), whatever page is shown.
-    pub(crate) fn correction(&self) -> Option<(&str, &str)> {
-        match &self.what {
-            Asked::Saved(text) => Some((&self.document, text)),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 enum Asked {
     Text,
@@ -152,10 +122,6 @@ enum Asked {
         changes: Value,
     },
     Restored(u64),
-    /// A correction, the text it was.
-    Saved(String),
-    /// A passage both wrote was chosen.
-    Chosen,
 }
 
 /// The document opened or closed: its page makes room for it, or takes it back.
@@ -193,6 +159,8 @@ struct Shown {
     _comparing: Option<Task<()>>,
     /// The version the text is of.
     of: Option<Version>,
+    /// A newer text was read that did not go in: what the user was writing stayed.
+    late: bool,
     /// The passages both wrote, still to choose.
     choices: Vec<Choice>,
     /// The titles of its text: the passage each is, its level and its words.
@@ -225,8 +193,9 @@ impl Shown {
 
 pub struct DocumentPage {
     page: WeakEntity<SessionPage>,
-    /// Asked on the machine of the session.
+    /// Asked on the machine of the session: which one, none for this one.
     asks: Actions,
+    machine: Option<String>,
     session: String,
     list: Entity<DocumentList>,
     open: Option<String>,
@@ -259,7 +228,7 @@ pub struct DocumentPage {
 impl DocumentPage {
     pub fn new(
         page: WeakEntity<SessionPage>,
-        asks: Actions,
+        (machine, asks): (Option<String>, Actions),
         session: String,
         list: Entity<DocumentList>,
         cx: &mut Context<Self>,
@@ -269,6 +238,7 @@ impl DocumentPage {
         Self {
             page,
             asks,
+            machine,
             session,
             list,
             open: None,
@@ -412,7 +382,7 @@ impl DocumentPage {
             }
         }
         for id in removed {
-            corrections::forget(&id, cx);
+            corrections::removed(&id, cx);
         }
         self.list.update(cx, |list, cx| list.set(documents, cx));
         if gone {
@@ -447,6 +417,7 @@ impl DocumentPage {
                 written: None,
                 _comparing: None,
                 of: None,
+                late: false,
                 choices: Vec::new(),
                 titles: Arc::default(),
                 drawn: Vec::new(),
@@ -510,7 +481,6 @@ impl DocumentPage {
         match what {
             Asked::Text | Asked::Versions | Asked::Handed => self.reads,
             Asked::Changes | Asked::Compared { .. } | Asked::Restored(_) => self.compares,
-            Asked::Saved(_) | Asked::Chosen => 0,
         }
     }
 
@@ -548,14 +518,10 @@ impl DocumentPage {
                 }
                 let said = match then.what {
                     Asked::Restored(_) => "Not restored",
-                    Asked::Chosen => "Not chosen",
                     _ => "The document could not be read",
                 };
                 toast(Toast::failure(said).detail(why), cx);
-                if matches!(then.what, Asked::Chosen) {
-                    // Still to choose.
-                    self.read_again(cx);
-                } else if !written && !matches!(then.what, Asked::Restored(_)) {
+                if !written && !matches!(then.what, Asked::Restored(_)) {
                     // Nothing of it is shown: there is nothing to stay on.
                     self.close(cx);
                 }
@@ -582,9 +548,6 @@ impl DocumentPage {
                     written.handed_is(handed, cx);
                 }
             }
-            // The window's (`corrections.rs`), which says it to this page.
-            Asked::Saved(_) => {}
-            Asked::Chosen => self.read_again(cx),
             Asked::Changes => {
                 let (from, changes) = (answer["from"].as_u64(), answer["changes"].clone());
                 let Some(to) = answer["to"].as_u64() else {
@@ -629,6 +592,7 @@ impl DocumentPage {
         }
         // What the user writes stays: it is merged with this one as it is saved, then read.
         if let Some((known, text)) = corrections::pending(&shown.id, cx) {
+            shown.late = true;
             if shown.written.is_none() {
                 self.write_in(&text, &known, cx);
                 self.say(SAVING, cx);
@@ -642,16 +606,21 @@ impl DocumentPage {
         }
         // What the agent just wrote is marked a moment, never what the user reads first.
         let by_agent = version.as_ref().is_some_and(|version| version.by_agent);
+        let text = answer["text"].as_str().unwrap_or_default();
+        // A letter is being composed: the field takes no other text until it is written or given
+        // up, and this one is read again then.
+        shown.late = (shown.written.as_mut()).is_some_and(|w| !w.read(text, by_agent, cx));
+        if shown.late {
+            return;
+        }
         shown.of = version;
         shown.choices = Choice::all(&answer["choices"]);
         let of = shown.of.as_ref().map(|of| (of.number, of.at));
-        let text = answer["text"].as_str().unwrap_or_default();
         match &mut shown.written {
             Some(written) => {
                 if std::mem::take(&mut written.waits) {
                     self.status = SharedString::default();
                 }
-                written.read(text, by_agent, cx);
             }
             None => self.write_in(text, text, cx),
         }
@@ -684,6 +653,13 @@ impl DocumentPage {
                 if page.place(cx) != page.drawn_at {
                     cx.notify();
                 }
+            }
+        })
+        .detach();
+        cx.observe(&field, |page, _, cx| {
+            let left = |shown: &Shown| shown.late && corrections::pending(&shown.id, cx).is_none();
+            if page.shown.as_ref().is_some_and(left) {
+                page.read_again(cx);
             }
         })
         .detach();
@@ -739,10 +715,23 @@ impl DocumentPage {
             return;
         };
         written.corrected(shown.of.as_ref().is_some_and(|of| of.by_agent), cx);
-        let (text, by) = (written.text(cx), (self.session.as_str(), &self.asks));
-        let saves = corrections::wrote(&shown.id, &written.known, text, by, cx);
+        let (text, known) = (written.text(cx), written.known.clone());
+        let saves = self
+            .correction()
+            .is_some_and(|of| corrections::wrote(&of, &known, text, cx));
         self.titled();
         self.say(if saves { SAVING } else { "" }, cx);
+    }
+
+    /// The document shown, for what the user corrects of it.
+    fn correction(&self) -> Option<corrections::Of> {
+        let shown = self.shown.as_ref()?;
+        Some(corrections::Of {
+            document: shown.id.clone(),
+            title: shown.title.to_string(),
+            asks: self.asks.clone(),
+            machine: self.machine.clone(),
+        })
     }
 
     /// What became of the correction of `document` that was sent.
@@ -754,8 +743,10 @@ impl DocumentPage {
             return;
         };
         match said {
-            Kept::Not => self.say(NOT_SAVED, cx),
-            Kept::Taken { text, waits, more } => {
+            Kept::NotSaved { again: true } => self.say(NOT_SAVED, cx),
+            Kept::NotSaved { again: false } => self.say("Not saved", cx),
+            Kept::Gone => self.say("", cx),
+            Kept::Saved { text, waits, more } => {
                 written.known = text.clone();
                 written.waits = waits.is_some();
                 match waits {
@@ -765,6 +756,11 @@ impl DocumentPage {
                         self.say(SAVED, cx);
                         self.read_again(cx);
                     }
+                }
+            }
+            Kept::Chosen { waits, more } => {
+                if !*waits && !*more {
+                    self.read_again(cx);
                 }
             }
         }
@@ -798,17 +794,20 @@ impl DocumentPage {
 
     /// Keeps the user's words of a passage both wrote, or takes the others.
     pub fn choose(&mut self, choice: u64, take: bool, cx: &mut Context<Self>) {
-        let Some(shown) = &mut self.shown else {
+        let (Some(of), Some(shown)) = (self.correction(), &mut self.shown) else {
             return;
         };
-        shown.choices.retain(|other| other.id != choice);
-        let id = shown.id.clone();
-        self.show_choices(cx);
-        // What is written meanwhile goes first: the choice is of the text as it is saved.
-        if !corrections::choose(&id, choice, take, cx) {
-            let params = json!({"choice": choice, "take": take});
-            self.ask("document.choose", &id, params, Asked::Chosen);
+        // Pressed again as its card goes: the first counts.
+        if !shown.choices.iter().any(|other| other.id == choice) {
+            return;
         }
+        let Some(written) = &shown.written else {
+            return;
+        };
+        let known = written.known.clone();
+        shown.choices.retain(|other| other.id != choice);
+        self.show_choices(cx);
+        corrections::choose(&of, &known, choice, take, cx);
         cx.notify();
     }
 

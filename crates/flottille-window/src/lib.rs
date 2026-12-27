@@ -171,6 +171,12 @@ pub fn init_with(env: gpui_design_system::omarchy::Environment, cx: &mut gpui_ki
     sight::init(cx);
 }
 
+/// Leaves in `folder` what the user wrote in a document and no machine takes, before the window
+/// opens: it says what the one before left there.
+pub fn keep_corrections_in(folder: std::path::PathBuf, cx: &mut gpui_kit::App) {
+    corrections::keep_in(folder, cx);
+}
+
 /// [`init_with`] for a window that draws its first frame in the theme `memory` holds.
 pub fn start(
     env: gpui_design_system::omarchy::Environment,
@@ -232,6 +238,9 @@ pub fn run(
                 memory,
                 cx,
             );
+            if let Ok(paths) = flottille_core::paths::Paths::from_env() {
+                keep_corrections_in(paths.corrections(), cx);
+            }
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

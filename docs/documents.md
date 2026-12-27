@@ -148,8 +148,10 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
   reads it beside the user's next message, which a line over the composer says until then.
 - **Nothing written is lost.** What is not saved yet is the window's, not the page's: a document
   closed, a page left and a save that fails (tried again by itself, later and later, the header says
-  it) keep it, and the window waits for it a moment as it closes. For a machine that is off it waits
-  as said above, and the header says so.
+  it) keep it, and the window waits for it a moment as it closes. What no machine takes by then, and
+  what was written of a document removed meanwhile, or of a machine that left, is left in a file as
+  a correction dropped is, and said: at once, or by the next window. For a machine that is off it
+  waits as said above, and the header says so.
 - **A line in the margin** marks each passage the user corrected since the agent's last version.
 - **What both wrote** stays the user's, the agent's words shown under it in a card, what is new in
   them marked: **Keep mine**, or **Take the bot's** (a session's: the agent's). A line over the text
