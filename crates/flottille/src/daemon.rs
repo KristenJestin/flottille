@@ -222,6 +222,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     children::say_sessions_in(paths.sessions())?;
     let _store_lock = hold_store(paths)?;
     extensions::check_tools(extensions::ALL)?;
+    playing_slow_disk();
     // A store a former build wrote may take a while to migrate: the clients waiting for the
     // daemon to listen are told, and wait.
     let opened = Store::open_saying(&paths.database(), || {
@@ -294,6 +295,18 @@ fn playing_slow_migration() {
             .is_some_and(|file| std::path::Path::new(&file).exists())
     {
         std::thread::sleep(std::time::Duration::from_secs(12));
+    }
+}
+
+/// Plays a disk that stalls as the store is opened: in a test build, for as long as the file
+/// `FLOTTILLE_TEST_SLOW_DISK_FILE` names exists.
+fn playing_slow_disk() {
+    if cfg!(debug_assertions)
+        && let Some(file) = std::env::var_os("FLOTTILLE_TEST_SLOW_DISK_FILE")
+    {
+        while std::path::Path::new(&file).exists() {
+            std::thread::sleep(crate::client::POLL);
+        }
     }
 }
 
