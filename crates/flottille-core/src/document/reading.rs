@@ -2,7 +2,6 @@
 //! another. Pure functions of its Markdown.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 
 use markdown::ParseOptions;
 use markdown::mdast::Node;
