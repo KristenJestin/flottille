@@ -1207,7 +1207,7 @@ fn what_a_review_there_without_its_report_found_shows_the_pilot_here_no_secret_o
         &server,
         json!([
             {"when": "of the change of workspace", "do": [{"hang": true}]},
-            {"when": "The change, in each repository", "do": [{"say": said}, {"hang": true}]}
+            {"when": "The change, in each repository", "do": [{"say": said, "message": "m1"}, {"hang": true}]}
         ]),
     );
     done(&mcp.call("review", json!({"action": "start", "agent": session})));

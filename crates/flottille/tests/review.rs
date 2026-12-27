@@ -3396,7 +3396,7 @@ fn review_that_said_a_secret(user: &User) -> (String, PathBuf) {
         // Started again after its death, it dies of what it is given again, until it fails.
         {"when": "[flottille:resume]", "do": [{"die": 3}]},
         {"when": "of the change of workspace", "do": [{"hold": "die"}, {"die": 3}]},
-        {"when": "The change, in each repository", "do": [{"say": said}, {"hang": true}]}
+        {"when": "The change, in each repository", "do": [{"say": said, "message": "m1"}, {"hang": true}]}
     ]}));
     let ignored = |folder: &std::path::Path| {
         std::fs::write(folder.join(".gitignore"), ".env\n").unwrap();
