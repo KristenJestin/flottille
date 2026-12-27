@@ -59,6 +59,7 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 }
 
 mod bots;
+mod listens;
 use bots::NOT_A_BOT;
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
@@ -2154,6 +2155,28 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     CREATE INDEX runs_running ON runs (agent, started_at) WHERE state = 'running';
     CREATE INDEX runs_ended ON runs (agent, ended_at, id)
         WHERE state != 'running' AND dismissed = 0;
+"#,
+    ),
+    (
+        "bot_listens",
+        r#"
+    -- What a bot listens to of what the user's programs announce (#2365, `docs/bots.md`, "What it
+    -- listens to"), for good: `asked` is the title, the program, its events, the condition and the
+    -- note, `heard` what came of it lately and what waits to be told, both JSON.
+    CREATE TABLE bot_listens (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        bot     TEXT NOT NULL,
+        asked   TEXT NOT NULL,
+        paused  INTEGER NOT NULL DEFAULT 0,
+        heard   TEXT NOT NULL DEFAULT '{}',
+        made_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX bot_listens_by_bot ON bot_listens (bot);
+    -- The events other machines sent that were taken, the last ones: one sent again is taken once.
+    CREATE TABLE announced_ids (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id  TEXT NOT NULL UNIQUE
+    ) STRICT;
 "#,
     ),
 ];
@@ -4864,6 +4887,15 @@ impl Store {
         Ok(())
     }
 
+    /// Gives the delivery `id` another body while the agent has not taken it; whether it still
+    /// waited.
+    pub fn rewrite_queued(&self, id: &str, body: &str) -> Result<bool> {
+        Ok(self.connection.execute(
+            "UPDATE deliveries SET body = ?2 WHERE id = ?1 AND state = 'queued'",
+            params![id, body],
+        )? > 0)
+    }
+
     /// The agent's deliveries in one state, oldest first.
     pub fn deliveries(&self, agent: &str, state: &str) -> Result<Vec<Delivery>> {
         let mut statement = self.connection.prepare_cached(&format!(
@@ -6493,7 +6525,7 @@ impl Store {
         // which said only when they change would vanish at its next list of sessions (#2105).
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
         for part in [
-            "projects", "pilots", "routines", "words", "bots", "looks", "cards",
+            "projects", "pilots", "routines", "words", "bots", "looks", "cards", "listens",
         ] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
