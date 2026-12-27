@@ -320,10 +320,11 @@ the wrong code first).
     the kit's `tests/skeletons.rs`.
 12. **The composer's toolbar**: Send is its only primary; a control that applies only in some
     states (Compact) stays in its place, disabled with its reason as tooltip, and a chip that
-    exists only in some states (`Resume at …`) goes at the end of the row, after the fixed
+    exists only in some states goes at the end of the row, after the fixed
     controls, and animates in, so that nothing moves; a short row (under 740 px) gives the chips
-    their icons, never an overflow. **[test]** `window_compaction.rs`, `window_quota.rs` (a 1280
-    px window), `window_rules.rs`.
+    their icons, never an overflow. What the session waits for is no chip: it is the bar joined to
+    the composer's top (`limit_bar.rs`, `docs/design.md` §5.9). **[test]** `window_compaction.rs`,
+    `window_quota.rs`, `window_rules.rs`.
 13. **Tabs by subject; a part gets a tab of its own when it fits.** Settings is a modal over
     the window (the kit's `Modal`, fitting its body; #1145), never a page that replaces it: Escape,
     its close button and a click outside close it, and the window is where it was; an edit inside

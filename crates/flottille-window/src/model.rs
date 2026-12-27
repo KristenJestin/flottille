@@ -7,6 +7,7 @@ use crate::state::AgentState;
 use flottille_core::workspace::{Action, FetchOutcome, Step, StepState, Workspace as Record};
 use flottille_protocol::offers::Offers;
 use flottille_protocol::titles::{self, title_of};
+use flottille_protocol::usage_limits::{self, AccountLine, Clock, Wait, Waiter};
 use serde_json::{Value, json};
 
 /// Everything the shell draws, as one fresh read of the daemon gives it.
@@ -54,6 +55,9 @@ pub struct Snapshot {
     /// What each project's routines hold for the user (#1893), by machine: `None` for the one
     /// this was read from. The sidebar says nothing of it (#2111).
     pub routines: Vec<Routines>,
+    /// The usage limits two or more of its sessions and bots wait on, each said once for them all
+    /// ([`Snapshot::gather_limits`]).
+    pub limits: Vec<AccountLine>,
 }
 
 /// What a project's routines hold on one machine: its runs under way, its results not opened.
@@ -108,6 +112,8 @@ pub struct Bot {
     pub ceiling: u64,
     /// Set apart from the user's other bots: it writes to none and takes no message of theirs.
     pub apart: bool,
+    /// It waits for its account's usage limit to be over.
+    pub quota: Option<Wait>,
 }
 
 /// What a bot's avatar is.
@@ -210,6 +216,7 @@ impl Bot {
                 .as_u64()
                 .unwrap_or(flottille_core::bot::CEILING),
             apart: value["apart"] == true,
+            quota: Wait::of(&value["quota"]),
         })
     }
 
@@ -280,6 +287,39 @@ impl Snapshot {
             })
     }
 
+    /// Says each usage limit two or more of the sessions and the bots wait on in one line, for them
+    /// all: their rows keep their mark alone. One that waits alone says it on its own.
+    pub fn gather_limits(&mut self, clock: &Clock) {
+        let sessions = self.sessions.iter().chain(&self.elsewhere);
+        let sessions = sessions.filter(|session| !session.ended && !session.child);
+        let waiters: Vec<Waiter> = sessions
+            .filter_map(|session| Some((session.quota.as_ref()?, None)))
+            .chain(
+                self.bots
+                    .iter()
+                    .filter_map(|bot| Some((bot.quota.as_ref()?, Some(bot.name.as_str())))),
+            )
+            .map(|(wait, bot)| Waiter { wait, bot })
+            .collect();
+        self.limits = usage_limits::account_lines(&waiters, clock);
+        for session in self.sessions.iter_mut().chain(&mut self.elsewhere) {
+            if session.mark == Some(AgentState::Waiting)
+                && let Some(wait) = &session.quota
+            {
+                session.waits = match gathered(&self.limits, wait) {
+                    true => String::new(),
+                    false => wait.row(clock),
+                };
+            }
+        }
+    }
+
+    /// What the row of `bot` says of its wait at a usage limit, while no line says it for several.
+    pub fn bot_waits(&self, bot: &Bot, clock: &Clock) -> Option<String> {
+        let wait = bot.quota.as_ref().filter(|_| !bot.off())?;
+        (!gathered(&self.limits, wait)).then(|| wait.row(clock))
+    }
+
     /// Takes the bots as `bot.list` answered them.
     pub fn set_bots(&mut self, answer: &Value) {
         self.bots = list(answer, "bots").iter().filter_map(Bot::of).collect();
@@ -303,6 +343,11 @@ impl Snapshot {
                 _ => false,
             })
     }
+}
+
+/// Whether one of `lines` says `wait` for all that wait on its limit.
+fn gathered(lines: &[AccountLine], wait: &Wait) -> bool {
+    usage_limits::limit_key(wait).is_some_and(|key| lines.iter().any(|line| line.key == key))
 }
 
 /// A project with no settings file that the daemon still holds something of.
@@ -705,7 +750,7 @@ pub struct Session {
     /// `Waiting: checks of #1`; empty without a mark.
     pub mark_said: String,
     /// What a waiting session waits for, in a few words, for its row's second line:
-    /// `waits for checks of #1`, `out of quota until 13:00`; empty unless it waits.
+    /// `waits for checks of #1`, `resumes Sun 27 Dec, 13:00`; empty unless it waits.
     pub waits: String,
     /// What it needs of the user, when its mark says it does and this machine knows what:
     /// `a permission`, `a question`.
@@ -760,6 +805,8 @@ pub struct Session {
     pub child: bool,
     /// At rest, it waits on a person, as the daemon derives it (`blocked`); `None` otherwise.
     pub blocked: Option<Blocked>,
+    /// It waits for its account's usage limit to be over.
+    pub quota: Option<Wait>,
     /// What it is about, as the daemon derives it: `None` while it held nothing.
     pub subject: Option<Subject>,
     /// The last run it followed ended red, as its tree's line says it (`run`).
@@ -1651,6 +1698,8 @@ struct Carried {
     /// session it follows): its mark's words and its row's line of it. Its machine's list says
     /// such a session `idle`.
     waiting: Option<(String, String)>,
+    /// Its wait at a usage limit.
+    quota: Option<Wait>,
 }
 
 impl Carried {
@@ -1720,6 +1769,7 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
         subject: session.subject,
         run_red: session.run_red,
         renamed: session.renamed,
+        quota: session.quota,
     })
     .unwrap_or_default()
 }
@@ -1891,6 +1941,7 @@ impl Snapshot {
                 None => name,
             }
         };
+        let clock = crate::limit_bar::clock_now();
         let mut sessions: Vec<Session> = agents
             .iter()
             .filter(|agent| agent["parent"].is_null())
@@ -1901,7 +1952,7 @@ impl Snapshot {
                     trees.get(id.as_str()).copied().unwrap_or_default();
                 // Between turns, it waits for its quota's reset.
                 let quota = (agent["state"] == "idle")
-                    .then(|| crate::session_link::Quota::of(&agent["quota"]))
+                    .then(|| Wait::of(&agent["quota"]))
                     .flatten();
                 // At rest, it waits on a person (`blocked`, as the daemon derives it).
                 let blocked = Blocked::of(&agent["blocked"]).filter(|_| !ended(agent));
@@ -1920,9 +1971,7 @@ impl Snapshot {
                 };
                 let waits = match mark {
                     Some(AgentState::Blocked) if let Some(blocked) = &blocked => blocked.line(),
-                    Some(AgentState::Waiting) if let Some(quota) = quota => {
-                        crate::session::out_of_quota_line(quota.reset_at)
-                    }
+                    Some(AgentState::Waiting) if let Some(quota) = &quota => quota.row(&clock),
                     Some(AgentState::Waiting) => waiting_for
                         .get(id.as_str())
                         .map(|(_, line)| line.clone())
@@ -1938,9 +1987,7 @@ impl Snapshot {
                     Some(AgentState::Blocked) if let Some(blocked) = &blocked => {
                         format!("Blocked by {}: {}", blocked.who(), blocked.why)
                     }
-                    Some(AgentState::Waiting) if let Some(quota) = quota => {
-                        crate::session::out_of_quota(quota.reset_at)
-                    }
+                    Some(AgentState::Waiting) if let Some(quota) = &quota => quota.said(&clock),
                     Some(AgentState::Waiting) => waiting_for
                         .get(id.as_str())
                         .map(|(said, _)| said.clone())
@@ -2001,6 +2048,7 @@ impl Snapshot {
                     child_of: child_of(agent),
                     child: false,
                     blocked: blocked.filter(|_| mark == Some(AgentState::Blocked)),
+                    quota,
                     subject: Subject::of(&agent["subject"]),
                     run_red: agent["run"]["result"]
                         .as_str()
@@ -2092,6 +2140,7 @@ impl Snapshot {
             bots: Vec::new(),
             bots_read_at: None,
             routines: Vec::new(),
+            limits: Vec::new(),
         };
         snapshot.carry_launched();
         snapshot
@@ -2242,6 +2291,7 @@ impl Snapshot {
                 tag: Some(machine.to_owned()),
                 child_of: None,
                 blocked: None,
+                quota: None,
                 subject: None,
                 run_red: false,
                 ..session.clone()
@@ -2369,6 +2419,7 @@ impl Snapshot {
                 child_of: None,
                 child: launched.kind == "child",
                 blocked,
+                quota: there.quota.filter(|_| online),
                 subject: there.subject,
                 run_red: there.run_red,
                 renamed: there.renamed,
@@ -2518,6 +2569,7 @@ impl Snapshot {
                         child_of: None,
                         child: false,
                         blocked,
+                        quota: there.quota.filter(|_| off.is_none()),
                         subject: there.subject,
                         run_red: there.run_red,
                         renamed: there.renamed,
@@ -3048,6 +3100,45 @@ mod tests {
             sub_agents: Value::Null,
             routine: false,
         }
+    }
+
+    #[test]
+    fn a_usage_limit_is_said_once_for_its_sessions_and_bots_of_every_machine() {
+        let clock = Clock {
+            now: 0,
+            offset: &|_| 0,
+            twelve: false,
+        };
+        let quota = json!({"reset_at": 46_800_000, "resume": true, "limited_at": 0,
+            "limit": "Weekly", "account": "Claude"});
+        let agent = |id: &str| json!({"id": id, "parent": null, "project": "app", "state": "idle", "quota": quota});
+        let mut machines = two_machines("online");
+        let there = &mut machines.lists.machines[0].1[0];
+        there.line = agent(&there.id);
+        let row = elsewhere_id("server", &there.id);
+        let read = || build(json!({"agents": [agent("r1")]}), json!({}), &[]);
+
+        // Alone, its row says it.
+        let mut alone = read();
+        alone.gather_limits(&clock);
+        assert_eq!(alone.session("r1").unwrap().waits, "resumes at 13:00");
+        assert!(alone.limits.is_empty());
+
+        let mut all = read().with_lists(&machines, None);
+        all.set_bots(
+            &json!({"bots": [{"id": "b1", "name": "Ada", "state": "at_rest",
+            "quota": quota}]}),
+        );
+        all.gather_limits(&clock);
+        assert_eq!(all.limits.len(), 1);
+        assert_eq!(all.limits[0].who, "2 sessions and Ada resume");
+        assert_eq!(all.session("r1").unwrap().waits, "");
+        let there = all.elsewhere(&row).unwrap();
+        assert_eq!(
+            (there.mark, there.waits.as_str()),
+            (Some(AgentState::Waiting), "")
+        );
+        assert_eq!(all.bot_waits(&all.bots[0], &clock), None);
     }
 
     /// `server`, in `state`, listing a session in `app` and one in `site`; this machine's own

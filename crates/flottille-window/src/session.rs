@@ -71,6 +71,7 @@ use crate::exceptions::ExceptionList;
 use crate::inline_pictures::Pictures;
 use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::leaves::LeaveList;
+use crate::limit_bar::LimitBar;
 use crate::link::{Connect, Updates};
 use crate::links_card::{LinksCard, Open};
 use crate::listens::ListenList;
@@ -87,7 +88,7 @@ use crate::runs::{
     self, CommandList, CommandPanel, CommandRow, EndedFold, rail_fold, rail_section,
 };
 use crate::session_link::{
-    self, ForgeFacts, PlaceFacts, PullRequest, Quota, RepositoryFacts, Request, SessionLink,
+    self, ForgeFacts, PlaceFacts, PullRequest, RepositoryFacts, Request, SessionLink,
     SessionUpdate, TicketFacts, TreeAgent, Where,
 };
 use crate::session_options::{Runs, SessionOptions};
@@ -98,6 +99,7 @@ use crate::to_end::ToEnd;
 use crate::tree::place_name;
 use crate::waiting::Waiting;
 use flottille_protocol::QuoteSource;
+use flottille_protocol::usage_limits::MESSAGE_WAITS;
 use flottille_protocol::words::{
     READ_ONCE_TIDIED, TIDIES_MEMORY, forwarded, judged, sentences, source as source_line,
 };
@@ -148,8 +150,6 @@ pub const SEND: &str = "Send";
 pub const BOTS_DIGEST: &str = crate::memory_given::OF_A_BOT;
 /// The link under it, to the bot's Memory.
 pub const OPEN_ITS_MEMORY: &str = "Open its memory";
-/// What the chip that resumes the session at its quota's reset does (its tooltip).
-const QUOTA_HINT: &str = "Its quota is spent: at the reset, Flottille tells it to continue where it stopped. Only this session; Settings, Agents holds the default.";
 /// The composer's chip while the root's prompt cache expired, and what it does (its tooltip).
 pub const COMPACT_CHIP: &str = "Compact";
 
@@ -236,14 +236,11 @@ fn ticket_key(subject: &crate::model::Subject) -> Option<SharedString> {
         .filter(|_| subject.kind == "ticket")
         .map(SharedString::from)
 }
-/// The same for `Resume at 13:00`.
-const QUOTA_CHIP_WIDTH: f32 = 136.;
 /// What a chip takes once it gave its words up for its icon (12 px each side and the icon).
 const ICON_CHIP_WIDTH: f32 = 38.;
 /// The toolbar's width under which the optional chips give their words up for their icons. The
-/// pickers, the mode, Compact, Attach, the `Resume at …` chip and Send need about 720 px: the
-/// limit holds for the chips whether or not the `Resume at …` chip shows, so that its coming moves
-/// no control (a 1280 px window's toolbar is 628 px).
+/// pickers, the mode, Compact, Attach and Send need about 720 px (a 1280 px window's toolbar is 628
+/// px).
 const TOOLBAR_TIGHT: f32 = 740.;
 /// The room the control takes at rest (padding and its word): how wide it is while its word
 /// gives way.
@@ -300,36 +297,6 @@ pub fn state_of(agent: &TreeAgent) -> AgentState {
         "starting" | "working" => AgentState::Running,
         _ => AgentState::Idle,
     }
-}
-
-/// How a session waiting for its quota's reset says its state: `Out of quota, resets at 13:00`,
-/// the reset in the machine's local time, its whole date when it is not today (`resets on 27 Dec
-/// 2026, 13:00`), or `Out of quota` when it is unknown.
-pub fn out_of_quota(reset_at: Option<u64>) -> String {
-    match reset_at.and_then(resets) {
-        Some(when) => format!("Out of quota, resets {when}"),
-        None => "Out of quota".to_owned(),
-    }
-}
-
-/// The same on a row's second line, in lower case: `out of quota until 13:00`, or `out of quota`.
-pub fn out_of_quota_line(reset_at: Option<u64>) -> String {
-    match reset_at.and_then(resets) {
-        Some(when) => {
-            let when = when.split_once(' ').map_or(when.as_str(), |(_, when)| when);
-            format!("out of quota until {when}")
-        }
-        None => "out of quota".to_owned(),
-    }
-}
-
-fn resets(at: u64) -> Option<String> {
-    flottille_core::provider::reset_said(at, crate::shell::now_ms())
-}
-
-/// The composer's switch while the session waits for a known reset: `Resume at 13:00`.
-pub fn resume_at(reset_at: u64) -> String {
-    format!("Resume at {}", clock(reset_at))
 }
 
 /// How the page names an agent: its role for the root, its task's title for a child.
@@ -3423,6 +3390,10 @@ impl SessionPage {
                     self.note_read(&event, cx);
                 }
                 self.cache_news(&event, cx);
+                if event.data["agent"].as_str() == Some(self.opened.id.as_str()) {
+                    let limit = self.reply.read(cx).limit().clone();
+                    limit.update(cx, |limit, cx| limit.hear(&event, cx));
+                }
                 let (conversation, this) = (self.conversation.clone(), &*self);
                 conversation.update(cx, |view, cx| {
                     let new = event.seq > view.model.last_seq();
@@ -4367,19 +4338,31 @@ impl SessionPage {
             let stayed = (root.state == "idle")
                 .then(|| root.state_reason.clone())
                 .flatten();
-            let quota = (state_of(root) == AgentState::Waiting)
-                .then_some(root.quota)
-                .flatten();
             self.reply.update(cx, |reply, cx| {
-                reply.set_quota(quota, cx);
                 reply.set_images(images);
                 reply.set_stayed(stayed, cx);
                 reply.set_tidying(tidying.is_some(), cx);
                 reply.set_running(running, cx)
             });
         }
+        // Each composer of the page has the wait of the agent it writes to.
+        for reply in [Some(&self.reply), self.launched_reply.as_ref()] {
+            let Some(reply) = reply.map(|reply| reply.read(cx)) else {
+                continue;
+            };
+            let Some(agent) = tree.iter().find(|agent| agent.id == reply.session()) else {
+                continue;
+            };
+            let (wait, near) = (agent.quota.clone(), agent.limit_near.clone());
+            let running = state_of(agent) == AgentState::Running;
+            reply
+                .limit()
+                .clone()
+                .update(cx, |limit, cx| limit.set(wait, near, running, cx));
+        }
         let names: HashMap<String, String> =
             tree.iter().map(|a| (a.id.clone(), name_of(a))).collect();
+        let clock = crate::limit_bar::clock_now();
         let rows: Vec<RailAgent> = tree
             .iter()
             .filter_map(|agent| {
@@ -4403,10 +4386,11 @@ impl SessionPage {
                     doing: agent.doing.clone(),
                     waits_on_subscription: agent.waiting_on.as_deref() == Some("subscription"),
                     compacting: agent.compacting,
-                    out_of_quota: (state_of(agent) == AgentState::Waiting)
-                        .then_some(agent.quota)
-                        .flatten()
-                        .map(|quota| out_of_quota(quota.reset_at)),
+                    out_of_quota: agent
+                        .quota
+                        .as_ref()
+                        .filter(|_| state_of(agent) == AgentState::Waiting)
+                        .map(|wait| wait.row(&clock)),
                     status,
                     extensions: agent.extensions.clone(),
                     lasting: agent.lasting,
@@ -12340,6 +12324,41 @@ impl Row {
             Block::VaultAsk(ask) => self.render_vault_ask((**ask).clone(), cx),
             Block::ConnectionReview(review) => self.render_connection_review(review.clone(), cx),
             Block::Answered { .. } => div().into_any_element(),
+            Block::Limit { refused, at, over } => {
+                let said = crate::limit_bar::kept_said(*refused, *at, *over);
+                let rule = || div().flex_1().h(px(1.)).bg(p.line);
+                div()
+                    .id(id("limit"))
+                    .flex()
+                    .items_center()
+                    .gap(space::MD)
+                    .text_size(px(12.))
+                    .text_color(p.faint)
+                    .reads(said.clone())
+                    .child(rule())
+                    .child(changing(id("limit-said"), said, |said| {
+                        div().child(said).into_any_element()
+                    }))
+                    .child(rule())
+                    .test_support()
+                    .into_any_element()
+            }
+            // Under the message it is said of, at its side.
+            Block::MessageWaits { over } => presence(
+                id("message-waits-block"),
+                !over,
+                div()
+                    .id(id("message-waits"))
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .text_size(px(12.))
+                    .text_color(p.faint)
+                    .reads(MESSAGE_WAITS)
+                    .child(MESSAGE_WAITS)
+                    .test_support(),
+            )
+            .into_any_element(),
             // A bot's task's card, drawn from the task as its page last read it.
             Block::TaskCard { task, title } => {
                 let (shell, machine, bot, work) = match &self.bot {
@@ -12788,7 +12807,7 @@ pub struct RailAgent {
     pub waits_on_subscription: bool,
     /// Flottille compacts its conversation.
     pub compacting: bool,
-    /// Between turns, it waits for its quota's reset: how its state says it.
+    /// Between turns, it waits for its usage limit to be over: until when, the bar saying why.
     pub out_of_quota: Option<String>,
     pub status: Entity<Status>,
     /// What the parts of Flottille the user can turn off say of it (`agent.tree`).
@@ -17075,12 +17094,8 @@ pub struct Reply {
     /// The width the toolbar had when it was last drawn: the optional chips give their words up
     /// for their icons while it is short.
     toolbar_width: Rc<Cell<Pixels>>,
-    /// The root waits for a known quota reset: the composer offers to resume at it.
-    quota: Option<Quota>,
-    /// The last wait that was offered: the chip keeps its words and its fill while it fades out.
-    quota_last: Option<Quota>,
-    /// The switch flipped, until the daemon answers: what it was asked to become.
-    quota_pending: Option<bool>,
+    /// What stands on it at a usage limit.
+    limit: Entity<LimitBar>,
     /// The messages sent and not recorded yet, the oldest first: each shows from the moment it
     /// is sent, and one the daemon refused stays until it is sent again or taken back.
     pending: Vec<Pending>,
@@ -17106,6 +17121,7 @@ impl Reply {
     /// whom it writes to.
     pub fn to_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.to_bot = true;
+        self.limit.update(cx, |limit, _| limit.of_bot(name));
         let placeholder = bot_placeholder(name);
         self.field.update(cx, |field, cx| {
             field.set_placeholder(placeholder, window, cx)
@@ -17168,6 +17184,12 @@ impl Reply {
         let mode = cx.new(|_| ModeSwitch::new(shell.clone(), session.clone()).asking(asks.clone()));
         let options =
             cx.new(|_| SessionOptions::new(shell.clone(), session.clone()).asking(asks.clone()));
+        let toolbar_width = Rc::new(Cell::new(px(0.)));
+        let limit = {
+            let (asks, shell, session) = (asks.clone(), shell.clone(), session.clone());
+            let width = toolbar_width.clone();
+            cx.new(|cx| LimitBar::new(asks, shell, session, width, cx))
+        };
         let reply = Self {
             asks,
             to_bot: false,
@@ -17207,10 +17229,8 @@ impl Reply {
             next_pending: 0,
             compact_offered: false,
             compact: false,
-            toolbar_width: Rc::new(Cell::new(px(0.))),
-            quota: None,
-            quota_last: None,
-            quota_pending: None,
+            toolbar_width,
+            limit,
             left: HashMap::new(),
             activity: None,
             renders: 0,
@@ -17678,108 +17698,9 @@ impl Reply {
         )
     }
 
-    /// The root's wait for its quota's reset, as the tree says it: the switch shows while the
-    /// reset is known.
-    pub fn set_quota(&mut self, quota: Option<Quota>, cx: &mut Context<Self>) {
-        let quota = quota.filter(|quota| quota.reset_at.is_some());
-        if self.quota != quota {
-            self.quota = quota;
-            self.quota_last = quota.or(self.quota_last);
-            cx.notify();
-        }
-    }
-
-    /// Whether the switch shows, and whether it is on: what it was asked to become while the
-    /// daemon has not answered.
-    pub fn quota_offer(&self) -> Option<bool> {
-        self.quota
-            .map(|quota| self.quota_pending.unwrap_or(quota.resume))
-    }
-
-    pub fn toggle_quota(&mut self, cx: &mut Context<Self>) {
-        let Some(on) = self.quota_offer() else {
-            return;
-        };
-        if self.quota_pending.is_some() {
-            return;
-        }
-        self.quota_pending = Some(!on);
-        let command = Command::QuotaResume {
-            session: self.session.clone(),
-            resume: !on,
-        };
-        self.asks.send(command);
-        cx.notify();
-    }
-
-    /// The daemon's answer to a flip: taken, the tree says it next; refused, the switch goes
-    /// back and a toast says why.
-    pub fn quota_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        let asked = self.quota_pending.take();
-        match refused {
-            None => {
-                if let (Some(quota), Some(asked)) = (&mut self.quota, asked) {
-                    quota.resume = asked;
-                }
-            }
-            Some(why) => toast(
-                Toast::failure("The resume at the reset was not changed").detail(why),
-                cx,
-            ),
-        }
-        cx.notify();
-    }
-
-    /// Resume at the reset, a quiet chip at the end of the toolbar's controls while the root waits
-    /// for its quota: its room opens and it fades in, folds and fades out; its ground follows the
-    /// choice (never the accent fill) and its label the reset. At rest it is its natural width,
-    /// and the explanation is its tooltip. In a short toolbar its words give way to its icon.
-    fn render_quota(
-        &self,
-        squeeze: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let offered = self.quota.is_some();
-        let shown = fade("reply-quota-shown", offered, PANEL, window, cx);
-        if !offered && shown == 0.0 {
-            return None;
-        }
-        let on = self
-            .quota_offer()
-            .or(self.quota_last.map(|quota| quota.resume));
-        let label = self
-            .quota
-            .or(self.quota_last)
-            .and_then(|quota| quota.reset_at)
-            .map(resume_at)
-            .unwrap_or_default();
-        let icon_only = squeeze > 0.5;
-        // The chip's room is for an hour: the date of another day is in its tooltip, as the hour is
-        // without its words.
-        let day = self
-            .quota
-            .or(self.quota_last)
-            .and_then(|quota| resets(quota.reset_at?))
-            .filter(|when| icon_only || when.starts_with("on "));
-        let tooltip = match day {
-            Some(when) => format!("Resets {when}. {QUOTA_HINT}"),
-            None => QUOTA_HINT.to_owned(),
-        };
-        let chip = Button::choice("reply-quota", label, on.unwrap_or(false))
-            .ghost()
-            .when(icon_only, |b| b.leading(Icon::Clock))
-            .icon_only(icon_only)
-            .tooltip(tooltip)
-            .disabled(self.quota_pending.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_quota(cx)));
-        let room = QUOTA_CHIP_WIDTH + (ICON_CHIP_WIDTH - QUOTA_CHIP_WIDTH) * squeeze;
-        Some(
-            Self::squeezed(chip.into_any_element(), QUOTA_CHIP_WIDTH, squeeze)
-                .opacity(shown)
-                .when(shown < 1.0, |d| d.w(px(room) * shown).overflow_hidden())
-                .into_any_element(),
-        )
+    /// What stands on it at a usage limit.
+    pub fn limit(&self) -> &Entity<LimitBar> {
+        &self.limit
     }
 
     fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
@@ -18506,113 +18427,117 @@ impl Render for Reply {
             this.draft_changed(cx);
         });
         let slash = self.render_slash(window, cx);
-        Attachments::taken_by(div().id("reply").relative().w_full(), cx, Self::attached_of)
-            // While the `/` list is open, the arrows move in it and Escape closes it, before the
-            // field takes them.
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                if this.slash_open() {
-                    cx.stop_propagation();
-                    this.highlight(-1, cx);
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                if this.slash_open() {
-                    cx.stop_propagation();
-                    this.highlight(1, cx);
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.slash_open() {
-                    cx.stop_propagation();
-                    this.dismissed = true;
-                    cx.notify();
-                }
-            }))
-            .child(slash)
-            // Escape interrupts the turn that runs; with none running it is left to others.
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                if this.running && event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.interrupt(cx);
-                }
-            }))
-            .p(space::SM)
-            .rounded(px(16.))
-            .bg(p.shell)
-            .border_1()
-            .border_color(p.line)
-            .shadow_lg()
-            .ui_text()
-            .text_color(p.text)
-            .child(strip)
-            .child(self.render_field(focus, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::XS)
-                    .relative()
-                    .pt(space::SM)
-                    .px(space::XS)
-                    .child(self.toolbar_measure(cx))
-                    // A bot's mode and models are in its settings only (`docs/bots.md`).
-                    .when(!self.to_bot, |d| {
-                        d.child(self.options.clone()).child(self.mode.clone())
-                    })
-                    .child(Attachments::button(cx, Self::attached_of))
-                    // An optional chip goes after the fixed controls: its arrival moves none.
-                    .children(
-                        self.render_quota(squeeze, window, cx)
-                            .filter(|_| !self.to_bot),
-                    )
-                    // What the root does while its turn runs, where the line above the field was.
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .justify_end()
-                            .pr(space::MD)
-                            .child(self.status_line.clone()),
-                    )
-                    .children(
-                        self.render_compact(squeeze, window, cx)
-                            .filter(|_| !self.to_bot),
-                    )
-                    .child(
-                        // Stop takes Send's place while Send has nothing to send: the two cross-fade
-                        // in one slot.
-                        div()
-                            .id("reply-send-slot")
-                            .relative()
-                            .flex_none()
-                            .size(px(30.))
-                            .when(swap < 1.0, |d| {
-                                d.child(
-                                    div().absolute().inset_0().opacity(1.0 - swap).child(
-                                        Button::round("reply-send", Icon::Send, SEND)
-                                            .disabled(!can_send)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.send(window, cx)
-                                            })),
-                                    ),
-                                )
-                            })
-                            .when(swap > 0.0, |d| {
-                                d.child(
-                                    div().absolute().inset_0().opacity(swap).child(
-                                        Button::round("reply-stop", glyphs::STOP, STOP)
-                                            .disabled(self.interrupting)
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| this.interrupt(cx)),
-                                            ),
-                                    ),
-                                )
-                            })
-                            .test_support(),
-                    ),
-            )
-            .test_support()
+        let composer =
+            Attachments::taken_by(div().id("reply").relative().w_full(), cx, Self::attached_of)
+                // While the `/` list is open, the arrows move in it and Escape closes it, before the
+                // field takes them.
+                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                    if this.slash_open() {
+                        cx.stop_propagation();
+                        this.highlight(-1, cx);
+                    }
+                }))
+                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                    if this.slash_open() {
+                        cx.stop_propagation();
+                        this.highlight(1, cx);
+                    }
+                }))
+                .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                    if this.slash_open() {
+                        cx.stop_propagation();
+                        this.dismissed = true;
+                        cx.notify();
+                    }
+                }))
+                .child(slash)
+                // Escape interrupts the turn that runs; with none running it is left to others.
+                .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                    if this.running && event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.interrupt(cx);
+                    }
+                }))
+                .p(space::SM)
+                .rounded(px(16.))
+                .bg(p.shell)
+                .border_1()
+                .border_color(p.line)
+                .shadow_lg()
+                .ui_text()
+                .text_color(p.text)
+                .child(strip)
+                .child(self.render_field(focus, cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .relative()
+                        .pt(space::SM)
+                        .px(space::XS)
+                        .child(self.toolbar_measure(cx))
+                        // A bot's mode and models are in its settings only (`docs/bots.md`).
+                        .when(!self.to_bot, |d| {
+                            d.child(self.options.clone()).child(self.mode.clone())
+                        })
+                        .child(Attachments::button(cx, Self::attached_of))
+                        // What the root does while its turn runs, where the line above the field was.
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .justify_end()
+                                .pr(space::MD)
+                                .child(self.status_line.clone()),
+                        )
+                        .children(
+                            self.render_compact(squeeze, window, cx)
+                                .filter(|_| !self.to_bot),
+                        )
+                        .child(
+                            // Stop takes Send's place while Send has nothing to send: the two cross-fade
+                            // in one slot.
+                            div()
+                                .id("reply-send-slot")
+                                .relative()
+                                .flex_none()
+                                .size(px(30.))
+                                .when(swap < 1.0, |d| {
+                                    d.child(
+                                        div().absolute().inset_0().opacity(1.0 - swap).child(
+                                            Button::round("reply-send", Icon::Send, SEND)
+                                                .disabled(!can_send)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.send(window, cx)
+                                                })),
+                                        ),
+                                    )
+                                })
+                                .when(swap > 0.0, |d| {
+                                    d.child(
+                                        div().absolute().inset_0().opacity(swap).child(
+                                            Button::round("reply-stop", glyphs::STOP, STOP)
+                                                .disabled(self.interrupting)
+                                                .on_click(
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.interrupt(cx)
+                                                    }),
+                                                ),
+                                        ),
+                                    )
+                                })
+                                .test_support(),
+                        ),
+                )
+                .test_support();
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(self.limit.clone())
+            .child(composer)
     }
 }
 
@@ -18887,6 +18812,7 @@ mod tests {
             compacting: false,
             tidying: None,
             quota: None,
+            limit_near: None,
             led_by: None,
             lasting: false,
             asks: None,

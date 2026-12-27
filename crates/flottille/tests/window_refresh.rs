@@ -242,7 +242,8 @@ fn differences(shown: &Snapshot, whole: &Snapshot) -> Vec<String> {
             homes,
             this_machine,
             bots,
-            routines
+            routines,
+            limits
         ],
         // How many events the link saw, which a read alone sees none of, and when it read.
         [project_changes, bots_read_at]

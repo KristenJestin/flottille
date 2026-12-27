@@ -1699,7 +1699,13 @@ impl Shell {
     /// `read`, this machine's, with the sessions this machine's agents started on others under
     /// their pilots and those of every other machine (`docs/remote.md`, "One list of every
     /// machine"): the list is this machine's, whichever machine a page shows.
-    fn with_elsewhere(&self, mut read: Snapshot, cx: &App) -> Snapshot {
+    fn with_elsewhere(&self, read: Snapshot, cx: &App) -> Snapshot {
+        let mut merged = self.merged(read, cx);
+        merged.gather_limits(&crate::limit_bar::clock_now());
+        merged
+    }
+
+    fn merged(&self, mut read: Snapshot, cx: &App) -> Snapshot {
         // What the user just chose stays over what a read says until one begun since says it.
         for bot in &mut read.bots {
             if let Some(chosen) = self.work_chosen.get(&bot.id) {
@@ -4648,6 +4654,7 @@ impl Shell {
             by_machine: self.by_machine,
             starts: self.starts.clone(),
             rails: last.rails.clone(),
+            limits: last.limits.clone(),
             sections: last.sections.clone(),
             asks: last.asks.clone(),
             machines: match by_machine {
@@ -4710,6 +4717,7 @@ impl Shell {
         value.rails = asked.rails.clone();
         value.sections = asked.sections.clone();
         value.asks = asked.asks.clone();
+        value.limits = asked.limits.clone();
         match result {
             Written::Kept => {
                 self.kept_failures = 0;
@@ -5039,6 +5047,7 @@ impl Shell {
                 self.rails = folds.rails.clone();
                 self.rail_sections = folds.sections.clone();
                 self.folded_asks = folds.asks.clone();
+                cx.set_global(crate::limit_bar::ClosedLimits(folds.limits.clone()));
                 self.kept = folds;
                 self.kept_read = true;
                 // A bot's rail waits for it to draw its sections.
@@ -5733,7 +5742,14 @@ impl Shell {
             }
             Outcome::QuotaResumed { session, refused } => {
                 if let Some(reply) = self.replies.get(&self.row_answered(&session)) {
-                    reply.update(cx, |reply, cx| reply.quota_answered(refused, cx));
+                    let limit = reply.read(cx).limit().clone();
+                    limit.update(cx, |limit, cx| limit.chosen(refused, cx));
+                }
+            }
+            Outcome::QuotaTried { session, refused } => {
+                if let Some(reply) = self.replies.get(&self.row_answered(&session)) {
+                    let limit = reply.read(cx).limit().clone();
+                    limit.update(cx, |limit, cx| limit.tried(refused, cx));
                 }
             }
             Outcome::ModeSet { session, refused } => {
@@ -8206,6 +8222,11 @@ impl Shell {
         if !grouped && self.sidebar.read(cx).arranged() != &arranged {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.set_arranged(arranged, cx));
+        }
+        if self.sidebar.read(cx).limits() != snapshot.limits {
+            let limits = snapshot.limits.clone();
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.set_limits(limits, cx));
         }
         if self.sidebar.read(cx).sections() != section_nodes {
             self.sidebar
@@ -11944,6 +11965,7 @@ impl Shell {
                 Some(self.snapshot.bot_of_session(machine, session)?.id.clone())
             })
             .collect();
+        let clock = crate::limit_bar::clock_now();
         let mut shown = HashMap::new();
         for bot in &bots {
             let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
@@ -11956,6 +11978,7 @@ impl Shell {
                 crate::bots::Shown {
                     status,
                     launched,
+                    waits: self.snapshot.bot_waits(bot, &clock),
                     unread: unread.contains(&bot.id),
                     icon,
                     menu,
@@ -12319,6 +12342,21 @@ impl Shell {
             let value = self.own_key_kept(&key).unwrap_or_default();
             self.perform_here(Command::WindowSet { key, value });
         }
+    }
+
+    /// The user closed the line of the limit near `key`: the daemon keeps it `until` it resets, for
+    /// every page.
+    pub fn close_limit(&mut self, key: String, until: u64, cx: &mut Context<Self>) {
+        let mut closed = cx
+            .try_global::<crate::limit_bar::ClosedLimits>()
+            .map(|closed| closed.0.clone())
+            .unwrap_or_default();
+        closed.insert(key.clone(), until);
+        cx.set_global(crate::limit_bar::ClosedLimits(closed));
+        self.perform_here(Command::WindowSet {
+            key: crate::kept::limit_key(&key),
+            value: serde_json::json!(until),
+        });
     }
 
     /// The asks of `agent` that wait are `waiting`: the fold of one that no longer does goes.

@@ -715,7 +715,7 @@ they name none; else, from the windows the account last said, the last reset of 
 (Codex, whose words are not read). One that passed (an hour of the day by less than an hour, a date
 by less than a week) is that one, and not known any more: a provider refuses a while after the reset
 it says. One more than 35 days ahead was not read right, and is unknown. It is said in the user's
-zone, its whole date when it is not today (`on 27 Dec 2026, 13:00`): a notification of another
+zone, its whole date when it is not today (`tomorrow 13:00`, `Sunday 27 December, 13:00`): a notification of another
 machine names it, and says the hour of where it rings.
 
 **Every agent of the account waits on it**, sessions, bots and children: the one whose turn it
@@ -748,7 +748,7 @@ the user's; `Your provider refused your last turn and may answer now: continue w
 for a try, since nobody knows), with all that was queued, in one turn; another is woken with what was queued. The sweep
 does it (no timer of its own), on the clock of the machine: one asleep or off at the reset does it as
 soon as it can. A wait is taken in one write, so each goes once; one whose turn fails before the
-provider answers (the network) waits on, as a passing refusal does. "Resume when the quota resets",
+provider answers (the network) waits on, as a passing refusal does. "Resume when a usage limit resets",
 `resume_at_reset` of `sessions.toml`, set in Settings, Agents, Sessions, or by `sessions.set`, turns
 it off, for the sessions the limit stopped: one that only held what came is woken by it all the same,
 and goes on trying if it is refused then.
@@ -758,11 +758,26 @@ reads it with what comes next, or when the user writes to it, which lets its tre
 wait also ends with a message of the user's, a turn that ran without the limit, and the end of the
 agent. Each machine keeps the limits of the accounts it runs on, by the same code.
 
-The window says it as the session's state, once: waiting, its words `Out of quota, resets at
-13:00` (`Out of quota` when unknown), on the session's row in the sidebar and in the rail of its
-page, in place of idle. While a session waits for a known reset, its composer's toolbar shows a chip,
-`Resume at 13:00`, at the end of its controls, ticked or not from that setting, which the user toggles
-for this session alone; its tooltip says the date when it is another day.
+**A bar over the composer says it** (#2333), a session's and a bot's, on any machine:
+`Usage limit reached · Weekly · resumes Sunday 27 December, 13:00`, joined to the composer, in the
+ink of what waits, never of what needs the user. The limit has its name (`Weekly`, `5-hour`, `Opus`)
+from its provider's words, else from the window that was full. `Don't resume` turns to `Resume at
+the reset`, the bar then drawn quiet, and its "⋯" leads to the setting. With no known reset it says
+so (`reset time unknown`, `still reached at 12:17` after a try) and offers `Try now`
+(`agent.quota_try`), which tries at once with what waits; a refusal that is no limit of the account's
+says when it tries again. A try is said while it runs (`trying…`); once the limit is over the bar says
+it for a moment (`The limit has reset`, `Limit lifted early`), then folds away. Over it, what came
+meanwhile is counted (`3 things wait for it`).
+
+The provider's own sentence is not shown as the agent's words. The conversation keeps the moment,
+once per wait, however many tries it had: `Usage limit reached · 10:42 · resumed Sun 27 Dec, 13:00`;
+a message of the user's refused meanwhile says under it `Waits for the reset`. The session's row says
+`resumes Sun 27 Dec, 13:00`, a bot's too. **Two or more on one limit have one line for them all**, at
+the top of the sidebar (`Claude · weekly limit`, `6 sessions and Ada resume`, `Sunday 27 December,
+13:00`), and each row keeps its mark alone. From 90% of a window used, one quiet line says it over the
+composer (`92% of the weekly limit used · resets …`, `limit_near`); closed, it is for every session of
+the account until that window resets. The words are `flottille_protocol::usage_limits`', the same for
+every client.
 
 ### 5.10 Routines
 
@@ -1700,7 +1715,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   says, right after the place, what it waits for in a few words (`main · waits for checks of
   #812`, `waits for <title of the session it leads>` (its title as it is now, renamed or not;
   in the tooltip only while its summary takes the line, above),
-  `wakes at 10:42`, `out of quota until 13:00`, `paused, resumes when you write` for a following
+  `wakes at 10:42`, `resumes Sun 27 Dec, 13:00`, `paused, resumes when you write` for a following
   paused because the two sessions wrote to each other alone, the same facts as the mark's
   tooltip): cut with an ellipsis inside the row, the whole in the line's tooltip, unfolding and
   fading in when the wait begins, fading from the old words to the new when they change, and
@@ -1956,7 +1971,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   signed in: run claude login` (the command in a block to copy), `Not found on this machine` with
   a link to how to install it, `Off: sessions that run keep running`; under it, for a provider whose
   account gives its usage limits (Codex, Claude: the active account's), one line: `5-hour limit: 67% used, resets at 13:00 ·
-  Weekly limit: 11% used, resets on 28 Dec 2026, 09:00`; a warning is one faint line
+  Weekly limit: 11% used, resets Monday 28 December, 09:00`; a warning is one faint line
   with its icon; Check again, secondary, in the section's header. It names no file of the
   configuration, no path of a login file, no environment variable. **Claude accounts** (a count;
   "Each account is a folder where Claude Code keeps its sign-in. New sessions start on the one you
@@ -2002,7 +2017,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   sessions" ("Ends a session idle for the days below. One with work waiting is never ended."),
   off by default; switched on it chooses 7 days and **After**, a select of the days, unfolds
   under it: 1, 3, 7, 14, 30, 60 or 90, and what a file edited by hand says (`sessions.set`,
-  §5.7); under it a switch, "Resume when the quota resets" ("A session stopped by its quota goes
+  §5.7); under it a switch, "Resume when a usage limit resets" ("A session stopped by its quota goes
   on at the reset. Each session can change it in its composer."), on by default, §5.9.
   **Approvals** holds the **Auto judge**, drawn as a feature's page (`reference/gpui.md`, rule
   14): its switch, "Let a model decide in Auto" ("The rules let through what is known to be harmless;

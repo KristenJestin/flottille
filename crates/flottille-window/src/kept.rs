@@ -280,6 +280,14 @@ pub struct Folds {
     /// The questions whose card the user folded, by the agent that asks and the ask's number
     /// (#2329). Read from keys of their own too (`ask-folded:<agent>:<ask>`).
     pub asks: HashSet<(String, u64)>,
+    /// The lines of a usage limit near the user closed, each by what it is of, and until when. Read
+    /// from keys of their own too (`limit-near:<account>:<limit>`).
+    pub limits: HashMap<String, u64>,
+}
+
+/// The key of the window's state that keeps that the line of the limit near `limit` is closed.
+pub fn limit_key(limit: &str) -> String {
+    format!("limit-near:{limit}")
 }
 
 /// The key of the window's state that keeps the rail of the bot `bot` (#2124): one per bot, so
@@ -365,6 +373,14 @@ impl Folds {
                 .filter(|(_, folded)| **folded == json!(true))
                 .filter_map(|(key, _)| ask_of(key))
                 .map(|(agent, ask)| (agent.to_owned(), ask))
+                .collect(),
+            limits: state
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, until)| {
+                    Some((key.strip_prefix("limit-near:")?.to_owned(), until.as_u64()?))
+                })
                 .collect(),
             starts: state["sidebar"]["starts"]
                 .as_object()
