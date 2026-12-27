@@ -2,6 +2,10 @@
 //! (`docs/remote.md`, "What the user writes to a machine that is off"): one row a request, by its
 //! number, written with the first event of what it changed, in the same transaction. The two are
 //! kept or lost together, whatever the method, which has nothing to do for it.
+//!
+//! One case escapes it: an extension's command typed as a message (`/review`). `take_command` writes
+//! no event, and the first event of the command may be of something else (an older review said to
+//! have failed): a daemon that stops before the command did its work leaves it taken, and lost.
 
 use std::cell::RefCell;
 

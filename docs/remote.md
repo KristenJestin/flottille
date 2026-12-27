@@ -888,7 +888,10 @@ to update rather than refuse each other's frames without saying why.
   signed request goes into its store (`served_writes`) with the first event of what it changed, in the
   same transaction, whatever the method, and is forgotten once the request can no longer come (30
   days). One that comes again, its answer lost, does nothing and is answered as the first time: taken,
-  or refused with the same words. A message whose pictures travel before it (an upload) cannot
+  or refused with the same words. One that could not be served now (the store busy, the daemon
+  stopping) and changed nothing is sent again later. One case escapes it: an extension's command
+  typed as a message (`/review`), whose machine restarts before the command did its work, may be said
+  taken and be lost. A message whose pictures travel before it (an upload) cannot
   wait and is refused, as anything else the user sends there is (an answer to a request, a new
   session), with since when. **The close of a session** ("One list of every machine") is kept the
   same way.

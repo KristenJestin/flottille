@@ -470,28 +470,67 @@ impl Phone {
     }
 }
 
-/// `user`, whose daemon holds the answers of what another machine kept for it while
-/// [`hold_answers`] says so.
-pub fn holding_answers(user: User) -> User {
-    let file = user.path("held-write");
-    user.with_env("FLOTTILLE_TEST_HELD_WRITE_FILE", file.to_str().unwrap())
+/// Where a machine of [`holding`] stops as it serves what another machine kept for it.
+#[derive(Clone, Copy)]
+pub enum Held {
+    /// A message is about to be written: nothing is changed.
+    Before,
+    /// What it asks is done, and nothing else is written.
+    Done,
+    /// All is written, and its answer is not sent.
+    Answer,
 }
 
-/// From now on `machine` (of [`holding_answers`]) serves what is kept for it, and answers nothing.
-pub fn hold_answers(machine: &Machine) {
-    std::fs::write(machine.user.path("held-write"), "").unwrap();
+impl Held {
+    fn file(self) -> (&'static str, &'static str) {
+        match self {
+            Held::Before => ("FLOTTILLE_TEST_HELD_SEND_FILE", "held-send"),
+            Held::Done => ("FLOTTILLE_TEST_HELD_MARK_FILE", "held-mark"),
+            Held::Answer => ("FLOTTILLE_TEST_HELD_WRITE_FILE", "held-write"),
+        }
+    }
+
+    /// From now on `machine` stops there.
+    pub fn hold(self, machine: &Machine) {
+        std::fs::write(machine.user.path(self.file().1), "").unwrap();
+    }
+
+    /// Waits until `machine` stopped there.
+    pub fn reached(self, machine: &Machine) {
+        let reached = machine.user.path(self.file().1).with_extension("reached");
+        eventually("what was kept is served", || reached.exists());
+    }
+
+    /// `machine` goes on.
+    pub fn release(self, machine: &Machine) {
+        std::fs::remove_file(machine.user.path(self.file().1)).unwrap();
+    }
 }
 
-/// `machine` served what `pc` kept for it: the link is cut before its answer and its daemon
-/// started again. The hub is left down, so that nothing is sent again before
+/// `user`, whose daemon stops where [`Held::hold`] says.
+pub fn holding(user: User) -> User {
+    let mut user = user;
+    for held in [Held::Before, Held::Done, Held::Answer] {
+        let (variable, file) = held.file();
+        let file = user.path(file);
+        user = user.with_env(variable, file.to_str().unwrap());
+    }
+    user
+}
+
+/// `server` stopped at `held` as it served what `pc` kept for it: the link is cut, its daemon killed
+/// there and started again. The hub is left down, so that nothing is sent again before
 /// [`TestHub::start_again`].
-pub fn cut_before_its_answer(hub: &mut TestHub, pc: &Machine, machine: &Machine, name: &str) {
-    let reached = machine.user.path("held-write.reached");
-    eventually("what was kept is served", || reached.exists());
+pub fn killed_at(held: Held, hub: &mut TestHub, pc: &Machine, server: &Machine) {
+    held.reached(server);
     hub.stop();
-    pc.wait_for(name, "offline");
-    let stopped = machine.user.run(&["daemon", "stop"]);
-    assert!(stopped.status.success(), "{}", machine.log());
-    std::fs::remove_file(machine.user.path("held-write")).unwrap();
-    machine.user.status();
+    pc.wait_for("server", "offline");
+    let pid = server.user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition; the process is the daemon this test started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    held.release(server);
+    eventually("the daemon started again", || {
+        let started = server.user.run(&["status", "--json"]);
+        started.status.success() && server.user.status()["pid"] != pid
+    });
 }

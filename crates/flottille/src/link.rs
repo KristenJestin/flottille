@@ -3714,6 +3714,7 @@ impl Remote {
             }
         };
         let line = serving.lines.next_line().await.ok().flatten();
+        crate::across::held_while("FLOTTILLE_TEST_HELD_MARK_FILE").await;
         let answer: Value = line
             .as_deref()
             .and_then(|line| serde_json::from_str(line).ok())
@@ -3725,9 +3726,9 @@ impl Remote {
         let why = answer["error"]["message"]
             .as_str()
             .map_or_else(|| "the message was not answered".to_owned(), str::to_owned);
-        // This daemon stopped as it served it, or was too busy to change a document: no refusal.
-        let busy = document.is_some() && answer["error"]["code"] == "unavailable";
-        if line.is_some() && !busy {
+        // This daemon stopped as it served it, or could not do it now: no refusal, and the mark says
+        // whether it was done.
+        if line.is_some() && answer["error"]["code"] != "unavailable" {
             answered(Some(&why));
             return Err(Refused::Never(why));
         }

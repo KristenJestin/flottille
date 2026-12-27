@@ -5374,6 +5374,18 @@ pub(crate) async fn held_while(name: &str) {
     }
 }
 
+/// [`held_while`], for what a blocking thread does.
+pub(crate) fn held_here(name: &str) {
+    if let Some(file) = hold_file(name)
+        && file.exists()
+    {
+        let _ = std::fs::write(file.with_extension("reached"), "");
+        while file.exists() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// Cuts the link to the machine of `from`, for a test.
 fn cut(remote: &Remote, from: &PublicKey) {
     if let Some(name) = remote.name_of(from)
