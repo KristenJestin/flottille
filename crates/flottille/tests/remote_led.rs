@@ -5,7 +5,9 @@
 //! A hub served in the test on 127.0.0.1 and two daemons, each with its own temporary HOME and
 //! XDG folders and fake agents.
 
-use crate::remote_deliveries::{answered, launch_in, off, on, release, script};
+use crate::remote_deliveries::{
+    SERVER_SECRET, answered, launch_in, off, on, release, script, with_server_secret,
+};
 use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pair, pc_and_server,
     prompted, refused, sent_with, server_user,
@@ -1190,6 +1192,44 @@ fn a_lead_stops_the_review_of_its_led_session_on_another_machine() {
     let pilot = server.agent(review["pilot"].as_str().unwrap());
     assert_eq!(pilot["state"], "ended", "{pilot:#}");
     prompted(&server, "stopped by the session that leads");
+}
+
+#[test]
+fn what_a_review_there_without_its_report_found_shows_the_pilot_here_no_secret_of_its_place() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (session, mcp) = led_with_review(&pc, &server);
+    with_server_secret(&server, &session);
+    let said = format!(
+        "The key is {SERVER_SECRET}. {}",
+        "It reads the export. ".repeat(20)
+    );
+    script(
+        &server,
+        json!([
+            {"when": "of the change of workspace", "do": [{"hang": true}]},
+            {"when": "The change, in each repository", "do": [{"say": said, "message": "m1"}, {"hang": true}]}
+        ]),
+    );
+    done(&mcp.call("review", json!({"action": "start", "agent": session})));
+    let run = json!({"action": "run_pass", "pass": "bugs"});
+    done(&pilot_there(&server).call("review", run));
+    let said = || {
+        let review = reviews_of(&server, &session).pop().unwrap();
+        let agents = review["agents"].as_array().unwrap().clone();
+        agents.iter().any(|agent| {
+            let named = json!({"agent": agent["agent"]});
+            let status = server.user.call("agent.status", named).unwrap();
+            status["messages"].to_string().contains(SERVER_SECRET)
+        })
+    };
+    eventually("what the pass said", said);
+
+    let stop = json!({"agent": session});
+    server.user.call("review.stop", stop).unwrap();
+
+    let told = prompt_with(&pc, "the session you lead");
+    assert!(told.contains("The key is [masked]."), "{told}");
+    assert!(!told.contains(SERVER_SECRET), "{told}");
 }
 
 /// `review` with `args`, as pc's daemon sends it for `root`'s launch `launch` of `session`.

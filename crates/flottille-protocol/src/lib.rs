@@ -504,10 +504,13 @@ pub struct AgentTrees {
     /// each event. Left out when false: a released daemon does not know it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_user: bool,
+    /// As [`AgentRead::to_agent`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_agent: bool,
 }
 
-/// The parameters of `agent.show`, `agent.read`, `agent.status`, `agent.cancel`, `agent.stop` and
-/// `agent.tree`.
+/// The parameters of `agent.show`, `agent.cancel` and `agent.stop`, and all the user's own clients
+/// send of [`AgentRead`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentName {
@@ -516,6 +519,22 @@ pub struct AgentName {
     /// out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u64>,
+}
+
+/// The parameters of `agent.read`, `agent.status` and `agent.tree`: those of [`AgentName`], and who
+/// reads the answer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRead {
+    pub agent: String,
+    /// `agent.read` only, as [`AgentName::after`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    /// An agent outside Flottille reads it (`flottille mcp`), not the user: the secrets of the
+    /// agent's place are masked in it too (#2541). Left out when false: a released daemon does not
+    /// know it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_agent: bool,
 }
 
 /// The parameters of `agent.rename`: the user names a session.

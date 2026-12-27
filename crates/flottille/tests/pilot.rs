@@ -45,6 +45,8 @@ fn script() -> Value {
         {"when": "HANG", "do": [{"hang": true}]},
         {"when": "ASK-USER", "do": [
             {"mcp": {"tool": "ask_user", "arguments": {"question": "which database?"}}}]},
+        {"when": "REPORT-AT-LENGTH", "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "y".repeat(3_000)}}}]},
         {"when": "REPORT-NOW", "do": [
             {"mcp": {"tool": "report", "arguments": {"text": "all done, tests pass"}}}]},
         {"when": "READ-ENV", "do": [
@@ -440,6 +442,10 @@ fn events_since_stays_under_40000_characters_and_says_how_to_read_on() {
         json!({"agent_id": root}),
         "More follows",
     );
+    // A report is a text its events show; what an agent says is not.
+    let reporter = start(&pilot, "REPORT-AT-LENGTH");
+    let read = json!({"agent_id": reporter});
+    until(&pilot, "agent_read", read, "reported: yyy");
     let mut after = 0;
     let mut pages = 0;
     let mut cut_somewhere = false;
@@ -460,7 +466,7 @@ fn events_since_stays_under_40000_characters_and_says_how_to_read_on() {
         after = next;
         assert!(pages < 200, "it never ends");
     }
-    assert!(cut_somewhere, "a long message was not cut");
+    assert!(cut_somewhere, "a long report was not cut");
     assert!(pages >= 1);
 }
 

@@ -3207,7 +3207,7 @@ does it with `agent_send` (`docs/tools.md`).
 
 #### `agent.tree`
 
-`{"agent"}`. The whole tree of the agent's root, each agent before its children:
+`{"agent", "to_agent"?}` (`to_agent` as for `agent.status`). The whole tree of the agent's root, each agent before its children:
 `{"agents": [{"agent", "doing", "waiting_on", "needs_user", "questions", "context", "context_tokens", "queued", "answering", "extensions", "attention", "asks", "launcher_questions"}]}`.
 The sessions an agent of the tree leads (`led_by`, its lasting launches) are its children too,
 each after its launcher's own children and followed by its own tree, at any depth (#1537,
@@ -3260,7 +3260,7 @@ and `launcher_questions` those questions as `questions` gives them, which the us
 
 #### `agent.read`
 
-`{"agent", "after"?}`. A page of the agent's conversation, any agent of a tree: `{"agent", "name",
+`{"agent", "after"?, "to_agent"?}` (`to_agent` as for `agent.status`). A page of the agent's conversation, any agent of a tree: `{"agent", "name",
 "lines", "after", "more"}`. `lines` are what the agent was sent, what it said, its tool calls, its
 turns' ends and its reports, each led by `#<n>`, the number of its event (a reply streamed in
 pieces is one line, led by its first piece's, and masked once joined; two messages are two lines),
@@ -3313,11 +3313,22 @@ trees as their ghosts hold them, that machine on or off. `not-found` when no mac
 
 #### `agent.status`
 
-`{"agent"}`. What one agent is and does, for a client that shows one agent: `{"agent", "name",
+`{"agent", "to_agent"?}`. What one agent is and does, for a client that shows one agent: `{"agent", "name",
 "line", "doing", "waiting_on", "needs_user", "questions", "messages"}`. `agent` is the agent in
 short as in `agent.tree`, `line` a sentence of what it is and does with its last sign of activity
 and its context use, `doing`, `waiting_on`, `needs_user` and `questions` as in `agent.tree`, and `messages` its last
 messages, the oldest first, each cut at 600 characters.
+
+`to_agent: true` says that an agent outside Flottille reads the answer, not the user: `flottille mcp`
+sends it, with `agent.status`, `agent.read`, `agent.tree` and `agent.trees`, and no other client
+does (#2541). The texts of the answer are then masked of the secrets of the places of the agents it
+tells of, each waited for a second at most. An agent whose place cannot be read is given by its
+`agent` (`id`, `role`, `project`, `workspace`, `parent`, `state`, `depth`), `waiting_on` and
+`needs_user`; its `line` and `doing` say its state, and that the rest `cannot be shown yet`, as does the one
+line of `agent.read`, whose `after` stays the one asked; `can no longer be shown` once its workspace was
+removed. Left out, the answer is the user's, as it
+always was. A daemon of before refuses it as an unknown field: the door then asks without it, and
+shows the agents' states alone.
 
 #### `agent.list`
 
@@ -3338,7 +3349,7 @@ of its row: this list is read again at each event by every open window.
 
 #### `agent.trees`
 
-`{"project"?, "ended"?, "before"?}`. A page of **root** agents, newest first, each with its status
+`{"project"?, "ended"?, "before"?, "to_agent"?}` (`to_agent` as for `agent.status`). A page of **root** agents, newest first, each with its status
 (as `agent.status`) and its whole tree (as `agent.tree`), in one answer: `{"trees": [{"status",
 "agents"}], "more", "hidden"}`. The live roots only, unless `ended` is true. A page holds at most 20
 roots, and fewer when they do not fit in one answer ("What one answer holds"); `more` says whether roots follow, and `before` (the id of the last root of the page before)

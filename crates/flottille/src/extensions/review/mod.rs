@@ -22,6 +22,7 @@ use crate::git::Class;
 use crate::mcp::{Definition, Grant, Outcome};
 use crate::projects::Failure;
 use crate::providers;
+use crate::tree::Shown;
 use pull_request::PullRequest;
 
 mod pull_request;
@@ -671,6 +672,30 @@ impl Drop for Starting {
     }
 }
 
+/// The reviews whose pilot ended without its report and whose passes' last words are being read
+/// (`agent_ended`): they run until they are told of, so that a stop of the daemon meanwhile leaves
+/// them to [`fail_orphans`], which leaves them alone until then.
+static ENDING: crate::locks::Lock<BTreeSet<u64>> =
+    crate::locks::Lock::named("review::ENDING", BTreeSet::new());
+
+/// A review's place in `ENDING`, given back once it ended, whichever way.
+struct Ending(u64);
+
+impl Ending {
+    fn of(review: u64) -> Ending {
+        let mut ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
+        ending.insert(review);
+        Ending(review)
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
+        ending.remove(&self.0);
+    }
+}
+
 /// A running review whose pilot is gone or ended, which no `agent.ended` failed (a launch that
 /// failed once the review was written, a daemon stopped meanwhile), is failed: it would hold the
 /// session's next review back for ever. The pull requests of those it failed are returned: their
@@ -685,6 +710,11 @@ fn fail_orphans(daemon: &Daemon, reviews: &[Review]) -> Result<Vec<PullRequest>>
         if pilot.is_some_and(|pilot| !pilot.state.is_final()) {
             continue;
         }
+        let ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
+        if ending.contains(&review.id) {
+            continue;
+        }
+        drop(ending);
         let failed_now = in_space(daemon, |space| {
             let changed = space.tables().execute(
                 "UPDATE ext_review_reviews SET state = 'failed', why = ?2, ended_at = ?3 \
@@ -1662,14 +1692,33 @@ fn agent_ended(daemon: &Arc<Daemon>, data: &Value) {
         BY_THE_USER => STOPPED,
         _ => "failed",
     };
-    let ended = claim(daemon, &review, state, &reason).unwrap_or(false);
-    if let Some(pull) = &review.pull {
-        let (folder, place) = (PathBuf::from(&pull.folder), PathBuf::from(&pull.place));
-        tokio::spawn(async move { pull_request::remove(&folder, &place).await });
+    let ending = Ending::of(review.id);
+    let silent = unreported(daemon, review.id);
+    let ends = move |daemon: &Arc<Daemon>, review: &Review, shown: &Shown| {
+        if claim(daemon, review, state, &reason).unwrap_or(false) {
+            give_found(daemon, review, state, &reason, None, shown);
+        }
+    };
+    if silent.is_empty() {
+        ends(daemon, &review, &Shown::default());
+        if review.pull.is_none() {
+            return;
+        }
     }
-    if ended {
-        give_found(daemon, &review, state, &reason, None);
-    }
+    let daemon = daemon.clone();
+    tokio::spawn(async move {
+        // What the passes last said is masked of the secrets of their place, read here, a second at
+        // most, as nothing may wait where an agent ends. It runs still meanwhile: nothing waits
+        // between its end and what is told of it.
+        if !silent.is_empty() {
+            let shown = Shown::read(&daemon, &silent).await;
+            ends(&daemon, &review, &shown);
+        }
+        drop(ending);
+        if let Some(pull) = &review.pull {
+            pull_request::remove(&PathBuf::from(&pull.folder), &PathBuf::from(&pull.place)).await;
+        }
+    });
 }
 
 /// The state of a review stopped before its report.
@@ -1701,28 +1750,57 @@ fn agents_of(daemon: &Daemon, review: u64) -> Vec<(String, String, Option<String
     .unwrap_or_default()
 }
 
+/// What the pass `agent` reported, masked as it did.
+fn reported_by(daemon: &Daemon, agent: &str) -> Option<String> {
+    let last = daemon.read(|store| crate::late_words::last_report(store, agent));
+    let (_, event) = last.unwrap_or_default()?;
+    event.data["text"].as_str().map(str::to_owned)
+}
+
+/// The passes of the review that said something and did not report: what [`found_by`] masks of the
+/// secrets of their places, to read before.
+fn unreported(daemon: &Daemon, review: u64) -> Vec<Agent> {
+    agents_of(daemon, review)
+        .into_iter()
+        .filter(|(agent, _, pass)| {
+            pass.is_some()
+                && reported_by(daemon, agent).is_none()
+                && !crate::tree::last_messages(daemon, agent).is_empty()
+        })
+        .filter_map(|(agent, _, _)| daemon.read(|store| store.agent(&agent)).ok()?)
+        .collect()
+}
+
 /// What the passes of a review that ended without its report had found: each one's report, or the
-/// last thing it said when it had not reported, `TEXT_CHARS` in all, the verifier's first. Empty
-/// when none said anything. And whether the verifier had reported.
-fn found_by(daemon: &Daemon, review: u64) -> (String, bool) {
+/// last thing it said when it had not reported, masked of the secrets of its place, which `shown`
+/// read, `TEXT_CHARS` in all, the verifier's first. Empty when none said anything. And whether the
+/// verifier had reported.
+fn found_by(daemon: &Daemon, review: u64, shown: &Shown) -> (String, bool) {
     let mut found = Vec::new();
     let mut verified = false;
     let mut agents = agents_of(daemon, review);
     agents.sort_by_key(|(_, _, pass)| pass.as_deref() != Some(VERIFIER));
     for (agent, _, pass) in agents {
         let Some(pass) = pass else { continue };
-        let reported = daemon
-            .read(|store| crate::late_words::last_report(store, &agent))
-            .unwrap_or_default()
-            .and_then(|(_, event)| event.data["text"].as_str().map(str::to_owned));
-        if let Some(text) = reported {
+        if let Some(text) = reported_by(daemon, &agent) {
             verified |= pass == VERIFIER;
             found.push(format!("The {pass} pass reported:\n\n{}", text.trim_end()));
         } else if let Some(last) = crate::tree::last_messages(daemon, &agent).pop() {
-            found.push(format!(
-                "The {pass} pass had not reported; it last said:\n\n{}",
-                last.trim_end()
-            ));
+            let agent = daemon.read(|store| store.agent(&agent)).ok().flatten();
+            let known = match &agent {
+                Some(agent) => shown.values(agent),
+                None => Err("cannot be shown: it is gone".to_owned()),
+            };
+            found.push(match known {
+                Ok(values) => format!(
+                    "The {pass} pass had not reported; it last said:\n\n{}",
+                    crate::late_words::mask_with(&last, values).trim_end()
+                ),
+                Err(why) => format!(
+                    "The {pass} pass had not reported; what it last said {why}. The user can read \
+                     it in the conversation of that pass."
+                ),
+            });
         }
     }
     let env = std::env::vars_os().collect();
@@ -1740,15 +1818,17 @@ fn found_by(daemon: &Daemon, review: u64) -> (String, bool) {
 
 /// A review ended without its report, in `state`: what its passes had found is kept as its
 /// summary and given to the session it is of, and its lead is told; `asker`, who stopped it, has
-/// it in its answer instead. What they had found is returned.
+/// it in its answer instead. What they had found is returned, what `shown` could not read of it said
+/// so.
 fn give_found(
     daemon: &Arc<Daemon>,
     review: &Review,
     state: &str,
     why: &str,
     asker: Option<&str>,
+    shown: &Shown,
 ) -> (String, bool) {
-    let (found, verified) = found_by(daemon, review.id);
+    let (found, verified) = found_by(daemon, review.id, shown);
     let _ = in_space(daemon, |space| {
         space.tables().execute(
             "UPDATE ext_review_reviews SET summary = ?2 WHERE id = ?1",
@@ -1885,6 +1965,8 @@ async fn stop(
     .collect();
     let mut stopped = Vec::new();
     for review in running {
+        // Read before it is stopped: nothing waits between its end and what is told of it.
+        let shown = Shown::read(daemon, &unreported(daemon, review.id)).await;
         // No pass is added to it from here (`still_runs`).
         if !claim(daemon, &review, STOPPED, why)? {
             continue;
@@ -1909,7 +1991,7 @@ async fn stop(
             crate::tree::stop_tree(daemon, pilot, why);
         }
         // Before the waits below: a daemon that ends meanwhile loses nothing of it.
-        let (found, verified) = give_found(daemon, &review, STOPPED, why, asker);
+        let (found, verified) = give_found(daemon, &review, STOPPED, why, asker, &shown);
         // Their ends stop their runs, not waited for: they are over when this answers.
         futures::future::join_all(ids.iter().map(|id| crate::runs::stop_runs_of(daemon, id))).await;
         if let Some(pull) = &review.pull {
