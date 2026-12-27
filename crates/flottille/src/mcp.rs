@@ -1771,8 +1771,9 @@ const BOT_ON_DEMAND: [(&str, &str); 13] = [
     (
         "bot_create",
         "Creates a bot of the user's, which does not report to you. Its scope (\"all\" or \
-         projects) and mode are at most yours, and yours when left out. {\"name\": \
-         \"Iris\", \"instructions\": \"Keeps the docs.\"}.",
+         projects) and mode are at most yours, and yours when left out. machine: one of project \
+         machines. {\"name\": \"Iris\", \"instructions\": \"Keeps the docs.\", \
+         \"look\": {\"face\": {\"head\": \"dome\", \"colour\": \"teal\"}}}.",
     ),
 ];
 
