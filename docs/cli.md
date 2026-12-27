@@ -1850,10 +1850,18 @@ $ flottille bot listens Ada
     2026-12-26T18:30:00Z  Finished {"score":78}, held back by its condition
 ```
 
-### `flottille bot listen pause|resume|remove <subscription>`
+### `flottille bot listen pause <subscription>`
 
-Pauses, resumes or removes one, by its number. A paused one wakes its bot no more, and what is
-announced meanwhile is not told later.
+Pauses one, by its number: it wakes its bot no more, and what is announced meanwhile is not told
+later.
+
+### `flottille bot listen resume <subscription>`
+
+Resumes one that was paused.
+
+### `flottille bot listen remove <subscription>`
+
+Removes one: it is over.
 
 ### `flottille bot remove <bot>`
 

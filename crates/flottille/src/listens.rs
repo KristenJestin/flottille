@@ -172,6 +172,10 @@ pub(crate) fn refresh(daemon: &Arc<Daemon>) {
         if let Some((listener, _)) = listening {
             listener.abort();
         }
+        if hearing.programs.is_empty() {
+            // Nobody looks for the bus any more: what was known of it goes stale.
+            hearing.deaf = None;
+        }
         return;
     }
     let (listener, until) = listening.unwrap_or_else(|| {

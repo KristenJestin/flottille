@@ -1082,7 +1082,7 @@ const SERVED: [Definition; 45] = [
     },
     Definition {
         name: crate::listens::TOOL,
-        title: "Listen to a program",
+        title: "Listen",
         description: "Wakes you when another program of the user's announces something (a \
             session is over, a backup failed). A subscription is yours for good, across restarts \
             and new conversations; the user sees it on your page, and may pause or remove it. add \
