@@ -2924,8 +2924,12 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 received.answer(answer);
             }
             Message::Machine(MachineMessage::Announced(announced)) => {
-                let answered = crate::listens::serve(&remote, &link.peer(), announced);
-                received.answer(crate::across::answer_of(answered, "an announced event"));
+                let (remote, announced, peer) =
+                    (remote.clone(), (**announced).clone(), link.peer());
+                tokio::spawn(async move {
+                    let answered = crate::listens::serve(&remote, &peer, announced).await;
+                    received.answer(crate::across::answer_of(answered, "an announced event"));
+                });
             }
             Message::Machine(MachineMessage::InFront(front)) => {
                 let (taking, key, front) = (remote.clone(), link.peer(), front.clone());

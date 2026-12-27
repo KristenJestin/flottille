@@ -4289,7 +4289,7 @@ what the user's other machines hear still comes. A listen is:
  "made_at": 1794900000000,
  "last": [{"name": "Finished", "data": "{\"score\":78}", "value": "78", "at": 1795000200000,
    "machine": null, "held": "condition", "count": 1}],
- "too_many": null}
+ "too_many": null, "lost": null}
 ```
 
 - `events` is `null` for all of them; `condition` and `only_when`, its words, `null` with none.
@@ -4302,11 +4302,15 @@ what the user's other machines hear still comes. A listen is:
 - `too_many`: `{"held_back", "since", "woken"}` while events were held back by the limit of 6 wakes
   an hour, less than an hour ago: how many, since when, and how often the bot was woken in the last
   hour.
+- `lost`: `{"count", "since"}` while announcements of the program were lost less than an hour ago, too
+  many at once or not of bugle's form: how many, any of which may be one it waits for, and since
+  when.
 
 #### `bot.listen_pause`, `bot.listen_resume`, `bot.listen_remove`
 
 `{"listen": <id>}` → `{"listen"}`, as it is now, or as it was when removed; `not-found` when there is
-none of that id. A paused one hears nothing, and what waited to be told is dropped. Only the bot
+none of that id. A paused one hears nothing, and what waited to be told is dropped, a wake the
+bot has not read yet included; so it is of one removed. Only the bot
 makes and changes one (`listen`). `bot_listen.changed` says each change.
 
 #### `bot.send`

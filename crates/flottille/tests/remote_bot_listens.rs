@@ -34,12 +34,13 @@ fn announce(bus: &Bus, name: &str, data: Value) {
         .unwrap();
 }
 
-/// Ada of pc listens to `events` of app.timer, and the server hears them for it.
-fn listening(bus: &Bus, pc: &Machine, events: Value) -> Mcp {
+/// Ada of pc listens to `events` of app.timer that meet `condition`, and the server hears them for it.
+fn listening(bus: &Bus, pc: &Machine, events: Value, condition: Value) -> Mcp {
     let (_, mcp) = bot(pc, "ask", json!("all"));
     passed(&mcp.call(
         "listen",
-        json!({"action": "add", "title": "Practice", "program": "app.timer", "events": events}),
+        json!({"action": "add", "title": "Practice", "program": "app.timer", "events": events,
+            "condition": condition}),
     ));
     passed(&mcp.call(
         "listen",
@@ -78,7 +79,7 @@ fn an_event_of_another_program_wakes_the_bot_that_follows_it() {
     let Some(bus) = Bus::start(&server.user) else {
         return;
     };
-    listening(&bus, &pc, json!(["Finished"]));
+    listening(&bus, &pc, json!(["Finished"]), json!("none"));
 
     announce(&bus, "Started", json!({"id": 41}));
     announce(&bus, "Finished", json!({"id": 42, "score": 51}));
@@ -101,7 +102,7 @@ fn an_event_for_a_bot_whose_machine_is_off_waits_for_it() {
     let Some(bus) = Bus::start(&server.user) else {
         return;
     };
-    listening(&bus, &pc, json!(["Finished"]));
+    listening(&bus, &pc, json!(["Finished"]), json!("none"));
     off(&pc);
     offline(&server, "pc");
     let token = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
@@ -154,4 +155,37 @@ fn a_bot_finds_the_name_of_a_program_of_another_machine() {
         std::thread::sleep(Duration::from_millis(500));
         heard.text.contains("app.timer Finished") && heard.text.contains("on server")
     });
+}
+
+#[test]
+fn a_night_of_others_never_hides_the_event_a_bot_that_is_off_waits_for() {
+    let (_hub, pc, server) = machines();
+    let Some(bus) = Bus::start(&server.user) else {
+        return;
+    };
+    let under = json!({"field": "score", "is": "less", "value": 60});
+    listening(&bus, &pc, json!("all"), under);
+    // One it holds back is on its page all the same, while the machines are linked.
+    announce(&bus, "Finished", json!({"score": 99}));
+    eventually("held back on pc", || {
+        let shown = listen(&pc, "Practice");
+        shown["last"][0]["value"] == "99" && shown["last"][0]["held"] == "condition"
+    });
+    off(&pc);
+    offline(&server, "pc");
+
+    announce(&bus, "Finished", json!({"score": 51}));
+    for score in 100..160 {
+        announce(&bus, "Finished", json!({"score": score}));
+        announce(&bus, "Progress", json!({"score": score}));
+    }
+    std::thread::sleep(Duration::from_secs(12));
+
+    on(&pc);
+    prompted(&pc, WAKE);
+    a_while();
+    assert_eq!(prompts_with(&pc, WAKE), 1);
+    let prompt = woken(&pc);
+    assert!(prompt.contains("score\\\":51"), "{prompt}");
+    assert!(!prompt.contains("score\\\":1"), "{prompt}");
 }

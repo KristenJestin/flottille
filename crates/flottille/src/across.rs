@@ -1270,13 +1270,14 @@ pub(crate) fn keep_vault_renamed(
 const ANNOUNCED_ID: &str = "announced-";
 
 /// Keeps what a program announced here for the machine of key `machine`, named `name`, whose bots
-/// listen to it, and sends it when it can. What waits of one program for one machine is one
-/// message, the last events and how many before them: a machine that is off fills nothing.
+/// listen to it as `wanted` says, and sends it when it can. What waits of one program for one machine
+/// is one message, cut as each was: a machine that is off fills nothing.
 pub(crate) fn keep_announced(
     daemon: &Arc<Daemon>,
     machine: &str,
     name: &str,
     announced: &flottille_link::Announced,
+    wanted: &[flottille_link::Listened],
 ) -> Result<(), String> {
     let prefix = format!(
         "{ANNOUNCED_ID}{}-{}-",
@@ -1289,23 +1290,22 @@ pub(crate) fn keep_announced(
     );
     daemon
         .write(|store| {
-            let mut announced = announced.clone();
             let waiting = store.outgoing_named(Some(machine), &prefix)?;
             // One being sent now may come twice: each event is taken once there, by its id.
-            for old in waiting.iter().rev() {
-                if let Ok(MachineMessage::Announced(old)) =
-                    serde_json::from_value(old.message.clone())
-                {
-                    announced.more += old.more;
-                    announced.events.splice(0..0, old.events);
+            let mut all: Option<flottille_link::Announced> = None;
+            let before = waiting.iter().filter_map(|old| {
+                match serde_json::from_value(old.message.clone()) {
+                    Ok(MachineMessage::Announced(old)) => Some(*old),
+                    _ => None,
                 }
+            });
+            for next in before.chain([announced.clone()]) {
+                all = Some(match all {
+                    Some(all) => all.joined(next, wanted),
+                    None => next,
+                });
             }
-            let over = announced
-                .events
-                .len()
-                .saturating_sub(flottille_link::MOST_ANNOUNCED);
-            announced.events.drain(..over);
-            announced.more += over as u64;
+            let announced = all.unwrap_or_default();
             if waiting.is_empty() && store.outgoing(Some(machine))?.len() >= MOST_KEPT {
                 return Ok((
                     Err(format!("{MOST_KEPT} messages wait for {name} already")),
@@ -7734,7 +7734,7 @@ pub(crate) fn known_for(daemon: &Daemon, agent: &Agent) -> Result<Secrets, Strin
 }
 
 /// The place of `agent`, or the folder it was given when that place cannot be read any more.
-fn place_known(daemon: &Daemon, agent: &Agent) -> Place {
+pub(crate) fn place_known(daemon: &Daemon, agent: &Agent) -> Place {
     match crate::mcp::grant_of(daemon, agent) {
         Ok(grant) => grant.place,
         Err(_) => Place {

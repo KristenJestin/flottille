@@ -777,6 +777,12 @@ fn listens_text(listed: &Value, bots: &Value) -> String {
                 listen["too_many"]["held_back"], listen["too_many"]["woken"]
             ));
         }
+        if !listen["lost"].is_null() {
+            lines.push(format!(
+                "    {} announcements lost in an hour, too many at once or malformed",
+                listen["lost"]["count"]
+            ));
+        }
         let last = listen["last"].as_array().map_or(&[][..], Vec::as_slice);
         if last.is_empty() {
             lines.push("    Nothing heard yet".into());
