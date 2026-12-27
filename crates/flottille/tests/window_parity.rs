@@ -402,8 +402,7 @@ fn every_cli_command_has_its_place_in_the_window() {
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        // 13 once the bot's page has what it listens to (#2365).
-        scripts <= 17,
+        scripts <= 13,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }
