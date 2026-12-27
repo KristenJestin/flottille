@@ -224,7 +224,11 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 },
                 Value::clone,
             );
-            Ok(crate::fits::answer("documents", page))
+            let mut answer = crate::fits::answer("documents", page);
+            if let Some(agent) = &asked.agent {
+                answer["untold"] = json!(untold(daemon, agent));
+            }
+            Ok(answer)
         }
         "document.show" => show(daemon, serde_json::from_value(params)?),
         "document.history" => {
@@ -925,6 +929,27 @@ pub fn corrections(daemon: &Daemon, agent: &str) -> Option<Told> {
         told.known.push((document.id, now.text));
     }
     (!told.known.is_empty()).then_some(told)
+}
+
+/// How many corrections of the user's wait for their next message to `agent`, which reads them
+/// beside it.
+fn untold(daemon: &Daemon, agent: &str) -> usize {
+    let corrected = daemon.read(|store| {
+        let mut corrected = Vec::new();
+        for document in store.documents_corrected(agent)? {
+            let known = store.document_known(&document.id)?.unwrap_or_default();
+            if let Some(now) = store.document_text(&document.id, document.version.number)? {
+                corrected.push((known, now.text));
+            }
+        }
+        Ok(corrected)
+    });
+    // Compared once the store is let go.
+    let corrected = corrected.unwrap_or_default();
+    let counts = corrected
+        .iter()
+        .map(|(known, now)| merge::changes(known, now).len());
+    counts.sum()
 }
 
 /// The documents of `agent` a line each, for a context that starts again (a compaction): empty

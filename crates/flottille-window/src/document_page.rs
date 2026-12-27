@@ -1,24 +1,26 @@
 //! A document open beside its conversation (`docs/documents.md`): its text, what changed between
-//! two of its versions, and its outline and its versions at its right. In a window too narrow for
-//! both it takes the page, the conversation one click away. The daemon of the session's machine is
-//! asked for everything, whichever it is.
+//! two of its versions, and its outline and its versions at its right. The text is the field: it is
+//! corrected where it is read and saves by itself (`written.rs`). In a window too narrow for both
+//! it takes the page, the conversation one click away. The daemon of the session's machine is asked
+//! for everything, whichever it is.
 
-use std::collections::HashSet;
-use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use flottille_core::document::merge::Kind;
-use flottille_core::document::reading::{self, Block, Body, Change, Compared, Mark, Run, Shape};
-use gpui_design_system::motion::{Motion, PANEL, RISE};
+use flottille_core::document::reading::{self, Body, Change, Compared, Mark, Run};
+use gpui_design_system::markdown_field::title_size;
+use gpui_design_system::motion::{PANEL, RISE};
 use gpui_design_system::{
-    Button, Icon, Select, SelectOption, Skeleton, Toast, Type as _, changed, fade, hoverable, icon,
-    open_overlay, palette, presence, presence_of, space, text_region, tipped_when_cut, toast,
+    Button, Icon, MarkdownField, MarkdownFieldEvent, Select, SelectOption, Skeleton, Toast,
+    Type as _, changed, changing, fade, hoverable, icon, open_overlay, palette, presence,
+    presence_of, space, text_region, tipped_when_cut, toast,
 };
 use gpui_kit::base::TextSelectionScopeId;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
-    HighlightStyle, Image, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState,
+    HighlightStyle, Image, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _,
     StrikethroughStyle, Styled, StyledText, Task, TestSupportExt as _, WeakEntity, Window, div,
     list, px, relative,
@@ -27,10 +29,12 @@ use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::{Actions, Command};
+use crate::corrections::{self, Said as Kept};
 use crate::document_side::{DocumentSide, Said, author};
-use crate::documents::{Document, DocumentList, LIT, Showing, Version, ago, panel_toggle};
+use crate::documents::{Document, DocumentList, Showing, Version, ago, panel_toggle};
 use crate::model::Bot;
 use crate::session::{MarkdownPiece, SessionPage};
+use crate::written::{Choice, Written};
 
 /// The window this wide holds the conversation and the document; a narrower one, the document.
 pub const BESIDE: f32 = 1000.;
@@ -47,6 +51,16 @@ const READING: f32 = 90.;
 /// How far a document slides as it opens over the page.
 pub(crate) const SLIDE: f32 = 32.;
 
+/// How narrow a document says nothing of its saving.
+const STATUS_ROOM: f32 = 480.;
+/// How long it says that what was written is saved.
+const QUIET: Duration = Duration::from_millis(2_500);
+/// The words of the header on the text.
+const HOW: &str = "Click the text to correct it";
+const SAVING: &str = "Saving…";
+const SAVED: &str = "Saved";
+const NOT_SAVED: &str = "Not saved, trying again";
+
 /// The page's elements, for a scenario.
 pub const PAGE: &str = "document-page";
 pub const TEXT: &str = "document-text";
@@ -56,6 +70,8 @@ pub const BACK_NEW: &str = "document-back-new";
 pub const TITLE: &str = "document-title";
 pub const SIDE_TOGGLE: &str = "document-side-toggle";
 pub const SIDE_PANEL: &str = "document-side";
+pub const STATUS: &str = "document-status";
+pub const CHOICES: &str = "document-choices";
 pub const BAR: &str = "document-compare";
 pub const FROM: &str = "document-compare-from";
 pub const TO: &str = "document-compare-to";
@@ -96,6 +112,8 @@ pub struct Then {
 enum Asked {
     Text,
     Versions,
+    /// What the agent handed last, which the user's corrections are told from.
+    Handed,
     /// What changed between two versions, then the text of the last of them.
     Changes,
     Compared {
@@ -111,17 +129,11 @@ pub struct Moved;
 
 impl EventEmitter<Moved> for DocumentPage {}
 
-/// What the list of the text holds: a block, or a passage of a comparison.
+/// What the list of a comparison holds.
 enum Drawn {
-    Text {
-        block: Block,
-        /// Made when it first comes in sight.
-        view: Option<Entity<MarkdownPiece>>,
-        /// It is new since a moment: the agent just handed it.
-        lit: bool,
-    },
     Passage {
         passage: Compared,
+        /// Made when it first comes in sight.
         view: Option<Entity<MarkdownPiece>>,
     },
     /// A row of a table of a comparison.
@@ -141,17 +153,20 @@ struct Shown {
     title: SharedString,
     /// Its versions, the first first; none until they are read.
     versions: Arc<[Version]>,
-    text: Option<Arc<str>>,
-    /// The blocks it reads as; none until it was read once.
-    blocks: Option<Arc<[Block]>>,
-    /// Its reading, out of the way of what is drawn: a newer one takes its place.
-    _reading: Option<Task<()>>,
-    /// The comparison being read, likewise.
+    /// The text, read and written; none until it is read.
+    written: Option<Written>,
+    /// The comparison being read, away from the window's thread: a newer one takes its place.
     _comparing: Option<Task<()>>,
     /// The version the text is of.
     of: Option<Version>,
-    drawn: Vec<Drawn>,
+    /// A newer text was read that did not go in: what the user was writing stayed.
+    late: bool,
+    /// The passages both wrote, still to choose.
+    choices: Vec<Choice>,
+    /// The titles of its text: the passage each is, its level and its words.
     titles: Arc<[TextTitle]>,
+    /// The comparison.
+    drawn: Vec<Drawn>,
     list: ListState,
     /// The versions compared, and those last compared, which the bar still says as it folds.
     compared: Option<Pair>,
@@ -162,9 +177,6 @@ struct Shown {
     wanted: Showing,
     /// How many times what is read was swapped for something else.
     swaps: usize,
-    _unlight: Option<Task<()>>,
-    /// The scroll to a title: how far it is, the distance, what was scrolled so far.
-    glide: Option<(Motion, f32, f32)>,
 }
 
 impl Shown {
@@ -181,8 +193,9 @@ impl Shown {
 
 pub struct DocumentPage {
     page: WeakEntity<SessionPage>,
-    /// Asked on the machine of the session.
+    /// Asked on the machine of the session: which one, none for this one.
     asks: Actions,
+    machine: Option<String>,
     session: String,
     list: Entity<DocumentList>,
     open: Option<String>,
@@ -204,13 +217,18 @@ pub struct DocumentPage {
     outline: Entity<DocumentSide>,
     /// The agent said something while the document hides the conversation.
     heard: bool,
+    /// Where the text was read when this was drawn last.
+    drawn_at: (bool, Option<usize>),
+    /// What the header says of the text: how to correct it, that it saves, that it is saved.
+    status: SharedString,
+    _quiet: Option<Task<()>>,
     scope: TextSelectionScopeId,
 }
 
 impl DocumentPage {
     pub fn new(
         page: WeakEntity<SessionPage>,
-        asks: Actions,
+        (machine, asks): (Option<String>, Actions),
         session: String,
         list: Entity<DocumentList>,
         cx: &mut Context<Self>,
@@ -220,6 +238,7 @@ impl DocumentPage {
         Self {
             page,
             asks,
+            machine,
             session,
             list,
             open: None,
@@ -233,6 +252,9 @@ impl DocumentPage {
             side: None,
             outline,
             heard: false,
+            drawn_at: (false, None),
+            status: HOW.into(),
+            _quiet: None,
             scope: TextSelectionScopeId::new(),
         }
     }
@@ -267,10 +289,15 @@ impl DocumentPage {
                 })
                 .collect()
         };
-        let shown = self.shown.iter().flat_map(|shown| &shown.drawn);
-        shown
+        let Some(shown) = &self.shown else {
+            return Vec::new();
+        };
+        if shown.compared.is_none() {
+            let written = shown.written.as_ref();
+            return written.map_or(Vec::new(), Written::passages);
+        }
+        (shown.drawn.iter())
             .map(|drawn| match drawn {
-                Drawn::Text { block, .. } => block.text.clone(),
                 Drawn::Passage { passage, .. } => {
                     let said = match &passage.body {
                         Body::Same(_, text) => text.clone(),
@@ -294,21 +321,18 @@ impl DocumentPage {
             .collect()
     }
 
-    pub fn list_state(&self) -> Option<&ListState> {
-        self.shown.as_ref().map(|shown| &shown.list)
+    /// The field the text is written in.
+    pub fn field(&self) -> Option<&Entity<MarkdownField>> {
+        Some(self.shown.as_ref()?.written.as_ref()?.field())
     }
 
-    /// How many blocks of the text were made to be drawn.
-    pub fn made(&self) -> usize {
-        let shown = self.shown.iter().flat_map(|shown| &shown.drawn);
-        shown
-            .filter(|drawn| {
-                matches!(
-                    drawn,
-                    Drawn::Text { view: Some(_), .. } | Drawn::Passage { view: Some(_), .. }
-                )
-            })
-            .count()
+    pub(crate) fn written(&mut self) -> Option<&mut Written> {
+        self.shown.as_mut()?.written.as_mut()
+    }
+
+    /// The word of the header on what was written: `Saved`.
+    pub fn status(&self) -> &str {
+        &self.status
     }
 
     pub fn set_bot(&mut self, bot: &Bot, picture: Option<Arc<Image>>, cx: &mut Context<Self>) {
@@ -351,6 +375,15 @@ impl DocumentPage {
             .iter()
             .find(|document| Some(&document.id) == open.as_ref())
             .cloned();
+        let mut removed = Vec::new();
+        for one in self.list.read(cx).documents() {
+            if !listed(&one.id, &documents) {
+                removed.push(one.id.clone());
+            }
+        }
+        for id in removed {
+            corrections::removed(&id, cx);
+        }
         self.list.update(cx, |list, cx| list.set(documents, cx));
         if gone {
             return self.close(cx);
@@ -375,26 +408,25 @@ impl DocumentPage {
                 .find(|document| document.id == id)
                 .map(|document| SharedString::from(document.title.clone()));
             self.side = None;
+            self.say(if corrections::known_how(cx) { "" } else { HOW }, cx);
             self.open = Some(id.to_owned());
             self.shown = Some(Shown {
                 id: id.to_owned(),
                 title: title.unwrap_or_default(),
                 versions: Arc::default(),
-                text: None,
-                blocks: None,
-                _reading: None,
+                written: None,
                 _comparing: None,
                 of: None,
-                drawn: Vec::new(),
+                late: false,
+                choices: Vec::new(),
                 titles: Arc::default(),
+                drawn: Vec::new(),
                 list: self.new_list(cx),
                 compared: None,
                 bar: (None, 0),
                 before_it: None,
                 wanted: showing,
                 swaps: 0,
-                _unlight: None,
-                glide: None,
             });
             self.list
                 .update(cx, |list, cx| list.set_open(Some(id.to_owned()), cx));
@@ -447,8 +479,8 @@ impl DocumentPage {
 
     fn number(&self, what: &Asked) -> u64 {
         match what {
-            Asked::Text | Asked::Versions => self.reads,
-            _ => self.compares,
+            Asked::Text | Asked::Versions | Asked::Handed => self.reads,
+            Asked::Changes | Asked::Compared { .. } | Asked::Restored(_) => self.compares,
         }
     }
 
@@ -476,18 +508,21 @@ impl DocumentPage {
         let answer = match answer {
             Ok(answer) => answer,
             Err(why) => {
-                let said = match restored {
-                    true => "Not restored",
-                    false => "The document could not be read",
+                let written = self.shown.as_ref().is_some_and(|s| s.written.is_some());
+                if !written && let Some((known, text)) = corrections::pending(&then.document, cx) {
+                    // What they wrote is here, whatever its machine says.
+                    self.write_in(&text, &known, cx);
+                    self.say(SAVING, cx);
+                    cx.notify();
+                    return;
+                }
+                let said = match then.what {
+                    Asked::Restored(_) => "Not restored",
+                    _ => "The document could not be read",
                 };
                 toast(Toast::failure(said).detail(why), cx);
-                // Nothing of it is shown: there is nothing to stay on.
-                if !restored
-                    && self
-                        .shown
-                        .as_ref()
-                        .is_some_and(|shown| shown.text.is_none())
-                {
+                if !written && !matches!(then.what, Asked::Restored(_)) {
+                    // Nothing of it is shown: there is nothing to stay on.
                     self.close(cx);
                 }
                 return;
@@ -501,7 +536,17 @@ impl DocumentPage {
                 if let Some(shown) = &mut self.shown {
                     shown.versions = versions;
                 }
+                self.ask_handed();
                 self.show_wanted(cx);
+            }
+            Asked::Handed => {
+                // With what the user wrote before it: they corrected nothing since.
+                let handed = answer["text"].as_str();
+                if let (Some(shown), Some(handed)) = (&mut self.shown, handed)
+                    && let Some(written) = &mut shown.written
+                {
+                    written.handed_is(handed, cx);
+                }
             }
             Asked::Changes => {
                 let (from, changes) = (answer["from"].as_u64(), answer["changes"].clone());
@@ -542,22 +587,45 @@ impl DocumentPage {
             return;
         };
         let document = Document::of(&answer["document"]);
-        let text: Arc<str> = answer["text"].as_str().unwrap_or_default().into();
+        if let Some(document) = &document {
+            shown.title = document.title.clone().into();
+        }
+        // What the user writes stays: it is merged with this one as it is saved, then read.
+        if let Some((known, text)) = corrections::pending(&shown.id, cx) {
+            shown.late = true;
+            if shown.written.is_none() {
+                self.write_in(&text, &known, cx);
+                self.say(SAVING, cx);
+            }
+            return;
+        }
+        let version = document.map(|document| document.version);
+        // Its machine has yet to take what waits for it: this is the text of before.
+        if shown.written.as_ref().is_some_and(|written| written.waits) && version == shown.of {
+            return;
+        }
         // What the agent just wrote is marked a moment, never what the user reads first.
-        let news = shown.text.is_some()
-            && document
-                .as_ref()
-                .is_some_and(|document| document.version.by_agent);
-        if let Some(document) = document {
-            shown.title = document.title.into();
-            shown.of = Some(document.version);
+        let by_agent = version.as_ref().is_some_and(|version| version.by_agent);
+        let text = answer["text"].as_str().unwrap_or_default();
+        // A letter is being composed: the field takes no other text until it is written or given
+        // up, and this one is read again then.
+        shown.late = (shown.written.as_mut()).is_some_and(|w| !w.read(text, by_agent, cx));
+        if shown.late {
+            return;
         }
-        let same = shown.text.as_ref() == Some(&text);
-        shown.text = Some(text.clone());
+        shown.of = version;
+        shown.choices = Choice::all(&answer["choices"]);
         let of = shown.of.as_ref().map(|of| (of.number, of.at));
-        if !same {
-            self.read_blocks(text, news, cx);
+        match &mut shown.written {
+            Some(written) => {
+                if std::mem::take(&mut written.waits) {
+                    self.status = SharedString::default();
+                }
+            }
+            None => self.write_in(text, text, cx),
         }
+        self.titled();
+        self.show_choices(cx);
         // One handed while this one was on its way: the list has it, and says it once.
         let listed = self.list.read(cx).documents().iter();
         let mut listed = listed.filter(|listed| Some(&listed.id) == self.open.as_ref());
@@ -567,97 +635,180 @@ impl DocumentPage {
         }
     }
 
-    /// Reads the text into its blocks, away from the window's thread, and where they are not those
-    /// it had.
-    fn read_blocks(&mut self, text: Arc<str>, news: bool, cx: &mut Context<Self>) {
-        let Some(shown) = &mut self.shown else {
-            return;
-        };
-        let was = shown.blocks.clone();
-        let reading = cx.background_spawn(async move {
-            let blocks = reading::blocks(&text);
-            let titles: Arc<[TextTitle]> = (blocks.iter().enumerate())
-                .filter_map(|(at, block)| match block.shape {
-                    Shape::Title(level) => Some((at, level, reading::plain(&block.text).into())),
-                    _ => None,
-                })
-                .collect();
-            let runs = reading::runs(was.as_deref().unwrap_or_default(), &blocks);
-            (Arc::<[Block]>::from(blocks), titles, runs)
-        });
-        shown._reading = Some(cx.spawn(async move |this, cx| {
-            let (blocks, titles, runs) = reading.await;
-            this.update(cx, |this, cx| {
-                this.blocks_read(blocks, titles, runs, news, cx)
-            })
-            .ok();
-        }));
+    /// Whether the text's own title is out of sight, and the title being read.
+    fn place(&self, cx: &App) -> (bool, Option<usize>) {
+        let shown = self.shown.as_ref();
+        shown.map_or((false, None), |shown| {
+            (title_is_away(shown, cx), being_read(shown, cx))
+        })
     }
 
-    /// Puts the blocks of the text in: those that were drawn already stay as they are, where they
-    /// are.
-    fn blocks_read(
-        &mut self,
-        blocks: Arc<[Block]>,
-        titles: Arc<[TextTitle]>,
-        runs: Vec<(Range<usize>, Range<usize>)>,
-        news: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Puts the field on `text`, a correction of `known` when it is another one.
+    fn write_in(&mut self, text: &str, known: &str, cx: &mut Context<Self>) {
+        let field = cx.new(|cx| Written::field_on(text, cx));
+        cx.subscribe(&field, |page, _, event, cx| match event {
+            MarkdownFieldEvent::Changed => page.corrected(cx),
+            // Drawn again when another title is read, not at each line it scrolls.
+            MarkdownFieldEvent::Scrolled => {
+                if page.place(cx) != page.drawn_at {
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        cx.observe(&field, |page, _, cx| {
+            let left = |shown: &Shown| shown.late && corrections::pending(&shown.id, cx).is_none();
+            if page.shown.as_ref().is_some_and(left) {
+                page.read_again(cx);
+            }
+        })
+        .detach();
+        let written = Written::new(field, known, cx);
+        if let Some(shown) = &mut self.shown {
+            shown.written = Some(written);
+        }
+        self.titled();
+    }
+
+    /// The titles of the text as it is written now.
+    fn titled(&mut self) {
+        if let Some(shown) = &mut self.shown
+            && let Some(written) = &shown.written
+        {
+            let titles = written.titles();
+            let kept = shown
+                .titles
+                .iter()
+                .map(|(at, level, words)| (*at, *level, words.as_ref()));
+            // Those that are the same draw nothing again.
+            if !titles.eq(kept) {
+                let titles = written.titles();
+                shown.titles = titles
+                    .map(|(at, level, words)| (at, level, words.to_owned().into()))
+                    .collect();
+            }
+        }
+    }
+
+    /// The agent's last version is read, which the line in the margin is told from; with the last
+    /// version the agent's own, nothing is corrected since.
+    fn ask_handed(&mut self) {
+        let Some(shown) = &self.shown else {
+            return;
+        };
+        let mut kept = shown.versions.iter().rev();
+        let (last, handed) = (kept.next(), kept.find(|version| version.by_agent));
+        if let (Some(last), Some(handed)) = (last, handed)
+            && !last.by_agent
+        {
+            let params = json!({"version": handed.number});
+            self.ask("document.show", &shown.id, params, Asked::Handed);
+        }
+    }
+
+    /// The user corrected the text: it saves once they pause (`corrections.rs`).
+    fn corrected(&mut self, cx: &mut Context<Self>) {
         let Some(shown) = &mut self.shown else {
             return;
         };
-        let was = shown.blocks.replace(blocks.clone());
-        shown.titles = titles;
-        cx.notify();
-        // Under a comparison, the way back draws it.
-        if shown.compared.is_some() {
+        let Some(written) = &mut shown.written else {
             return;
-        }
-        if was.is_none() {
-            shown.drawn = all_of(&blocks);
-            // Put into an empty list, they would leave it scrolled past them.
-            shown.list.reset(blocks.len());
+        };
+        written.corrected(shown.of.as_ref().is_some_and(|of| of.by_agent), cx);
+        let (text, known) = (written.text(cx), written.known.clone());
+        let saves = self
+            .correction()
+            .is_some_and(|of| corrections::wrote(&of, &known, text, cx));
+        self.titled();
+        self.say(if saves { SAVING } else { "" }, cx);
+    }
+
+    /// The document shown, for what the user corrects of it.
+    fn correction(&self) -> Option<corrections::Of> {
+        let shown = self.shown.as_ref()?;
+        Some(corrections::Of {
+            document: shown.id.clone(),
+            title: shown.title.to_string(),
+            asks: self.asks.clone(),
+            machine: self.machine.clone(),
+        })
+    }
+
+    /// What became of the correction of `document` that was sent.
+    pub(crate) fn saved(&mut self, document: &str, said: &Kept, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut().filter(|shown| shown.id == document) else {
             return;
-        }
-        let known: HashSet<&str> = was
-            .iter()
-            .flat_map(|was| was.iter())
-            .map(|b| b.text.as_str())
-            .collect();
-        let top = shown.list.logical_scroll_top();
-        // Each place that changed for itself, from the last: what is between two of them stays,
-        // and so does what is read.
-        for (old, new) in runs.iter().rev() {
-            let made = blocks[new.clone()].iter().map(|block| Drawn::Text {
-                lit: news && !known.contains(block.text.as_str()),
-                block: block.clone(),
-                view: None,
-            });
-            shown.drawn.splice(old.clone(), made);
-            shown.list.splice(old.clone(), new.len());
-        }
-        let read = runs.iter().find(|(old, _)| old.contains(&top.item_ix));
-        if let Some((old, new)) = read
-            && !new.is_empty()
-        {
-            let at = new.start + (top.item_ix - old.start).min(new.len() - 1);
-            shown.list.scroll_to(ListOffset { item_ix: at, ..top });
-        }
-        if news {
-            shown._unlight = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(LIT).await;
-                this.update(cx, |this, cx| {
-                    for drawn in this.shown.iter_mut().flat_map(|shown| &mut shown.drawn) {
-                        if let Drawn::Text { lit, .. } = drawn {
-                            *lit = false;
-                        }
+        };
+        let Some(written) = &mut shown.written else {
+            return;
+        };
+        match said {
+            Kept::NotSaved { again: true } => self.say(NOT_SAVED, cx),
+            Kept::NotSaved { again: false } => self.say("Not saved", cx),
+            Kept::Gone => self.say("", cx),
+            Kept::Saved { text, waits, more } => {
+                written.known = text.clone();
+                written.waits = waits.is_some();
+                match waits {
+                    _ if *more => {}
+                    Some(why) => self.say(format!("Kept here: {why}"), cx),
+                    None => {
+                        self.say(SAVED, cx);
+                        self.read_again(cx);
                     }
-                    cx.notify();
-                })
-                .ok();
-            }));
+                }
+            }
+            Kept::Chosen { waits, more } => {
+                if !*waits && !*more {
+                    self.read_again(cx);
+                }
+            }
         }
+    }
+
+    /// The word of the header; `Saved` goes by itself.
+    fn say(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.status = said.into();
+        self._quiet = (self.status == SAVED).then(|| {
+            cx.spawn(async move |page, cx| {
+                cx.background_executor().timer(QUIET).await;
+                page.update(cx, |page, cx| page.say("", cx)).ok();
+            })
+        });
+        cx.notify();
+    }
+
+    /// The passages both wrote, each under the user's words.
+    fn show_choices(&mut self, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        let agent = match &self.bot {
+            Some(bot) => (SharedString::from(bot.name.clone()), "Take the bot's"),
+            None => ("The agent".into(), "Take the agent's"),
+        };
+        if let Some(shown) = &mut self.shown
+            && let Some(written) = &mut shown.written
+        {
+            written.show_choices(&shown.choices, agent, me, cx);
+        }
+    }
+
+    /// Keeps the user's words of a passage both wrote, or takes the others.
+    pub fn choose(&mut self, choice: u64, take: bool, cx: &mut Context<Self>) {
+        let (Some(of), Some(shown)) = (self.correction(), &mut self.shown) else {
+            return;
+        };
+        // Pressed again as its card goes: the first counts.
+        if !shown.choices.iter().any(|other| other.id == choice) {
+            return;
+        }
+        let Some(written) = &shown.written else {
+            return;
+        };
+        let known = written.known.clone();
+        shown.choices.retain(|other| other.id != choice);
+        self.show_choices(cx);
+        corrections::choose(&of, &known, choice, take, cx);
+        cx.notify();
     }
 
     /// What the document was opened on, once its versions are read.
@@ -762,7 +913,6 @@ impl DocumentPage {
         shown.bar = pair;
         shown.before_it = pair.0.or(shown.before_it);
         shown.swaps += 1;
-        shown.glide = None;
         cx.notify();
     }
 
@@ -776,9 +926,10 @@ impl DocumentPage {
         if shown.compared.take().is_none() {
             return;
         }
-        shown.drawn = all_of(shown.blocks.as_deref().unwrap_or_default());
-        shown.list.reset(shown.drawn.len());
         shown.swaps += 1;
+        if let Some(written) = &shown.written {
+            written.field().update(cx, |field, cx| field.to_start(cx));
+        }
         cx.notify();
     }
 
@@ -831,44 +982,14 @@ impl DocumentPage {
         }
     }
 
-    /// Brings the title `at` under the top of the text: it glides there when it knows how far it
-    /// is, and jumps where it does not.
+    /// Brings the title `at` under the top of the text.
     pub(crate) fn go_to(&mut self, at: usize, cx: &mut Context<Self>) {
         self.leave_side(cx);
         self.to_text(cx);
-        let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
-        let Some(shown) = &mut self.shown else {
-            return;
-        };
-        let top = shown.list.viewport_bounds().top();
-        match shown.list.bounds_for_item(at) {
-            Some(bounds) => {
-                let mut motion = Motion::settled(0.);
-                motion.animate(1., PANEL, now, reduce);
-                shown.glide = Some((motion, f32::from(bounds.top() - top), 0.));
-            }
-            None => shown.list.scroll_to(ListOffset {
-                item_ix: at,
-                offset_in_item: px(0.),
-            }),
+        if let Some(field) = self.field().cloned() {
+            field.update(cx, |field, cx| field.go_to(at, cx));
         }
         cx.notify();
-    }
-
-    /// One step of the glide to a title.
-    fn glide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        let Some(shown) = &mut self.shown else {
-            return;
-        };
-        if let Some((motion, distance, done)) = shown.glide.take() {
-            let aim = distance * motion.value(now);
-            shown.list.scroll_by(px(aim - done));
-            if motion.is_running(now) {
-                shown.glide = Some((motion, distance, aim));
-                window.request_animation_frame();
-            }
-        }
     }
 
     /// Whom the versions that are not the user's are of.
@@ -887,7 +1008,7 @@ impl DocumentPage {
         let said = Said {
             document: shown.id.clone(),
             titles: shown.titles.clone(),
-            reading: being_read(shown),
+            reading: being_read(shown, cx),
             versions: shown.versions.clone(),
             chosen: shown.compared.map(|(_, to)| to),
             agent: self.agent(),
@@ -904,7 +1025,7 @@ impl DocumentPage {
         let me = cx.entity().downgrade();
         let shown = self.shown.as_ref();
         // Its title comes once the text's own is scrolled away.
-        let away = shown.is_some_and(title_is_away);
+        let away = shown.is_some_and(|shown| title_is_away(shown, cx));
         let title = shown.map(|shown| shown.title.clone()).unwrap_or_default();
         let named = fade("document-title-shown", away, PANEL, window, cx);
         let heard = fade("document-heard", self.heard, PANEL, window, cx);
@@ -956,6 +1077,7 @@ impl DocumentPage {
                     .px(space::SM)
                     .rounded(px(7.))
                     .text_size(px(13.))
+                    .text_color(p.text)
                     .medium()
                     .cursor_pointer()
                     .aria_label(format!("Back to {name}"))
@@ -986,6 +1108,11 @@ impl DocumentPage {
             })
         });
         let width = self.width;
+        // A narrow document has no room for it, a comparison nothing to save.
+        let said_now = match width < STATUS_ROOM || self.compared().is_some() {
+            true => SharedString::default(),
+            false => self.status.clone(),
+        };
         div()
             .flex_none()
             // The bot's header holds its face, a session's its words.
@@ -997,6 +1124,7 @@ impl DocumentPage {
             .gap(space::SM)
             .border_b_1()
             .border_color(p.line)
+            .text_color(p.faint)
             .children(back)
             .child(tipped_when_cut(
                 div()
@@ -1010,6 +1138,7 @@ impl DocumentPage {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(px(14.))
+                    .text_color(p.text)
                     .semibold()
                     .when(away, |d| d.reads(title.clone()))
                     .child(title.clone()),
@@ -1017,10 +1146,82 @@ impl DocumentPage {
                 window,
                 cx,
             ))
+            .child(changing("document-status-shown", said_now, |said| {
+                div()
+                    .id(STATUS)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.5))
+                    .reads(said.clone())
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            }))
             .child(div().flex_1())
             .child(toggle)
             .children(close)
             .into_any_element()
+    }
+
+    /// How many passages both wrote are still to choose.
+    fn left(&self) -> usize {
+        self.shown.as_ref().map_or(0, |shown| shown.choices.len())
+    }
+
+    /// What is left to choose, said over the text, and Show.
+    fn choices_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let who = match &self.bot {
+            Some(bot) => bot.name.clone(),
+            None => "the agent".to_owned(),
+        };
+        // The last ones said, while it folds away.
+        let passages = match self.left() {
+            0 | 1 => "1 passage".to_owned(),
+            left => format!("{left} passages"),
+        };
+        let said = SharedString::from(format!(
+            "You and {who} both changed {passages}. Your words are kept."
+        ));
+        let me = cx.entity().downgrade();
+        div()
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            .pl(space::XL)
+            .pr(space::LG)
+            .py(space::SM)
+            .border_b_1()
+            .border_color(p.line)
+            .bg(p.wait_bg)
+            .text_size(px(13.))
+            .child(div().flex_none().size(px(8.)).rounded_full().bg(p.wait))
+            .child(
+                div()
+                    .id(CHOICES)
+                    .flex_1()
+                    .min_w_0()
+                    .reads(said.clone())
+                    .child(said)
+                    .test_support(),
+            )
+            .child(
+                Button::secondary("document-choices-show", "Show").on_click(move |_, _, cx| {
+                    me.update(cx, |page, cx| page.show_first_choice(cx)).ok();
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn show_first_choice(&mut self, cx: &mut Context<Self>) {
+        let first = self.shown.as_ref().and_then(|shown| {
+            let written = shown.written.as_ref()?;
+            written.place_of(shown.choices.first()?)
+        });
+        if let Some(at) = first {
+            self.go_to(at, cx);
+        }
     }
 
     /// The two versions compared, each chosen among those kept, Restore and the way back.
@@ -1137,9 +1338,8 @@ impl DocumentPage {
             .into_any_element()
     }
 
-    /// A block of the text, or a passage of a comparison, as the list draws it.
-    fn item(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
+    /// A passage of a comparison, as the list draws it.
+    fn item(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let scope = self.scope;
         let Some(shown) = &mut self.shown else {
             return div().into_any_element();
@@ -1151,18 +1351,7 @@ impl DocumentPage {
             return div().into_any_element();
         };
         let above = gap(before, form(drawn));
-        let (content, lit) = match drawn {
-            Drawn::Text { block, view, lit } => {
-                let view = view
-                    .get_or_insert_with(|| MarkdownPiece::article(&block.text, scope, cx))
-                    .clone();
-                let words = match block.shape {
-                    Shape::Item => item_line(item_mark(block.number, block.done, cx), view),
-                    _ => view.into_any_element(),
-                };
-                let words = div().ml(px(UNDER * block.level as f32)).child(words);
-                (words.into_any_element(), *lit)
-            }
+        let content = match drawn {
             Drawn::Passage { passage, view } => {
                 let level = passage.level as f32;
                 let (done, was) = (passage.done, passage.was_done);
@@ -1192,12 +1381,10 @@ impl DocumentPage {
                     .when(passage.kind != Kind::Heading, |d| d.ml(px(UNDER * level)))
                     .when(passage.moved, |d| d.child(moved_here(cx)))
                     .child(content);
-                (content.into_any_element(), false)
+                content.into_any_element()
             }
-            Drawn::Row { cells, head, moved } => (table_row(cells, *head, *moved, cx), false),
+            Drawn::Row { cells, head, moved } => table_row(cells, *head, *moved, cx),
         };
-        let lit_id = ElementId::Name(format!("document-block-{at}-lit").into());
-        let lit = fade(lit_id, lit, PANEL, window, cx);
         div()
             .w_full()
             .flex()
@@ -1205,50 +1392,46 @@ impl DocumentPage {
             .pt(above)
             .when(at + 1 == count, |d| d.pb(space::XXXL))
             .child(
-                div().w_full().max_w(px(COLUMN)).px(space::XXL).child(
-                    div()
-                        .id(block_id(at))
-                        .relative()
-                        .when(lit > 0., |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .inset(px(-5.))
-                                    .rounded(px(5.))
-                                    .bg(p.run_bg.opacity(lit)),
-                            )
-                        })
-                        .child(div().relative().child(content))
-                        .test_support(),
-                ),
+                div()
+                    .w_full()
+                    .max_w(px(COLUMN))
+                    .px(space::XXL)
+                    .child(div().id(block_id(at)).child(content).test_support()),
             )
             .into_any_element()
     }
 }
 
 /// The text's own title is scrolled out of sight.
-fn title_is_away(shown: &Shown) -> bool {
-    let Some((at, ..)) = shown.titles.iter().find(|(_, level, _)| *level == 1) else {
-        return shown.list.logical_scroll_top().item_ix > 0;
+fn title_is_away(shown: &Shown, cx: &App) -> bool {
+    let Some(field) = shown.written.as_ref().map(|written| written.field()) else {
+        return false;
     };
-    match shown.list.bounds_for_item(*at) {
-        Some(bounds) => bounds.bottom() <= shown.list.viewport_bounds().top(),
-        None => shown.list.logical_scroll_top().item_ix > *at,
+    let field = field.read(cx);
+    if shown.compared.is_some() {
+        return shown.list.logical_scroll_top().item_ix > 0;
+    }
+    let title = shown.titles.iter().find(|(_, level, _)| *level == 1);
+    let at = title.map_or(0, |(at, ..)| *at);
+    match field.top_of(at) {
+        // The room over it, and its line.
+        Some(top) => top < px(-60.),
+        None => field.first_in_sight() > at,
     }
 }
 
-/// The block of the title being read: the last one over what is in sight.
-fn being_read(shown: &Shown) -> Option<usize> {
+/// The passage of the title being read: the last one over what is in sight.
+fn being_read(shown: &Shown, cx: &App) -> Option<usize> {
     if shown.compared.is_some() {
         return None;
     }
-    let line = shown.list.viewport_bounds().top() + px(READING);
-    let top = shown.list.logical_scroll_top().item_ix;
+    let field = shown.written.as_ref()?.field().read(cx);
+    let first = field.first_in_sight();
     let under = shown.titles.iter().filter(|(_, level, _)| *level > 1);
     under
-        .filter(|(at, ..)| match shown.list.bounds_for_item(*at) {
-            Some(bounds) => bounds.top() < line,
-            None => *at < top,
+        .filter(|(at, ..)| match field.top_of(*at) {
+            Some(top) => top < px(READING),
+            None => *at < first,
         })
         .map(|(at, ..)| *at)
         .next_back()
@@ -1270,12 +1453,6 @@ enum Form {
 
 fn form(drawn: &Drawn) -> Form {
     match drawn {
-        Drawn::Text { block, .. } => match block.shape {
-            Shape::Title(level) => Form::Title(level.into()),
-            Shape::Item => Form::Item,
-            Shape::Table => Form::Table,
-            Shape::Other => Form::Text,
-        },
         Drawn::Passage { passage, .. } => match passage.kind {
             Kind::Heading => Form::Title(passage.level),
             Kind::Item => Form::Item,
@@ -1310,15 +1487,6 @@ fn gap(before: Option<Form>, this: Form) -> Pixels {
         Form::Item | Form::Text => space::XS,
     };
     under.max(over)
-}
-
-/// The size and the line height of a title of the text.
-pub(crate) fn title_size(level: usize) -> (f32, f32) {
-    match level {
-        1 => (26., 1.25),
-        2 => (18., 1.35),
-        _ => (15., 1.35),
-    }
 }
 
 /// The words of a passage that changed: those taken out in the red of a removed line, those put in
@@ -1436,7 +1604,7 @@ fn changed_words(passage: &Compared, runs: &[Run], cx: &App) -> AnyElement {
     let line = |d: Div| d.text_size(px(15.)).line_height(relative(1.65));
     match passage.kind {
         Kind::Heading => {
-            let (size, height) = title_size(passage.level);
+            let (size, height) = title_size(passage.level.min(6) as u8);
             div()
                 .text_size(px(size))
                 .line_height(relative(height))
@@ -1480,16 +1648,6 @@ fn table_row(cells: &[Vec<Run>], head: bool, moved: bool, cx: &App) -> AnyElemen
         .into_any_element()
 }
 
-/// Every block of a text, none drawn yet.
-fn all_of(blocks: &[Block]) -> Vec<Drawn> {
-    let drawn = blocks.iter().map(|block| Drawn::Text {
-        block: block.clone(),
-        view: None,
-        lit: false,
-    });
-    drawn.collect()
-}
-
 /// What stands for the text while it is read: its title and its first lines.
 fn waiting() -> impl IntoElement {
     let bar = |n: usize, width: f32, height: f32| {
@@ -1516,7 +1674,7 @@ fn waiting() -> impl IntoElement {
 impl Render for DocumentPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        self.glide(window, cx);
+        self.drawn_at = self.place(cx);
         self.tell_side(cx);
         let header = self.header(window, cx);
         let comparing = self.compared().is_some();
@@ -1548,12 +1706,20 @@ impl Render for DocumentPage {
                 cx,
             );
         }
-        let (count, swaps, read) = match &self.shown {
-            Some(shown) => (
-                Some(shown.list.clone()),
-                shown.swaps,
-                shown.blocks.is_some(),
-            ),
+        let (body, swaps, read) = match &self.shown {
+            Some(shown) => {
+                let body = match (&shown.compared, &shown.written) {
+                    (Some(_), _) => list(
+                        shown.list.clone(),
+                        cx.processor(|this, at, _, cx| this.item(at, cx)),
+                    )
+                    .size_full()
+                    .into_any_element(),
+                    (None, Some(written)) => written.field().clone().into_any_element(),
+                    (None, None) => div().into_any_element(),
+                };
+                (Some(body), shown.swaps, shown.written.is_some())
+            }
             None => (None, 0, true),
         };
         let pending = fade("document-reading", !read, PANEL, window, cx);
@@ -1577,13 +1743,7 @@ impl Render for DocumentPage {
                     .relative()
                     .top(px(RISE * (1. - swapped)))
                     .opacity(swapped * (1. - pending))
-                    .children(count.map(|state: ListState| {
-                        list(
-                            state,
-                            cx.processor(|this, at, window, cx| this.item(at, window, cx)),
-                        )
-                        .size_full()
-                    })),
+                    .children(body),
             )
             .when(pending > 0., |d| {
                 d.child(div().absolute().inset_0().opacity(pending).child(waiting()))
@@ -1633,6 +1793,11 @@ impl Render for DocumentPage {
             .bg(p.bg)
             .text_color(p.text)
             .child(header)
+            .child(presence(
+                "document-choices-shown",
+                self.left() > 0 && !comparing,
+                self.choices_bar(cx),
+            ))
             .child(bar)
             .child(
                 div()

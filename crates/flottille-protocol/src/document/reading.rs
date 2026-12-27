@@ -1,8 +1,7 @@
-//! A document as a window draws it: its blocks, the words that changed in a passage, and one
-//! version against another. Pure functions of its Markdown.
+//! A document as a window draws it: the words that changed in a passage, and one version against
+//! another. Pure functions of its Markdown.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 
 use markdown::ParseOptions;
 use markdown::mdast::Node;
@@ -16,104 +15,6 @@ const MAX_PAIRS: usize = 4_000_000;
 /// Words that stayed between two that changed are part of the change when they are shorter: a
 /// change reads as one, not as crumbs.
 const CRUMB: usize = 9;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Shape {
-    /// A title, of its level.
-    Title(u8),
-    /// An item of a list, with what is under it.
-    Item,
-    Table,
-    #[default]
-    Other,
-}
-
-/// What a text is drawn by: Markdown that reads alone as it does in the text.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Block {
-    pub shape: Shape,
-    /// Its text; an item's own, without its mark nor what is under it.
-    pub text: String,
-    /// How many items it is under.
-    pub level: usize,
-    /// The number of an item of an ordered list.
-    pub number: Option<usize>,
-    /// Whether an item is done, for one that says.
-    pub done: Option<bool>,
-}
-
-/// The blocks of `text`: a paragraph, a title, each item of a list, a whole table.
-pub fn blocks(text: &str) -> Vec<Block> {
-    let text = merge::normal(text);
-    let mut found = Vec::new();
-    match markdown::to_mdast(&text, &ParseOptions::gfm()) {
-        Ok(root) => {
-            let children = root.children().map_or(&[][..], Vec::as_slice);
-            read(children, &text, 0, &mut found);
-        }
-        Err(_) => found.push(Block {
-            text,
-            ..Block::default()
-        }),
-    }
-    found
-}
-
-fn read(nodes: &[Node], text: &str, level: usize, found: &mut Vec<Block>) {
-    for node in nodes {
-        let shape = match node {
-            Node::Heading(title) => Shape::Title(title.depth),
-            Node::Table(_) => Shape::Table,
-            Node::List(list) => {
-                let first = list.start.unwrap_or(1) as usize;
-                for (k, item) in list.children.iter().enumerate() {
-                    let children = item.children().map_or(&[][..], Vec::as_slice);
-                    // Its first paragraph is its own, the rest is under it.
-                    let (own, under) = match children.split_first() {
-                        Some((own @ Node::Paragraph(_), under)) => (alone(own, text), under),
-                        _ => (String::new(), children),
-                    };
-                    found.push(Block {
-                        shape: Shape::Item,
-                        text: own,
-                        level,
-                        number: list.ordered.then_some(first + k),
-                        done: match item {
-                            Node::ListItem(item) => item.checked,
-                            _ => None,
-                        },
-                    });
-                    read(under, text, level + 1, found);
-                }
-                continue;
-            }
-            _ => Shape::Other,
-        };
-        found.push(Block {
-            shape,
-            text: alone(node, text),
-            level,
-            ..Block::default()
-        });
-    }
-}
-
-/// A block as it is written, without the indentation of the item it is under.
-fn alone(node: &Node, text: &str) -> String {
-    let Some(place) = node.position() else {
-        return String::new();
-    };
-    let written = text[place.start.offset..place.end.offset].trim_end();
-    let held = place.start.column.saturating_sub(1);
-    let mut lines = written.split('\n');
-    let mut said = lines.next().unwrap_or_default().to_owned();
-    for line in lines {
-        let blank = line.len() - line.trim_start_matches(' ').len();
-        said.push('\n');
-        said.push_str(&line[blank.min(held)..]);
-    }
-    said
-}
 
 /// Whether the words of a link are a reference: `#12`, `site#31`, `ABC-12`.
 pub fn is_reference(words: &str) -> bool {
@@ -316,28 +217,6 @@ fn changed(made: &mut Vec<Run>, out: &mut String, into: &mut String) {
             put(made, Mark::Kept, &rest);
         }
     }
-}
-
-/// Which blocks of `new` stand for which of `old`, where the two differ, the first first: what is
-/// between two of them is the same in both.
-pub fn runs(old: &[Block], new: &[Block]) -> Vec<(Range<usize>, Range<usize>)> {
-    let first = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let ends = old[first..].iter().rev().zip(new[first..].iter().rev());
-    let last = ends.take_while(|(a, b)| a == b).count();
-    let (a, b) = (&old[first..old.len() - last], &new[first..new.len() - last]);
-    if a.is_empty() && b.is_empty() {
-        return Vec::new();
-    }
-    let mut found: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    let kept = kept_in_both(a, b).unwrap_or_default();
-    for (k, l) in kept.into_iter().chain([(a.len(), b.len())]) {
-        if i < k || j < l {
-            found.push((first + i..first + k, first + j..first + l));
-        }
-        (i, j) = (k + 1, l + 1);
-    }
-    found
 }
 
 /// The most of `a` that is in `b` in the same order: the places of each in both. None when they
@@ -740,31 +619,6 @@ mod tests {
     }
 
     #[test]
-    fn a_text_is_its_blocks_and_each_item_has_its_number() {
-        let found = blocks(WEEK);
-        let shapes: Vec<Shape> = found.iter().map(|block| block.shape).collect();
-        assert_eq!(
-            shapes,
-            [
-                Shape::Title(1),
-                Shape::Other,
-                Shape::Title(2),
-                Shape::Item,
-                Shape::Item,
-                Shape::Table
-            ]
-        );
-        assert_eq!(found[4].text, "Merge\nthe colours");
-        assert_eq!(found[4].number, Some(2));
-        let nested = blocks("- [x] One\n  - Two\n\n    ```\n    a\n      b\n    ```\n");
-        let said: Vec<(usize, &str)> = nested.iter().map(|b| (b.level, b.text.as_str())).collect();
-        assert_eq!(said, [(0, "One"), (1, "Two"), (2, "```\na\n  b\n```")]);
-        assert_eq!((nested[0].done, nested[1].done), (Some(true), None));
-        assert!(found[5].text.ends_with("| site | 3 |"));
-        assert!(blocks("").is_empty());
-    }
-
-    #[test]
     fn a_list_in_a_quote_is_the_quote_s() {
         let found = compared("- One\n\n> - a\n> - b\n", &[]);
         let said: Vec<(Kind, &Body)> = found.iter().map(|one| (one.kind, &one.body)).collect();
@@ -977,14 +831,5 @@ mod tests {
             ),
             ["Project / [+Owner] / Merged / Opened", "app / [+-] / 8 / 3"]
         );
-    }
-
-    #[test]
-    fn each_place_two_texts_differ_is_a_run_of_its_own() {
-        let old = blocks("One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n");
-        let new = blocks("One, more.\n\nTwo.\n\nThree.\n\nNew.\n\nFour.\n\nFive, more.\n");
-        assert_eq!(runs(&old, &new), [(0..1, 0..1), (3..3, 3..4), (4..5, 5..6)]);
-        assert!(runs(&old, &old).is_empty());
-        assert_eq!(runs(&[], &old), [(0..0, 0..5)]);
     }
 }

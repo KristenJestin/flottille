@@ -4528,8 +4528,9 @@ document or a version that is not there.
 
 #### `document.list`
 
-`{"agent"?, "project"?, "cursor"?}`: `{"documents": [...], "more", "cursor"?}`, the last changed
-first; by creation, page by page, when one answer does not hold them all ("What one answer holds").
+`{"agent"?, "project"?, "cursor"?}`: `{"documents": [...], "more", "cursor"?, "untold"?}`, the last
+changed first; by creation, page by page, when one answer does not hold them all ("What one answer
+holds"). With `agent`, `untold` counts the user's corrections it reads with their next message.
 
 #### `document.show`
 

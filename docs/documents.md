@@ -6,11 +6,10 @@ and keeps, each version of it kept too (#2248, decided with the maintainer on a 
 2026-12-22).
 
 **Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
-the documents of the user's other machines; in the window (#2418) the card, the document read
-beside its conversation, its versions; and on the phone (#2555) all of it read, chosen and shared.
-**Not yet**: the text corrected in the window, with what is left to choose; the last copy of a
-document of a machine that is off, read there; then Share and the search; a passage corrected on
-the phone.
+the documents of the user's other machines; in the window (#2424, #2418) the card, the document
+read and corrected beside its conversation, its versions; and on the phone (#2555) all of it read,
+chosen and shared. **Not yet**: in the window, the last copy of a document of a machine that is off,
+read there, then Share and the search; on the phone, a passage corrected.
 
 ## Where it is
 
@@ -144,6 +143,21 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
 - **The rail** of a bot and of a session has a Documents section, open as the others: a line each,
   its title, its kind and when it changed, the last changed first. A bot's says what to ask it for
   while it handed none; a session's is there once it handed one.
+- **The text is the field**: a click puts the caret in it, with no mode to enter. What is written
+  goes into the Markdown there, and the rest is not written again. It saves by itself once the user
+  pauses; the header says `Saving…`, then `Saved`, which goes. The agent
+  reads it beside the user's next message, which a line over the composer says until then.
+- **Nothing written is lost.** What is not saved yet is the window's, not the page's: a document
+  closed, a page left and a save that fails (tried again by itself, later and later, the header says
+  it) keep it, and the window waits for it a moment as it closes. What no machine takes by then, and
+  what was written of a document removed meanwhile, or of a machine that left, is left in a file as
+  a correction dropped is, and said: at once, or by the next window. For a machine that is off it
+  waits as said above, and the header says so.
+- **A line in the margin** marks each passage the user corrected since the agent's last version.
+- **What both wrote** stays the user's, the agent's words shown under it in a card, what is new in
+  them marked: **Keep mine**, or **Take the bot's** (a session's: the agent's). A line over the text
+  counts them, with Show. A passage the user took out and the agent changed is shown so where it was.
+- A version handed while the user writes is merged with what they wrote, once it is saved.
 - A version handed while the document is read goes in where it changed something, marked a moment,
   and the text stays where the user reads. A long one builds what is in sight.
 - A document of another machine is the same: its session's page asks that machine.

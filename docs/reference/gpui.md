@@ -239,7 +239,8 @@ the wrong code first).
 3. **An action's result is a toast**: bottom right, 360 px, an icon, one line and an optional
    second; it rises and fades in, folds away with its gap; a success leaves after 4 s (held while
    hovered), a failure stays until dismissed; several stack, the newest on top. Never a line
-   appended under a form. **[test]** `Toast`, and a scan refusing such lines outside it. A form's
+   appended under a form. A document that saves by itself as it is written is no action's result: its
+   header says `Saved` a moment (#2418). **[test]** `Toast`, and a scan refusing such lines outside it. A form's
    own validation stays under its field.
    **A notice is the other toast** (#1002): something told to the user rather than the result of
    what they did (a notification of the centre rung while the window is focused), drawn by the

@@ -4,6 +4,9 @@
 // The merge and the reading are the protocol crate's, which the phone's core reads too and which
 // holds no store: the path stays for the daemon and the window.
 pub use flottille_protocol::document::{By, merge, reading};
+
+pub mod aside;
+
 use merge::Choice;
 use serde_json::{Value, json};
 

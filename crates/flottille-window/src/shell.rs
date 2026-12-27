@@ -1201,6 +1201,7 @@ impl Shell {
         let left = cx.new(|_| Drawer::new("tree-drawer", Side::Left, px(SIDEBAR), sidebar.clone()));
         let bell = cx.new(|_| BellList::new(this.clone()));
         let toasts = cx.new(ToastStack::new);
+        crate::corrections::say_left(cx);
         let connection_request = cx.new(|_| ConnectionRequest::new(this.clone().into()));
         let run_params = cx.new(|_| crate::run_params::RunParams::new());
         // The dialogs of the window, in the order they are first drawn: each is the kit's modal,
@@ -1628,6 +1629,7 @@ impl Shell {
             .values()
             .filter_map(|page| page.read(cx).machine().map(str::to_owned))
             .collect();
+        let corrected = crate::corrections::machines(cx);
         let mut gone: Vec<String> = self
             .sides
             .keys()
@@ -1640,12 +1642,14 @@ impl Shell {
             .chain(self.reaches.keys().flatten())
             .chain(self.front.iter())
             .chain(kept.iter())
+            .chain(corrected.iter())
             .filter(|machine| read.machine(machine).is_none())
             .cloned()
             .collect();
         gone.sort();
         gone.dedup();
         for machine in gone {
+            crate::corrections::machine_left(&machine, cx);
             // Its page shown: this machine's pages come in front, on its first project.
             if self.front.as_deref() == Some(machine.as_str()) {
                 self.bring(None, window, cx);
@@ -2927,6 +2931,18 @@ impl Shell {
             })
             .ok();
         }));
+    }
+
+    /// The session's page shown, first, and those kept behind it.
+    fn pages_kept(&self, cx: &App) -> Vec<Entity<SessionPage>> {
+        let shown = self.main.read(cx).session_page().cloned();
+        let mut pages: Vec<_> = shown.into_iter().collect();
+        for kept in self.kept_pages.values() {
+            if !pages.contains(kept) {
+                pages.push(kept.clone());
+            }
+        }
+        pages
     }
 
     /// Applies the updates the link sent since the last call.
@@ -4610,6 +4626,7 @@ impl Shell {
         self.kept_asked = None;
         self.sidebar_changed(cx);
         self.actions.flush(std::time::Duration::from_secs(2));
+        crate::corrections::finish(std::time::Duration::from_secs(2), cx);
     }
 
     /// What the sidebar has folded, as its nodes show it now.
@@ -6381,13 +6398,27 @@ impl Shell {
                     tab.update(cx, |tab, cx| tab.answered(then, answer, cx));
                 }
             }
+            // A correction is the window's: its page may be left.
+            Outcome::Corrected {
+                document,
+                number,
+                told,
+            } => {
+                if let Some(said) = crate::corrections::told(&document, number, told, cx) {
+                    for page in self.pages_kept(cx) {
+                        let documents = page.read(cx).documents().clone();
+                        documents.update(cx, |page, cx| page.saved(&document, &said, cx));
+                    }
+                }
+            }
             Outcome::Asked {
                 then: crate::extensions::Then::Documents(then),
                 answer,
             } => {
-                if let Some(page) = self.main.read(cx).session_page().cloned()
-                    && page.read(cx).id() == then.session
-                {
+                // A page left meanwhile is kept, and shows its document as it is once it is back.
+                let mut pages = self.pages_kept(cx).into_iter();
+                let asked = pages.find(|page| page.read(cx).id() == then.session);
+                if let Some(page) = asked {
                     let documents = page.read(cx).documents().clone();
                     documents.update(cx, |page, cx| page.answered(then, answer, cx));
                 }
