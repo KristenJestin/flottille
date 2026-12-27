@@ -3388,7 +3388,7 @@ fn what_a_stopped_review_had_found_is_cut_to_one_limit_the_verifier_s_report_fir
 const SECRET: &str = "hunter2-hunter2";
 
 /// A review that runs in a workspace whose `.env` holds [`SECRET`]: its bugs pass said it, and never
-/// reports; its pilot dies once the file `die` is in the workspace. The session, and the
+/// reports; its pilot dies once the file `die` is in the fake agents' folder. The session, and the
 /// workspace's folder.
 fn review_that_said_a_secret(user: &User) -> (String, PathBuf) {
     let said = format!("The key is {SECRET}. {}", "It reads the login. ".repeat(20));
@@ -3399,7 +3399,7 @@ fn review_that_said_a_secret(user: &User) -> (String, PathBuf) {
         {"when": "The change, in each repository", "do": [{"say": said}, {"hang": true}]}
     ]}));
     let ignored = |folder: &std::path::Path| {
-        std::fs::write(folder.join(".gitignore"), ".env\ndie\n").unwrap();
+        std::fs::write(folder.join(".gitignore"), ".env\n").unwrap();
     };
     let folder = project_with(user, ignored);
     change(user, &folder);
@@ -3418,9 +3418,9 @@ fn review_that_said_a_secret(user: &User) -> (String, PathBuf) {
 #[test]
 fn what_a_review_without_its_report_found_shows_no_secret_of_its_place() {
     let user = User::with_fake_agent();
-    let (session, folder) = review_that_said_a_secret(&user);
+    let (session, _) = review_that_said_a_secret(&user);
 
-    std::fs::write(folder.join("die"), "").unwrap();
+    std::fs::write(user.path("fake/die"), "").unwrap();
 
     let told = prompted(&user, &["[flottille:review]", "ended without its findings"]);
     assert!(told.contains("The key is [masked]."), "{told}");
@@ -3439,13 +3439,13 @@ fn a_review_that_ends_in_a_place_that_cannot_be_read_is_told_once_without_its_wo
     std::fs::remove_file(folder.join(".env")).unwrap();
     std::os::unix::fs::symlink(".env", folder.join(".env")).unwrap();
 
-    std::fs::write(folder.join("die"), "").unwrap();
+    std::fs::write(user.path("fake/die"), "").unwrap();
 
     let told = prompted(&user, &["[flottille:review]", "ended without its findings"]);
     assert!(told.contains("cannot be shown yet"), "{told}");
     assert!(!told.contains("The key is"), "{told}");
     // Its words are told no more once it can be read.
-    let written = folder.join("die");
+    let written = user.path("written");
     std::fs::write(&written, format!("WHERE={SECRET}\n")).unwrap();
     std::fs::rename(written, folder.join(".env")).unwrap();
     std::thread::sleep(Duration::from_millis(1_500));

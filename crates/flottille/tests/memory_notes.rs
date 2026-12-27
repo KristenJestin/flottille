@@ -1966,7 +1966,7 @@ fn a_conversation_whose_place_cannot_be_read_is_written_later() {
     });
     // Longer than three failures would last: it is tried still, and said once.
     std::thread::sleep(Duration::from_secs(4));
-    assert_eq!(waiting(&user)["notes"][0]["failures"], 1);
+    assert_eq!(waiting(&user)["projects"]["app"]["failures"], 1);
     assert_eq!(events_named(&user, "memory.writer_waiting").len(), 1);
     assert!(writer_prompts(&user).is_empty(), "the writer ran");
     let written = user.path("written");
