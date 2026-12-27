@@ -1061,3 +1061,189 @@ fn session_read_shows_no_secret_of_a_place_whose_secrets_cannot_be_read() {
     readable(&user.path("work/app"));
     assert!(read().text.contains(SHOWN), "{}", read().text);
 }
+
+#[test]
+fn the_outside_server_shows_no_secret_of_an_agent_s_place() {
+    let (user, hangs) = with_a_secret(user("20000"));
+    says_the_secret(&user);
+    let (id, _) = session(&user, None);
+    user.call("agent.send", json!({"agent": id, "message": "TELL"}))
+        .unwrap();
+    let outside = Mcp::pilot(&user);
+    let asks = [
+        ("agent_status", json!({"agent_id": id})),
+        ("agent_status", json!({})),
+        ("agent_read", json!({"agent_id": id})),
+    ];
+    let read = |(tool, args): &(&str, Value)| {
+        let said = outside.call(tool, args.clone());
+        assert!(!said.error, "{tool} {args}: {}", said.text);
+        said.text
+    };
+    eventually("its message", || read(&asks[0]).contains("the key was"));
+    let shown = |what: &str| {
+        for ask in &asks {
+            let said = read(ask);
+            assert!(said.contains(what), "{ask:?}: {said}");
+            assert!(!said.contains(SECRET), "{ask:?}: {said}");
+            assert_eq!(what == SHOWN, said.contains("The disk is gone"), "{said}");
+            assert!(said.contains(&id), "{ask:?}: {said}");
+        }
+        // The user's own clients show them what they said, whatever its place does.
+        let named = json!({"agent": id});
+        for (method, args) in [
+            ("agent.status", &named),
+            ("agent.read", &named),
+            ("agent.trees", &json!({})),
+        ] {
+            let said = user.call(method, args.clone()).unwrap().to_string();
+            assert!(said.contains(SAID), "{method}: {said}");
+        }
+        let printed = user.run(&["agent", "read", &id]);
+        let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
+        assert!(printed.contains(SAID), "{printed}");
+    };
+
+    shown(SHOWN);
+    // A title may hold one too: the list of the agents is masked as well.
+    let title = json!({"agent": id, "title": format!("Rotate {SECRET}")});
+    user.call("agent.rename", title).unwrap();
+    for args in [json!({}), json!({"agent_id": id})] {
+        let listed = read(&("agents_list", args));
+        assert!(listed.contains("Rotate [masked]"), "{listed}");
+        assert!(!listed.contains(SECRET), "{listed}");
+    }
+
+    unreadable(&user.path("work/app"));
+    shown("cannot be shown yet");
+    for args in [json!({}), json!({"agent_id": id})] {
+        let listed = read(&("agents_list", args));
+        assert!(listed.contains("cannot be shown yet"), "{listed}");
+        assert!(listed.contains(&id), "{listed}");
+    }
+    readable(&user.path("work/app"));
+    shown(SHOWN);
+    never_answers(&hangs);
+    let asked = Instant::now();
+    shown("cannot be shown yet");
+    assert!(asked.elapsed() < Duration::from_secs(15), "it waited");
+    answers_again(&hangs);
+    eventually("its words again", || read(&asks[0]).contains(SHOWN));
+}
+
+#[test]
+fn the_events_the_outside_server_gives_show_none_of_an_agent_s_words() {
+    let (user, _) = with_a_secret(user("3000"));
+    says_the_secret(&user);
+    let (id, _) = session(&user, None);
+    user.call("agent.send", json!({"agent": id, "message": "TELL"}))
+        .unwrap();
+    let outside = Mcp::pilot(&user);
+    let read = json!({"agent_id": id});
+    eventually("its message", || {
+        outside
+            .call("agent_read", read.clone())
+            .text
+            .contains(SHOWN)
+    });
+
+    let mut all = String::new();
+    let mut after = 0;
+    loop {
+        let page = outside.call("events_since", json!({"after": after}));
+        assert!(!page.error, "{}", page.text);
+        all.push_str(&page.text);
+        let Some((_, next)) = page
+            .text
+            .split_once("More events follow: events_since {\"after\": ")
+        else {
+            break;
+        };
+        after = next.trim_end_matches('}').parse().unwrap();
+    }
+
+    let said = all.lines().find(|line| line.contains(" agent.message "));
+    let said = said.expect("the event of its message");
+    assert!(said.contains(&id), "{said}");
+    assert!(said.contains("agent_read"), "{said}");
+    assert!(!all.contains("hunter2"), "{all}");
+    assert!(!all.contains("The disk is gone"), "{all}");
+    // The user's own watch gives them what was said.
+    let shown = user.call("agent.read", json!({"agent": id})).unwrap();
+    assert!(shown["lines"].to_string().contains(SAID), "{shown}");
+}
+
+#[test]
+fn what_was_written_in_a_workspace_removed_since_is_never_given_to_the_memory_s_model() {
+    let (user, _) = with_a_secret(user("3000"));
+    let app = user.path("work/app");
+    std::fs::write(app.join(".env"), "WHERE=another-value\n").unwrap();
+    std::fs::write(app.join(".git/info/exclude"), ".env\n").unwrap();
+    std::fs::create_dir_all(user.path("config/flottille")).unwrap();
+    std::fs::write(
+        user.path("config/flottille/memory.toml"),
+        "[writer]\nprovider = \"claude\"\n",
+    )
+    .unwrap();
+    let memory = |arguments: Value| json!({"mcp": {"tool": "memory", "arguments": arguments}});
+    let drops = |note: &str| {
+        let drop = json!({"action": "drop", "notes": [note], "why": "a test's note"});
+        json!({"when": format!("{note} ·"), "do": [memory(drop)]})
+    };
+    let note = json!({"action": "note", "text": "Exports are kept"});
+    user.fake_script(json!({"turns": [
+        drops("N-1"), drops("N-2"), {"when": "NOTE", "do": [memory(note), {"say": "ok"}]}
+    ]}));
+    let made = json!({"project": "app", "name": "logo", "offline": true});
+    let made = user.call("workspace.create", made).unwrap();
+    let named = json!({"project": "app", "name": "logo"});
+    eventually("the workspace ready", || {
+        user.call("workspace.show", named.clone()).unwrap()["state"] == "ready"
+    });
+    readable(&PathBuf::from(made["folder"].as_str().unwrap()));
+    let (id, mcp) = session(&user, Some("logo"));
+    let send = |message: &str| {
+        user.call("agent.send", json!({"agent": id, "message": message}))
+            .unwrap();
+        eventually("its turn", || prompted(&user, message));
+        idle(&user, &id);
+    };
+    send(&format!("Sign the export with {SECRET}"));
+
+    // Its agent removes it, and goes on in the project's folder.
+    let removed = mcp.call("workspace", json!({"action": "remove"}));
+    assert!(!removed.error, "{}", removed.text);
+    eventually("the move", || {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["workspace"].is_null()
+    });
+
+    for (at, message) in ["NOTE the first export", "NOTE the second export"]
+        .into_iter()
+        .enumerate()
+    {
+        send(message);
+        let batches = || -> Vec<String> {
+            let prompts = user.received_requests("session/prompt");
+            let prompts = prompts
+                .iter()
+                .map(|asked| asked["params"]["prompt"].to_string());
+            prompts
+                .filter(|text| text.contains("<memory_notes>"))
+                .collect()
+        };
+        eventually("its notes filed", || {
+            let waiting = user.call("memory.notes", json!({})).unwrap();
+            batches().len() == at + 1 && waiting["notes"].as_array().unwrap().is_empty()
+        });
+        let given = batches().pop().unwrap();
+        assert!(given.contains(message), "{given}");
+        assert!(!given.contains(SECRET), "{given}");
+        // Said to the first alone: it was let go with it.
+        assert_eq!(
+            given.contains("not shown: the workspace"),
+            at == 0,
+            "{given}"
+        );
+    }
+}

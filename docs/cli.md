@@ -2566,7 +2566,19 @@ The door serves these tools, always in this order. Agents are named by `agent_id
 under Claude Code's two minutes after which a call moves to the background) and nothing new, the
 call waits and returns **as soon as one event arrives**; it answers empty (`No event after <n>
 yet…`) at the end of the wait. A result holds at most 100 events and stays under 40,000
-characters, every long text of an event cut; it ends with the number to ask next.
+characters, every long text of an event cut; it ends with the number to ask next. The texts of an
+agent's events (what it was sent, said, thought and called, its title, why it failed) are left out,
+as they may hold a secret of its project (#2541): the event, its agent, its number and its kind stay,
+and its line names the tools that show the rest masked, `agent_read` and `agent_status`. What an agent
+reports or asks is there, masked as it was made.
+
+What an agent did and said is shown to the outside agent **masked of the secrets of that agent's
+place** too (its `.env` files, #2541), where this command line and the window show the user what it
+said. The door waits a second at most for a place to answer; of an agent
+whose place cannot be read, it shows the state alone and says that the rest `cannot be shown yet`
+(`docs/tools.md`, "Words said from a place that does not answer"), or, once its workspace was removed,
+that it `can no longer be shown`. A daemon that runs on since
+before an update, too old to mask them, has its agents' states shown alone too.
 
 What the door **never** does: give the outside agent Flottille's file or command tools, or answer
 an approval. A request the gate holds stays the user's, whatever asks: `approvals_list` shows what
