@@ -108,6 +108,13 @@ pub struct DocumentPassage {
     pub rows: Vec<DocumentRow>,
     /// `added`, `removed`, `changed` or `moved`; empty when it is as it was.
     pub change: String,
+    /// A long table is drawn by rows of [`ROWS`], each part a passage: this one goes on from the
+    /// one before, and another follows.
+    pub goes_on: bool,
+    pub more: bool,
+    /// The rows of the whole table that make its columns as wide as they are, as Markdown with its
+    /// head: each part is as wide as the others. Empty for a table that is whole.
+    pub widest: String,
     /// The user corrected it since the last text its agent handed.
     pub mine: bool,
     /// What both wrote of it.
@@ -128,20 +135,31 @@ pub struct DocumentRow {
     pub change: String,
 }
 
+/// A passage of the other words of a choice, drawn as one of the text.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DocumentPiece {
+    pub level: u32,
+    pub mark: String,
+    pub markdown: String,
+}
+
 /// A passage both wrote: the user's words are in the text, the others here.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct DocumentChoice {
     pub id: u64,
     /// `Ada wrote meanwhile`.
     pub said: String,
-    /// The other words, as Markdown; empty for a passage taken out.
-    pub other: String,
+    /// The other words, passage by passage; none for a passage taken out.
+    pub other: Vec<DocumentPiece>,
     /// `Take Ada's`.
     pub take: String,
     /// What is said once the user kept theirs, and once they took the others.
     pub kept: String,
     pub taken: String,
 }
+
+/// The most rows of a table drawn as one passage: those in sight alone are composed.
+const ROWS: usize = 20;
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
@@ -228,20 +246,54 @@ impl Read {
             let at = choice["at"].as_u64().unwrap_or_default() as usize;
             // One the user deleted is under what stands before its place.
             let at = at.saturating_sub(usize::from(choice["mine"].is_null()));
-            Some((at, choice_of(choice, author, number, by_user)?))
+            Some(Left {
+                at,
+                other: text(&choice["other"]),
+                choice: choice_of(choice, author, number, by_user)?,
+            })
         });
+        let left = left.collect();
         DocumentText {
             title: text(&document["title"]),
             author: author.unwrap_or("The agent").to_owned(),
             version: number,
             by_user,
             at: self.at(),
-            passages: passages(&said, &mine, left.collect()),
+            passages: passages(&said, &mine, left),
             text: said,
             versions: versions(&self.history),
             last_copy: copy,
         }
     }
+}
+
+/// A choice, the passage it is under and its other words, not yet cut in passages.
+struct Left {
+    at: usize,
+    other: String,
+    choice: DocumentChoice,
+}
+
+/// The other words of a choice as passages of the text are drawn, whatever held them there: `beside`
+/// is the passage they are under, `head` that of its table.
+fn pieces(other: &str, beside: Option<Kind>, head: Option<&str>) -> Vec<DocumentPiece> {
+    let blank = other.len() - other.trim_start_matches([' ', '\t']).len();
+    let mut said = match beside {
+        Some(Kind::Code) => dedented(other, blank, Kind::Code),
+        _ => dedented(other, blank, Kind::Other),
+    };
+    // A row alone is a line of bars to the parser.
+    let rows = |said: &str| said.contains('|') && !said.trim().contains('\n');
+    if let Some(head) = head.filter(|_| rows(&said)) {
+        said = format!("{head}\n{said}");
+    }
+    let drawn = passages(&said, &HashSet::new(), Vec::new()).into_iter();
+    let drawn = drawn.map(|passage| DocumentPiece {
+        level: passage.level,
+        mark: passage.mark,
+        markdown: passage.markdown,
+    });
+    drawn.collect()
 }
 
 /// A passage both wrote of the version `number`, `by_user` or by `author`.
@@ -259,7 +311,7 @@ fn choice_of(
     Some(DocumentChoice {
         id: choice["id"].as_u64()?,
         said: wrote_meanwhile(whose, choice["mine"].is_null(), choice["other"].is_null()),
-        other: text(&choice["other"]),
+        other: Vec::new(),
         take: take_theirs(whose),
         kept,
         taken,
@@ -268,25 +320,41 @@ fn choice_of(
 
 /// The passages of `text` as a page draws them, a table whole: `mine`, those the user corrected,
 /// and what is left to choose, each by the passage it is under.
-fn passages(
-    text: &str,
-    mine: &HashSet<usize>,
-    choices: Vec<(usize, DocumentChoice)>,
-) -> Vec<DocumentPassage> {
+fn passages(text: &str, mine: &HashSet<usize>, choices: Vec<Left>) -> Vec<DocumentPassage> {
     let mut made: Vec<DocumentPassage> = Vec::new();
     // The one drawn that holds each passage.
     let mut holds = Vec::new();
     let said = merge::passages(text);
+    // The head of the table a row is in, and how many rows its last part has.
+    let mut heads: Vec<Option<String>> = Vec::new();
+    let mut rows = 0;
     for (at, (said, drawn)) in said.iter().zip(reading::compared(text, &[])).enumerate() {
-        let body = dedented(&said.text, said.depth, said.kind);
+        let body = dedented(&said.text, said.depth, drawn.kind);
+        heads.push(match drawn.kind {
+            Kind::Head => Some(body.clone()),
+            Kind::Row => heads.last().cloned().flatten(),
+            _ => None,
+        });
+        rows = if drawn.kind == Kind::Row { rows + 1 } else { 0 };
         match made.last_mut() {
-            Some(table) if said.kind == Kind::Row && table.kind == "table" => {
-                table.markdown.push('\n');
-                table.markdown.push_str(&body);
+            Some(table) if drawn.kind == Kind::Row && table.kind == "table" => {
+                if rows <= ROWS {
+                    table.markdown.push('\n');
+                    table.markdown.push_str(&body);
+                } else {
+                    table.more = true;
+                    rows = 1;
+                    let head = heads[at].clone().unwrap_or_default();
+                    made.push(DocumentPassage {
+                        markdown: format!("{head}\n{body}"),
+                        goes_on: true,
+                        ..drawn_as(&drawn)
+                    });
+                }
             }
             _ => made.push(DocumentPassage {
                 markdown: match drawn.body {
-                    Body::Same(_, ref words) if said.kind == Kind::Item => words.clone(),
+                    Body::Same(_, ref words) if drawn.kind == Kind::Item => words.clone(),
                     _ => body,
                 },
                 ..drawn_as(&drawn)
@@ -302,11 +370,53 @@ fn passages(
             ..DocumentPassage::default()
         });
     }
-    for (at, choice) in choices {
-        let at = holds.get(at).copied().unwrap_or(made.len() - 1);
-        made[at].choices.push(choice);
+    for left in choices {
+        let at = holds.get(left.at).copied().unwrap_or(made.len() - 1);
+        let beside = said.get(left.at).map(|said| said.kind);
+        let head = heads.get(left.at).and_then(|head| head.as_deref());
+        made[at].choices.push(DocumentChoice {
+            other: match left.other.is_empty() {
+                true => Vec::new(),
+                false => pieces(&left.other, beside, head),
+            },
+            ..left.choice
+        });
+    }
+    let mut from = 0;
+    while from < made.len() {
+        let parts = made[from..].iter().take_while(|part| part.more).count() + 1;
+        if parts > 1 {
+            let widest = widest(&made[from..from + parts]);
+            for part in &mut made[from..from + parts] {
+                part.widest.clone_from(&widest);
+            }
+        }
+        from += parts;
     }
     made
+}
+
+/// The rows of a table in `parts` that hold the longest cells of each column, under its head.
+fn widest(parts: &[DocumentPassage]) -> String {
+    let head: Vec<&str> = parts[0].markdown.lines().take(2).collect();
+    let rows = parts.iter().flat_map(|part| part.markdown.lines().skip(2));
+    let rows: Vec<(&str, Vec<usize>)> = rows
+        .map(|row| {
+            let cells = reading::cells(row).into_iter();
+            let long = cells.map(|cell| reading::plain(&cell).trim().chars().count());
+            (row, long.collect())
+        })
+        .collect();
+    let mut kept = std::collections::BTreeSet::new();
+    for column in 0..reading::cells(head[0]).len() {
+        let long = |at: &usize| rows[*at].1.get(column).copied().unwrap_or_default();
+        let mut longest: Vec<usize> = (0..rows.len()).collect();
+        longest.sort_by_key(|at| std::cmp::Reverse(long(at)));
+        // Two: the longest in letters is not always the widest.
+        kept.extend(longest.into_iter().take(2));
+    }
+    let kept = kept.into_iter().map(|at| rows[at].0);
+    head.into_iter().chain(kept).collect::<Vec<_>>().join("\n")
 }
 
 /// A passage that reads alone: without the indentation of what holds it, and a block of code by its
@@ -427,7 +537,35 @@ fn compared(text: &str, changes: &[Change]) -> Vec<DocumentPassage> {
         }
         made.push(drawn);
     }
-    made
+    made.into_iter().flat_map(parts).collect()
+}
+
+/// A compared table by parts of [`ROWS`]; anything else whole.
+fn parts(table: DocumentPassage) -> Vec<DocumentPassage> {
+    if table.rows.len() <= ROWS {
+        return vec![table];
+    }
+    let count = table.rows.len().div_ceil(ROWS);
+    let rows = table.rows.chunks(ROWS).enumerate();
+    let parts = rows.map(|(at, rows)| DocumentPassage {
+        change: match table.change.as_str() {
+            "changed" if rows.iter().all(|row| row.change.is_empty()) => String::new(),
+            change => change.to_owned(),
+        },
+        rows: rows.to_vec(),
+        goes_on: at > 0,
+        more: at + 1 < count,
+        ..drawn_blank(&table)
+    });
+    parts.collect()
+}
+
+fn drawn_blank(table: &DocumentPassage) -> DocumentPassage {
+    DocumentPassage {
+        kind: table.kind.clone(),
+        level: table.level,
+        ..DocumentPassage::default()
+    }
 }
 
 impl Inner {
@@ -499,7 +637,16 @@ impl Core {
         let inner = self.inner.clone();
         self.inner
             .on(async move {
-                let (read, copy) = match inner.read_document(&machine, &document).await {
+                let mut read = inner.read_document(&machine, &document).await;
+                // The link is being made (the app comes back, a network changes): it is no machine
+                // that is off, and its last copy is not shown for a moment.
+                if let Err(why) = &read
+                    && (matches!(why, MobileError::Unanswered { .. }) || !inner.is_linked(&machine))
+                    && inner.linked_soon(&machine).await
+                {
+                    read = inner.read_document(&machine, &document).await;
+                }
+                let (read, copy) = match read {
                     Ok(read) => {
                         let mut state = inner.state();
                         state.view.document_was_read(&machine, &document, &read);
@@ -508,7 +655,7 @@ impl Core {
                     // Refused by its machine, which answers: there is nothing else to show.
                     Err(why)
                         if !matches!(why, MobileError::Unanswered { .. })
-                            && inner.link_of(&machine).is_ok() =>
+                            && inner.is_linked(&machine) =>
                     {
                         return Err(why);
                     }
@@ -744,26 +891,129 @@ mod tests {
         let page = read.page(false);
         let mine: Vec<bool> = page.passages.iter().map(|one| one.mine).collect();
         assert_eq!(mine, [false, true]);
-        let said = |at: usize| -> Vec<(&str, &str, &str)> {
+        let said = |at: usize| -> Vec<(&str, String, &str)> {
             let choices = page.passages[at].choices.iter();
             choices
-                .map(|one| (one.said.as_str(), one.other.as_str(), one.take.as_str()))
+                .map(|one| {
+                    let other = one.other.iter().map(|piece| piece.markdown.as_str());
+                    (one.said.as_str(), other.collect(), one.take.as_str())
+                })
                 .collect()
         };
         assert_eq!(
             said(1),
             [
-                ("Ada wrote meanwhile", "Drop it.", "Take Ada's"),
-                ("You took this out, Ada changed it", "Three.", "Take Ada's")
+                ("Ada wrote meanwhile", "Drop it.".into(), "Take Ada's"),
+                (
+                    "You took this out, Ada changed it",
+                    "Three.".into(),
+                    "Take Ada's"
+                )
             ]
         );
         assert_eq!(
             said(0),
-            [("You took this out elsewhere", "", "Take those words")]
+            [(
+                "You took this out elsewhere",
+                String::new(),
+                "Take those words"
+            )]
         );
         let first = &page.passages[1].choices[0];
         assert_eq!(first.kept, "Yours stays; Ada's is kept in version 3");
         assert_eq!(first.taken, "Ada's is in; yours is kept in version 3");
+    }
+
+    #[test]
+    fn the_other_words_of_a_choice_are_drawn_as_a_passage_of_the_text() {
+        let choice = |id: u64, at: u64, mine: Option<&str>, other: &str| json!({"id": id, "at": at, "mine": mine, "other": other, "by": "agent"});
+        let text = "- One\n\n    Mine.\n  - [ ] Task\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n    \
+            let a = 1;\n";
+        let kinds: Vec<Kind> = merge::passages(text).iter().map(|one| one.kind).collect();
+        assert_eq!(kinds.len(), 6, "{kinds:?}");
+        let read = Read {
+            shown: json!({
+                "document": {"version": {"number": 2, "by": "agent", "at": 9}},
+                "text": text,
+                "choices": [
+                    choice(1, 1, Some("    Mine."), "    Its **own**\n    words."),
+                    choice(2, 2, Some("  - [ ] Task"), "  - [x] Task done"),
+                    choice(3, 4, Some("| 1 | 2 |"), "| 1 | 3 |"),
+                    choice(4, 5, None, "| 4 | 5 |"),
+                    choice(5, 5, Some("    let a = 1;"), "    let a = 2;"),
+                ],
+            }),
+            history: Value::Null,
+            handed: None,
+        };
+        let page = read.page(false);
+        let mut found = std::collections::BTreeMap::new();
+        for choice in page.passages.iter().flat_map(|one| &one.choices) {
+            assert_eq!(choice.other.len(), 1, "{choice:?}");
+            let other = &choice.other[0];
+            found.insert(choice.id, (other.mark.as_str(), other.markdown.as_str()));
+        }
+        let table = "| A | B |\n|---|---|\n";
+        let said: Vec<(&str, &str)> = found.into_values().collect();
+        assert_eq!(
+            said,
+            [
+                ("", "Its **own**\nwords."),
+                ("☑", "Task done"),
+                ("", format!("{table}| 1 | 3 |").as_str()),
+                ("", format!("{table}| 4 | 5 |").as_str()),
+                ("", "~~~~~~\nlet a = 2;\n~~~~~~"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_in_a_quote_keeps_its_bar_and_one_dot() {
+        let found = passages("> - a\n> - b\n", &HashSet::new(), Vec::new());
+        assert_eq!(
+            drawn(&found),
+            [("text", 0, "", "> - a"), ("text", 0, "", "> - b")]
+        );
+    }
+
+    #[test]
+    fn a_long_table_is_drawn_by_parts_of_one_width() {
+        let rows: Vec<String> = (1..=45).map(|n| format!("| row {n} | {n} |")).collect();
+        let mut text = format!("| Name | N |\n|---|---|\n{}\n", rows.join("\n"));
+        text = text.replace("row 33", "the longest of them");
+        let mine = HashSet::from([44]);
+        let found = passages(&text, &mine, Vec::new());
+        let seams: Vec<(bool, bool)> = found.iter().map(|one| (one.goes_on, one.more)).collect();
+        assert_eq!(seams, [(false, true), (true, true), (true, false)]);
+        let lines: Vec<usize> = (found.iter())
+            .map(|one| one.markdown.lines().count())
+            .collect();
+        assert_eq!(lines, [22, 22, 7], "each under the head");
+        assert!(found.iter().all(|one| one.widest == found[0].widest));
+        assert!(found[0].widest.contains("the longest of them"));
+        assert!(found[0].widest.lines().count() <= 6);
+        let mine: Vec<bool> = found.iter().map(|one| one.mine).collect();
+        assert_eq!(mine, [false, false, true]);
+
+        // The same against another version, the head styled once, what changed in its part.
+        let after = text.replace("| 45 |", "| 46 |");
+        let changes: Vec<Change> = merge::placed(&text, &after)
+            .iter()
+            .map(|placed| {
+                let said = placed.to_json();
+                Change {
+                    at: placed.at,
+                    passages: placed.passages,
+                    before: said["before"].as_str().map(str::to_owned),
+                    after: said["after"].as_str().map(str::to_owned),
+                }
+            })
+            .collect();
+        let found = compared(&after, &changes);
+        let rows: Vec<(usize, &str)> = (found.iter())
+            .map(|one| (one.rows.len(), one.change.as_str()))
+            .collect();
+        assert_eq!(rows, [(20, ""), (20, ""), (6, "changed")]);
     }
 
     #[test]
@@ -772,7 +1022,15 @@ mod tests {
         let choice = choice_of(&left, None, 2, true).unwrap();
         assert_eq!(choice.kept, "Yours stays");
         assert_eq!(choice.said, "You took this out, the agent changed it");
-        let found = passages("", &HashSet::new(), vec![(0, choice)]);
+        let found = passages(
+            "",
+            &HashSet::new(),
+            vec![Left {
+                at: 0,
+                other: "One.".into(),
+                choice,
+            }],
+        );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].choices.len(), 1);
     }

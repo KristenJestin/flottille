@@ -29,8 +29,8 @@ mod view;
 
 pub use bot::{BotChanges, BotSettings, FaceChange, MemoryEntry};
 pub use documents::{
-    DocumentAgainst, DocumentCard, DocumentChoice, DocumentCompared, DocumentPassage, DocumentRow,
-    DocumentText, DocumentVersion, DocumentView, DocumentWords,
+    DocumentAgainst, DocumentCard, DocumentChoice, DocumentCompared, DocumentPassage,
+    DocumentPiece, DocumentRow, DocumentText, DocumentVersion, DocumentView, DocumentWords,
 };
 pub use face::{FaceLife, FaceLook};
 pub use face_choice::{FaceFamily, FaceOption, FaceSurprise};

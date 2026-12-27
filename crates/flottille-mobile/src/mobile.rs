@@ -54,6 +54,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How long a notice waits for the link to its runner: the phone it woke may be linking still.
 const NOTICE_WAIT: Duration = Duration::from_secs(20);
 
+/// How long the link to a machine that was reachable a moment ago is waited for before the last copy
+/// of its document is read.
+const LINK_SOON: Duration = Duration::from_secs(3);
+
 /// What the app is given each time something changed: the events that came, and the view state.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Batch {
@@ -2092,6 +2096,28 @@ impl Inner {
         });
         drop(state);
         self.note(Note::Changed);
+    }
+
+    /// Whether `machine` is linked now: a link that ended may be held a moment still.
+    pub(crate) fn is_linked(&self, machine: &str) -> bool {
+        self.link_of(machine).is_ok_and(|link| !link.is_gone())
+    }
+
+    /// Whether a link to `machine` is made within [`LINK_SOON`]; at once no for one that has been
+    /// off for longer.
+    pub(crate) async fn linked_soon(&self, machine: &str) -> bool {
+        let until = tokio::time::Instant::now() + LINK_SOON;
+        let off = || {
+            let soon = LINK_SOON.as_millis() as u64;
+            self.state().view.off_since(machine, soon)
+        };
+        while !self.is_linked(machine) {
+            if off() || tokio::time::Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(FIRST_WAIT).await;
+        }
+        true
     }
 
     /// `method` on `machine` once it is linked, within `NOTICE_WAIT`.

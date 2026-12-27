@@ -342,6 +342,8 @@ pub struct ConversationView {
     /// The documents the bot or the session handed, the last changed first; empty on a machine of
     /// before, which has none.
     pub documents: Vec<DocumentView>,
+    /// Whether its machine listed them: one of before refuses, and nothing is said of documents.
+    pub documents_read: bool,
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -774,6 +776,7 @@ struct Followed {
     tidying_heard: bool,
     /// Its documents by id, as `document.list` and `document.changed` gave them.
     documents: BTreeMap<String, Value>,
+    documents_read: bool,
 }
 
 impl Followed {
@@ -1235,6 +1238,7 @@ impl View {
             tidying: None,
             tidying_heard: false,
             documents: BTreeMap::new(),
+            documents_read: false,
         });
     }
 
@@ -1324,6 +1328,7 @@ impl View {
         else {
             return;
         };
+        followed.documents_read = listed["documents"].is_array();
         for document in listed["documents"].as_array().into_iter().flatten() {
             let at = |document: &Value| document["version"]["at"].as_u64();
             if let Some(id) = document["id"].as_str()
@@ -1362,6 +1367,12 @@ impl View {
                 false => followed.documents.insert(id.to_owned(), document.clone()),
             };
         }
+    }
+
+    /// Whether `machine` was not reachable `within` ms ago already: it is not waited for.
+    pub(crate) fn off_since(&self, machine: &str, within: u64) -> bool {
+        let known = self.machines.iter().find(|view| view.name == machine);
+        known.is_none_or(|view| !view.online && now_millis().saturating_sub(view.since) > within)
     }
 
     /// What this phone last read of a document.
@@ -2254,6 +2265,7 @@ impl View {
                         .collect(),
                     deaf: followed.deaf.then(|| deaf_said(&followed.machine, &title)),
                     documents: followed.documents(),
+                    documents_read: followed.documents_read,
                     title,
                     mode: followed.mode.clone(),
                     working: followed.state == "working",
