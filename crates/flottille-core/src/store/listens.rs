@@ -2,9 +2,12 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{Store, now_ms};
+use serde_json::Value;
+
+use super::{Store, append_event, now_ms};
 use crate::Result;
 use crate::listen::{Asked, Heard, Listen};
+use crate::protocol::Event;
 
 /// The ids of other machines' events that are remembered.
 const IDS: i64 = 1_000;
@@ -78,15 +81,41 @@ impl Store {
 
     /// Writes the subscription as it is now; whether it was still there.
     pub fn put_listen(&mut self, listen: &Listen) -> Result<bool> {
-        Ok(self.connection.execute(
-            "UPDATE bot_listens SET asked = ?2, paused = ?3, heard = ?4 WHERE id = ?1",
-            params![
-                listen.id,
-                serde_json::to_string(&listen.asked)?,
-                listen.paused,
-                serde_json::to_string(&listen.heard)?
-            ],
-        )? > 0)
+        Ok(self.put_listens(std::slice::from_ref(listen))? > 0)
+    }
+
+    /// Writes each subscription as it is now, in one transaction: how many were still there.
+    pub fn put_listens(&mut self, listens: &[Listen]) -> Result<usize> {
+        let transaction = self.connection.transaction()?;
+        let mut there = 0;
+        for listen in listens {
+            there += transaction.execute(
+                "UPDATE bot_listens SET asked = ?2, paused = ?3, heard = ?4 WHERE id = ?1",
+                params![
+                    listen.id,
+                    serde_json::to_string(&listen.asked)?,
+                    listen.paused,
+                    serde_json::to_string(&listen.heard)?
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(there)
+    }
+
+    /// Appends the event `name` in place of the one of number `old`, which said the same before:
+    /// what is said again and again is kept once.
+    pub fn replace_event(&mut self, old: Option<u64>, name: &str, data: Value) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        if let Some(old) = old {
+            transaction.execute(
+                "DELETE FROM events WHERE seq = ?1 AND name = ?2",
+                params![old, name],
+            )?;
+        }
+        let event = append_event(&transaction, name, data)?;
+        transaction.commit()?;
+        Ok(event)
     }
 
     /// Removes a subscription; whether it was there.
@@ -97,19 +126,28 @@ impl Store {
             > 0)
     }
 
-    /// Takes the event `id` of another machine: `false` when it was taken already. The last ones
-    /// are remembered.
-    pub fn take_announced(&mut self, id: &str) -> Result<bool> {
-        let taken = self.connection.execute(
-            "INSERT OR IGNORE INTO announced_ids (id) VALUES (?1)",
-            params![id],
-        )? > 0;
-        if taken {
-            self.connection.execute(
-                "DELETE FROM announced_ids WHERE seq <= (SELECT max(seq) FROM announced_ids) - ?1",
-                params![IDS],
+    /// Takes the events `ids` of other machines, in one transaction: those not taken already. The
+    /// last ones are remembered.
+    pub fn take_announced<'a>(
+        &mut self,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> Result<Vec<&'a str>> {
+        let transaction = self.connection.transaction()?;
+        let mut taken = Vec::new();
+        for id in ids {
+            let new = transaction.execute(
+                "INSERT OR IGNORE INTO announced_ids (id) VALUES (?1)",
+                params![id],
             )?;
+            if new > 0 {
+                taken.push(id);
+            }
         }
+        transaction.execute(
+            "DELETE FROM announced_ids WHERE seq <= (SELECT max(seq) FROM announced_ids) - ?1",
+            params![IDS],
+        )?;
+        transaction.commit()?;
         Ok(taken)
     }
 }
@@ -161,12 +199,34 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("flottille.db");
         let mut store = Store::open(&path).unwrap();
-        for n in 0..=IDS {
-            assert!(store.take_announced(&format!("e{n}")).unwrap());
-        }
+        let ids: Vec<String> = (0..=IDS).map(|n| format!("e{n}")).collect();
+        let take = |store: &mut Store, ids: &[String]| {
+            let taken = store.take_announced(ids.iter().map(String::as_str));
+            taken.unwrap().len()
+        };
+        assert_eq!(take(&mut store, &ids), ids.len());
         drop(store);
         let mut store = Store::open(&path).unwrap();
-        assert!(!store.take_announced("e1").unwrap());
-        assert!(store.take_announced("e0").unwrap(), "the oldest is gone");
+        assert_eq!(take(&mut store, &ids[1..2]), 0);
+        assert_eq!(take(&mut store, &ids[..1]), 1, "the oldest is gone");
+    }
+
+    #[test]
+    fn what_is_said_again_and_again_is_kept_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("flottille.db")).unwrap();
+        let other = store.append_event("bot.updated", Value::Null).unwrap().seq;
+        let mut last = Some(other);
+        for _ in 0..3 {
+            let event = store.replace_event(last, "bot_listen.changed", Value::Null);
+            last = Some(event.unwrap().seq);
+        }
+        let kept: Vec<u64> = store
+            .events_after(0, 10)
+            .unwrap()
+            .iter()
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!(kept, [other, last.unwrap()], "another event stays");
     }
 }

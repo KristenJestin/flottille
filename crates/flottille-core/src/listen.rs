@@ -2,17 +2,14 @@
 //! another program of the user's announces with bugle, held by the bot and not by one conversation
 //! of it, with the events it wants, a condition on their data when it has one, and its own note.
 
-use std::fmt;
-
+// Said between machines too, whose link does not know the store.
+pub use flottille_protocol::condition::{Condition, Is, MOST_TOLD};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// How often one subscription wakes its bot in an hour: past it, what comes waits, and is told
 /// together once the hour has room.
 pub const WAKES_AN_HOUR: usize = 6;
 pub const HOUR_MS: u64 = 60 * 60 * 1000;
-/// How many events one wake tells, the last ones: the others are counted.
-pub const MOST_TOLD: usize = 5;
 /// How many of the last events its page shows.
 pub const MOST_SHOWN: usize = 3;
 /// What is kept of the data of an event to show it, in characters.
@@ -59,98 +56,6 @@ impl Asked {
     }
 }
 
-/// A condition on one field of an event's data.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Condition {
-    /// The field, by its name; one inside another by both, `result.score`.
-    pub field: String,
-    pub is: Is,
-    /// A number or a text.
-    pub value: Value,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Is {
-    Equal,
-    Different,
-    Less,
-    More,
-}
-
-impl Condition {
-    /// Why it is no condition to keep.
-    pub fn check(&self) -> Result<(), String> {
-        let field = &self.field;
-        if field.trim() != field || field.is_empty() || field.chars().count() > 100 {
-            return Err("a condition names a field of the data, 100 characters at most".into());
-        }
-        if field.chars().any(char::is_control) {
-            return Err("a condition's field is one line".into());
-        }
-        match (&self.value, self.is) {
-            (Value::Number(_), _) => Ok(()),
-            (Value::String(text), Is::Equal | Is::Different) => match text.chars().count() {
-                0..=200 => Ok(()),
-                _ => Err("the text a condition compares with is 200 characters at most".into()),
-            },
-            (Value::String(_), _) => {
-                Err("less and more compare with a number: give value without quotes".into())
-            }
-            _ => Err("a condition compares with a number or a text".into()),
-        }
-    }
-
-    /// The field of `data` it looks at, when it is there.
-    pub fn field_of<'a>(&self, data: &'a Value) -> Option<&'a Value> {
-        data.get(&self.field).or_else(|| {
-            self.field
-                .split('.')
-                .try_fold(data, |inside, name| inside.get(name))
-        })
-    }
-
-    /// Whether `data` meets it. A field that is missing, or that is not of the type it is compared
-    /// with, does not, `different` included.
-    pub fn met(&self, data: &Value) -> bool {
-        use std::cmp::Ordering;
-        let order = match (self.field_of(data), &self.value) {
-            (Some(Value::Number(found)), Value::Number(value)) => {
-                match (found.as_i64(), value.as_i64()) {
-                    // Whole numbers exactly: an identifier may be past what a float tells apart.
-                    (Some(found), Some(value)) => Some(found.cmp(&value)),
-                    _ => found
-                        .as_f64()
-                        .zip(value.as_f64())
-                        .and_then(|(found, value)| found.partial_cmp(&value)),
-                }
-            }
-            (Some(Value::String(found)), Value::String(value)) => Some(found.cmp(value)),
-            _ => None,
-        };
-        match (order, self.is) {
-            (None, _) => false,
-            (Some(order), Is::Equal) => order == Ordering::Equal,
-            (Some(order), Is::Different) => order != Ordering::Equal,
-            (Some(order), Is::Less) => order == Ordering::Less,
-            (Some(order), Is::More) => order == Ordering::Greater,
-        }
-    }
-}
-
-impl fmt::Display for Condition {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let sign = match self.is {
-            Is::Equal => "=",
-            Is::Different => "≠",
-            Is::Less => "<",
-            Is::More => ">",
-        };
-        write!(f, "{} {sign} {}", self.field, self.value)
-    }
-}
-
 /// What came of a subscription lately, and what waits to be told. Every text of it was masked.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -159,7 +64,10 @@ pub struct Heard {
     pub last: Vec<Row>,
     /// When it woke its bot in the last hour.
     pub wakes: Vec<u64>,
-    pub too_many: Option<TooMany>,
+    /// Those the limit held back.
+    pub too_many: Option<Counted>,
+    /// What the program announced and nobody could read: too many at once, or not of bugle's form.
+    pub lost: Option<Counted>,
     /// What waits to be told, the oldest first, and how many before those are only counted.
     pub waits: Told,
     /// What its last wake tells, which what comes joins while the bot has not read it.
@@ -195,9 +103,9 @@ pub enum Held {
     Offline,
 }
 
+/// Events only counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TooMany {
-    /// How many were held back.
+pub struct Counted {
     pub count: u64,
     /// When the first and the last of them came.
     pub since: u64,
@@ -210,6 +118,8 @@ pub struct TooMany {
 pub struct Told {
     pub events: Vec<Said>,
     pub more: u64,
+    /// How many were lost meanwhile, which may be some of them.
+    pub lost: u64,
 }
 
 /// An event as its bot is told it.
@@ -238,8 +148,24 @@ impl Told {
     pub fn joined(mut self, later: Told) -> Told {
         // What was only counted of `later` came before its events.
         self.more += later.more;
+        self.lost += later.lost;
         later.events.into_iter().for_each(|said| self.push(said));
         self
+    }
+}
+
+/// Whether `at` is in the hour before `now`. A clock set back leaves times ahead of it, which are of
+/// no hour that will end.
+fn within_the_hour(at: u64, now: u64) -> bool {
+    now.checked_sub(at).is_some_and(|since| since < HOUR_MS)
+}
+
+fn counted(before: Option<Counted>, count: u64, now: u64) -> Counted {
+    let before = before.filter(|before| within_the_hour(before.at, now));
+    Counted {
+        count: before.map_or(0, |before| before.count) + count,
+        since: before.map_or(now, |before| before.since),
+        at: now,
     }
 }
 
@@ -266,24 +192,51 @@ impl Heard {
 
     /// Why what comes now would wait, `None` when it may wake its bot.
     pub fn full(&mut self, now: u64) -> Option<Held> {
-        self.wakes.retain(|at| now.saturating_sub(*at) < HOUR_MS);
+        self.wakes.retain(|at| within_the_hour(*at, now));
         (self.wakes.len() >= WAKES_AN_HOUR).then_some(Held::TooMany)
     }
 
     /// `count` more were held back by the limit.
     pub fn hold(&mut self, count: u64, now: u64) {
-        let before = self.held_back(now);
-        self.too_many = Some(TooMany {
-            count: before.map_or(0, |before| before.count) + count,
-            since: before.map_or(now, |before| before.since),
-            at: now,
-        });
+        self.too_many = Some(counted(self.too_many, count, now));
     }
 
     /// What the limit held back, while the last of it came less than an hour ago.
-    pub fn held_back(&self, now: u64) -> Option<TooMany> {
-        self.too_many
-            .filter(|held| now.saturating_sub(held.at) < HOUR_MS)
+    pub fn held_back(&self, now: u64) -> Option<Counted> {
+        self.too_many.filter(|held| within_the_hour(held.at, now))
+    }
+
+    /// `count` more were lost, which may be some it waits for: its next wake says it.
+    pub fn lose(&mut self, count: u64, now: u64) {
+        self.lost = Some(counted(self.lost, count, now));
+        self.waits.lost += count;
+    }
+
+    pub fn lost(&self, now: u64) -> Option<Counted> {
+        self.lost.filter(|lost| within_the_hour(lost.at, now))
+    }
+
+    /// Its last wake was never read, its bot's agent having failed: what it told waits again, before
+    /// what came since, and the wake does not count.
+    pub fn untold(&mut self) {
+        let told = std::mem::take(&mut self.told);
+        for row in &mut self.last {
+            let was_told = |said: &Said| said.name == row.name && said.at == row.at;
+            if row.held.is_none() && told.events.iter().any(was_told) {
+                row.held = Some(Held::Offline);
+            }
+        }
+        self.waits = told.joined(std::mem::take(&mut self.waits));
+        self.delivery = None;
+        self.wakes.pop();
+    }
+
+    /// Nothing waits any more, nor is told: what it was is set aside.
+    pub fn set_aside(&mut self) {
+        self.waits = Told::default();
+        self.told = Told::default();
+        self.delivery = None;
+        self.too_many = None;
     }
 
     /// What waited is told: its rows are no longer held.
@@ -299,68 +252,6 @@ impl Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn condition(field: &str, is: Is, value: Value) -> Condition {
-        Condition {
-            field: field.into(),
-            is,
-            value,
-        }
-    }
-
-    #[test]
-    fn a_condition_compares_a_number_or_a_text() {
-        let data = json!({"score": 51, "ratio": 0.5, "disk": "home",
-            "result": {"errors": 3}, "a.b": 1, "id": 9_007_199_254_740_993_i64});
-        for (field, is, value, met) in [
-            ("score", Is::Less, json!(60), true),
-            ("score", Is::Less, json!(51), false),
-            ("score", Is::More, json!(50.5), true),
-            ("score", Is::Equal, json!(51.0), true),
-            ("score", Is::Different, json!(51), false),
-            ("ratio", Is::More, json!(0), true),
-            ("disk", Is::Equal, json!("home"), true),
-            ("disk", Is::Different, json!("root"), true),
-            ("result.errors", Is::More, json!(2), true),
-            ("a.b", Is::Equal, json!(1), true),
-            ("id", Is::Equal, json!(9_007_199_254_740_992_i64), false),
-        ] {
-            let condition = condition(field, is, value);
-            assert!(condition.check().is_ok(), "{condition}");
-            assert_eq!(condition.met(&data), met, "{condition}");
-        }
-    }
-
-    #[test]
-    fn a_missing_field_or_one_of_another_type_does_not_meet_it() {
-        for data in [
-            json!({}),
-            json!(null),
-            json!([51]),
-            json!("score"),
-            json!({"score": "51"}),
-            json!({"score": null}),
-            json!({"score": true}),
-            json!({"score": {"of": 51}}),
-        ] {
-            for is in [Is::Equal, Is::Different, Is::Less, Is::More] {
-                assert!(!condition("score", is, json!(60)).met(&data), "{data}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_condition_that_compares_nothing_is_refused() {
-        for bad in [
-            condition("", Is::Equal, json!(1)),
-            condition("score", Is::Less, json!("60")),
-            condition("score", Is::Equal, json!(null)),
-            condition("score", Is::Equal, json!([1])),
-        ] {
-            assert!(bad.check().is_err(), "{bad}");
-        }
-    }
 
     fn row(name: &str, held: Option<Held>) -> Row {
         Row {
@@ -410,6 +301,44 @@ mod tests {
         heard.hold(2, 20);
         assert_eq!(heard.held_back(20).unwrap().count, 5);
         assert_eq!(heard.held_back(20 + HOUR_MS), None);
+    }
+
+    #[test]
+    fn a_clock_set_back_mutes_no_subscription() {
+        let mut heard = Heard::default();
+        let before = 10 * HOUR_MS;
+        heard.wakes = vec![before; WAKES_AN_HOUR];
+        heard.hold(9, before);
+        assert_eq!(heard.full(before), Some(Held::TooMany));
+
+        let now = before - 3 * HOUR_MS;
+        assert_eq!(heard.full(now), None);
+        assert_eq!(heard.held_back(now), None);
+        heard.hold(1, now);
+        assert_eq!(heard.held_back(now).unwrap().count, 1);
+    }
+
+    #[test]
+    fn a_wake_never_read_waits_again_before_what_came_since() {
+        let said = |at: u64| Said {
+            name: "Finished".into(),
+            data: at.to_string(),
+            at,
+            machine: None,
+        };
+        let mut heard = Heard::default();
+        heard.told.push(said(1));
+        heard.waits.push(said(2));
+        heard.delivery = Some("d1".into());
+        heard.wakes.push(1);
+        heard.row(row("Finished", None));
+
+        heard.untold();
+
+        let waits: Vec<_> = heard.waits.events.iter().map(|said| said.at).collect();
+        assert_eq!(waits, [1, 2]);
+        assert_eq!(heard.last[0].held, Some(Held::Offline));
+        assert!(heard.told.is_empty() && heard.delivery.is_none() && heard.wakes.is_empty());
     }
 
     #[test]
