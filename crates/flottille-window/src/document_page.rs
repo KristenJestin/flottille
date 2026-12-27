@@ -12,8 +12,8 @@ use flottille_core::document::reading::{self, Body, Change, Compared, Mark, Run}
 use gpui_design_system::markdown_field::title_size;
 use gpui_design_system::motion::{PANEL, RISE};
 use gpui_design_system::{
-    Button, Icon, MarkdownField, MarkdownFieldEvent, PassageKind, Select, SelectOption, Skeleton,
-    Toast, Type as _, changed, changing, fade, hoverable, icon, open_overlay, palette, presence,
+    Button, Icon, MarkdownField, MarkdownFieldEvent, Select, SelectOption, Skeleton, Toast,
+    Type as _, changed, changing, fade, hoverable, icon, open_overlay, palette, presence,
     presence_of, space, text_region, tipped_when_cut, toast,
 };
 use gpui_kit::base::TextSelectionScopeId;
@@ -248,6 +248,8 @@ pub struct DocumentPage {
     outline: Entity<DocumentSide>,
     /// The agent said something while the document hides the conversation.
     heard: bool,
+    /// Where the text was read when this was drawn last.
+    drawn_at: (bool, Option<usize>),
     /// What the header says of the text: how to correct it, that it saves, that it is saved.
     status: SharedString,
     _quiet: Option<Task<()>>,
@@ -280,6 +282,7 @@ impl DocumentPage {
             side: None,
             outline,
             heard: false,
+            drawn_at: (false, None),
             status: HOW.into(),
             _quiet: None,
             scope: TextSelectionScopeId::new(),
@@ -506,8 +509,8 @@ impl DocumentPage {
     fn number(&self, what: &Asked) -> u64 {
         match what {
             Asked::Text | Asked::Versions | Asked::Handed => self.reads,
-            Asked::Changes | Asked::Compared { .. } => self.compares,
-            Asked::Restored(_) | Asked::Saved(_) | Asked::Chosen => 0,
+            Asked::Changes | Asked::Compared { .. } | Asked::Restored(_) => self.compares,
+            Asked::Saved(_) | Asked::Chosen => 0,
         }
     }
 
@@ -571,7 +574,8 @@ impl DocumentPage {
                 self.show_wanted(cx);
             }
             Asked::Handed => {
-                let handed = (answer["given"].as_str()).or(answer["text"].as_str());
+                // With what the user wrote before it: they corrected nothing since.
+                let handed = answer["text"].as_str();
                 if let (Some(shown), Some(handed)) = (&mut self.shown, handed)
                     && let Some(written) = &mut shown.written
                 {
@@ -662,12 +666,25 @@ impl DocumentPage {
         }
     }
 
+    /// Whether the text's own title is out of sight, and the title being read.
+    fn place(&self, cx: &App) -> (bool, Option<usize>) {
+        let shown = self.shown.as_ref();
+        shown.map_or((false, None), |shown| {
+            (title_is_away(shown, cx), being_read(shown, cx))
+        })
+    }
+
     /// Puts the field on `text`, a correction of `known` when it is another one.
     fn write_in(&mut self, text: &str, known: &str, cx: &mut Context<Self>) {
         let field = cx.new(|cx| Written::field_on(text, cx));
         cx.subscribe(&field, |page, _, event, cx| match event {
             MarkdownFieldEvent::Changed => page.corrected(cx),
-            MarkdownFieldEvent::Scrolled => cx.notify(),
+            // Drawn again when another title is read, not at each line it scrolls.
+            MarkdownFieldEvent::Scrolled => {
+                if page.place(cx) != page.drawn_at {
+                    cx.notify();
+                }
+            }
         })
         .detach();
         let written = Written::new(field, known, cx);
@@ -1324,7 +1341,6 @@ impl DocumentPage {
 
     /// A passage of a comparison, as the list draws it.
     fn item(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
         let scope = self.scope;
         let Some(shown) = &mut self.shown else {
             return div().into_any_element();
@@ -1659,6 +1675,7 @@ fn waiting() -> impl IntoElement {
 impl Render for DocumentPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        self.drawn_at = self.place(cx);
         self.tell_side(cx);
         let header = self.header(window, cx);
         let comparing = self.compared().is_some();

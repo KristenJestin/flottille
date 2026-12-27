@@ -31,6 +31,12 @@ const WEEK: &str = "# The week in app\n\n14 to 18 December: two incidents closed
 
 fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    set_up(&user);
+    user
+}
+
+/// The project app, and what the agents answer.
+fn set_up(user: &User) {
     user.fake_script(json!({"turns": [
         {"when": "[flottille:user]", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "Here is the week."}}},
@@ -45,7 +51,6 @@ fn user() -> User {
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    user
 }
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
@@ -1179,7 +1184,10 @@ fn what_is_undone_in_a_document_is_saved_as_it_was(cx: &mut TestAppContext) {
     saved(&shell, cx, &user, &id, &mine);
     settle(&shell, cx);
 
-    cx.simulate_keystrokes("ctrl-z");
+    // A word at a time, as in the composer.
+    for _ in 0..4 {
+        cx.simulate_keystrokes("ctrl-z");
+    }
 
     until(&shell, cx, "it is as it was", |_| {
         text_of(&user, &id) == WEEK
@@ -1219,7 +1227,9 @@ fn a_passage_written_above_a_choice_leaves_it_under_its_own(cx: &mut TestAppCont
     let choice = found(cx, choice_id(1)).unwrap();
     assert!(choice.top() >= own.bottom(), "{choice:?} {own:?}");
     assert!(choice.bottom() <= next.top(), "{choice:?} {next:?}");
-    assert!(present(cx, "document-block-4-mark"));
+    // The bot's version has what was corrected before it: the new passage alone is since.
+    assert!(present(cx, "document-block-2-mark"));
+    assert!(!present(cx, "document-block-4-mark"));
 }
 
 #[gpui_kit::test]
@@ -1269,7 +1279,12 @@ fn a_passage_taken_out_then_changed_by_the_bot_is_shown_where_it_was(cx: &mut Te
 #[gpui_kit::test]
 fn a_correction_written_as_its_machine_goes_off_waits_and_is_merged_there(cx: &mut TestAppContext) {
     use crate::remote::{Machine, pc_and_server_on};
-    let (_hub, pc, server) = pc_and_server_on(Machine::of(user()), user());
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    set_up(&pc.user);
+    set_up(&server.user);
     let (ada, mcp) = bot(&server.user);
     let id = handed(&server.user, &mcp, "The week in app", "summary", WEEK);
     let (shell, cx) = crate::window_bot_conversation::window_signing(&pc, cx);

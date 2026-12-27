@@ -79,7 +79,7 @@ pub struct Written {
     field: Entity<MarkdownField>,
     /// The text as its machine has it, which the next correction is written from.
     pub known: String,
-    /// What the agent handed last.
+    /// The text as of the agent's last version.
     handed: Option<String>,
     /// Its machine is off and has yet to take a correction: what it says meanwhile is older.
     pub waits: bool,
@@ -177,7 +177,13 @@ impl Written {
         self.known = text.to_owned();
         let was = self.text(cx);
         if was != text {
-            self.field.update(cx, |field, cx| field.set_text(text, cx));
+            let under = self.changed_under(text, cx);
+            self.field.update(cx, |field, cx| {
+                if let Some(under) = under {
+                    field.set_text(&under, cx);
+                }
+                field.set_text(text, cx);
+            });
             self.moved(cx);
             if by_agent {
                 self.news = Some(was);
@@ -186,7 +192,25 @@ impl Written {
         self.look(cx);
     }
 
-    /// What the agent handed last, whose passages the user's differ from.
+    /// What it says now down to the passage being read, then `text`: put in place first, for the
+    /// field keeps the place read through one change at a time, not through one above it and one
+    /// under it at once. None when that passage is not found in `text`.
+    fn changed_under(&self, text: &str, cx: &App) -> Option<String> {
+        let field = self.field.read(cx);
+        let now = field.text();
+        let read = field.passages().skip(field.first_in_sight()).take(20);
+        let mut starts = read.map(|passage| passage.source);
+        starts.find_map(|passage| {
+            let said = now.get(passage.clone())?.trim_end();
+            let alone = |text: &str| said.len() > 1 && text.matches(said).count() == 1;
+            (alone(&now) && alone(text)).then(|| {
+                let there = text.find(said).unwrap_or_default();
+                format!("{}{}", &now[..passage.start], &text[there..])
+            })
+        })
+    }
+
+    /// The text as of the agent's last version, whose passages the user's differ from.
     pub fn handed_is(&mut self, handed: &str, cx: &mut Context<DocumentPage>) {
         self.handed = Some(handed.to_owned());
         self.look(cx);
@@ -415,6 +439,12 @@ fn card(
                 marks.push((start..text.len(), style));
             }
         }
+        // The blank before a word taken out at the end.
+        text.truncate(text.trim_end().len());
+        marks.retain_mut(|(range, _): &mut (Range<usize>, HighlightStyle)| {
+            range.end = range.end.min(text.len());
+            !range.is_empty()
+        });
         div()
             .id(ElementId::Name(
                 format!("document-choice-{id}-words").into(),
