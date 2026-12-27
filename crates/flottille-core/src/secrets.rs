@@ -362,6 +362,15 @@ pub fn begun(text: &str, values: &[String]) -> Option<usize> {
         .min()
 }
 
+/// Whether one of `values` may lie across the end of `piece`, a part of a longer text: it starts in
+/// it, or the whole of `piece` is inside it.
+pub fn goes_on(piece: &str, values: &[String]) -> bool {
+    begun(piece, values).is_some()
+        || values
+            .iter()
+            .any(|value| value.len() >= VAULT_SHORTEST && value.contains(piece))
+}
+
 /// `masked`, a text `mask` returned, cut in pieces of `chars` characters at most: never inside a
 /// `[masked]`, which a reader of one piece would otherwise see as two strange words.
 pub fn pieces(masked: &str, chars: usize) -> Vec<&str> {
@@ -2089,6 +2098,9 @@ mod tests {
         assert_eq!(begun("say open sesame", &values), None);
         assert_eq!(begun("say open it", &values), None);
         assert_eq!(begun("a", &["abc".to_owned()]), None);
+        for (piece, across) in [("say open ", true), ("n ses", true), ("say it", false)] {
+            assert_eq!(goes_on(piece, &values), across, "{piece}");
+        }
         // A value that ends as it starts.
         let twice = ["hunter2-hunter2".to_owned()];
         assert_eq!(begun("is hunter2-hunter2", &twice), None);

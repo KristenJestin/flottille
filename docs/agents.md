@@ -1197,8 +1197,10 @@ the agent's place: these are masked for the agent that reads it (`agent_status`,
 in the message joined whole, before it is cut in lines and pages (#2542). `after` stays an event's
 number: a page ends between two pieces, and the next one goes back to the start of the message to
 mask it whole again, then shows what follows `after`. A value over two pieces is masked in the one
-it starts in. Of a message still being written, the last pieces wait while they end with what may
-be the start of such a value: they are there at a later call, once what follows them is.
+it starts in. Any event but another message, or the start or the end of a turn, may come between the two
+pieces; without a message id, their two lines stay apart and are masked together. Of a message
+still being written, the last pieces wait while they end with what may be the start of such a value:
+they are there at a later call, once what follows them is, or the turn over.
 
 Two messages in a row are not one. A piece carries the id of its message when its source gives
 one (`message_id` of `agent.message`, from ACP's `messageId`): the joining stops where the id
