@@ -4,6 +4,7 @@
 pub mod address;
 pub mod attached;
 mod catalogue;
+pub mod condition;
 pub mod hidden;
 pub mod memory_given;
 pub mod message_times;

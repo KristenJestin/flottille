@@ -1835,6 +1835,34 @@ past which it compacts at rest whatever its window, 20000 at least, 120000 until
 (`docs/bots.md`, "Its compaction"). `--apart on` sets it apart from your other bots: it writes to
 none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots between them").
 
+### `flottille bot listens [<bot>]`
+
+What the bot listens to of what your other programs announce, every bot's when it is left out
+(`docs/bots.md`, "What it listens to"): each subscription by its number, its bot, its title, the
+program, its events, its condition, its note and its last three events, each held back or not; and
+whether this machine hears programs at all. The bot makes them itself: ask it, in words.
+
+```
+$ flottille bot listens Ada
+3  Ada  Practice under 60: app.timer Finished, only when score < 60
+    Note: Score is out of 100.
+    2026-12-27T14:05:00Z  Finished {"score":51}
+    2026-12-26T18:30:00Z  Finished {"score":78}, held back by its condition
+```
+
+### `flottille bot listen pause <subscription>`
+
+Pauses one, by its number: it wakes its bot no more, and what is announced meanwhile is not told
+later.
+
+### `flottille bot listen resume <subscription>`
+
+Resumes one that was paused.
+
+### `flottille bot listen remove <subscription>`
+
+Removes one: it is over.
+
 ### `flottille bot remove <bot>`
 
 Removes the bot, its conversation and its settings.

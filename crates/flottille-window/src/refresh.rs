@@ -245,6 +245,7 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "bot.reaction",
             "bot.state",
             "bot.tidying",
+            "bot_listen.changed",
             "bot_task.changed",
             "compaction.changed",
             "connection.awaiting_review",

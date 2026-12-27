@@ -293,6 +293,11 @@ pub const METHODS: &[(&str, Class)] = &[
     ("bot.notebook", Read),
     // Read only: the tasks are the bot's own tracking, which the user sees and never manages.
     ("bot.tasks", Read),
+    // What it listens to is the bot's to make and change; the user pauses and removes it.
+    ("bot.listens", Read),
+    ("bot.listen_pause", Drive),
+    ("bot.listen_resume", Drive),
+    ("bot.listen_remove", Drive),
     ("bot.set", Drive),
     ("bot.send", Drive),
     ("bot.remove", Drive),

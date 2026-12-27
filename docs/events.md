@@ -747,6 +747,12 @@ face do not change. `tidying` of `agent.tree` says the same.
 moved, attached sessions to, detached sessions from or reopened one of its tasks, or a watch of it
 was opened or ended (`docs/bots.md`, "Its tasks").
 
+### `bot_listen.changed`
+
+`{"bot", "agent"}` (`agent` the bot's id): what the bot listens to changed, or something was heard of
+it (`docs/bots.md`, "What it listens to"): `bot.listens` gives it as it is now. One that says
+something was heard takes the place, in the store, of the last one that did.
+
 ### `bot.task_card`, `bot.task_dropped`
 
 Two events of the bot's conversation, beside an agent's: `bot.task_card` `{"task", "title"}`, the

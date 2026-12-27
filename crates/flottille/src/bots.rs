@@ -204,6 +204,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             let bot = find(daemon, &asked.bot)?;
             crate::bot_tasks::listed(daemon, &bot.id)
         }
+        "bot.listens" | "bot.listen_pause" | "bot.listen_resume" | "bot.listen_remove" => {
+            crate::listens::call(daemon, method, params)
+        }
         "bot.send" => {
             let mut params = params;
             let asked = params
@@ -250,6 +253,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
                 Ok(((), None::<flottille_core::protocol::Event>))
             })?;
             crate::routines::bot_removed(daemon, &routines);
+            crate::listens::refresh(daemon);
             crate::deliveries::forget_images(&daemon.paths, &bot.id);
             let _ = std::fs::remove_dir_all(daemon.paths.bot(&bot.id));
             let _ = daemon.emit("bot.removed", json!({"bot": bot.id}));
@@ -913,6 +917,7 @@ fn with_bot_tools(
         (true, CREATE),
         (true, crate::bot_talk::LIST),
         (true, crate::bot_talk::SEND),
+        (true, crate::listens::TOOL),
     ] {
         let named = format!("{}{tool}", provider.tool_prefix);
         if given && !tools.contains(&named) {
@@ -2763,7 +2768,9 @@ mod tests {
         // `bots` and `bot_send` (#2238), its own shorter `session_send`, and `session_read`,
         // `routine`, `notebook` and `bot_create` read on demand, made the
         // room. `notebook`'s `edit` (#2442) took 200 more: some 40 cached tokens a call, for a
-        // notebook of up to 8,000 characters no longer written whole at each compaction. A change
+        // notebook of up to 8,000 characters no longer written whole at each compaction. `listen`
+        // (#2397), listed short, took the room of what the role and the short texts said that a
+        // delivery, a guide or another line says too. A change
         // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
         const BOUND: usize = 62_200;

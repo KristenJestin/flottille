@@ -1266,6 +1266,66 @@ pub(crate) fn keep_vault_renamed(
     )
 }
 
+/// The start of the id what a program announced is kept under.
+const ANNOUNCED_ID: &str = "announced-";
+
+/// Keeps what a program announced here for the machine of key `machine`, named `name`, whose bots
+/// listen to it as `wanted` says, and sends it when it can. What waits of one program for one machine
+/// is one message, cut as each was: a machine that is off fills nothing.
+pub(crate) fn keep_announced(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    name: &str,
+    announced: &flottille_link::Announced,
+    wanted: &[flottille_link::Listened],
+) -> Result<(), String> {
+    let prefix = format!(
+        "{ANNOUNCED_ID}{}-{}-",
+        &machine[..machine.len().min(16)],
+        announced.program
+    );
+    let id = format!(
+        "{prefix}{}",
+        flottille_core::agent::new_id().unwrap_or_default()
+    );
+    daemon
+        .write(|store| {
+            let waiting = store.outgoing_named(Some(machine), &prefix)?;
+            // One being sent now may come twice: each event is taken once there, by its id.
+            let mut all: Option<flottille_link::Announced> = None;
+            let before = waiting.iter().filter_map(|old| {
+                match serde_json::from_value(old.message.clone()) {
+                    Ok(MachineMessage::Announced(old)) => Some(*old),
+                    _ => None,
+                }
+            });
+            for next in before.chain([announced.clone()]) {
+                all = Some(match all {
+                    Some(all) => all.joined(next, wanted),
+                    None => next,
+                });
+            }
+            let announced = all.unwrap_or_default();
+            if waiting.is_empty() && store.outgoing(Some(machine))?.len() >= MOST_KEPT {
+                return Ok((
+                    Err(format!("{MOST_KEPT} messages wait for {name} already")),
+                    None,
+                ));
+            }
+            let forgotten: Vec<String> = waiting.into_iter().map(|old| old.id).collect();
+            let message = MachineMessage::Announced(Box::new(announced));
+            store
+                .replace_outgoing(
+                    &forgotten,
+                    &outgoing(machine, "", name, id, &message, false),
+                )
+                .map(|()| (Ok(()), None))
+        })
+        .map_err(|error| format!("it cannot be kept: {error}"))??;
+    send_kept(daemon, machine);
+    Ok(())
+}
+
 /// How many messages a test plays waiting for another machine, once: in a test build, when the
 /// file `FLOTTILLE_TEST_KEPT_FULL_FILE` names exists, which it removes, the number it holds, or
 /// `MOST_KEPT` when it is empty.
@@ -1601,7 +1661,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     ANSWERS.lock().unwrap().remove(&outgoing.id);
                     stop_taken(daemon, machine, &outgoing);
                     forget(daemon, &outgoing.id);
-                    if told_stand_ins(&outgoing) {
+                    if told_stand_ins(&outgoing) || outgoing.id.starts_with(ANNOUNCED_ID) {
                         continue;
                     }
                     tell_unsent(daemon, &name, &outgoing, &reason).await;
@@ -1884,8 +1944,12 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         .write(|store| store.drop_outgoing_before(before).map(|old| (old, None)))
         .unwrap_or_default();
     // A mode is sent again whenever its machine links, and the user was told it waits.
-    let said =
-        |outgoing: &&Outgoing| !told_stand_ins(outgoing) && !outgoing.id.starts_with(MODE_ID);
+    // What a program announced is no message of the user's.
+    let said = |outgoing: &&Outgoing| {
+        !told_stand_ins(outgoing)
+            && !outgoing.id.starts_with(MODE_ID)
+            && !outgoing.id.starts_with(ANNOUNCED_ID)
+    };
     for outgoing in old.iter().filter(said) {
         eprintln!(
             "flottille daemon: a message kept 30 days for {} is dropped",
@@ -7670,7 +7734,7 @@ pub(crate) fn known_for(daemon: &Daemon, agent: &Agent) -> Result<Secrets, Strin
 }
 
 /// The place of `agent`, or the folder it was given when that place cannot be read any more.
-fn place_known(daemon: &Daemon, agent: &Agent) -> Place {
+pub(crate) fn place_known(daemon: &Daemon, agent: &Agent) -> Place {
     match crate::mcp::grant_of(daemon, agent) {
         Ok(grant) => grant.place,
         Err(_) => Place {

@@ -519,6 +519,9 @@ review) subscribes to it instead of reading again and again. Four parts, each it
   unless it says `follow: false`: the rounds of the items read it, and it wakes the agent once
   when it waits on a manual step and when it ends, which ends the following (`docs/forges.md`,
   "Following a run").
+- **What a bot listens to** (#2365) is a subscription with no end to what another program of the
+  user's announces with bugle, on the session bus: the bot's own, kept across its conversations
+  (`docs/bots.md`, "What it listens to"; `crates/flottille/src/listens.rs`).
 - **Delivering** is the existing path (§5.2): a `subscription` delivery, masked, its forge texts
   framed as data and not instructions, wakes the agent as a child's report does.
 

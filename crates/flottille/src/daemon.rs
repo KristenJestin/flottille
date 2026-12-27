@@ -1195,6 +1195,7 @@ async fn serve(
     crate::quota::check(&daemon);
     crate::routines::check(&daemon);
     crate::unanswered::check(&daemon);
+    crate::listens::refresh(&daemon);
 
     let mut connections = JoinSet::new();
     let reason = loop {
@@ -1245,6 +1246,7 @@ async fn serve(
     // Nothing more is taken: the connections, the sweep, the routines and the hub's session end,
     // and the MCP server serves those bots alone.
     daemon.stopping.send_replace(true);
+    crate::listens::stopping().await;
     workspaces::stop_waiting(&daemon);
     agents::stop_all_but(&daemon, &bots).await;
     runs::stop_all(&daemon).await;
