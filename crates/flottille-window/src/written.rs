@@ -275,17 +275,23 @@ impl Written {
             self.looking = Task::ready(());
             return self.looked(HashSet::new(), None, cx);
         }
-        let text = self.field.read(cx).text();
-        let sources = self.field.read(cx).passages().map(|p| p.source).collect();
-        let pause = cx.background_executor().timer(after);
-        let looking = cx.background_spawn(async move {
-            pause.await;
-            let rows = rows(&text, sources);
-            let marked = handed.map(|handed| changed(&handed, &text, &rows));
-            let lit = news.map(|news| changed(&news, &text, &rows));
-            (marked.unwrap_or_default(), lit)
-        });
+        let field = self.field.clone();
         self.looking = cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(after).await;
+            let read = page.update(cx, |_, cx| {
+                let field = field.read(cx);
+                let sources: Vec<_> = field.passages().map(|p| p.source).collect();
+                (field.text(), sources)
+            });
+            let Ok((text, sources)) = read else {
+                return;
+            };
+            let looking = cx.background_spawn(async move {
+                let rows = rows(&text, sources);
+                let marked = handed.map(|handed| changed(&handed, &text, &rows));
+                let lit = news.map(|news| changed(&news, &text, &rows));
+                (marked.unwrap_or_default(), lit)
+            });
             let (marked, lit) = looking.await;
             page.update(cx, |page, cx| {
                 if let Some(written) = page.written() {
