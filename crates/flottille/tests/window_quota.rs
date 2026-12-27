@@ -454,6 +454,8 @@ fn a_bot_s_page_has_its_bar_and_takes_its_choice(cx: &mut TestAppContext) {
         found.and_then(|found| found.label().map(str::to_owned))
     });
     assert_eq!(said, Some(format!("resumes {}", when(reset))), "its row");
+    // Flottille's own reminder, for a turn that told nothing, is no thing that came for it.
+    assert!(!present(cx, "limit-waiting"));
 
     cx.update(|window, cx| window.click("limit-dont-resume", cx));
     until(&shell, cx, "the daemon takes it", |_| {
@@ -514,15 +516,14 @@ fn a_session_and_a_bot_of_another_machine_have_the_same_bar(cx: &mut TestAppCont
     });
 
     let row = flottille_window::model::elsewhere_id("server", &id);
-    let opens: [&dyn Fn(&mut Shell, &mut gpui_kit::Window, &mut gpui_kit::Context<Shell>); 2] = [
-        &|s, window, cx| {
-            let session = flottille_window::shell::Selection::Session(row.clone());
-            s.open(session, window, cx)
-        },
-        &|s, window, cx| s.open_bot(&ada, window, cx),
-    ];
-    for (open, its) in opens.into_iter().zip([&id, &ada]) {
-        shell.update_in(cx, |s, window, cx| open(s, window, cx));
+    for its in [&id, &ada] {
+        shell.update_in(cx, |s, window, cx| match its == &ada {
+            true => s.open_bot(&ada, window, cx),
+            false => {
+                let session = flottille_window::shell::Selection::Session(row.clone());
+                s.open(session, window, cx)
+            }
+        });
         until(&shell, cx, "its bar", |cx| {
             let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
             page.is_some_and(|page| {

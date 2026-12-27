@@ -601,6 +601,8 @@ fn waiting(daemon: &Daemon, agent: &Agent) -> usize {
     let came = |delivery: &&Delivery| {
         delivery.kind != approval::USER
             && delivery.kind != KIND
+            // The provider refused its turn: nothing it had to tell is late.
+            && delivery.kind != crate::bot_tell::REMINDER
             && !NUDGES.contains(&delivery.kind.as_str())
             && !deliveries::rings_nobody(&delivery.kind, &delivery.id)
     };
