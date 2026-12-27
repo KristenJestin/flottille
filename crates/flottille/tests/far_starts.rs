@@ -941,6 +941,104 @@ fn agent_status_shows_no_secret_of_the_child_s_place() {
     });
 }
 
+/// The recorder cuts a message at 2,000 characters and knows nothing of the `.env` of its place.
+#[test]
+fn a_secret_across_the_cut_of_a_long_message_is_masked() {
+    let (user, _) = with_a_secret(user("3000"));
+    let long = format!("{}{SECRET}{}", "word ".repeat(399), " and more".repeat(100));
+    user.fake_script(json!({"turns": [{"when": "TELL", "do": [{"say": long}]}]}));
+    let (_, mcp) = session(&user, None);
+    let (child, _) = launched(&user, &mcp, "child", "TELL");
+    idle(&user, &child);
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let pieces: Vec<String> = store
+        .agent_events(&child, 0, 1_000)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "agent.message")
+        .map(|event| event.data["text"].as_str().unwrap().to_owned())
+        .collect();
+    // It says `ok` too, reminded that it gave no report.
+    assert!(pieces.concat().starts_with(&long), "{pieces:?}");
+    assert!(!pieces.iter().any(|piece| piece.contains(SECRET)));
+
+    let page = status(&mcp, json!({"agent_id": child, "action": "conversation"}));
+
+    let said: String = page
+        .lines()
+        .filter_map(|line| Some(line.split_once(" said: ")?.1))
+        .collect();
+    assert!(
+        said.starts_with(&long.replace(SECRET, "[masked]")),
+        "{said}"
+    );
+    assert!(!page.contains("hunte"), "{page}");
+}
+
+/// The end of what the session said so far may be the start of a secret of its place, which the
+/// recorder does not know: it waits, whichever way the session is read.
+#[test]
+fn session_read_holds_back_what_may_start_a_secret_of_its_place() {
+    let (user, _) = with_a_secret(user("3000"));
+    let words: Vec<String> = (0..60).map(|n| format!("alpha{n}")).collect();
+    let phrase = words.join(" ");
+    std::fs::write(user.path("work/app/.env"), format!("WHERE={phrase}\n")).unwrap();
+    let start = words[..50].join(" ");
+    user.fake_script(json!({"turns": [{"when": "TELL", "do": [
+        {"say": "Good morning to you. ".repeat(10)}, {"say": format!("{start} ")}, {"hang": true}
+    ]}]}));
+    let (said, _) = session(&user, None);
+    let (_, mcp) = session(&user, None);
+    user.call("agent.send", json!({"agent": said, "message": "TELL"}))
+        .unwrap();
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    eventually("the start of the secret recorded", || {
+        let events = store.last_agent_events(&said, "agent.message", 50).unwrap();
+        events
+            .iter()
+            .any(|event| event.data["text"].to_string().contains("alpha1"))
+    });
+
+    for args in [
+        json!({"session": said}),
+        json!({"session": said, "since": "2020-01-01"}),
+    ] {
+        let read = mcp.call("session_read", args.clone());
+        assert!(!read.error, "{}", read.text);
+        assert!(read.text.contains("Good morning"), "{args}: {}", read.text);
+        assert!(!read.text.contains("alpha"), "{args}: {}", read.text);
+    }
+}
+
+#[test]
+fn a_last_event_that_cannot_be_read_hides_no_conversation() {
+    let (user, _) = with_a_secret(user("3000"));
+    says_the_secret(&user);
+    let (_, mcp) = session(&user, None);
+    let (child, _) = launched(&user, &mcp, "child", "TELL");
+    let ask = json!({"agent_id": child, "action": "conversation"});
+    eventually("its message", || status(&mcp, ask.clone()).contains(SHOWN));
+    // Past its reminder: it says no more by itself.
+    eventually("its two turns", || {
+        status(&mcp, ask.clone()).matches("turn ended").count() == 2
+    });
+    idle(&user, &child);
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    let broken = store
+        .execute(
+            "UPDATE events SET data = '{' WHERE seq = \
+             (SELECT max(seq) FROM agent_events WHERE agent = ?1)",
+            [&child],
+        )
+        .unwrap();
+    assert_eq!(broken, 1);
+
+    let read = status(&mcp, ask);
+
+    assert!(read.contains(SHOWN), "{read}");
+}
+
 #[test]
 fn session_read_shows_no_secret_of_a_place_whose_secrets_cannot_be_read() {
     let (user, _) = with_a_secret(user("3000"));
