@@ -135,9 +135,10 @@ impl Presences {
 
     /// The machine of `key` says when the user was last at it.
     pub fn told_there(&self, key: &PublicKey, here: RingHere) {
-        let at = now_ms().saturating_sub(here.age_ms);
+        let now = now_ms();
+        let at = here.at_ms.unwrap_or(now.saturating_sub(here.age_ms));
         let mut places = self.places.lock().unwrap();
-        places.insert(*key.as_bytes(), (at, here.focused));
+        places.insert(*key.as_bytes(), (at.min(now), here.focused));
     }
 
     /// The windows that are focused, and said so lately.
