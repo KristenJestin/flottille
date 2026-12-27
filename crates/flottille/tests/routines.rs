@@ -658,7 +658,7 @@ fn a_run_due_while_the_last_runs_is_skipped_and_said() {
     eventually("the first run", || {
         runs(&user, "Backlog")
             .first()
-            .is_some_and(|run| run["outcome"] == "running")
+            .is_some_and(|run| run["outcome"] == "running" && run["session"].is_string())
     });
     let first = runs(&user, "Backlog")[0]["session"]
         .as_str()
@@ -1001,7 +1001,7 @@ fn a_routine_s_sessions_are_listed_as_the_window_reads_them() {
     eventually("the backlog run", || {
         runs(&user, "Backlog")
             .first()
-            .is_some_and(|run| run["outcome"] == "running")
+            .is_some_and(|run| run["outcome"] == "running" && run["session"].is_string())
     });
     let backlog = runs(&user, "Backlog")[0]["session"]
         .as_str()

@@ -962,8 +962,13 @@ pub async fn web(
                     }
                     None => {
                         let env = std::env::vars_os().collect();
-                        let secrets = secrets::Secrets::new(&env, &grant.place.secret_values());
-                        text_of(&net, page, &secrets).await
+                        match crate::mcp::secrets_of(&grant.place) {
+                            Ok(values) => {
+                                let secrets = secrets::Secrets::new(&env, &values);
+                                text_of(&net, page, &secrets).await
+                            }
+                            Err(why) => Outcome::Failed(why),
+                        }
                     }
                 },
             }

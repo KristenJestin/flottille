@@ -9,8 +9,8 @@
 use crate::common;
 use crate::remote_bot_sessions::task_for;
 use crate::remote_launch::{
-    Machine, TestHub, allowing, done, eventually, id_in, launched, pair, pc_and_server, prompted,
-    refusal, refused, sent_with, server_user,
+    Machine, TestHub, allowing, done, eventually, id_in, launched, pair, pc_and_server,
+    pc_and_server_with, prompted, refusal, refused, runner_user, sent_with, server_user, sign_in,
 };
 use crate::remote_session_tools::night_lead_of;
 
@@ -63,7 +63,17 @@ fn machines() -> (TestHub, Machine, Machine, String, String) {
 
 /// [`machines`], the server being `server`'s machine.
 pub(crate) fn machines_with(server: common::User) -> (TestHub, Machine, Machine, String, String) {
-    let (hub, pc, server) = pc_and_server(server, Some(""));
+    let pc = runner_user();
+    sign_in(&pc);
+    machines_of(pc, server)
+}
+
+/// [`machines_with`], `pc` the machine of `pc`, who is signed in already.
+pub(crate) fn machines_of(
+    pc: common::User,
+    server: common::User,
+) -> (TestHub, Machine, Machine, String, String) {
+    let (hub, pc, server) = pc_and_server_with("runner", pc, server, Some(""));
     let folder = server.folder();
     server.user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -361,7 +371,7 @@ fn a_session_a_bot_launched_on_another_machine_is_listed_and_attached() {
     let task = task_for(&mcp, "Finish the export");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "project": "app", "task": task,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "project": "app", "task": task,
             "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));

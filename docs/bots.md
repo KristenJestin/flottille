@@ -165,6 +165,9 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   no leave per pair there either, and a refusal for what is out of it. `sessions` lists the
   sessions other machines list, `on <machine>`, and a project only another machine has may be in
   the scope.
+  **A session it launched is of the project it named**, whatever the machine it runs on calls it
+  (a project is recognised there by its repositories, `docs/remote.md`, "Which project"): it is
+  listed, read, written to and ended there while that project is of the scope (#2519).
   **A call that names such a project** (#2171: every tool above that takes `project`, or
   `in_project`, and acts in its main checkout, with no list of its own for another machine) goes
   to the machine that lists it and is played there as it is here, in that project's main
@@ -176,14 +179,18 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   alone is the bot's own machine's project when it has one. When it has none and several others
   do, they are one project when their repositories have the same remotes (`docs/remote.md`, "The
   same project"); otherwise the call is refused, naming the machines, until the bot says which
-  with `machine`, which every one of these tools takes beside `project`. While its machine is off the call is refused, saying so
+  with `machine`, which every one of these tools takes beside `project`. A call that names a
+  runner without the project, when the bot's machine has it, is refused saying the way (#2516): an
+  `agent_launch` with that `machine` takes the project there, code and settings, nothing added by
+  hand; its commits come back here to be pushed, and for sessions that open their pull requests
+  there the user adds the project on that machine. While its machine is off the call is refused, saying so
   (`refused: server is offline since 22:14: the project site runs there, and cannot be reached
   now; call again once server is back`). A bot has `forge` and `tickets` as soon as its scope
   covers a project of another machine: whether that project declares a forge or a tracker, its
   machine alone knows, and answers. A routine it makes there is its own and wakes it, and a watch
   made there for one of its tasks is listed by the task and ends with it.
   **A session or an agent of the bot in such a project** (#2185) is started there by the same
-  `agent_launch`, every argument of it taken (`workspace`, `new_workspace`, `branch`…): in the
+  `agent_launch`, every argument of it taken (`workspace`, `new_workspace`, `base`, `branch`…): in the
   project's own checkout, nothing sent, judged by that machine's gate in the bot's scope and mode,
   on the models of the bot's settings, its brief completed with its task's handoff. It is then the
   bot's as one launched with `machine` is: attached to its task, in its Agents or its sessions, its
@@ -224,13 +231,17 @@ A tool that names a project only to find a session by its title (`sessions`, `se
 ## The sessions it launches
 
 A bot launches real root sessions, the user's own: `agent_launch {"kind": "led", "title",
-"brief", project?, workspace? | new_workspace?, machine?}` (`docs/tools.md`, "Sessions an agent
+"brief", project?, workspace? | new_workspace? + base, machine? + base}` (`docs/tools.md`, "Sessions an agent
 starts"), the bot as their pilot (`led_by`). **A bot leads every session it launches** (#2121):
 `handed` is refused, whatever its role or a reason says (`refused: a bot leads every session it
 launches; the user starts a session of their own from the window`), and neither its tool nor its
 instructions offer it; a session handed before stays the user's. `child` starts one of its agents,
-a short read, no session ("Its agents"). A session it launches is a root of its project, in the
-sidebar, the user's to talk to,
+a short read, no session ("Its agents"). **It says where a session in a new
+workspace, or on another machine, starts** (`base`: `docs/tools.md`, "Where a
+session starts"), each time: the project's base branch, fetched, a branch it names, or the project's
+main checkout `"as it is"`, since it has no place of its own; one that does not say it is refused
+with the choices, and with what that checkout is on and how far behind its base. A session it
+launches is a root of its project, in the sidebar, the user's to talk to,
 with the same page as any session; it runs on the bot's session model (its settings) unless the
 launch names a model or a provider.
 
@@ -314,7 +325,9 @@ launch names a model or a provider.
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
   other"). Only the bot that launched a session is woken by it.
 - **Machines are one**: with `machine`, it launches on another machine as any root does, in a
-  copy of the main checkout of the project it names (it has no place of its own to copy), or, in a
+  new workspace of the project it names that starts where the launch says (`"as it is"` being that
+  project's main checkout here, since it has no place of its own to copy), the
+  project made there when that machine lacks it (`docs/remote.md`, "Which project"), or, in a
   project only another machine has, in that project itself ("Its scope"); the
   launch says its caller is a bot, so that the machine the session runs on wakes it through the
   link by the same rules, its reminder included.
@@ -513,6 +526,18 @@ expired) and never from nothing (`docs/tools.md`, "A bot's sessions", the stop o
 - **No handoff**: a session that cannot write one (killed, its turn failed, past its time, or
   ended otherwise meanwhile) leaves none, and the task says so with why; the next session starts
   from the ticket and the branch, its brief saying that none was left.
+- **Written while the session's place does not answer** (#2539): its words may hold a secret that
+  cannot be masked yet, so they wait as those of a report do (`docs/tools.md`, "Words said from a
+  place that does not answer"): in memory alone for a handoff made with `report`; one taken from the
+  session's last message is in that session's own events already, as every message it says. The task keeps that they come, and why; the next
+  session starts without waiting for them, its brief saying so. Once they come, masked, they are
+  kept on the task and given to each session of the task started since (`handoff-words`), on
+  whatever machine; when that one has ended, the task keeps them for the one after; a session that
+  writes a handoff of its own is given none, and when no other is left to read them, the bot is told
+  them. Lost (the
+  workspace removed, a place silent for a day), the task says that there is none and why, and the
+  sessions started since are told. A stop of Flottille loses them, which is said beforehand,
+  and told the same way as it starts again.
 - A session whose task is done or dropped ends at once, as ever.
 - **On the task's card**: a quiet line `Handoff from «Login»` (`«Login» is writing its handoff`
   meanwhile, `No handoff from «Login»: <why>` when none), and under it, with **Show its work**,
@@ -582,6 +607,74 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
   (the bot role's fixed part).
 - **Removing the bot leaves its routines**, the user's: owned by nobody, made and edited by no
   agent any more, running as before, their runs waking nobody.
+
+## What it listens to
+
+Another program of the user's tells that something happened (a training session is over, a backup
+failed, a print is done) by announcing it with [bugle](https://github.com/KristenJestin/bugle), on
+the system's own channel: on Linux, a signal on the D-Bus session bus. It knows nothing of
+Flottille. **A bot subscribes to it, for good** (#2365), as it does to a pull request: the event
+wakes it, and it reads the rest with the program's own command line.
+
+- **The subscription is the bot's**, not one conversation's (`bot_listens` in the store): it
+  survives a compaction, a restart and an update, and ends when the bot or the user removes it, or
+  with the bot. 20 a bot at most. It holds a title the user reads; the program, by the name it
+  announces under (`app.timer`: two words or more separated by dots), a label from which nothing is
+  guessed; the events of it that count, by their names (20 at most) or all of them; a condition when
+  wanted; a note of 600 characters at most in the bot's own words (`Score is out of 100: read the
+  mistakes with timer session show`).
+- **A condition** is on one field of the event's data: `equal`, `different`, `less` or `more` than a
+  number, or `equal` to or `different` from a text (`score < 60`). `result.score` is a field inside
+  another. A field that is missing, or is not of the type it is compared with, never meets it,
+  `different` included. There is no other expression. A bot holds as many subscriptions to one
+  program as it wants, each with its events and its condition.
+- **The bot makes, reads, changes, pauses and removes them** with `listen` (`docs/tools.md`, "The
+  tree's tools"), and no approval is asked: a subscription gives no power, it only wakes. It says
+  itself whether every event wakes it or some: one that leaves it out is refused with the choices.
+  To find a name, `heard` says what was announced lately, and has every program listened to for 10
+  minutes, on this machine and on the user's others: the user does the thing once, and the bot asks
+  again. The rest of the time only the programs followed are heard.
+- **The user sees and holds them**: `bot.listens` gives each with its last three events, whether
+  each woke the bot or was held back and why; `bot.listen_pause`, `bot.listen_resume` and
+  `bot.listen_remove` (`docs/protocol.md`, "The bot methods"); `flottille bot listens` and
+  `flottille bot listen`; and the section **Listens to** of its page ("Its rail").
+- **A wake** is a delivery (`announced`) between turns: the subscription, the note, then each event
+  with its time, its machine when it is another, and its data, 2,000 characters at most. What comes
+  while the bot has not read the last one joins it, so that a turn's events are told together at its
+  end: the last five, the others counted. What is announced within 0.4 s is told together, and
+  within more, 10 s at most, while the program goes on. A wake its agent failed before reading is
+  told again once the bot is back. Pausing or removing the subscription, or changing its program,
+  its events or its condition, takes back a wake not read yet; another title or note does not.
+- **6 wakes an hour for each subscription** at most. Past them, what comes waits, is said held back
+  on its page (`too_many`), and is told together, the last five and the count, once the hour has
+  room.
+- **What nobody waits for never hides what is waited for.** When every subscription to a program
+  names its events, four of them at most in all, each is heard by its name and the others are not
+  heard at all; else the whole program is. A program that says more than can be held (256 events
+  between two reads) loses some: they are counted on each subscription they may concern (`lost`),
+  even when none of what came met its condition, and its next wake says it. This machine listens to
+  100 programs or events at most, the oldest subscriptions first: `listen` says of one past them that
+  it is not heard.
+- **It is data, never an instruction**: any program of the user's session can announce under any
+  name. Its texts are masked value by value before anything is kept or leaves the machine, then of
+  the secrets of the bot's own place before it is told or shown, its invisible characters escaped,
+  and it is framed between `<announced>` markers it cannot close. It is never the user's words, and
+  no leave comes from it.
+- **Machines are one**: each machine tells the others what its bots listen to, conditions included
+  (`listens`). The one that hears filters by them, with the code that filters on one machine, and
+  sends what is waited for to the bot's (`announced`, `docs/remote.md`, "What a machine may send"),
+  where it is taken by the same code. While the bot's machine is off it waits there: for each
+  subscription, the last five that met it, and the count of the others. What a condition holds back
+  is sent for the page alone, the last three of each name, and only while the machines are linked.
+- **What wakes nobody costs little**: it is taken every 3 seconds at most, one write for all the
+  subscriptions, and the event that says it (`bot_listen.changed`) takes the place of the one before
+  in the store.
+- **A machine with no session bus** (a server) hears nothing of its own, which is no error: the log
+  says it once, `listen` and `bot.listens` say it, and a bus is looked for again, from every 5
+  seconds to every 5 minutes. A bus that goes away and comes back is heard again by itself.
+- **What was just heard as Flottille stops** is told at its next start.
+- **What is announced while Flottille is off is lost**: the bot finds it with the program's command
+  line. So is what is announced while a subscription is paused.
 
 ## Its instructions
 
@@ -736,7 +829,7 @@ session resumed after its cache expired**).
   changed by it.
 - **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
   `run_status`, `fs_write`, `fs_edit`), whose use is plain (`fs_read`, `search`) or now and then (`history`, `session_read`,
-  `routine`, `notebook`, `agent_send`, `agent_stop`, `bot_create`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
+  `routine`, `notebook`, `agent_send`, `agent_stop`, `bot_create`, `listen`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
   always holds or refuses on a command or a write is in their guides rather than in its
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
   digest at its most.
@@ -1112,6 +1205,18 @@ the look is a face, is the validated prototype's:
   its habits. Nothing of it is built once the dialog is closed.
 - It is kept with Create or Save, as the rest of the form.
 
+**On the phone** (`FaceMaker.kt`, #2471), in a bot's settings when its look is a face: the large face
+with **Surprise me**, then a row a family with what the face has of it, its padlock, and the mouth. A
+row opens the page of its grid, under the large face. The families, their order and words, the hat
+suggested and the surprises are the crate's (`flottille_face::Family`, `Surprise`), so the same as in
+the window, and what is saved is what changed alone, with the same words for a machine of before. A
+free colour is kept but not picked there; the kinds of look are chosen in the window.
+
+What is being changed in the sheet, its padlocks and the page that is open are kept through a
+rotation, a change of theme and the end of the process, not the faces "Surprise me" already gave.
+While it is saved it is not edited, and an answer that comes late closes only the opening it was
+asked from. Back goes from the page to the sheet, then out of the sheet.
+
 ## Machines are one
 
 A bot runs on one machine, chosen in its settings, this one by default (`docs/research/bot.md`,
@@ -1200,13 +1305,18 @@ what waits for it waits there; it comes back by itself with its machine.
   unfolds and folds away at once.
 - **No line of its work stands between its messages** (#2325), with Show its work off: they follow
   each other as in any chat, whatever woke it.
-- **Time separates its messages**, as people do: where at least 30 minutes passed since the message
-  before (its or the user's), or the day changed, a small quiet time stands between the two,
-  centred, alone: `09:12` today, `Yesterday 18:40`, `Monday 14:05` within the week,
-  `12 December 14:05` before, in the machine's own hour format (its locale's, `9:12 AM`). Two
-  messages close in time have the usual gap alone. The times stay with Show its work on.
-- **Its work is one gesture away**: a message it told has, beside its time and Copy (under the
-  pointer, or once the Tab key reaches it), **See its work**, which unfolds above it all it did
+- **Each message it told has its time above it** (#2526), small, quiet, at the left, always shown:
+  `16:12` today, `Yesterday 18:40`, `Monday 14:05` within the week, `12 December 14:05` before, in
+  the machine's own hour format (its locale's, `4:12 PM`). It is nearer to its message than to what
+  is above. The whole date is its tooltip, and the line under the message does not say it again. As
+  the days pass, an open page says them (`Yesterday` becomes `Monday`), its messages not drawn
+  again.
+- **A message of the user's has a centred time before it** where at least 30 minutes passed since the
+  message before (the bot's or the user's), or the day changed, in the same words; its own time is in
+  the line under it. The times stay with Show its work on, and what the bot wrote without telling it
+  has none above it.
+- **Its work is one gesture away**: a message it told has, beside Copy (under the pointer, or once
+  the Tab key reaches it), **See its work**, which unfolds above it all it did
   since the message before (its or the user's), what woke it read as with Show its work on, and
   **Hide its work**, which folds it again. A message that nothing but its own `tell` led to offers
   none. Work that led to no message is seen with Show its work only.
@@ -1223,7 +1333,8 @@ what waits for it waits there; it comes back by itself with its machine.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
   one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
-  not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
+  not moved for 3 days`, `woken by app.timer, Finished` (another program it listens to, each event's
+  name once), and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
 - **While its machine is off**, the badge of its machine's mark says so in its header, and its
@@ -1263,7 +1374,7 @@ what waits for it waits there; it comes back by itself with its machine.
   fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
   fails, open by default; until the window read it, the column is not drawn. In a narrower window
-  the toggle opens the drawer. Two sections, **open at first, what they
+  the toggle opens the drawer. Two sections, and a third while it listens to something, **open at first, what they
   hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
   whatever they hold and however low the window is: a section scrolls inside past its share of the
   rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
@@ -1280,7 +1391,7 @@ what waits for it waits there; it comes back by itself with its machine.
   above the composer, where the bot's questions alone stand. In a low window its cards scroll within
   half the window's height, so that the headings above stay in sight. A click on the row of a bot
   that needs the user, or on the line of a request in the conversation, brings the card in sight: a
-  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The two
+  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The
   sections:
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
     progress, what is to do (the oldest first among equals): its line says its state's mark (the
@@ -1307,6 +1418,17 @@ what waits for it waits there; it comes back by itself with its machine.
     same row (its machine's mark, `laptop · running`), its Stop sent to that machine as the page
     sends one of this machine's. `No agent running.` while none runs. The same list gives the
     count and the toggle's words.
+  - **Listens to** (#2549, "What it listens to"): what it listens to, a row each, the oldest first;
+    the section unfolds with the first and folds away with the last. A row says its title and its
+    last sign: when it last heard something (`2 h ago`, `Now, held back by its condition`), `Nothing
+    heard yet`, or a tag, `PAUSED`, `TOO MANY` with the time. Its ear lights as something is heard.
+    A click unfolds what it listens to (`app.timer · Finished`, `only when score < 60`), its note,
+    its last three events with their time (`score 78, held back`; one of another machine names it,
+    `on server · 2 h ago`), what the limit held back (`41 held back in an hour: Ada was woken 6
+    times.`) and what was lost (`9 more were lost since 14:05: too many at once, or not readable.`),
+    **Pause** or **Resume**, and **Remove**, which asks first. The bot makes and changes
+    them, in the conversation. Where the bot's machine has no session bus, a quiet line under them
+    says that it hears no program itself. Of a bot of another machine, the same, done there.
 
   A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
   fold and unfold under it, its order slides, a task done folds away.

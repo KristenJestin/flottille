@@ -16,15 +16,21 @@ use flottille_core::approval::{self, Judgement, Kind, Request, RequestState};
 use flottille_core::project::Project;
 pub(crate) use flottille_core::store::Launch;
 use flottille_core::store::{LaunchFilter, LaunchRefused, now_ms};
-use flottille_link::{LaunchAsk, MachineMessage, Message, PublicKey, Received, Role};
+use flottille_link::{
+    LaunchAsk, LaunchStart, Link, LinkError, MachineMessage, Message, PublicKey, Received, Role,
+    UNKNOWN_MESSAGE,
+};
 use serde_json::{Value, json};
 
 use crate::agents::{self, DEPTH_LIMIT, New};
 use crate::daemon::Daemon;
+use crate::git::{Class, held};
 use crate::link::Remote;
 use crate::mcp::{Masks, Outcome};
 use crate::place::Place;
 use crate::projects;
+use crate::starts::Chosen;
+use crate::travel::Snapshots;
 use crate::travelled::Found;
 use crate::tree::{LaunchKind, Slot};
 
@@ -56,6 +62,8 @@ pub struct Asked {
     pub role: String,
     /// A bot's task the session serves, attached to it here once it is placed there.
     pub task: Option<u64>,
+    /// Where a session starts; a child in its parent's place as it is.
+    pub starts: Option<Chosen>,
 }
 
 type Done = Result<Outcome, Outcome>;
@@ -135,10 +143,10 @@ pub(crate) async fn runner_named(
     Ok(remote)
 }
 
-/// Starts what `caller` asked on the machine named `machine`, in a copy of its place in `project`
-/// there (a bot's, the main checkout of the project it named): refused at once when that machine
-/// cannot take it, answered at once with the agent it started there, or the request that waits for
-/// the user there.
+/// Starts what `caller` asked on the machine named `machine`, in a workspace of `project` made there
+/// of what goes with it: a child's of its parent's place, a session's of where it starts. Refused at
+/// once when that machine cannot take it, answered at once with the agent it started there, or the
+/// request that waits for the user there.
 pub async fn launch(
     daemon: &Arc<Daemon>,
     caller: &Agent,
@@ -149,7 +157,7 @@ pub async fn launch(
     let remote = runner_named(daemon, machine, "start")
         .await
         .map_err(refused)?;
-    let (link, key) = remote.link_to(machine).map_err(|why| {
+    remote.link_to(machine).map_err(|why| {
         refused(format!(
             "refused: {}",
             actioned(&why, machine, &asked.provider)
@@ -205,8 +213,8 @@ pub async fn launch(
         true => Some(Slot::take(daemon, &project.name, project.max_children)?),
         false => None,
     };
-    let place = place_of(daemon, caller, &project)?;
-    let branch = branch_of(&place[0].1).await.map_err(refused)?;
+    let place = place_of(daemon, caller.workspace.as_deref(), &project)?;
+    let branch = asked.starts.as_ref().and_then(Chosen::branch);
     let identities = crate::travelled::identities(&project, &place).await;
     let settings = projects::travelling(daemon, &project.name).map_err(|f| refused(f.message))?;
     if serde_json::to_string(&settings)
@@ -218,10 +226,66 @@ pub async fn launch(
             crate::travelled::LONGEST_SETTINGS / 1024
         )));
     }
-    let (tree, mode) = mode_sent(daemon, caller);
-    let launch = flottille_core::agent::new_id().map_err(|error| refused(error.to_string()))?;
     let repositories: Vec<String> = place.iter().map(|(path, _)| path.clone()).collect();
-    let message = LaunchAsk {
+    let (of, paths) = (project.clone(), repositories.clone());
+    let copied = move || crate::travelled::copied(&of, &paths);
+    let copied = held::read_in(&project.folder, Class::Read, copied);
+    let copied = copied
+        .await
+        .map_err(|why| refused(format!("refused: {why}")))?;
+    let launch = flottille_core::agent::new_id().map_err(|error| refused(error.to_string()))?;
+    let mut snapshots = Snapshots::of(&launch);
+    let taken = match &asked.starts {
+        Some(starts) => starts.sent(&mut snapshots, machine).await,
+        None => {
+            let mut taken = Ok(Vec::new());
+            for (_, folder) in &place {
+                if let Err(why) = snapshots.take(folder).await {
+                    taken = Err(crate::starts::unsent(machine, &why));
+                    break;
+                }
+            }
+            taken
+        }
+    };
+    let taken = match branch {
+        Some(branch) => taken.map(|starts| (starts, branch.to_owned())),
+        None => match (taken, branch_of(&place[0].1).await) {
+            (Ok(starts), Ok(branch)) => Ok((starts, branch)),
+            (Err(why), _) => Err(why),
+            (_, Err(why)) => Err(why.trim_start_matches("refused: ").to_owned()),
+        },
+    };
+    let (starts, branch) = match taken {
+        Ok(taken) => taken,
+        Err(why) => {
+            snapshots.remove().await;
+            return Err(refused(format!("refused: {why}")));
+        }
+    };
+    // Read from here on, with no wait before it is sent: what was fetched and taken took its time, and
+    // the mode is the one its tree has now, over the link that is there now.
+    let left = project.name.as_str();
+    let left =
+        crate::bots::is_bot(daemon, &caller.id) && !crate::bots::covers(daemon, &caller.id, left);
+    let linked = match left {
+        true => Err(format!(
+            "the project {} left your scope meanwhile",
+            project.name
+        )),
+        false => remote
+            .link_to(machine)
+            .map_err(|why| actioned(&why, machine, &asked.provider)),
+    };
+    let (link, key) = match linked {
+        Ok(linked) => linked,
+        Err(why) => {
+            snapshots.remove().await;
+            return Err(refused(format!("refused: {why}")));
+        }
+    };
+    let (tree, mode) = mode_sent(daemon, caller);
+    let mut message = LaunchAsk {
         launch: launch.clone(),
         caller: caller.id.clone(),
         tree,
@@ -241,24 +305,23 @@ pub async fn launch(
         settings: Some(settings),
         launched: launched(daemon, caller),
         depth: caller.depth,
-        copied: crate::travelled::copied(&project, &repositories),
+        copied,
         tools: crate::across::carried(daemon, caller),
         account: caller.account.clone(),
         bot: crate::bots::carried(daemon, &caller.id),
         task: asked.task,
+        starts: crate::starts::bounded(&starts),
     };
-    let judged = remote
-        .send(
-            &link,
-            &Message::Machine(MachineMessage::Launch(Box::new(message.clone()))),
-        )
-        .await
-        .map_err(|error| {
-            refused(format!(
+    let judged = match launch_judged(&remote, &link, &mut message).await {
+        Ok(judged) => judged,
+        Err(error) => {
+            snapshots.remove().await;
+            return Err(refused(format!(
                 "refused by {machine}: {}",
                 actioned(&error.to_string(), machine, &asked.provider)
-            ))
-        })?;
+            )));
+        }
+    };
     let mut record = Launch {
         way: "out".into(),
         machine: hex(key.as_bytes()),
@@ -279,17 +342,25 @@ pub async fn launch(
     if let Some(bound) = crate::bot_talk::bound(daemon, &caller.id) {
         record.asked["lent"] = json!(bound);
     }
+    // Said to its caller, whatever its machine was sent of it.
+    record.asked["starts"] = json!(starts);
     // Kept before the code goes, so that a child counts in the cap here from now on, and that what
     // became of it is asked whatever is cut or restarted.
-    let sending = crate::across::launch_kept(daemon, &record, machine).map_err(refused)?;
+    let sending = match crate::across::launch_kept(daemon, &record, machine) {
+        Ok(sending) => sending,
+        Err(why) => {
+            snapshots.remove().await;
+            return Err(refused(why));
+        }
+    };
     drop(_slot);
     let mut placing = None;
-    let (sent, snapshots) = crate::travel::send_placing(
+    let sent = crate::travel::send_placing(
         daemon,
         machine,
-        &launch,
         &project.name,
         &place,
+        &snapshots,
         crate::travel::Testing::default(),
         || placing = Some(Placing::new(&remote, &record.machine, &launch, &caller.id)),
     )
@@ -298,11 +369,10 @@ pub async fn launch(
         Ok(placed) => Some(placed),
         Err(crate::travel::Unplaced::Cut(_)) => None,
         Err(crate::travel::Unplaced::Refused(why)) => {
-            sending.dropped();
+            sending.dropped().await;
             snapshots.remove().await;
-            return Err(refused(format!(
-                "refused: the code of your place could not be sent to {machine}: {why}"
-            )));
+            let why = crate::starts::unsent(machine, &why);
+            return Err(refused(format!("refused: {why}")));
         }
     };
     if let (Some(placing), Some(placed)) = (&placing, &placed) {
@@ -342,7 +412,47 @@ pub(crate) fn placed_said(
         placed["decided"] = launch.state.clone().into();
     }
     let title = launch.asked["title"].as_str().unwrap_or_default();
-    Some(answer_to_caller(&launch.kind, title, machine, id, &placed))
+    let starts = starts_of(&launch.asked);
+    Some(answer_to_caller(
+        &launch.kind,
+        title,
+        machine,
+        id,
+        &placed,
+        &starts,
+    ))
+}
+
+/// Where the session of a launch starts, as the message it was asked with says it; nothing for a
+/// child, nor for a launch of a machine of before.
+fn starts_of(asked: &Value) -> Vec<LaunchStart> {
+    serde_json::from_value(asked["starts"].clone()).unwrap_or_default()
+}
+
+/// Sends a launch, and gives what that machine judged of it. One of before knows no start, and
+/// refuses the whole message for it: it is sent again without, its workspace the same.
+async fn launch_judged(
+    remote: &Remote,
+    link: &Link,
+    asked: &mut LaunchAsk,
+) -> Result<Value, LinkError> {
+    let message =
+        |asked: &LaunchAsk| Message::Machine(MachineMessage::Launch(Box::new(asked.clone())));
+    match remote.send(link, &message(asked)).await {
+        Err(LinkError::Declined { reason, .. })
+            if reason == UNKNOWN_MESSAGE && !asked.starts.is_empty() =>
+        {
+            asked.starts.clear();
+            remote.send(link, &message(asked)).await
+        }
+        judged => judged,
+    }
+}
+
+/// The branch each repository of `launch`, sent here, started from, by its path.
+pub(crate) fn bases_of(launch: &Launch) -> std::collections::BTreeMap<String, String> {
+    let starts = starts_of(&launch.asked["asked"]).into_iter();
+    starts.map(|start| (start.path, start.branch)).collect()
 }
 
 /// `why` a launch on `machine` is refused, with the window's action that would let it through,
@@ -380,15 +490,23 @@ fn answer_to_caller(
     machine: &str,
     launch: &str,
     placed: &Value,
+    starts: &[LaunchStart],
 ) -> String {
     let id = placed["session"].as_str().unwrap_or_default();
     let named = format!("\"{title}\" (agent {id})");
     let there = placed["branch"].as_str().unwrap_or_default();
     let workspace = placed["workspace"].as_str().unwrap_or_default();
-    let place = format!(
-        "in workspace {workspace} there, a copy of your place: your branch and your uncommitted \
-         changes, on {there}"
-    );
+    let place = format!("in workspace {workspace} there");
+    let place = match starts {
+        starts if crate::starts::copies(starts) => format!(
+            "{place}, a copy of your place: your branch and your uncommitted changes, on {there}"
+        ),
+        _ => format!("{place}, on {there}"),
+    };
+    let place = match starts {
+        [] => place,
+        starts => format!("{place}, started from {}", crate::starts::said(starts)),
+    };
     let back = format!(
         "Its commits come back to you on refs/flottille/machines/{machine}/{launch}/{there} of \
          each repository, which you review and merge as you would a local child's work; nothing \
@@ -555,13 +673,14 @@ impl Drop for Placing {
     }
 }
 
-/// The repositories of the caller's place: their paths in the project and their folders here.
-fn place_of(
+/// The repositories of a place of `project`, its workspace `workspace` or its main checkout: their
+/// paths in the project and their folders here.
+pub(crate) fn place_of(
     daemon: &Daemon,
-    caller: &Agent,
-    project: &flottille_core::project::Project,
+    workspace: Option<&str>,
+    project: &Project,
 ) -> Result<Vec<(String, std::path::PathBuf)>, Outcome> {
-    let place: Vec<_> = match &caller.workspace {
+    let place: Vec<_> = match workspace {
         Some(name) => {
             let workspace = daemon
                 .read(|store| store.workspace(&project.name, name))
@@ -684,6 +803,8 @@ struct Carded {
     setup: Vec<String>,
     /// What masks all the card says, as any card's words and reasons are.
     masks: Masks,
+    /// Where the repositories of the projects here are, read with the rest.
+    led: held::Led,
 }
 
 impl Carded {
@@ -701,7 +822,11 @@ impl Carded {
         let masks = Masks::read(&Place::main(&project, project.folder.clone())).await?;
         // Its project's settings, classed as the same writes of an agent here: one base makes the
         // launch the user's to decide, never the judge's.
-        let mut classed = crate::travelled::classed(daemon, found, asked, sender, machine)?;
+        let led = projects::led(daemon).await;
+        let (of, folder) = (asked.clone(), project.folder.clone());
+        let needs = move || crate::travelled::needs(&of, &folder);
+        let needs = held::read_in(&project.folder, Class::Read, needs).await?;
+        let mut classed = crate::travelled::classed(daemon, found, asked, (sender, machine), &led)?;
         // No chain without the user, across machines as here: a session another agent started
         // starts a session only as base (`gate::LAUNCHED_LAUNCH`). A child is not held for it, as a
         // launched session's children are not here. A session this machine itself started on the
@@ -714,7 +839,6 @@ impl Carded {
                 .reasons
                 .push(crate::gate::LAUNCHED_LAUNCH.to_owned());
         }
-        let needs = crate::travelled::needs(asked, &project.folder);
         let missing = crate::travelled::missing(daemon, &needs, sender);
         // Its setup is played as a new workspace's is here, and judged by the same code. A launch
         // from another machine chooses no step: the defaults run.
@@ -741,6 +865,7 @@ impl Carded {
             plays,
             setup,
             masks,
+            led,
         })
     }
 
@@ -867,6 +992,9 @@ async fn judged(
             "{:?} is not a branch name: git's rules, at most {LONGEST_BRANCH} bytes",
             asked.branch.chars().take(64).collect::<String>()
         ));
+    }
+    if let Some(why) = crate::starts::unfit(&asked.starts, &asked.repositories) {
+        return Err(why);
     }
     let kind = match asked.kind.as_str() {
         "child" => LaunchKind::Child,
@@ -1051,6 +1179,7 @@ async fn judged(
             &came,
             &record.machine,
             classed.text.as_deref(),
+            &carded.led,
         )
     });
     if let Err(why) = prepared {
@@ -1089,7 +1218,15 @@ fn too_many_held(sender: &str) -> String {
 /// message whole.
 fn words(kind: LaunchKind, asked: &LaunchAsk, from: &str) -> Vec<String> {
     let (caller, branch, title) = (&asked.caller, &asked.branch, &asked.title);
-    let place = format!("in a new workspace on {branch} with its uncommitted changes");
+    let place = format!("in a new workspace on {branch}");
+    let place = match crate::starts::copies(&asked.starts) {
+        true => format!("{place} with its uncommitted changes"),
+        false => place,
+    };
+    let place = match asked.starts.as_slice() {
+        [] => place,
+        starts => format!("{place}, started from {}", crate::starts::said(starts)),
+    };
     let first = match kind {
         LaunchKind::Child => format!(
             "Start a child of agent {caller} of {from} on this machine, {place}, a copy of its \
@@ -1381,6 +1518,7 @@ async fn with_agent(
     // Read first: all that follows is decided and written with no wait between.
     let project = projects::load_project(daemon, &launch.project).map_err(|f| f.message)?;
     let masks = Masks::read(&Place::main(&project, project.folder.clone())).await?;
+    let led = looked_at(daemon, &launch).await?;
     let ready = agents::ready(daemon, &launch.project, Some(&workspace), true)
         .await
         .map_err(|failure| failure.message)?;
@@ -1391,7 +1529,7 @@ async fn with_agent(
     // reads a call of this machine is. Full reads nothing; one held is compared at its answer.
     if launch.state == "accepted"
         && launch.asked["mode"] != GateMode::Full.as_str()
-        && !setup_as_read(daemon, &launch)?
+        && !setup_as_read(daemon, &launch, &led)?
     {
         return Err(
             "what its setup runs changed since the launch was judged: launch it again".to_owned(),
@@ -1588,16 +1726,26 @@ fn request_reasons(from: &str, reasons: Vec<String>) -> Vec<String> {
     std::iter::once(first).chain(reasons).collect()
 }
 
+/// What [`setup_as_read`] and the settings of `launch` need of the disk, read off the runtime's
+/// thread before they are looked at with no wait: its project's folder answers, and where the
+/// others' repositories are.
+async fn looked_at(daemon: &Daemon, launch: &Launch) -> Result<held::Led, String> {
+    let project = projects::load_project(daemon, &launch.project).map_err(|f| f.message)?;
+    held::answers(&project.folder).await?;
+    Ok(projects::led(daemon).await)
+}
+
 /// Whether the setup `launch` plays is still the one its card said: an edit of anything else, or of
 /// a step it does not play, changes nothing. An error when it cannot be played at all.
-fn setup_as_read(daemon: &Daemon, launch: &Launch) -> Result<bool, String> {
+/// `led` is where the projects' repositories are ([`looked_at`]).
+fn setup_as_read(daemon: &Daemon, launch: &Launch, led: &held::Led) -> Result<bool, String> {
     let Some(read) = services_read(launch) else {
         return Ok(true);
     };
     let (project, asked) = project_and_ask(daemon, launch)?;
     let from = launch.asked["from"].as_str().unwrap_or_default();
     let found = Found::Here(Box::new(project.clone()));
-    let classed = crate::travelled::classed(daemon, &found, &asked, from, &launch.machine)?;
+    let classed = crate::travelled::classed(daemon, &found, &asked, (from, &launch.machine), led)?;
     let after = classed.after.unwrap_or(project);
     let steps = crate::actions::plays_new(&after, None).unwrap_or_default();
     let (_, now) = crate::actions::plays_held(daemon, &after, &steps);
@@ -1700,8 +1848,16 @@ pub(crate) async fn decided(
 ) {
     let (daemon, request) = (&daemon, &request);
     let mut unfit = None;
+    let mut led = held::Led::default();
     if allowed && launch.agent.is_some() {
-        unfit = match setup_as_read(daemon, &launch) {
+        let read = match looked_at(daemon, &launch).await {
+            Ok(looked) => {
+                led = looked;
+                setup_as_read(daemon, &launch, &led)
+            }
+            Err(why) => Err(why),
+        };
+        unfit = match read {
             Ok(true) => None,
             Ok(false) => match asked_again(daemon, &launch, request).await {
                 Ok(()) => return,
@@ -1764,7 +1920,7 @@ pub(crate) async fn decided(
             let from = launch.asked["from"].as_str().unwrap_or_default().to_owned();
             let laid = crate::travelled::lay(&daemon, &mut launch, &needs, &from).await;
             let laid = laid.map_err(NotStarted::Unlaid);
-            finish(&daemon, launch, &request, agent, laid, false);
+            finish(&daemon, launch, &request, agent, laid, (false, &led));
         });
         return;
     }
@@ -1773,7 +1929,7 @@ pub(crate) async fn decided(
         (true, Some(why)) => Err(NotStarted::Unfit(why)),
         (false, _) => Err(NotStarted::Refused),
     };
-    finish(daemon, launch, request, agent, answer, false);
+    finish(daemon, launch, request, agent, answer, (false, &led));
 }
 
 /// What the setup of `launch` plays, its lines and the services they start first, as it was read
@@ -1809,11 +1965,11 @@ fn finish(
     request: &Request,
     agent: String,
     answer: Result<(), NotStarted>,
-    told: bool,
+    (told, led): (bool, &held::Led),
 ) {
     // Compared once more, with nothing waited for before its setup is taken: files may have been
     // laid since it was. Before its settings are, which a launch refused leaves nowhere.
-    let answer = answer.and_then(|()| match setup_as_read(daemon, &launch) {
+    let answer = answer.and_then(|()| match setup_as_read(daemon, &launch, led) {
         Ok(true) => Ok(()),
         Ok(false) => Err(NotStarted::Unfit(
             "what its setup runs changed as it was allowed: launch it again".to_owned(),
@@ -1830,6 +1986,7 @@ fn finish(
             &launch.asked["asked"],
             &launch.machine,
             launch.asked["classed"].as_str(),
+            led,
         )
         .map_err(NotStarted::Unfit)
     });
@@ -1929,7 +2086,8 @@ fn finish(
     let asked = asked_of(Some(request.number), &here, &launch);
     let title = launch.asked["asked"]["title"].as_str().unwrap_or_default();
     let placed = placed_of(daemon, &launch, &agent);
-    let result = answer_to_caller(&launch.kind, title, &here, &launch.launch, &placed);
+    let starts = starts_of(&launch.asked["asked"]);
+    let result = answer_to_caller(&launch.kind, title, &here, &launch.launch, &placed, &starts);
     crate::across::tell_decided(
         daemon,
         &launch,
@@ -2108,7 +2266,7 @@ pub(crate) fn interrupted(daemon: &Arc<Daemon>, request: &Request, why: &str) {
         request,
         agent,
         Err(NotStarted::Unfit(why.to_owned())),
-        told,
+        (told, &held::Led::default()),
     );
 }
 
@@ -2240,6 +2398,26 @@ pub(crate) fn launched(daemon: &Daemon, agent: &Agent) -> bool {
     agent.launched_by.is_some() || launched_from(daemon, &agent.id).is_some()
 }
 
+/// The project the agent `caller` named when it launched the session `agent`, which the machine it
+/// runs on may call otherwise (`travelled::recognise`): of a caller of this machine, what it
+/// launched on another; of the stand-in of one of another, what it launched here. `None` for a
+/// session it did not launch across machines.
+pub(crate) fn named_from(daemon: &Daemon, caller: &str, agent: &str) -> Option<String> {
+    let (way, caller, machine) = match caller.split_once('@') {
+        Some((caller, machine)) => ("in", caller, Some(machine)),
+        None => ("out", caller, None),
+    };
+    daemon
+        .read(|store| store.launches(way, machine, LaunchFilter::Agent(agent)))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|launch| launch.caller == caller && launch.state != "refused")
+        .map(|launch| match launch.asked["asked"]["project"].as_str() {
+            Some(named) if way == "in" => named.to_owned(),
+            _ => launch.project,
+        })
+}
+
 /// Whether `agent` of the machine `machine` (its key in hex) is a session an agent of this
 /// machine launched there.
 fn started_there(daemon: &Daemon, machine: &str, agent: &str) -> bool {
@@ -2291,7 +2469,7 @@ mod tests {
             let placed = json!({"session": "0123456789ab", "workspace": "w", "branch": "b",
                 "request": 4, "decided": decided});
 
-            let answer = answer_to_caller("led", "Docs", "server", "first", &placed);
+            let answer = answer_to_caller("led", "Docs", "server", "first", &placed, &[]);
 
             assert!(!answer.contains("Waiting"), "{answer}");
             assert!(
@@ -2364,6 +2542,7 @@ mod tests {
                 resumed: false,
                 resumed_branch: None,
                 laid: Some("laid".into()),
+                brought: None,
             }],
             steps: Vec::new(),
             teardown: Vec::new(),

@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::gate;
 use crate::message_checks::{
-    Check, Env, MessageFile, Where, commit_of, committing, run_check, unaliased,
+    Check, Env, MessageFile, Where, commit_of, committing, in_folder, run_check, unaliased,
 };
 use crate::place::Place;
 
@@ -30,23 +30,18 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(300);
 /// when the commit's repository declares none.
 /// `from` is where the line runs (`message_checks::commits`).
 pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<(), String> {
-    let gits = committing(at.place, from, words);
-    if gits.is_empty() {
-        return Ok(());
-    }
-    let project =
-        crate::projects::load_project(at.daemon, &at.place.project).map_err(|failure| {
-            format!(
-                "refused: the project's file cannot be read, so its commit checks cannot run ({}); \
+    let project = crate::projects::load_project(at.daemon, &at.place.project).map_err(|failure| {
+        format!(
+            "refused: the project's file cannot be read, so its commit checks cannot run ({}); \
              {NOTHING}",
-                failure.message
-            )
-        })?;
-    if project
-        .repositories
-        .iter()
-        .all(|repository| repository.commit_checks.is_empty())
-    {
+            failure.message
+        )
+    });
+    // Nothing is read of the disk for a project with no check.
+    if project.as_ref().is_ok_and(|project| {
+        let mut repositories = project.repositories.iter();
+        repositories.all(|repository| repository.commit_checks.is_empty())
+    }) {
         return Ok(());
     }
     let unknown = |why: String| {
@@ -55,6 +50,11 @@ pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<()
              {why}; {NOTHING}"
         )
     };
+    let gits = committing(at.place, from, words).await.map_err(unknown)?;
+    if gits.is_empty() {
+        return Ok(());
+    }
+    let project = project?;
     let env = crate::runs::environment(at.daemon, at.place, at.repository).map_err(unknown)?;
     let commons = common_dirs(at.place, &env).await;
     for git in gits {
@@ -75,7 +75,9 @@ pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<()
             (Err(_), Some(doubt)) => return Err(doubt.clone()),
             (Err(why), None) => return Err(unknown(why)),
         };
-        let commit = commit_of(&words, &git.folder).map_err(unknown)?;
+        let line = words.clone();
+        let commit = in_folder(&git.folder, move |at| commit_of(&line, at)).await;
+        let commit = commit.map_err(unknown)?;
         if let Some(doubt) = doubt
             && (commit.is_some() || words != git.words)
         {
@@ -258,11 +260,15 @@ pub(crate) async fn repository_at(folder: &Path, env: &Env) -> Result<(PathBuf, 
     if !output.success {
         return Err(unread(output.stderr.trim().to_owned()));
     }
-    let mut lines = output.stdout.lines().map(real);
-    match (lines.next(), lines.next()) {
-        (Some(common), Some(top)) => Ok((common, top)),
-        _ => Err(unread("it said no worktree".into())),
-    }
+    let said = output.stdout;
+    let led = move |_: &Path| {
+        let mut lines = said.lines().map(real);
+        lines
+            .next()
+            .zip(lines.next())
+            .ok_or_else(|| "it said no worktree".into())
+    };
+    in_folder(folder, led).await.map_err(unread)
 }
 
 /// The common folder of each repository of the place, as `repository_at` says it, or why git

@@ -954,3 +954,43 @@ fn another_hour_said_after_the_reset_is_a_reset_to_come() {
     eventually("it runs", || resumes(&user) == 5);
     eventually("it waits no more", || quota(&user, &id).is_null());
 }
+
+#[test]
+fn a_bot_past_its_largest_context_waits_for_its_usage_limit() {
+    let memory_first = "Before Flottille compacts your conversation";
+    let user = user_with(json!([
+        {"when": "<checkpoint>", "do": [{"say": "Picking up."},
+            {"usage": {"used": 25_000, "size": 200_000}}]},
+        {"when": memory_first, "do": [{"say": "## Goal\nShip the CSV export."}]},
+        {"when": "HUGE", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
+            {"usage": {"used": 190_000, "size": 200_000}},
+            {"hold": "release"},
+            {"say": "Done."}]},
+    ]));
+    session(&user, "work");
+    let bot = crate::bot_compaction::bot(&user);
+    let ended = |of: &str| {
+        let shown = user.call("agent.show", json!({"agent": of})).unwrap();
+        let events = shown["events"].as_array().unwrap().clone();
+        events.iter().any(|e| e["name"] == "agent.turn_ended")
+    };
+    crate::bot_compaction::send(&user, &bot, "HUGE");
+    eventually("its context past the most", || {
+        let shown = user.call("agent.show", json!({"agent": bot})).unwrap();
+        shown["events"].to_string().contains("190000")
+    });
+    // Its account's limit is reached by another session while its turn runs.
+    let limited = limited(&user);
+
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("the end of its turn", || ended(&bot));
+    std::thread::sleep(Duration::from_secs(1));
+
+    assert!(quota(&user, &limited).is_object(), "the limit still holds");
+    assert!(!prompted_with(&user, memory_first), "it ran into the limit");
+    past_the_reset(&user, &limited);
+    eventually("its compaction, the limit over", || {
+        prompted_with(&user, memory_first) && prompted_with(&user, "<checkpoint>")
+    });
+}

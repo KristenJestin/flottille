@@ -78,10 +78,11 @@ pub fn hidden_bots(daemon: &Daemon) -> Result<Vec<String>, Failure> {
     Ok(hidden_names(&state, HIDDEN_BOTS))
 }
 
-/// The bot `id` was removed: it leaves the list of the bots this machine hides, and what the window
-/// keeps of its rail and of its questions goes (`rail:<bot>`, `rail-section:<bot>:<section>`,
+/// The bot `id` was removed: it leaves the list of the bots this machine hides, and its draft and
+/// what the window keeps of its rail and of its questions go (`rail:<bot>`, `rail-section:<bot>:<section>`,
 /// `ask-folded:<bot>:<ask>`).
 pub fn forget_bot(daemon: &Daemon, id: &str) {
+    forget(daemon, &format!("session:{id}"));
     let hidden = keep_hidden(daemon, HIDDEN_BOTS, id, false).map(|_| ());
     let (rail, sections) = (format!("rail:{id}"), format!("rail-section:{id}:"));
     let folds = folded_asks(id);
@@ -168,9 +169,12 @@ fn forgotten(agent: &flottille_core::agent::Agent) -> bool {
     agent.state.is_final() && !crate::tree::keeps_session(agent)
 }
 
-/// Whether no project of that name is known (a project whose file cannot be read is not gone).
+/// Whether no project of that name is known (a project whose file cannot be read is not gone, nor
+/// is that of a bot's record, which names none).
 fn project_gone(daemon: &Daemon, name: &str) -> bool {
-    crate::projects::load_project(daemon, name).is_err_and(|failure| failure.code == "not-found")
+    !name.is_empty()
+        && crate::projects::load_project(daemon, name)
+            .is_err_and(|failure| failure.code == "not-found")
 }
 
 /// The key of the composer `target` of `kind`, once the thing it belongs to is known: a session

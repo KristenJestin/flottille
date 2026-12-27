@@ -1256,10 +1256,11 @@ pub async fn perform(
 /// Flottille's, waits until the workspace is prepared. `before` runs once the agent is made and
 /// before it is written: its refusal leaves no agent behind. The extension then knows the
 /// session as its own (`Extension::started`), so a daemon stopped before its first message
-/// delivers it at the next start (`tree::brief_at_start`).
-pub fn start_session(
+/// delivers it at the next start (`tree::brief_at_start`). The project's rules are read first, off
+/// the runtime's thread: `before` checks again what its caller decided.
+pub async fn start_session(
     daemon: &Arc<Daemon>,
-    project: &Project,
+    project: &str,
     workspace: Option<&str>,
     title: &str,
     message: &str,
@@ -1283,8 +1284,8 @@ pub fn start_session(
         launched: None,
         account: None,
     };
-    let files = crate::agents::files_here(daemon, project, &new)?;
-    let agent = crate::agents::made(daemon, project, new, files)?;
+    let ready = crate::agents::ready(daemon, project, workspace, workspace.is_some()).await?;
+    let agent = crate::agents::made_of(daemon, ready, new)?;
     before(&agent)?;
     crate::agents::write_new(daemon, &agent)?;
     match workspace {

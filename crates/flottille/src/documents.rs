@@ -505,10 +505,10 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         Ok(call) => call,
         Err(refused) => return refused,
     };
-    // Read before any change is made, which is one at a time: a place that does not answer holds
-    // no other agent's document.
-    let masks = match Masks::read(&grant.place).await {
-        Ok(masks) => masks,
+    // Read strictly as its call arrived (`mcp::Masks::to_play`): one from a place that cannot be
+    // read came no further, and its agent, which holds the text still, was told why.
+    let masks = match crate::late_words::known(grant) {
+        Ok(values) => Masks::with(values),
         Err(why) => return Outcome::Failed(why),
     };
     let (daemon, grant) = (daemon.clone(), grant.clone());
@@ -631,7 +631,7 @@ fn author(daemon: &Daemon, agent: &Agent) -> Option<String> {
 /// What a passage quoted in a change makes: found once in what the document says now, it is a
 /// change of that text, the user's words included; else once in what the agent handed last, which
 /// the user wrote over since, a change of that one.
-fn requoted(both: &Both, passage: &str, with: &str) -> Result<Both, Outcome> {
+fn requoted(masks: &Masks, both: &Both, passage: &str, with: &str) -> Result<Both, Outcome> {
     let passage = passage.replace("\r\n", "\n");
     if passage.trim().is_empty() {
         return Err(invalid("passage is empty: quote the text it replaces"));
@@ -644,7 +644,15 @@ fn requoted(both: &Both, passage: &str, with: &str) -> Result<Both, Outcome> {
         ));
     }
     let count = |text: &str| text.matches(passage.as_str()).count();
-    let replaced = |text: &str| merge::normal(&text.replacen(passage.as_str(), with, 1));
+    // Masked whole, as a message is: a secret that lies across the end of the passage is no part of
+    // `with` alone. A text that held one already, in the user's own words, keeps them.
+    let replaced = |text: &str| {
+        let made = text.replacen(passage.as_str(), with, 1);
+        merge::normal(&match masks.text(text) == text {
+            true => masks.text(&made),
+            false => made,
+        })
+    };
     match (count(&both.text), count(&both.handed)) {
         (1, _) => Ok(both.quoted(&replaced(&both.text))),
         (_, 1) => Ok(both.handed(&replaced(&both.handed))),
@@ -671,7 +679,7 @@ fn change(daemon: &Daemon, grant: &Grant, masks: &Masks, call: Call) -> Result<S
         (Some(text), None, None) => (both.handed(&of_agent(masks, text)?), true),
         (None, Some(passage), Some(with)) => {
             let with = masks.text(with);
-            (requoted(&both, passage, &with)?, false)
+            (requoted(masks, &both, passage, &with)?, false)
         }
         _ => {
             return Err(invalid(

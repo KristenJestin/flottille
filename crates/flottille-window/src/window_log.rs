@@ -4,10 +4,14 @@
 //! standard error goes nowhere: without it, a page that stopped following could not be told
 //! apart from a daemon that said nothing. `flottille window --log-level debug` says more.
 //!
+//! A request of the window the daemon refuses is a line the first time, whichever connection asked
+//! it: what a page reads and is refused at each read would show nowhere else (#2508).
+//!
 //! It stays small: past [`LIMIT`] the file becomes `window.log.1`, the one before that is
 //! dropped. Every line is masked as every log of Flottille is.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -15,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{App, Global};
+
+use crate::link::Connect;
 
 /// The size past which the log is moved aside and started again.
 pub const LIMIT: u64 = 512 * 1024;
@@ -48,6 +54,8 @@ struct Written {
     path: PathBuf,
     level: Level,
     file: Mutex<Option<File>>,
+    /// The refusals said already: each method, and the code of its error.
+    refused: Mutex<HashSet<(String, String)>>,
 }
 
 impl std::fmt::Debug for Log {
@@ -66,6 +74,7 @@ impl Log {
             path: state.join("window.log"),
             level,
             file: Mutex::new(None),
+            refused: Mutex::default(),
         })))
     }
 
@@ -80,6 +89,29 @@ impl Log {
 
     pub fn debug(&self, line: impl AsRef<str>) {
         self.write(Level::Debug, line.as_ref());
+    }
+
+    /// The daemon refused `method` with the error `code`, asked by what `about` names: said the
+    /// first time only. Neither its arguments nor the error's sentence, which may quote them.
+    pub fn refused(&self, about: &str, method: &str, code: &str) {
+        let Some(written) = &self.0 else {
+            return;
+        };
+        let first = written
+            .refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((method.to_owned(), code.to_owned()));
+        if first {
+            // The code of a plain refusal says nothing more.
+            let why = match code {
+                "refused" => String::new(),
+                code => format!(": {}", code.replace('-', " ")),
+            };
+            self.info(format!(
+                "{about}{method} was refused{why} (said the first time only)"
+            ));
+        }
     }
 
     /// A panic of the window, as its hook says it: the thread, where, and the message, masked as
@@ -168,6 +200,25 @@ pub fn hook_panics(log: Log) {
         log.panicked(thread.name().unwrap_or("unnamed"), &at, message);
         before(info);
     }));
+}
+
+thread_local! {
+    /// The log of the window whose connection this thread dialled last.
+    static DIALLED: RefCell<Log> = RefCell::default();
+}
+
+/// `connect`, each dial saying on its thread that the connection is of the window that writes
+/// `log`, as `timings::dialling` says its recording.
+pub fn dialling(connect: Connect, log: Log) -> Connect {
+    Arc::new(move || {
+        DIALLED.with(|dialled| *dialled.borrow_mut() = log.clone());
+        connect()
+    })
+}
+
+/// The log of the window whose connection this thread dialled last.
+pub fn dialled() -> Log {
+    DIALLED.with(|dialled| dialled.borrow().clone())
 }
 
 /// The log of this app's window.

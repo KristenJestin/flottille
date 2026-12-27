@@ -68,7 +68,7 @@ class FaceComposeTest {
         var row = 0
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            CompositionLocalProvider(LocalFaceTicks provides { ticks += it }) {
+            CompositionLocalProvider(LocalFaceTicks provides { _, tick -> ticks += tick }) {
                 SideEffect { list += 1 }
                 LazyColumn {
                     item {
@@ -91,7 +91,7 @@ class FaceComposeTest {
     fun a_slow_act_is_drawn_fifteen_times_a_second() {
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            CompositionLocalProvider(LocalFaceTicks provides { ticks += it }) {
+            CompositionLocalProvider(LocalFaceTicks provides { _, tick -> ticks += tick }) {
                 Face("page", FaceLook("dome", "teal"), "waiting", 36.dp)
             }
         }
@@ -111,9 +111,9 @@ class FaceComposeTest {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             Row {
-                CompositionLocalProvider(LocalFaceTicks provides { row += it }) { Face("bot", look, expression, 22.dp) }
+                CompositionLocalProvider(LocalFaceTicks provides { _, tick -> row += tick }) { Face("bot", look, expression, 22.dp) }
                 if (opened) {
-                    CompositionLocalProvider(LocalFaceTicks provides { page += it }) { Face("bot", look, expression, 40.dp) }
+                    CompositionLocalProvider(LocalFaceTicks provides { _, tick -> page += tick }) { Face("bot", look, expression, 40.dp) }
                 }
             }
         }
@@ -140,7 +140,7 @@ class FaceComposeTest {
     fun an_offline_face_asks_for_no_frame() {
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            CompositionLocalProvider(LocalFaceTicks provides { ticks += it }) {
+            CompositionLocalProvider(LocalFaceTicks provides { _, tick -> ticks += tick }) {
                 Face("row", FaceLook("egg", "blue"), "offline", 22.dp)
             }
         }
@@ -155,7 +155,7 @@ class FaceComposeTest {
         var shown by mutableStateOf(true)
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            CompositionLocalProvider(LocalFaceTicks provides { ticks += it }) {
+            CompositionLocalProvider(LocalFaceTicks provides { _, tick -> ticks += tick }) {
                 if (shown) Face("row", FaceLook("hexagon", "purple"), "awake", 22.dp)
             }
         }
@@ -175,7 +175,7 @@ class FaceComposeTest {
         var inFront by mutableStateOf(true)
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            CompositionLocalProvider(LocalFaceTicks provides { ticks += it }, LocalInSight provides inFront) {
+            CompositionLocalProvider(LocalFaceTicks provides { _, tick -> ticks += tick }, LocalInSight provides inFront) {
                 Column(Modifier.height(400.dp).verticalScroll(scroll)) {
                     Face("row", FaceLook("dome", "teal", top = "cat"), "busy", 22.dp)
                     Spacer(Modifier.height(2000.dp))
@@ -210,7 +210,7 @@ class FaceComposeTest {
         val look = FaceLook("pill", "green")
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            CompositionLocalProvider(LocalFaceTicks provides { ticks += it }) { Face("page", look, expression, 22.dp) }
+            CompositionLocalProvider(LocalFaceTicks provides { _, tick -> ticks += tick }) { Face("page", look, expression, 22.dp) }
         }
         advance(1.0)
         assertTrue("it lives", drawings.size > 15)
@@ -238,19 +238,50 @@ class FaceComposeTest {
     @Test
     fun a_reaction_plays_once_and_one_of_before_does_not() {
         var reaction by mutableStateOf<BotReaction?>(BotReaction(error = false, nth = 1))
+        var expression by mutableStateOf("awake")
+        var inFront by mutableStateOf(true)
+        val look = FaceLook("pill", "green", true)
+        // Stills, so that what it shows is one drawing and nothing of an act.
+        scale.scaleFactor = 0f
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            CompositionLocalProvider(LocalFaceTicks provides { ticks += it }) {
-                Face("row", FaceLook("pill", "green"), "offline", 22.dp, reaction = reaction)
+            CompositionLocalProvider(LocalFaceTicks provides { _, tick -> ticks += tick }, LocalInSight provides inFront) {
+                Face("row", look, expression, 22.dp, reaction = reaction)
             }
         }
-        advance(2.0)
-        val still = drawings.size
-        advance(5.0)
-        assertEquals("what came before it is not played", still, drawings.size)
+        fun rest(said: String) = filled(FaceLife("another", said, look).tick(22f, 0.0, still = true, has = 0).drawing)
+        fun shows(said: String, why: String) {
+            Snapshot.sendApplyNotifications()
+            advance(0.1)
+            assertEquals(why, rest(said), filled(drawings.last()))
+        }
+        shows("awake", "what came before it is not played")
+
         reaction = BotReaction(error = true, nth = 2)
-        Snapshot.sendApplyNotifications()
-        advance(5.0)
-        assertEquals("nor over a bot that is off", still, drawings.size)
+        shows("error", "it plays as it comes")
+        advance(10.0)
+        shows("awake", "then leaves what the bot does")
+        val played = drawings.size
+        expression = "busy"
+        shows("busy", "a new state")
+        expression = "awake"
+        shows("awake", "does not play it again")
+        assertEquals(played + 2, drawings.size)
+
+        // One that comes while the face is out of sight is not played as it is seen again.
+        inFront = false
+        shows("awake", "nothing is drawn out of sight")
+        reaction = BotReaction(error = true, nth = 3)
+        shows("awake", "nor does it play there")
+        inFront = true
+        shows("awake", "and it is not played later")
+        reaction = BotReaction(error = false, nth = 4)
+        shows("done", "the next one plays")
+
+        // Never over a bot that is off.
+        expression = "offline"
+        shows("offline", "off")
+        reaction = BotReaction(error = true, nth = 5)
+        shows("offline", "nothing plays over it")
     }
 }

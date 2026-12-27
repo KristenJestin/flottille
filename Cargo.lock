@@ -1049,6 +1049,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bugle"
+version = "0.1.0"
+source = "git+https://github.com/KristenJestin/bugle?tag=v0.1.0#7ca7799e10af9f13b764f00c0f02d3ca74f3ce97"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2466,6 +2477,7 @@ dependencies = [
  "base64 0.22.1",
  "brotli",
  "brotli-decompressor",
+ "bugle",
  "bytes",
  "clap",
  "dom_smoothie",
@@ -2679,6 +2691,7 @@ name = "flottille-mobile"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flottille-core",
  "flottille-face",
  "flottille-hub",
  "flottille-link",

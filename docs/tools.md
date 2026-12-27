@@ -704,7 +704,9 @@ pending requests.
     rewrites every push URL to a path that is no remote;
   - `FLOTTILLE_RUN` set to the run's id (to `address` for the line that prints a run's address),
     the marker what the run left is found by, when it is stopped or by a daemon started after a
-    crash ("Runs are records").
+    crash ("Runs are records"), and `FLOTTILLE_RUN_OF` to the state folder of the daemon that
+    started it, by which a client of what it left open is refused after a restart
+    (`docs/protocol.md`).
 - **In Full, a run is the user's own, as in their terminal, and nothing is held back from it.**
   A command an agent runs while its session is in Full (the mode read at the run's start: a
   switch reaches the next run, never one that goes on) gets none of the above: the daemon's
@@ -756,8 +758,9 @@ pending requests.
   - **Several lines are several commands of one run**, and `a && b` is the same as two lines.
     Flottille starts each itself, without a shell, once the one before exited with 0; the first that
     fails, or that cannot start (code 127), stops the rest, and a stop of the run starts none of those
-    left. The output has `$ <command>` above what each wrote. **A stop ends the whole**: the command
-    under way, and what those before it left open.
+    left. The output has `$ <command>` above what each wrote. **A stop ends the whole**, at once: the
+    command under way, or the wait for the folder of the next one, and what those before it left open.
+    A folder that no longer answers when its command's turn comes is a command that cannot start.
   - **A `cd` is read, never run**: it is the folder of the commands after it, absolute, `~/…`, or
     from the folder before it (the agent's place at first), and `..` out of a link is the folder the
     link is in, as in a shell. The real folder is the one said and run in. It must be there, be a
@@ -792,8 +795,8 @@ pending requests.
     viewer, whose key no daemon holds. No tool, bridge or call between machines of an agent's leads
     there. A command an agent runs in Full is the user's own terminal, here as everywhere
     (`docs/vault.md`). A process that outlives the daemon that started it (one left open in Full, or by
-    the user's own command) no longer descends from the next one, which does not tell it from the
-    user's (#2469).
+    the user's own command) no longer descends from the next one, which knows it by what the run
+    gave it (`FLOTTILLE_RUN_OF`); `docs/vault.md`, "The gaps", says what it cannot tell.
   - **An agent marks such a block `sh`**: its instructions say so, a session's and a bot's, and the
     refusal of its own `run` for shell syntax says that the user can run it this way. A block with no
     language has Copy alone.
@@ -1938,7 +1941,13 @@ The file is written where it stands, its comments kept.
   reads, and says a line for each machine, this one first: its name, its role, `online`, `offline`
   or `needs an update`, and the agent providers signed in there, by name (`- server: runner, online,
   runs claude, codex`; `- attic: runner, offline, what it runs is said once it is back`; `- laptop:
-  controller, online, runs no agent for the others`). Never a key, an address or an account. It is
+  controller, online, runs no agent for the others`). Then, of the caller's projects (a bot's scope,
+  a session's own project), those the machine has, one without a remote said so, and for another
+  runner those a launch would bring there from this machine, each with the files its setup copies,
+  which the vault lays (`- server: runner, online, runs claude; has site; a launch brings app (needs
+  .env from the vault)`). When there is one, it ends with what a project brought gives (no remote
+  there, its commits come back here) and how the user adds one there by hand
+  (`docs/remote.md`, "What travels"). Never a key, an address or an account. It is
   of no project: a bot, which has none, calls it too. With remote off, it says that this machine is
   linked to no other.
 - **Every write is to judge** (a card in Ask, the judge in Auto) unless it is base below, as any call is (answered at
@@ -2202,7 +2211,7 @@ Two of them take an `action`, as the tools of a family do: `agent_status` (`stat
 
 | Tool | |
 |---|---|
-| `agent_launch {kind, title, brief, provider?, model?, effort?, role?, workspace?, new_workspace?, repositories?, branch?, base?, steps?, project?, machine?}` | Starts an agent of the `kind` it names, never guessed, and answers at once with its id. **`machine`** starts it on another of the user's machines, a runner, judged by that machine's gate (`docs/remote.md`, "Starting a session on another machine"); left out, this machine, and nothing changes. Its description says it: the agent works on a copy of the caller's place there (its branch and its uncommitted changes are sent with it), and its commits come back on a branch of their own, `refs/flottille/machines/<machine>/<launch>/<branch>`, which the caller reviews and merges as a local child's work; nothing moves its branch. The daemons send the code, never the agent, which gets no tool or network for it; `workspace`, `new_workspace`, `repositories`, `branch`, `base`, `steps` and `project` are refused with `machine`. The caller is answered with the agent started there, or the request waiting for the user there (`request #4 on server is waiting for the user`). **`kind`** is required, one of: **`child`**, a part of the caller's own task, in its place, that it directs and that reports to it; **`led`**, an autonomous job of its own (its own workspace or `main`) that the caller pilots: a real session the user sees under it and may talk to, which asks the caller its questions and wakes it at each end of its turns; **`handed`**, a session the caller starts for the user and then lets go: it is the user's, and the caller hears nothing more of it unless it writes to it ("Sessions an agent starts", below). **`project`**, for `led` and `handed`, is another registered project to start the session in, held for the user every time ("Sessions an agent starts", "In another project"); a child naming another project is refused before anything is asked. A launch without `kind` is refused before anything is asked, naming each kind and what it does (`refused: kind is required: say which agent you start. child: …; led: …; handed: …`); `root` and `follow`, which `kind` replaced, are refused the same way, naming `kind` (`refused: root is no longer taken: kind says which agent you start, …`): there is no silent mapping. Its description says each kind in one line, and holds a call of each. A child never works in another place than its parent's: `workspace` and `new_workspace` are a session's, and a child launch that names another workspace than the caller's own, or a new one, is refused before anything is asked, naming the session form (`refused: a child works where you work: workspace and new_workspace are for a session for the user, … "kind": "led", … "workspace": "login" …`); naming the caller's own workspace is its own place. `provider` is the caller's when left out, and the agent's for life; `model` and `effort` what the user chose for new sessions when left out and that choice is for this provider (the project's model first), else the provider's defaults (`docs/agents.md`, "Providers"; a child, a led and a handed session alike): a provider not enabled or not ready, or a model or an effort it is known not to offer, is refused naming those that are (`refused: provider opencode is not enabled (…); the ready providers are claude`). `role` is `worker` (by default for a child) or `lead` (by default for a session); for `led` and `handed`, `workspace` is an existing workspace's name (`main` for the project folder), `new_workspace` the name of a new one (made at once, with `repositories` as its repositories, `steps` as the setup steps it runs, as `workspace create` takes them and its card shows them, `branch` as its branch and `base` (`{"api": "develop"}`, or one branch for every repository taken) as the base a repository starts from, the same rules as `workspace create`: `<branch prefix>/<name>` when left out, an existing branch resumed, the project's branch format; the card says the branch, and that is the branch made, and each base chosen (`The repository api starts from develop, in place of its base rule`); a base for a repository the workspace does not take, or a name git refuses, is refused before the card, while whether the remote has it is read when the workspace is made (the card touches no network); `branch` and `base` without `new_workspace` are refused naming it; their schema says to name the branch by the repository's convention, with the ticket's key when there is one, the session's first message sent once it is prepared; a workspace that fails fails the session; the launch is judged as `workspace create` is, "The workspace"), neither for the caller's own place; both are plain optional fields, and a mix is refused naming the field to use (`refused: workspace and new_workspace are exclusive: …`, `refused: repositories goes with new_workspace, …`). A child launch is refused, never queued, above the project's children cap (`refused: N children already run in project P, its cap: do the work yourself, or wait for one of them to end (agent_stop ends one of yours)`). Only a root has this tool: a child, whatever its role, has none of the `agent_*` tools (no depth). The one exception is an extension's: the pilot of a review launches its passes through `review`, never through this tool (`docs/design.md` §5.1). Listed short, its guide given with its first call ("Guides read on demand"): its description holds the kinds, a call of each, and the rules a first call needs; each argument's sentence is in the guide. |
+| `agent_launch {kind, title, brief, provider?, model?, effort?, role?, workspace?, new_workspace?, repositories?, branch?, base?, steps?, project?, machine?}` | Starts an agent of the `kind` it names, never guessed, and answers at once with its id. **`machine`** starts it on another of the user's machines, a runner, judged by that machine's gate (`docs/remote.md`, "Starting a session on another machine"); left out, this machine, and nothing changes. Its description says it: a child works on a copy of the caller's place there (its branch and its uncommitted changes are sent with it), a session in a new workspace that starts where `base` says ("Where a session starts", below), on the branch `branch` names, and their commits come back on a branch of their own, `refs/flottille/machines/<machine>/<launch>/<branch>`, which the caller reviews and merges as a local child's work; nothing moves its branch. The daemons send the code, never the agent, which gets no tool or network for it; `workspace`, `new_workspace`, `repositories`, `steps` and `project` are refused with `machine`, as are `branch` and `base` for a child. The caller is answered with the agent started there, or the request waiting for the user there (`request #4 on server is waiting for the user`). **`kind`** is required, one of: **`child`**, a part of the caller's own task, in its place, that it directs and that reports to it; **`led`**, an autonomous job of its own (its own workspace or `main`) that the caller pilots: a real session the user sees under it and may talk to, which asks the caller its questions and wakes it at each end of its turns; **`handed`**, a session the caller starts for the user and then lets go: it is the user's, and the caller hears nothing more of it unless it writes to it ("Sessions an agent starts", below). **`project`**, for `led` and `handed`, is another registered project to start the session in, held for the user every time ("Sessions an agent starts", "In another project"); a child naming another project is refused before anything is asked. A launch without `kind` is refused before anything is asked, naming each kind and what it does (`refused: kind is required: say which agent you start. child: …; led: …; handed: …`); `root` and `follow`, which `kind` replaced, are refused the same way, naming `kind` (`refused: root is no longer taken: kind says which agent you start, …`): there is no silent mapping. Its description says each kind in one line, and holds a call of each. A child never works in another place than its parent's: `workspace` and `new_workspace` are a session's, and a child launch that names another workspace than the caller's own, or a new one, is refused before anything is asked, naming the session form (`refused: a child works where you work: workspace and new_workspace are for a session for the user, … "kind": "led", … "workspace": "login" …`); naming the caller's own workspace is its own place. `provider` is the caller's when left out, and the agent's for life; `model` and `effort` what the user chose for new sessions when left out and that choice is for this provider (the project's model first), else the provider's defaults (`docs/agents.md`, "Providers"; a child, a led and a handed session alike): a provider not enabled or not ready, or a model or an effort it is known not to offer, is refused naming those that are (`refused: provider opencode is not enabled (…); the ready providers are claude`). `role` is `worker` (by default for a child) or `lead` (by default for a session); for `led` and `handed`, `workspace` is an existing workspace's name (`main` for the project folder), `new_workspace` the name of a new one (made at once, with `repositories` as its repositories, `steps` as the setup steps it runs, as `workspace create` takes them and its card shows them, `branch` as its branch and `base`, required, as where it starts ("Where a session starts", below), the same rules as `workspace create`: `<branch prefix>/<name>` when left out, an existing branch resumed, the project's branch format; the card says the branch, and that is the branch made, and where it starts; a base for a repository the workspace does not take, or a name git refuses, is refused before the card, while whether the remote has it is read when the workspace is made (the card touches no network); `branch` and `base` without `new_workspace` are refused naming it; their schema says to name the branch by the repository's convention, with the ticket's key when there is one, the session's first message sent once it is prepared; a workspace that fails fails the session; the launch is judged as `workspace create` is, "The workspace"), neither for the caller's own place; both are plain optional fields, and a mix is refused naming the field to use (`refused: workspace and new_workspace are exclusive: …`, `refused: repositories goes with new_workspace, …`). A child launch is refused, never queued, above the project's children cap (`refused: N children already run in project P, its cap: do the work yourself, or wait for one of them to end (agent_stop ends one of yours)`). Only a root has this tool: a child, whatever its role, has none of the `agent_*` tools (no depth). The one exception is an extension's: the pilot of a review launches its passes through `review`, never through this tool (`docs/design.md` §5.1). Listed short, its guide given with its first call ("Guides read on demand"): its description holds the kinds, a call of each, and the rules a first call needs; each argument's sentence is in the guide. |
 | `session_send {session, project?, text, answers?}` (a root) | A message to a session, named by its id or its title ("Sessions that read each other"), the caller started (`agent_launch` with `led` or `handed`), to the agent that started the caller's session ("Sessions an agent starts", below), or to any other session, of its project or another, with the user's leave, asked once per pair, and across projects even for a session the caller started ("Sessions that talk to each other"). |
 | `session_read {session?, project?, last?, since?, until?, cursor?}` (a root) | A page of the conversation of another session, of the caller's project or of another (`project`, "Sessions that read each other"), framed as that session's data, with the mode of its tree; without `session`, the caller's own id, role and mode. `session` is an id or a title ("Sessions that read each other", below). |
 | `session_title {title}` (a root) | Names the caller's session for the user: 3 to 8 words on one line, at most 60 characters ("The session's title", below). |
@@ -2218,6 +2227,7 @@ Two of them take an `action`, as the tools of a family do: `agent_status` (`stat
 | `bot_create {name, instructions, scope?, mode?, model?, effort?, look?, first_message?, machine?}` (a bot) | Creates a bot, the user's own (`docs/bots.md`, "The bots it creates"), through the very method the window's New bot calls (`bot.create`): `name` its name, `instructions` its role, `look` a face (`{"face": {"head": "dome", "colour": "teal"}}`, a head and a colour of the window's, with `mouth`, `eyes`, `top`, `mark` and `temper` when wanted, each by its name and refused with those that exist otherwise, `docs/bots.md`, "Its look"), a colour (`{"colour": "#rrggbb"}`) or an icon of the window's set (`{"icon": "<name>"}`), a neutral colour when left out (New bot's default look is a colour too); a picture stays the user's to give in its settings. It never gets more leave than its creator: `scope` (`"all"` or a list of projects) within the creator's (`all` only if the creator's is `all`), the creator's when left out, a list of one project at least; `mode` (`ask`, `auto`, `full`) at most the creator's, the creator's when left out; `model` the model it runs on, its provider's default when left out, and `effort` that model's effort, the model's own when left out. A scope or a mode beyond that is refused before anything is asked, saying what the creator has (`refused: a bot you create covers at most your scope (app, site): kit is not in it`, `refused: a bot you create gets at most your mode (auto): full is above it`). What it leaves out is made explicit before anything is judged (the creator's scope and mode, the neutral colour), so that the card and the judge see the bot that will be created. Judged in the creator's mode, as a session's launch in a project of its scope is: a card in Ask, the judge in Auto, through in Full; answered at once. `instructions` and `first_message` are masked on the card and in what the new bot is given. The bounds are checked again when the bot is made: one the user narrowed while the card waited is refused, and nothing is made. The bot made is in the user's list, nobody's child, the user's to talk to, change or remove; its conversation says once, first, `Created by <creator>`, and nothing else records it. `first_message` is sent to it as from the user. The creator is not woken by it, does not see its conversation, and writes to it later as to any bot (`bot_send`). **`machine`** creates it on another of the user's machines, which plays the same call through the same code, its creator's scope and mode carried as any call of a bot's, and refuses there what is beyond them. The machine is checked as a launch's is: this machine is refused (`refused: pc is this machine: leave machine out to create it here`), and so is one that runs no agent (`refused: tablet is a controller: it runs no agent, a runner does. …`). Only a bot has it, added to its tools; any other caller is refused before anything is asked (`refused: only a bot creates a bot: the user makes one with New bot`). |
 | `bots {}` (a bot) | The user's other bots, those of every machine (`docs/bots.md`, "Bots between them"): a line each, its name, its machine, its state, the projects of its scope, its role in one sentence, and whether it takes no message of other bots. Nothing else of them. |
 | `bot_send {bot, text}` (a bot) | Writes to another bot of the user's, by its name (or its id, when two have it), on whatever machine it is (`docs/bots.md`, "Bots between them"): it wakes it as a `[flottille:bot]` message, a colleague's words, and its answer comes back the same way. At most 8,000 characters, masked; allowed in every mode. Its machine off, the message is kept until it is back, and the answer says so. Refused when either bot is set apart, and once an exchange stopped: 6 messages with no progress between, or 20 since the user's last word to either bot; the bot that started it tells the user. |
+| `listen {action: add \| list \| change \| pause \| resume \| remove \| heard, id?, title?, program?, events?, condition?, note?}` (a bot) | What the bot listens to of what the user's other programs announce (`docs/bots.md`, "What it listens to"): each subscription is its own for good, and wakes it (`announced`). `add` takes `title` (one line of 80 characters at most), `program` (`app.timer`) and `events`, `"all"` or a list of names, never assumed (`refused: say which of its events wake you: events is "all", every one it announces, or a list of names, ["Finished"]. …`, with what was heard of that program lately); `condition` (`{"field": "score", "is": "equal" \| "different" \| "less" \| "more", "value": 60}`, `"none"` taking it off) and `note` when wanted. `change` takes the `id` and what changes, `pause`, `resume` and `remove` the `id`; `list` gives each with its last event. Another bot's id is refused as one there is not. `heard` gives what was announced lately on the user's machines, as data, and has every program listened to for 10 minutes. Answered at once, allowed in every mode. Listed short, its guide read on demand. Only a bot has it, added to its tools. |
 | `ask {question, options?, multiple?}` or `ask {questions: [{question, options?, multiple?}]}` | One question, or up to 4 at once (more is refused, asking for the rest once these are answered); `question` and `questions` are exclusive, and `options` and `multiple` beside `questions` are refused, each of these having its own. `ask {answered: <number>}`, alone, asks nothing: a message of the user's answered that question ("Answering an ask"). A question's `options` are 2 to 4 short choices, each `{label, description?}` (a label of one line of 60 characters at most, distinct, a description of one line); `multiple` lets the user pick several (refused without options). Every question can also be answered in words. Its description says, in its few sentences, one question per point to decide, with options when the answers are known, and holds a call of each form. Answered later as a message; the daemon decides where it goes, never the agent, and the tool's description says it for the caller in one sentence chosen by its kind: a **child** asks its parent (`child-question`, answered with `agent_send`; until then the child shows as waiting on its parent); a **led** session asks its pilot (the pilot is woken at the turn's end, "Following a session", and answers with `session_send`; until then the session shows as waiting on its pilot, and the user sees the question in the session too); **any other root** asks the user (`agent.asked`, the inbox). A parent and a pilot read the ask as one text, each question numbered with its options under it, and answer in words; the user answers each question apart, on the ask's card in the window or with `flottille agent answer` (`agent.answer`), and the agent gets one message that quotes each question with its answer under it ("Answering an ask", below). What an agent needs goes here, never in a report or a last message; see "Where a question goes", below. |
 | `ask_user {question}`, `ask_parent {question}` | The two names `ask` replaced, kept for one release: no agent is given them, and a call of either is answered, routed as `ask` is, whoever makes it. |
 | `approval_answer {request_id, decision, why, machine?}` | Answers a request held for the caller: `deny` (the agent that asked is told, with the why) or `forward` (to the caller's parent with its why, or to the user from a root). `machine` names the machine of a child of the caller's on another machine, as its `child-asks` says it: answered there, and forwarded, it goes to the user of that machine (`docs/remote.md`, "Where a question goes when the parent is off"). There is no way to allow: `allow` is refused as a decision the tool does not have, and a request the caller does not hold, or no longer holds, is refused (`refused: request #n is not held by this agent: …`). |
@@ -2257,11 +2267,71 @@ never `default`, for every provider, in each place it reads about it (#786):
 - `agent_send` with `model` or `effort`: the answer says what the child runs on from its next
   turn, a change waiting applied (`… it runs on Claude · Sonnet 5.5 · low from its next turn.`).
 
+### Where a session starts
+
+**An agent says where the session it launches starts, each time; there is no default** (#2534). A
+`led` or `handed` launch with `new_workspace`, or with `machine` (its workspace is a new one
+there), says it in `base`:
+
+| `base` | It starts from | For |
+|---|---|---|
+| `"base branch"` | the project's base branch (each repository's base rule) as its remote has it, fetched now | work of its own |
+| `"as it is"` | the caller's place: the commit its branch is on, with its uncommitted changes, laid as uncommitted changes on a new branch | work that goes on from the caller's |
+| a branch's name | that branch as its remote has it, fetched now | work built on that branch |
+
+One value goes for every repository the workspace takes, or each says its own by its path
+(`{"api": "base branch", "web": "develop"}`), none left out. The two first hold a space, which no
+branch's name does.
+
+- **One that does not say it is refused at once**, nothing made and nobody asked, in one sentence
+  that names the choices and when each fits: `refused: say in base where the session's new workspace
+  starts: "base branch", the project's base branch as its remote has it, fetched now, for work of
+  its own; "as it is", your place as it is, its commit and its uncommitted changes, for work that
+  goes on from yours; or the name of a branch, as its remote has it, for work built on that
+  branch`. A repository left out is refused the same way, naming it.
+- **One rule for this machine and another**: the same argument, checked by the same code
+  (`crates/flottille/src/starts.rs`), refused with the same words.
+- **A bot has no place**, nor has a session in another project: `"as it is"` is then the main
+  checkout of the project, and the refusal says what it is on and how far behind its base, as last
+  fetched (`the main checkout of app as it is (now on dev, 151 commits behind origin/dev as last
+  fetched)`); left out when it takes more than two seconds to read.
+- **`"as it is"` touches nothing of the caller's**: its files, its index, its branch and its stash
+  stay as they are. An untracked file comes, an ignored one does not (no `.env` is carried over). More
+  than 2 GiB of uncommitted work is refused before any of it is written, here as to another machine.
+  It starts a new branch: a `branch` that is there already is refused. With any other start, a
+  `branch` that is there is gone on with, as `workspace create` resumes it, and the card says so and
+  at which commit (`It goes on from the branch feat/x, which is there already, at 1a2b3c4d5`). A
+  branch nobody named (made of the workspace's name, or of the title on another machine) is never
+  gone on with: one already there is refused, on both.
+- **What is known to be refused is refused before the user is asked**: `"as it is"` with a branch
+  that is there, from a checkout on no branch or with no commit, a branch a checkout is on.
+- **A base that cannot be fetched is said**, never replaced by an older start in silence: it starts
+  as `workspace create` does then (as last fetched, else the local branch: `docs/workspaces.md`,
+  "The base of each branch"), and the answer says why and from what. A branch neither the remote nor
+  the repository has is refused.
+- **The answer says what it started from**: `It starts from dev at 1a2b3c4d5, fetched now.`, `It
+  starts from feat/export at 1a2b3c4d5 as it was, with 2 uncommitted files.`, each repository of
+  several. **The card says it before**: `It starts from this agent's place as it is once allowed: now
+  on feat/export, 3 commits behind origin/dev as last fetched, at 1a2b3c4d5, with 2 uncommitted
+  files`. The user's answer is not held to that commit nor to those files, which move on while it
+  waits: what it says is as it was when it was asked, and the answer says what it was in the end: what was laid, or
+  why it was not.
+- **In a workspace that exists, or in the caller's own place, there is nothing to choose**: `base`
+  is refused there. A child works in its parent's place, on another machine in a copy of it.
+- **A released version** (0.7.4 and before) launches without the choice, and is still taken, as it
+  was: the message of a launch sent with its code says no `starts`, and the call of a bot's launch
+  in a project of this machine does not say in its `launch` that its machine knows the choice
+  (`chosen`). Launching on one, what it does not know is not sent to it: `"base branch"` is what it does unsaid,
+  and a `base` that leaves a repository out is refused as far as that machine lists its project's
+  remotes; when it lists none, the answer says that one left out starts from its own base branch.
+
+The user's own launches (the window, the command line) choose nothing more than before.
+
 ### Sessions an agent starts
 
 The user asked that the agent they talk to may start, for them, a session like one they start
 from the window: `agent_launch {"kind": "led" | "handed", "title", "brief", workspace? |
-new_workspace?}`. The two kinds differ in who it answers to afterwards:
+new_workspace? + base}`. The two kinds differ in who it answers to afterwards:
 
 - **`led`**: an autonomous job of its own that the agent pilots. The user sees it under its pilot
   and may talk to it like any session; it asks its pilot its questions (`ask`), and the pilot is
@@ -2347,7 +2417,7 @@ pilot's subscription).
 A lead whose task needs work in another registered project (a shared library its project depends
 on, a project the user just created) starts and leads a **real session of that project**:
 `agent_launch {"kind": "led" | "handed", "project": "kit", "title", "brief", workspace? |
-new_workspace?}`. The other project's wall holds: the caller never acts in that project's places
+new_workspace? + base}`. The other project's wall holds: the caller never acts in that project's places
 itself (`fs_*`, `run`, `workspace`, git stay its own project's); the session does.
 
 - **Held for the user, every time**, in Ask, Auto and Full alike, never judged: the call is
@@ -2570,6 +2640,67 @@ when it was off, or slow, told it by a delivery once the message was taken.
 What closed a question is recorded as it happens (with the message that names it, or by
 `agent.answered`), never worked out later from who leads the session: a bot that lets the session
 go, or takes it, changes nothing of what was answered.
+
+#### Words said from a place that does not answer
+
+`report` and `ask` go through when the caller's place does not answer (a disk or a network folder
+that is gone): why it can do nothing else is to be heard. Its words may hold a secret of that place,
+whose `.env` files cannot be read then to mask it. So (#2536):
+
+- **Whom they are for is told at once** that a report or a question came, and why its words wait:
+  the parent, the lead or the user, on any machine, by the same way as ever (`child-report`,
+  `child-question`, the wake of a led session, the question's card). The caller's answer says it
+  too (`Its words wait until your place answers`).
+- **The words follow by themselves, masked, once the place answers**, as a delivery of their own; a
+  led session's wake says `answers again: it reported`. The event that says them names the first
+  (`words_of`, `docs/events.md`), and a question asked with its words closes the one that said they
+  waited. A reply to that one is no answer to a question nobody has read: its words still come. A
+  report made meanwhile stays the agent's last one, whatever comes after it.
+- **Until then they are in memory alone**, kept nowhere, as nothing masks them. A daemon that stops
+  loses them, and the first telling says so beforehand, with how to have them again: the agent asked
+  again, or, for a child, which ends with its report, its work asked again.
+- **They are masked with the place they were said from**, wherever the agent is moved since. Its
+  workspace removed, or made again under the same name, the words are dropped.
+- **A place that still does not answer a day later** is no longer waited for, and its words are
+  dropped. Dropped words are always told: whom a report was for reads that it is lost, the card of a
+  question closes, its parent or its lead is told, and the agent is told to ask it again.
+
+For these two tools, **a place that cannot be read is one that does not answer**, never one without
+secrets: its folder gone, the folder of one of its repositories left empty (as a disk that went
+leaves it), or a read of a secret file or of a folder that fails. What can never be read holds nothing
+back, as the agent, which has the user's rights, had nothing from it either: a secret file or a
+repository's folder its rights refuse, a secret file that is a link leading nowhere. Nor does a
+repository of the project that is not on this machine, or a project whose folder never held anything.
+
+Three more texts of an agent go to another one masked with the secrets of its place, a place that
+cannot be read being one that does not answer for them too (#2539):
+
+- **The handoff** a session writes as its bot stops it waits as a report does, and nobody waits for
+  it: its task keeps meanwhile that its words come (`docs/bots.md`, "A stopped task's handoff").
+- **The last messages of a child that failed**: its parent is told at once that it failed, and that
+  they cannot be shown yet, with the call that reads them later.
+- **The last messages and the conversation `agent_status` shows** of a child: `cannot be shown yet`
+  in their place, and they are there at a later call. A message is masked whole before it is cut in
+  lines and pages (`docs/agents.md`, "The conversation"). It waits a second at most for a folder. It
+  goes through when the caller's own place does not answer, where its children work: it says then
+  each child's id and state alone, as nothing masks a command's line or a title.
+
+`session_read` reads them as strictly: a session whose place cannot be read is refused, `cannot be
+shown yet`, until it can. So is a `document` an agent hands from such a place (`docs/documents.md`,
+"Bounds").
+
+So are three more (#2541):
+
+- **What the passes of a review that ended without its report last said**, given to the session it is
+  of and to its lead, and in the answer of `review {action: stop}`. They are told a second later at
+  most that it ended: of a pass whose place cannot be read then, that what it last said `cannot be
+  shown yet`, and that the user can read it in its conversation. Nothing is told a second time. The
+  review runs until it is told: no other starts meanwhile.
+- **What the outside MCP server shows** of an agent (`agent_status`, `agent_read`, `agents_list`,
+  `events_since`; `docs/cli.md`, "The pilot door"), whose reader is an agent. The user's window, phone and command
+  line show them what the agent said, as it said it.
+- **What the memory's model reads** of a conversation (`docs/memory.md`, "The memory writer"): a
+  batch waits while its place cannot be read.
 
 #### Detach
 
@@ -2833,8 +2964,8 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   to and asks, and leave About you out (`docs/bots.md`, "The sessions it launches"). It takes
   `project`, a project of the scope: judged in the bot's mode as a launch in its own project would
   be, never held for the user every time, the session in the bot's mode there. With `machine`,
-  `project` names the project whose main checkout is copied there, a bot having no place of its
-  own. What such a session wakes it with is `docs/bots.md`, "The sessions it launches".
+  `project` names the project it is of, whose main checkout is its `"as it is"`, a bot having no
+  place of its own ("Where a session starts"). What such a session wakes it with is `docs/bots.md`, "The sessions it launches".
 - **`agent_launch` of a session requires `task`**, the id of one of the bot's open tasks (`bot_task`): the
   session is attached to it once started, on this machine or, with `machine`, on another. A launch
   without one, or naming a task done, dropped or another bot's, is refused before anything is

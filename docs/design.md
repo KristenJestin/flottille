@@ -235,10 +235,11 @@ with the result sizes, descriptions and annotations of `reference/mcp.md` §4:
 
 Flottille's own tools:
 
-- `agent_launch {kind, title, brief, model?, role?, workspace? | new_workspace? + repositories?}`:
+- `agent_launch {kind, title, brief, model?, role?, workspace? | new_workspace? + base + repositories?}`:
   `kind` is required and never guessed. `child` starts a child in the caller's own place, never
   another (a workspace named is refused, naming `led`), refused (never queued) above the caps.
-  `led` and `handed`, for a root only, start a session in a workspace (existing or new) or its own
+  `led` and `handed`, for a root only, start a session in a workspace (existing or new, which says
+  in `base` where it starts, never assumed: `tools.md`, "Where a session starts") or its own
   place, judged, in the tree's mode, its first message the agent's and never the user's, base when
   that root was itself started by an agent (`tools.md`, "Sessions an agent starts"): a `led`
   session is piloted by the caller, asks it its questions and wakes it at each end of its turns; a `handed` one is the user's, and the caller hears nothing more of it. It answers at once
@@ -520,6 +521,9 @@ review) subscribes to it instead of reading again and again. Four parts, each it
   unless it says `follow: false`: the rounds of the items read it, and it wakes the agent once
   when it waits on a manual step and when it ends, which ends the following (`docs/forges.md`,
   "Following a run").
+- **What a bot listens to** (#2365) is a subscription with no end to what another program of the
+  user's announces with bugle, on the session bus: the bot's own, kept across its conversations
+  (`docs/bots.md`, "What it listens to"; `crates/flottille/src/listens.rs`).
 - **Delivering** is the existing path (§5.2): a `subscription` delivery, masked, its forge texts
   framed as data and not instructions, wakes the agent as a child's report does.
 

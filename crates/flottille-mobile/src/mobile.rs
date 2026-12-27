@@ -264,6 +264,13 @@ pub(crate) enum Note {
         machine: String,
         launches: Value,
     },
+    /// What the runner says again of what the followed bot listens to, once it changed or something
+    /// of it was heard.
+    Listens {
+        machine: String,
+        bot: String,
+        listens: Value,
+    },
     Changed,
 }
 
@@ -606,6 +613,19 @@ impl Core {
                     }
                 }
                 inner.note(Note::Changed);
+                // Read last and kept at once, so that it is not older than what an event had read.
+                // A machine of before refuses it: the page then says nothing of it.
+                if bot
+                    && let Ok(listens) = inner
+                        .call(&machine, "bot.listens", json!({"bot": agent}))
+                        .await
+                {
+                    inner.note(Note::Listens {
+                        machine,
+                        bot: agent,
+                        listens,
+                    });
+                }
                 Ok(())
             })
             .await
@@ -1651,6 +1671,26 @@ impl Inner {
                 // a delivery to the bot.
                 let name = event["name"].as_str().unwrap_or_default();
                 let bot = self.state().view.followed_bot(machine);
+                // What it listens to changed, or something was heard: the event says only whose.
+                if let Some(bot) = &bot
+                    && name == "bot_listen.changed"
+                    && event["data"]["bot"] == bot.as_str()
+                {
+                    let (inner, link) = (self.clone(), link.clone());
+                    let (machine, bot) = (machine.to_owned(), bot.clone());
+                    tokio::spawn(async move {
+                        if let Ok(listens) = inner
+                            .call_on(&machine, &link, "bot.listens", json!({"bot": bot}))
+                            .await
+                        {
+                            inner.note(Note::Listens {
+                                machine,
+                                bot,
+                                listens,
+                            });
+                        }
+                    });
+                }
                 if let Some(bot) = bot
                     && (name.starts_with("remote.")
                         || name == "agent.tool_served" && event["data"]["tool"] == "agent_launch"
@@ -2208,6 +2248,11 @@ async fn pump(
                             state.view.launched(&machine, &bot, &launches);
                         }
                     }
+                    Note::Listens {
+                        machine,
+                        bot,
+                        listens,
+                    } => state.view.listens(&machine, &bot, &listens),
                     Note::Changed => {}
                 }
             }

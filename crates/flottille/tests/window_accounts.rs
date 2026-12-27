@@ -397,3 +397,57 @@ fn no_api_key_line_without_one(cx: &mut TestAppContext) {
 
     assert!(!present(cx, "accounts-api-key"));
 }
+
+/// The titles of the toasts shown.
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |s, cx| {
+        let toasts = s.toasts().read(cx).toasts();
+        toasts.map(|toast| toast.title().to_owned()).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_late_answer_does_not_close_an_account_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let folder = user.path("claude-work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (shell, cx) = on_accounts(&user, cx);
+    let section = shell.read_with(cx, |s, cx| {
+        let page = s.main().read(cx).settings_page().unwrap().read(cx);
+        page.accounts().clone()
+    });
+    let held = |cx: &mut VisualTestContext| {
+        section.read_with(cx, |s, cx| {
+            let name = s.name_field().unwrap().read(cx).value().to_string();
+            (s.is_open(), name, s.form_error().map(str::to_owned))
+        })
+    };
+    let kept = (true, "Home".to_owned(), None);
+    // One added, then one refused: its name is taken.
+    for said in ["Account Work added", "The account Work was not added"] {
+        section.update_in(cx, |s, window, cx| s.add(window, cx));
+        type_in(cx, "account-name", "Work");
+        type_in(cx, "account-folder", folder.to_str().unwrap());
+        // The window reads an answer only as it is polled.
+        section.update_in(cx, |s, window, cx| {
+            s.save(cx);
+            assert!(s.is_open(), "the answer waits");
+            s.close(cx);
+            s.add(window, cx);
+        });
+        type_in(cx, "account-name", "Home");
+        until(&shell, cx, said, |cx| {
+            toasts(&shell, cx).iter().any(|toast| toast == said)
+        });
+        assert_eq!(held(cx), kept, "{said}");
+    }
+    // A choice in the list closes no form either.
+    until(&shell, cx, "the account is listed", |cx| {
+        present(cx, "account-Work")
+    });
+    section.update(cx, |s, cx| s.choose("Work", cx));
+    until(&shell, cx, "the choice is said", |cx| {
+        toasts(&shell, cx).contains(&"New sessions start on Work".to_owned())
+    });
+    assert_eq!(held(cx), kept);
+}

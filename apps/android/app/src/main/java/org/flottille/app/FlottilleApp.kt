@@ -330,7 +330,7 @@ private const val TOAST_MILLIS = 5_000L
 
 /** Whether what is under a page is covered by it: once it came in whole, and no longer as it starts to leave. */
 @Composable
-private fun covered(open: Boolean): Boolean {
+internal fun covered(open: Boolean): Boolean {
     var whole by remember { mutableStateOf(open) }
     LaunchedEffect(open) {
         if (open) delay(Motion.PANEL.toLong())

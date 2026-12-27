@@ -3,7 +3,7 @@
 //! compositor.
 //!
 //! ```text
-//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--session <id> [--agent <id>]] [--tree] [--rail] [--settings] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--new-bot <role>] [--bot-settings <name>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
+//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--session <id> [--agent <id>]] [--tree] [--rail] [--settings] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
 //! ```
 //!
 //! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
@@ -20,7 +20,8 @@
 //! left tree, `--open-run` opens the detail of the open session's first run whose line holds the text, in its drawer,
 //! `--details` unfolds the details of the first request waiting in the rail, `--remove-request` opens
 //! the confirmation of the removal it asks and `--show-request` reads it whole, `--bot-rail` unfolds the
-//! first task with a session in a bot's rail, `--new-bot` opens New bot on a face, its role written, and
+//! first task with a session in a bot's rail, `--bot-listen` what it listens to under that title and
+//! `--remove-listen` asks to remove it, `--new-bot` opens New bot on a face, its role written, and
 //! `--bot-settings` the settings of a bot, `--workspace-menu` opens the
 //! rail's Workspace "⋯" menu, `--project-settings` a project's settings page (`--repository` and `--tracker` open its dialogs, `--section` chooses the n-th tab of the project's settings or of Settings, `--use-forge` uses the forge offered for a repository, `--remove-repository` and `--remove-project` ask their confirmation), `--size` the window's size. The daemon is found on
 //! `$XDG_RUNTIME_DIR/flottille/daemon.sock`; it is not started.
@@ -47,6 +48,7 @@ fn main() {
     let (mut remove_request, mut show_request) = (false, false);
     let (mut details, mut workspace_menu, mut bot_rail) = (false, false, false);
     let (mut new_bot, mut bot_settings) = (None::<String>, None::<String>);
+    let (mut bot_listens, mut remove_listen) = (Vec::<String>::new(), None::<String>);
     let mut open_run = None::<String>;
     let (mut edit_task, mut edit_setup, mut run_task) = (None, None, None);
     let (mut items_tab, mut item) = (false, None::<String>);
@@ -109,6 +111,8 @@ fn main() {
             "--remove-request" => remove_request = true,
             "--show-request" => show_request = true,
             "--bot-rail" => bot_rail = true,
+            "--bot-listen" => bot_listens.push(args.next().expect("a title")),
+            "--remove-listen" => remove_listen = Some(args.next().expect("a title")),
             "--new-bot" => new_bot = Some(args.next().expect("a role")),
             "--bot-settings" => bot_settings = Some(args.next().expect("a bot")),
             "--workspace-menu" => workspace_menu = true,
@@ -456,6 +460,8 @@ fn main() {
                 || show_request
                 || workspace_menu
                 || bot_rail
+                || !bot_listens.is_empty()
+                || remove_listen.is_some()
             {
                 cx.background_executor()
                     .timer(Duration::from_millis(1500))
@@ -479,6 +485,19 @@ fn main() {
                                 let menu = page.read(cx).rail().read(cx).menu().clone();
                                 menu.update(cx, |m, cx| m.open(window, cx));
                             }
+                            let listens = page.read(cx).bot_listen_list().clone();
+                            listens.update(cx, |list, cx| {
+                                for title in &bot_listens {
+                                    if let Some(id) = list.named(title) {
+                                        list.toggle(id, cx);
+                                    }
+                                }
+                                if let Some(id) =
+                                    remove_listen.as_deref().and_then(|t| list.named(t))
+                                {
+                                    list.ask_removal(id, cx);
+                                }
+                            });
                             if bot_rail {
                                 let tasks = page.read(cx).bot_task_list().clone();
                                 let ordered = tasks.read(cx).ordered();

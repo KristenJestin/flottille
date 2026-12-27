@@ -348,6 +348,11 @@ pub(super) async fn refreshed(
     let root = by.map(|grant| crate::tree::root_of(daemon, &grant.agent));
     let shown = running.display.is_some();
     let now = flottille_core::store::now_ms() as u64;
+    // Masked as where the agent works says, read before the card is changed.
+    let place = by
+        .map(|grant| grant.place.clone())
+        .or_else(|| views.card(name, SERVER_SESSION).and_then(|card| card.place));
+    let masks = connections::views::Masking::read(place).await;
     // No browser runs: no card is made of it, and one that is there is the watch's to end.
     let changed = live
         && views.change(name, SERVER_SESSION, |card| {
@@ -357,11 +362,7 @@ pub(super) async fn refreshed(
                 card.place = Some(grant.place.clone());
             }
             card.shown = Some(shown);
-            let place = card.place.clone();
-            let masked = |text: String| match &place {
-                Some(place) => crate::mcp::masked(&text, place),
-                None => flottille_core::secrets::mask(&text, &std::env::vars_os().collect()),
-            };
+            let masked = |text: String| masks.text(&text);
             if let Some(title) = title.as_ref().and_then(said_by) {
                 card.title = masked(title);
             }

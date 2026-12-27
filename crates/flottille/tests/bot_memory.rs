@@ -1003,3 +1003,32 @@ fn a_bots_note_is_judged_against_its_own_memory_only() {
     let app = listed(&user, json!({"project": "app", "scope": "project"}));
     assert_eq!(app.len(), 1, "{app:#?}");
 }
+
+#[test]
+fn a_note_of_a_bot_removed_since_is_filed_without_its_messages() {
+    let user = user(json!([
+        {"when": "N-1 ·", "do": [memory(json!({"action": "drop", "notes": ["N-1"],
+            "why": "a test's note"}))]}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "hello", "Hello from the bot.");
+    user.call("bot.remove", json!({"bot": ada})).unwrap();
+    // A note its removal left, as one whose filing failed before is.
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let by = json!({"agent": ada, "session": ada, "place": "main", "bot": "Ada"}).to_string();
+    store
+        .execute(
+            "INSERT INTO memory_notes (project, agent, noted_by, at, text, batch) \
+             VALUES ('', ?1, ?2, 1000, 'Three lines at most', 1)",
+            [&ada, &by],
+        )
+        .unwrap();
+
+    user.call("memory.file_now", json!({})).unwrap();
+
+    no_note_waiting(&user);
+    let given = writer_prompts(&user).concat();
+    assert!(given.contains("Three lines at most"), "{given}");
+    assert!(given.contains("(none)"), "{given}");
+}

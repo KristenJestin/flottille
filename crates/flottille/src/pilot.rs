@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use flottille_core::paths::Paths;
 use flottille_core::protocol::{
-    AgentName, AgentRun, AgentSend, AgentTrees, WatchParams, WorkspaceCreate,
+    AgentName, AgentRead, AgentRun, AgentSend, AgentTrees, WatchParams, WorkspaceCreate,
 };
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
@@ -41,6 +41,8 @@ const ROOM: usize = 36_000;
 /// What a line of an event keeps of each text of its data, and of its whole.
 const EVENT_TEXT: usize = 500;
 const EVENT_LINE: usize = 2_000;
+/// What ends the line of an event whose texts are left out ([`shown_data`]).
+const LEFT_OUT: &str = " (its texts: agent_read, agent_status)";
 /// How long a list of tools may be cached: it never changes.
 const LIST_TTL_MS: u64 = 24 * 3600 * 1000;
 
@@ -257,7 +259,9 @@ const TOOLS: [Definition; 11] = [
         description: "Reads the daemon's events after an event number, oldest first, and says \
             the number to ask next. With wait_seconds (at most 90) and nothing new, it waits \
             for the next event instead of answering empty, and answers empty if none comes: \
-            the way to follow agents without polling. after 0 reads from the start.",
+            the way to follow agents without polling. What an agent said or did is left out of \
+            its events, but for its reports and questions: agent_read shows it. after 0 reads \
+            from the start.",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -351,8 +355,8 @@ fn weight(text: &str) -> usize {
 ///
 /// Nothing is masked of secrets again here: the daemon masks the texts it stores (an agent's
 /// messages, reports and questions, the arguments and reasons of a request, a failure's output;
-/// `docs/events.md`), and the door only shows what the daemon answers, so there is nothing
-/// unmasked left to leak.
+/// `docs/events.md`), and what an agent did and said of the secrets of its place too, as this door
+/// asks it to ([`ask_words`]).
 fn shown(outcome: Outcome) -> (String, bool) {
     let (text, limit, error) = match outcome {
         Outcome::Done(text) | Outcome::Held(text) => (text, RESULT_LIMIT, false),
@@ -425,6 +429,42 @@ fn ask(
         serde_json::to_value(params).map_err(|error| Outcome::Failed(error.to_string()))?;
     let mut client = Client::connect_or_start(paths).map_err(failure)?;
     client.request(method, params).map_err(failure)
+}
+
+/// What is said of the words of an agent of a daemon that cannot mask them.
+const OLDER: &str = "cannot be shown here: the Flottille it runs on is older than this one, and does \
+                     not mask the secrets of its project";
+
+/// [`ask`] for what agents did and said, `asked` saying that an agent reads it (`to_agent`). A daemon
+/// of before (one that runs on after an update) refuses that: it is asked as
+/// before then, and what it answers is given without a word of theirs.
+fn ask_words(
+    paths: &Paths,
+    method: &str,
+    asked: impl serde::Serialize,
+) -> std::result::Result<Value, Outcome> {
+    let mut params =
+        serde_json::to_value(asked).map_err(|error| Outcome::Failed(error.to_string()))?;
+    match ask(paths, method, &params) {
+        Err(Outcome::Refused(why)) if why.contains("unknown field `to_agent`") => {}
+        answer => return answer,
+    }
+    if let Some(params) = params.as_object_mut() {
+        params.remove("to_agent");
+    }
+    let mut answer = ask(paths, method, &params)?;
+    if method == "agent.read" {
+        // Nothing of it was read: it is read on from where it was asked.
+        return Ok(json!({
+            "agent": params["agent"],
+            "name": format!("agent {}", text(&params, "agent")),
+            "lines": [format!("What it was told and said {OLDER}.")],
+            "after": params["after"].as_u64().unwrap_or(0),
+            "more": false,
+        }));
+    }
+    crate::tree::states_alone(&mut answer, OLDER);
+    Ok(answer)
 }
 
 /// [`ask`], for a list: read whole.
@@ -657,12 +697,13 @@ fn agent_read(paths: &Paths, args: Value) -> Done {
         after: Option<u64>,
     }
     let asked: Read = arguments("agent_read", args)?;
-    let page = ask(
+    let page = ask_words(
         paths,
         "agent.read",
-        AgentName {
+        AgentRead {
             agent: asked.agent_id.clone(),
             after: asked.after,
+            to_agent: true,
         },
     )
     .map_err(|outcome| unknown_agent(outcome, &asked.agent_id))?;
@@ -850,12 +891,13 @@ fn agent_status(paths: &Paths, args: Value) -> Done {
                  agent: leave agent_id out to list them, or leave ended and before out",
             ));
         }
-        let status = ask(
+        let status = ask_words(
             paths,
             "agent.status",
-            AgentName {
+            AgentRead {
                 agent: id.clone(),
                 after: None,
+                to_agent: true,
             },
         )
         .map_err(|outcome| unknown_agent(outcome, id))?;
@@ -876,7 +918,7 @@ fn trees(
     listing: &Listing,
     before: Option<String>,
 ) -> std::result::Result<Value, Outcome> {
-    ask(
+    ask_words(
         paths,
         "agent.trees",
         AgentTrees {
@@ -884,6 +926,7 @@ fn trees(
             ended: listing.ended,
             before: before.clone(),
             needs_user: false,
+            to_agent: true,
         },
     )
     .map_err(|outcome| match &before {
@@ -910,12 +953,13 @@ fn agents_list(paths: &Paths, args: Value) -> Done {
                  out, or leave agent_id out to list the trees",
             ));
         }
-        let tree = ask(
+        let tree = ask_words(
             paths,
             "agent.tree",
-            AgentName {
+            AgentRead {
                 agent: id.clone(),
                 after: None,
+                to_agent: true,
             },
         )
         .map_err(|outcome| unknown_agent(outcome, id))?;
@@ -962,11 +1006,80 @@ fn short(value: &Value) -> Value {
     }
 }
 
+/// The fields of an event of an agent whose text names or counts something, never words of an agent
+/// nor of the user.
+const NAMING: [&str; 24] = [
+    "agent",
+    "bot",
+    "class",
+    "deliveries",
+    "delivery",
+    "gate",
+    "id",
+    "kind",
+    "led_by",
+    "note",
+    "outcome",
+    "parent",
+    "pilot",
+    "project",
+    "provider",
+    "request",
+    "role",
+    "run",
+    "session",
+    "state",
+    "status",
+    "stop_reason",
+    "to",
+    "tool",
+];
+
+/// The events of no agent: Flottille's own, and those of the user's projects.
+const OF_NO_AGENT: [&str; 6] = [
+    "daemon.",
+    "item.",
+    "items.",
+    "project.",
+    "provider.",
+    "workspace.",
+];
+
+/// The data of `event` as this door's caller, an agent itself, reads it, and whether something of it
+/// was left out: the texts of an agent, masked of the daemon's secrets alone, not of those of its
+/// place. What an agent reports and asks stays, masked of them as it was said.
+fn shown_data(event: &flottille_core::protocol::Event) -> (Value, bool) {
+    let Some(data) = event.data.as_object() else {
+        return (Value::Null, !event.data.is_null());
+    };
+    let of_none = OF_NO_AGENT.iter().any(|of| event.name.starts_with(of));
+    if of_none && !data.get("agent").is_some_and(Value::is_string) {
+        return (event.data.clone(), false);
+    }
+    // `true`: a report of 0.7.5-beta.54 kept in clear (`late_words::UNREAD`).
+    let said: &[&str] = match event.name.as_str() {
+        _ if data.get(crate::late_words::UNREAD) == Some(&Value::Bool(true)) => &[],
+        "agent.reported" => &["text", "waits_for"],
+        "agent.asked" => &["question", "questions"],
+        _ => &[],
+    };
+    let mut shown = data.clone();
+    shown.retain(|name, value| match value {
+        _ if said.contains(&name.as_str()) => true,
+        Value::Null | Value::Bool(_) | Value::Number(_) => true,
+        Value::String(_) => NAMING.contains(&name.as_str()),
+        Value::Array(held) => NAMING.contains(&name.as_str()) && held.iter().all(Value::is_string),
+        Value::Object(_) => false,
+    });
+    let left = shown.len() < data.len();
+    (Value::Object(shown), left)
+}
+
 fn event_line(event: &flottille_core::protocol::Event) -> String {
-    cut(
-        &format!("#{} {} {}", event.seq, event.name, short(&event.data)),
-        EVENT_LINE,
-    )
+    let (data, left) = shown_data(event);
+    let line = format!("#{} {} {}", event.seq, event.name, short(&data));
+    // Said at the end of each line: a page may hold one event alone.
+    cut(&line, EVENT_LINE) + if left { LEFT_OUT } else { "" }
 }
 
 fn events_since(paths: &Paths, args: Value) -> Done {
@@ -1113,7 +1226,7 @@ mod tests {
             .map(|seq| flottille_core::protocol::Event {
                 seq,
                 at: 0,
-                name: "agent.tool_call".into(),
+                name: "item.changed".into(),
                 data: json!({"items": (0..8).map(|_| "é".repeat(400)).collect::<Vec<_>>()}),
             })
             .collect();
@@ -1132,6 +1245,55 @@ mod tests {
         assert!(!text.contains(&format!("#{} ", cursor + 1)));
     }
 
+    /// A daemon of before, which refuses what it does not know of a request: `answer` to any other.
+    fn daemon_of_before(folder: &std::path::Path, answer: Value) -> Paths {
+        use std::io::{BufRead, BufReader, Write};
+        let paths = Paths {
+            runtime: folder.to_owned(),
+            state: folder.to_owned(),
+            config: folder.to_owned(),
+            data: folder.to_owned(),
+        };
+        let listener = std::os::unix::net::UnixListener::bind(paths.socket()).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let asked: Value = serde_json::from_str(&line).unwrap();
+                let why = "unknown field `to_agent`, expected `agent` or `after`";
+                let said = match asked["params"].get("to_agent") {
+                    Some(_) => json!({"id": asked["id"],
+                        "error": {"code": "invalid-params", "message": why}}),
+                    None => json!({"id": asked["id"], "result": answer}),
+                };
+                writeln!(stream, "{said}").unwrap();
+            }
+        });
+        paths
+    }
+
+    #[test]
+    fn a_daemon_of_before_that_masks_nothing_is_read_without_the_words_of_its_agents() {
+        let agent = json!({"id": "abc", "title": "The key", "role": "lead", "project": "app",
+            "state": "idle"});
+        let status = json!({"agent": agent, "name": "\"The key\" (agent abc)",
+            "line": "\"The key\" (agent abc), idle", "messages": ["The key is hunter2"]});
+        let page = json!({"agent": "abc", "name": "\"The key\" (agent abc)",
+            "lines": ["#8 said: The key is hunter2"], "after": 8, "more": true});
+        for (tool, answer) in [("agent_status", status), ("agent_read", page)] {
+            let folder = tempfile::tempdir().unwrap();
+            let paths = daemon_of_before(folder.path(), answer);
+
+            let (said, error) = shown(play(&paths, tool, json!({"agent_id": "abc"})));
+
+            assert!(!error, "{tool}: {said}");
+            assert!(said.contains("is older than this one"), "{tool}: {said}");
+            assert!(!said.contains("key"), "{tool}: {said}");
+            assert!(!said.contains("\"after\": 8"), "{tool}: {said}");
+        }
+    }
+
     #[test]
     fn no_event_is_said_with_the_way_to_wait_for_one() {
         let text = events_text(&[], 12, 12);
@@ -1140,27 +1302,95 @@ mod tests {
     }
 
     #[test]
+    fn an_event_of_an_agent_shows_none_of_its_texts_but_what_it_reports_and_asks() {
+        let line = |name: &str, data: Value| {
+            event_line(&flottille_core::protocol::Event {
+                seq: 7,
+                at: 0,
+                name: name.into(),
+                data,
+            })
+        };
+        let left_out = [
+            ("agent.message", json!({"agent": "a1", "text": "hunter2"})),
+            (
+                "agent.prompted",
+                json!({"agent": "a1", "text": "hunter2", "deliveries": ["d1"]}),
+            ),
+            (
+                "agent.tool_call",
+                json!({"agent": "a1", "raw_input": {"hunter2": 1}}),
+            ),
+            (
+                "agent.tool_served",
+                json!({"agent": "a1", "arguments": ["hunter2"]}),
+            ),
+            (
+                "run.started",
+                json!({"agent": null, "run": "r1", "line": "login hunter2"}),
+            ),
+            (
+                "memory.noted",
+                json!({"note": "N-1", "agent": "a1", "text": "hunter2"}),
+            ),
+            (
+                "workspace.removed",
+                json!({"agent": "a1", "why": "hunter2"}),
+            ),
+            ("something.new", json!({"said": "hunter2"})),
+            // Kept in clear by 0.7.5-beta.54.
+            (
+                "agent.reported",
+                json!({"agent": "a1", "text": "hunter2", "unread": true}),
+            ),
+        ];
+        for (name, data) in left_out {
+            let agent = data["agent"].is_string();
+            let said = line(name, data);
+            assert!(said.starts_with(&format!("#7 {name} ")), "{said}");
+            assert_eq!(said.contains("a1"), agent, "{said}");
+            assert!(said.ends_with(LEFT_OUT), "{said}");
+            assert!(!said.contains("hunter2"), "{said}");
+        }
+        let asked = json!({"agent": "a1", "question": "Which key?", "to": "user"});
+        for (name, data) in [
+            (
+                "agent.reported",
+                json!({"agent": "a1", "text": "All done.", "unread": "m1"}),
+            ),
+            ("agent.asked", asked),
+            ("daemon.started", json!({"version": "1.0.0", "pid": 4})),
+        ] {
+            let told = data.clone();
+            let said = line(name, data);
+            let texts = ["text", "question", "version"];
+            let text = texts.iter().find_map(|text| told[*text].as_str()).unwrap();
+            assert!(said.contains(text), "{said}");
+        }
+    }
+
+    #[test]
     fn a_long_text_of_an_event_is_cut() {
         let event = flottille_core::protocol::Event {
             seq: 7,
             at: 0,
-            name: "agent.message".into(),
+            name: "agent.reported".into(),
             data: json!({"agent": "a", "text": "é".repeat(5_000)}),
         };
         let line = event_line(&event);
-        assert!(line.starts_with("#7 agent.message "));
+        assert!(line.starts_with("#7 agent.reported "));
         assert!(line.chars().count() < 700, "{}", line.chars().count());
         assert!(line.contains("‹+"));
     }
 
     #[test]
     fn a_page_of_events_dense_in_markers_still_ends_with_its_cursor_once_shown() {
-        // What an agent said can be all markers: shown escaped, each grows, and the cursor line
+        // What an item says can be all markers: shown escaped, each grows, and the cursor line
         // after them must still be there.
         let dense = |seq: u64, marker: &str| flottille_core::protocol::Event {
             seq,
             at: 0,
-            name: "agent.message".into(),
+            name: "item.changed".into(),
             data: json!({"text": marker.repeat(500 / marker.len())}),
         };
         for marker in ["<flottille-note", "[flottille:", "</flottille-note"] {

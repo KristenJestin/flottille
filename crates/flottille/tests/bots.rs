@@ -460,6 +460,7 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
             "bot_create".to_owned(),
             "bots".to_owned(),
             "bot_send".to_owned(),
+            "listen".to_owned(),
         ])
         .collect();
     assert_eq!(bots, expected);
