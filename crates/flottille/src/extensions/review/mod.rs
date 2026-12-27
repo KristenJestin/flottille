@@ -845,6 +845,7 @@ async fn start(daemon: &Arc<Daemon>, session: &Agent) -> std::result::Result<Val
         });
         before.push(snapshot(&tree.path, &folder, &[]).await);
     }
+    crate::across::held_while("FLOTTILLE_TEST_HELD_REVIEW_FILE").await;
     if files.is_empty() && (round == 1 || open.is_empty()) {
         let bases: Vec<&str> = diffs.iter().map(|d| d.base.as_str()).collect();
         return Err(Failure::refused(match round {

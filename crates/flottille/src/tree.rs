@@ -1039,6 +1039,7 @@ pub fn launch_for_extension(
         Vec::new(),
     )?;
     before(&child).map_err(Failure::refused)?;
+    crate::across::held_here("FLOTTILLE_TEST_HELD_LAUNCH_FILE");
     agents::write_new(daemon, &child)?;
     self::brief(daemon, &child);
     Ok(child)

@@ -67,6 +67,8 @@ mod remote_child;
 mod remote_close;
 #[path = "../remote_code.rs"]
 mod remote_code;
+#[path = "../remote_commands.rs"]
+mod remote_commands;
 #[path = "../remote_deliveries.rs"]
 mod remote_deliveries;
 #[path = "../remote_documents.rs"]

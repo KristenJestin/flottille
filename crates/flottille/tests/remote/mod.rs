@@ -475,6 +475,8 @@ impl Phone {
 pub enum Held {
     /// A message is about to be written: nothing is changed.
     Before,
+    /// A review is about to be written, its change read: nothing is changed.
+    Review,
     /// What it asks is done, and nothing else is written.
     Done,
     /// All is written, and its answer is not sent.
@@ -485,6 +487,7 @@ impl Held {
     fn file(self) -> (&'static str, &'static str) {
         match self {
             Held::Before => ("FLOTTILLE_TEST_HELD_SEND_FILE", "held-send"),
+            Held::Review => ("FLOTTILLE_TEST_HELD_REVIEW_FILE", "held-review"),
             Held::Done => ("FLOTTILLE_TEST_HELD_MARK_FILE", "held-mark"),
             Held::Answer => ("FLOTTILLE_TEST_HELD_WRITE_FILE", "held-write"),
         }
@@ -510,7 +513,7 @@ impl Held {
 /// `user`, whose daemon stops where [`Held::hold`] says.
 pub fn holding(user: User) -> User {
     let mut user = user;
-    for held in [Held::Before, Held::Done, Held::Answer] {
+    for held in [Held::Before, Held::Review, Held::Done, Held::Answer] {
         let (variable, file) = held.file();
         let file = user.path(file);
         user = user.with_env(variable, file.to_str().unwrap());

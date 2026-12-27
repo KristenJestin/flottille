@@ -365,6 +365,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     return Ok(json!({"agent": agent.to_json(), "after": after, "delivery": id}));
                 }
                 let done = running.await;
+                crate::across::held_while("FLOTTILLE_TEST_HELD_COMMAND_FILE").await;
                 if let (Err(_), Some(id)) = (&done, &asked.delivery) {
                     daemon.write(|store| {
                         store.give_command_back(&agent.id, id)?;
