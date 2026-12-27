@@ -18,8 +18,8 @@ use flottille_core::paths::ensure_private_dir;
 use flottille_core::project::Project;
 use flottille_core::protocol::attached::{Marker, place};
 use flottille_core::protocol::{
-    AgentAnswer, AgentFile, AgentImage, AgentName, AgentRun, AgentSend, AgentTrees, FileUpload,
-    ImageUpload, TextUpload,
+    AgentAnswer, AgentFile, AgentImage, AgentName, AgentRead, AgentRun, AgentSend, AgentTrees,
+    FileUpload, ImageUpload, TextUpload,
 };
 use flottille_core::secrets::{self, Secrets};
 use flottille_core::store::{AgentChange, Store, now_ms};
@@ -683,9 +683,13 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             change_options(daemon, &agent, asked.model, asked.effort)
         }
         "agent.tree" => {
-            let asked: AgentName = serde_json::from_value(params)?;
+            let asked: AgentRead = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            Ok(json!({"agents": tree::tree(daemon, &agent)?}))
+            let tree = json!({"agents": tree::tree(daemon, &agent)?});
+            match asked.to_agent {
+                true => tree::told_to_an_agent(daemon, tree).await,
+                false => Ok(tree),
+            }
         }
         "agent.trees" => {
             let asked: AgentTrees = match params {
@@ -695,7 +699,11 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             if asked.needs_user {
                 return tree::needing_the_user(daemon, &asked);
             }
-            Ok(tree::trees(daemon, &asked)?)
+            let trees = tree::trees(daemon, &asked)?;
+            match asked.to_agent {
+                true => tree::told_to_an_agent(daemon, trees).await,
+                false => Ok(trees),
+            }
         }
         "agent.list" => {
             #[derive(serde::Deserialize, Default)]
@@ -791,13 +799,18 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(json!({"agents": listed, "more": more}))
         }
         "agent.read" => {
-            let asked: AgentName = serde_json::from_value(params)?;
+            let asked: AgentRead = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            let page = tree::conversation(daemon, &agent, asked.after.unwrap_or(0), &[])?;
-            Ok(
-                json!({"agent": agent.id, "name": tree::named(&agent), "lines": page.lines,
-                "after": page.after, "more": page.more}),
-            )
+            let after = asked.after.unwrap_or(0);
+            let (name, page) = match asked.to_agent {
+                true => tree::read_by_an_agent(daemon, &agent, after).await?,
+                false => (
+                    tree::named(&agent),
+                    tree::conversation(daemon, &agent, after, &[])?,
+                ),
+            };
+            Ok(json!({"agent": agent.id, "name": name, "lines": page.lines,
+                "after": page.after, "more": page.more}))
         }
         "agent.messages" => {
             let daemon = daemon.clone();
@@ -812,9 +825,13 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 .map_err(|error| Failure::new("unavailable", error.to_string()))?
         }
         "agent.status" => {
-            let asked: AgentName = serde_json::from_value(params)?;
+            let asked: AgentRead = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            Ok(tree::status_of(daemon, &agent)?)
+            let status = tree::status_of(daemon, &agent)?;
+            match asked.to_agent {
+                true => tree::told_to_an_agent(daemon, status).await,
+                false => Ok(status),
+            }
         }
         "agent.compact" => {
             let asked: AgentName = serde_json::from_value(params)?;

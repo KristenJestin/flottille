@@ -1692,7 +1692,8 @@ async fn status(daemon: &Daemon, grant: &Grant, caller: &Agent, args: Value) -> 
 /// What masks the words of children for `agent_status`, which waits for no folder: the secrets of
 /// each place, read once, or why its words are not shown now. That of the caller, where most work,
 /// was looked at as its call arrived.
-struct Shown(HashMap<PathBuf, Result<Vec<String>, String>>);
+#[derive(Default)]
+pub(crate) struct Shown(HashMap<PathBuf, Result<Vec<String>, String>>);
 
 impl Shown {
     fn new(grant: &Grant) -> Shown {
@@ -1716,10 +1717,60 @@ impl Shown {
         };
         known.map_err(|why| format!("{NOT_YET} ({why}); call agent_status again later"))
     }
+
+    /// Those of the places of `agents`, read side by side: nothing waits between the words it masks
+    /// ([`Shown::values`]).
+    pub(crate) async fn read(daemon: &Daemon, agents: &[Agent]) -> Shown {
+        let places: HashMap<&PathBuf, &Agent> =
+            agents.iter().map(|agent| (&agent.folder, agent)).collect();
+        let read = places.into_values().map(|agent| async move {
+            let read = |place: Place| async move { place.secrets_there().await };
+            let known = match crate::mcp::grant_of(daemon, agent) {
+                Ok(grant) => grant.place.at_once(read).await,
+                Err(why) => Err(why),
+            };
+            let known = match known {
+                Ok(values) => Ok(values),
+                Err(why) => Err(match place_is_gone(daemon, agent).await {
+                    true => NO_LONGER.to_owned(),
+                    false => format!("{NOT_YET} ({why})"),
+                }),
+            };
+            (agent.folder.clone(), known)
+        });
+        Shown(futures::future::join_all(read).await.into_iter().collect())
+    }
+
+    /// The secrets of the place of `agent`, or why its words are not shown now. An agent's folder is
+    /// the root of its place.
+    pub(crate) fn values(&self, agent: &Agent) -> Result<&Vec<String>, String> {
+        match self.0.get(&agent.folder) {
+            Some(known) => known.as_ref().map_err(Clone::clone),
+            None => Err(format!("{NOT_YET} ({})", crate::subscriptions::NOT_READ)),
+        }
+    }
+}
+
+/// Whether the place of `agent` is no more: its workspace was removed, or the copy of the pull request
+/// it reviewed, which goes with the review.
+pub(crate) async fn place_is_gone(daemon: &Daemon, agent: &Agent) -> bool {
+    match &agent.workspace {
+        Some(name) => daemon
+            .read(|store| store.workspace(&agent.project, name))
+            .is_ok_and(|found| found.is_none()),
+        None => {
+            agent.folder.starts_with(daemon.paths.reviews())
+                && !tokio::fs::try_exists(&agent.folder).await.unwrap_or(true)
+        }
+    }
 }
 
 /// What is said of an agent's words while its place does not answer.
 const NOT_YET: &str = "cannot be shown yet, as the secrets of its place cannot be read";
+
+/// What is said of them once its place is no more ([`place_is_gone`]).
+const NO_LONGER: &str = "can no longer be shown: its place was removed, and the secrets to mask in \
+                         it with it";
 
 /// How one child, or each of them, does: a line each, with the child's last messages when `full`.
 async fn states(
@@ -2431,6 +2482,149 @@ impl Said {
         }
         all.extend(between.iter().map(alone));
         all
+    }
+}
+
+/// `text` masked of `known`, a part of it cut already: a secret a cut left the start of shows none
+/// of it. A cut is said by `‹+12 chars›` ([`cut`]) or `…`.
+fn mask_cut(text: &str, known: &secrets::Secrets) -> String {
+    const CUTS: [char; 2] = ['‹', '…'];
+    let masked = known.mask(text);
+    masked
+        .split_inclusive(CUTS)
+        .map(|piece| match piece.strip_suffix(CUTS) {
+            Some(before) => known.mask_cut_end(before) + &piece[before.len()..],
+            None => piece.to_owned(),
+        })
+        .collect()
+}
+
+/// The page of the conversation of `agent` after the event `after`, and its name, as an agent outside
+/// Flottille reads them (`flottille mcp`): masked of the secrets of its place, or why they cannot be
+/// shown yet, a second later at most.
+pub(crate) async fn read_by_an_agent(
+    daemon: &Daemon,
+    agent: &Agent,
+    after: u64,
+) -> Result<(String, Page), Failure> {
+    let shown = Shown::read(daemon, std::slice::from_ref(agent)).await;
+    match shown.values(agent) {
+        Ok(values) => Ok((
+            crate::late_words::mask_with(&named(agent), values),
+            conversation(daemon, agent, after, values)?,
+        )),
+        Err(why) => Ok((
+            format!("agent {}", agent.id),
+            Page {
+                lines: vec![format!("What it was told and said {why}.")],
+                after,
+                more: false,
+            },
+        )),
+    }
+}
+
+/// The parts of `answer`, of `agent.status`, `agent.tree` or `agent.trees`, that each tell of one
+/// agent, its `agent`.
+fn told_of<'a>(answer: &'a mut Value, found: &mut Vec<&'a mut Value>) {
+    if answer["agent"].is_object() {
+        found.push(answer);
+        return;
+    }
+    match answer {
+        Value::Array(held) => {
+            for value in held {
+                told_of(value, found);
+            }
+        }
+        Value::Object(held) => {
+            for value in held.values_mut() {
+                told_of(value, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `answer`, of `agent.status`, `agent.tree` or `agent.trees`, as an agent outside Flottille reads
+/// it (`flottille mcp`), where the user's own clients read it as it is: masked of the secrets of the
+/// places its agents work in, each waited for a second at most. Of an agent whose place cannot be
+/// read, its state alone.
+pub(crate) async fn told_to_an_agent(daemon: &Daemon, mut answer: Value) -> Result<Value, Failure> {
+    let mut parts = Vec::new();
+    told_of(&mut answer, &mut parts);
+    let ids: Vec<&str> = parts
+        .iter()
+        .map(|part| part["agent"]["id"].as_str().unwrap_or_default())
+        .collect();
+    let agents: Vec<Option<Agent>> =
+        daemon.read(|store| ids.iter().map(|id| store.agent(id)).collect())?;
+    let found: Vec<Agent> = agents.iter().flatten().cloned().collect();
+    let shown = Shown::read(daemon, &found).await;
+    // All of them mask each part: an agent may be told of by the words of another.
+    let values: Vec<String> = shown.0.values().flatten().flatten().cloned().collect();
+    let known = secrets::Secrets::new(&std::env::vars_os().collect(), &values);
+    for (part, agent) in parts.into_iter().zip(&agents) {
+        let place = match agent {
+            Some(agent) => shown.values(agent).map(drop),
+            None => Err("cannot be shown: it is gone".to_owned()),
+        };
+        match place {
+            Ok(()) => mask_texts(part, &known),
+            Err(why) => state_alone(part, &why),
+        }
+    }
+    Ok(answer)
+}
+
+/// What names an agent and its place, which a caller gives back: never masked, never words of an
+/// agent.
+const NAMES: [&str; 6] = ["id", "role", "project", "workspace", "parent", "state"];
+
+/// Masks each text `value` holds, but the [`NAMES`].
+fn mask_texts(value: &mut Value, known: &secrets::Secrets) {
+    match value {
+        Value::String(text) => *text = mask_cut(text, known),
+        Value::Array(held) => held.iter_mut().for_each(|value| mask_texts(value, known)),
+        Value::Object(held) => held
+            .iter_mut()
+            .filter(|(name, value)| !(value.is_string() && NAMES.contains(&name.as_str())))
+            .for_each(|(_, value)| mask_texts(value, known)),
+        _ => {}
+    }
+}
+
+/// `part`, which tells of one agent, without its words, for `why`: a title and the line of a command
+/// are some.
+fn state_alone(part: &mut Value, why: &str) {
+    let of = |name: &str| part["agent"][name].clone();
+    let mut agent: serde_json::Map<String, Value> = NAMES
+        .map(|name| (name.to_owned(), of(name)))
+        .into_iter()
+        .collect();
+    agent.insert("depth".to_owned(), of("depth"));
+    let name = format!("agent {}", agent["id"].as_str().unwrap_or_default());
+    let doing = format!(
+        "{}; what it does and says {why}",
+        agent["state"].as_str().unwrap_or_default()
+    );
+    *part = json!({
+        "agent": agent,
+        "name": name,
+        "line": format!("{name}, {doing}"),
+        "doing": doing,
+        "waiting_on": part["waiting_on"],
+        "needs_user": part["needs_user"],
+        "messages": [],
+    });
+}
+
+/// [`state_alone`] of each agent `answer` tells of.
+pub(crate) fn states_alone(answer: &mut Value, why: &str) {
+    let mut parts = Vec::new();
+    told_of(answer, &mut parts);
+    for part in parts {
+        state_alone(part, why);
     }
 }
 
@@ -5396,6 +5590,19 @@ pub(crate) mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_secret_a_cut_left_the_start_of_shows_none_of_it() {
+        let known = secrets::Secrets::new(&Default::default(), &["hunter2-hunter2".to_owned()]);
+        let said = "ran `login hunter2-hunter‹+12 chars›` in api, then hunter2-hunter2…";
+
+        let masked = mask_cut(said, &known);
+
+        assert_eq!(
+            masked,
+            "ran `login [masked]‹+12 chars›` in api, then [masked]…"
+        );
     }
 
     #[test]

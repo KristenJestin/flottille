@@ -2265,7 +2265,7 @@ pub struct Masks {
 }
 
 impl Masks {
-    fn with(values: Vec<String>) -> Masks {
+    pub(crate) fn with(values: Vec<String>) -> Masks {
         Masks {
             env: std::env::vars_os().collect(),
             values,
