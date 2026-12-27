@@ -66,6 +66,7 @@ class PhoneViewTest {
         notices = notices,
         dismissed = dismissed,
         said = emptyList(),
+        asides = listOf(org.flottille.core.ffi.DocumentAside(1uL, "The week", "This document was removed.", "Ten merged.")),
         listed = listed,
         workspaces = workspaces,
     )

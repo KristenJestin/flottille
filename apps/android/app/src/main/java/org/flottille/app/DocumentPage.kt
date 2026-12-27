@@ -3,8 +3,13 @@ package org.flottille.app
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -31,46 +36,65 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.flottille.app.ui.ButtonKind
@@ -91,10 +115,12 @@ import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
 import org.flottille.core.Document
 import org.flottille.core.DocumentAgainst
+import org.flottille.core.DocumentAside
 import org.flottille.core.DocumentChoice
 import org.flottille.core.DocumentCompared
 import org.flottille.core.DocumentPassage
 import org.flottille.core.DocumentRow
+import org.flottille.core.DocumentSettled
 import org.flottille.core.DocumentText
 import org.flottille.core.DocumentVersion
 import org.flottille.core.DocumentWords
@@ -124,8 +150,7 @@ internal data class Reading(val document: String, val look: Look = Look.Text) {
     }
 }
 
-/** What a tap on a passage says: it is not corrected here yet. */
-internal const val CORRECTED_IN_WINDOW = "A document is corrected in the window"
+/** What a tap on a table says. */
 internal const val TABLE_IN_WINDOW = "A table is corrected in the window"
 
 /** From the screen's edge to the words of a passage, and how far what an item holds goes in. */
@@ -135,13 +160,30 @@ private val STEP = 18.dp
 /** How many of the items a passage is under it goes in by. */
 private const val DEEP = 6
 
+/** The passage in its field: [words] are typed in the text [from], in place of what it says there. */
+private data class Correcting(val passage: DocumentPassage, val from: String, val words: TextFieldValue) {
+    val typed: Boolean get() = words.text != passage.written
+}
+
+/** What the header says of a correction on its way, and for how long once its machine has it. */
+private const val SAVING = "Saving…"
+private const val SAVED = "Saved"
+private const val SAVED_FOR = 1_800L
+
+/** Where a correction is kept and followed: leaving its page, or turning the phone, stops none. */
+private val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
 /** How long after a last copy a machine said online is asked again. */
 private const val ASK_AGAIN = 5_000L
 
 /**
  * A document over the whole page (`docs/documents.md`, "On the phone"): read, against its versions, with
- * what both wrote to choose; a passage quoted or copied, the whole of it shared. It is read again as
- * its machine says it changed ([listed], its row in the rail), or answers again ([online]).
+ * what both wrote to choose; a passage corrected in place, quoted or copied, the whole of it shared. It is
+ * read again as its machine says it changed ([listed], its row in the rail), or answers again ([online]).
+ *
+ * A passage in its field is written in the text it was opened in: the page keeps that text until it is
+ * `Done` or cancelled. What is typed is a draft from the first key ([Drafts]); `Done`, it is the core's,
+ * which keeps it until its machine has it.
  */
 @Composable
 internal fun DocumentPage(
@@ -159,11 +201,15 @@ internal fun DocumentPage(
     unreachable: String,
     /** Whom Back goes back to, and a passage is quoted to. */
     whom: String,
+    /** Whose document it is. */
+    agent: String,
     onLook: (Look) -> Unit,
     /** None where there is no composer to quote into. */
     onQuote: ((String) -> Unit)?,
     onLink: (String) -> Unit,
     onToast: (String) -> Unit,
+    /** Says what went well, quietly; [onToast] what failed. */
+    onDone: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -175,16 +221,45 @@ internal fun DocumentPage(
     // What was chosen, or is being: it stays so until it is read again, which says what is left.
     val choosing = remember(document) { mutableStateListOf<Long>() }
     val chosen = remember(document) { mutableStateListOf<Long>() }
+    val context = LocalContext.current
+    val drafts = remember { Drafts(context) }
+    var correcting by remember(document) { mutableStateOf<Correcting?>(null) }
+    // What was read while a passage was in its field: shown once it is closed.
+    var later by remember(document) { mutableStateOf<DocumentText?>(null) }
+    // What was typed before the app went, or this page was left, is looked for once.
+    var looked by remember(document) { mutableStateOf(false) }
+    fun shows(got: DocumentText) {
+        val before = read
+        if (correcting == null || before == null) {
+            read = got
+        } else {
+            later = got
+            read = before.copy(lastCopy = got.lastCopy, at = got.at)
+        }
+    }
     LaunchedEffect(document, listed, online, again) {
         val settled = chosen.toSet()
         try {
-            read = phone.document(machine, document)
+            val got = phone.document(machine, document)
             refused = null
+            val typed = if (looked || readOnly) null else drafts.typed(machine, document)
+            looked = true
+            val there = typed?.let { if (it.from == got.text) got else phone.documentTypedIn(machine, document, it.from) }
+            val passage = there?.passages?.firstOrNull { it.corrected && it.place == typed?.place }
+            if (typed != null && there != null && passage != null && correcting == null) {
+                read = there.copy(lastCopy = got.lastCopy, versions = got.versions)
+                later = got
+                correcting = Correcting(passage, typed.from, TextFieldValue(typed.words, TextRange(typed.words.length)))
+            } else {
+                shows(got)
+            }
             choosing -= settled
             chosen -= settled
         } catch (why: PhoneException) {
             if (why.gone) {
                 onToast("This document was removed")
+                drafts.typed(machine, document)?.let { setAside(phone, drafts, it, REMOVED) }
+                correcting = null
                 onClose()
             } else {
                 refused = why.why
@@ -223,13 +298,69 @@ internal fun DocumentPage(
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() }
 
+    var saying by remember(document) { mutableStateOf<String?>(null) }
+    var keeping by remember(document) { mutableStateOf(false) }
+    val answers by rememberUpdatedState(online)
+    fun type(words: TextFieldValue) {
+        val field = correcting ?: return
+        if (keeping) return
+        correcting = field.copy(words = words)
+        if (words.text == field.words.text) return
+        drafts.type(Typed(machine, agent, document, read?.title.orEmpty(), field.from, field.passage.place, words.text))
+    }
+    /** Closes the field, if one is open, then goes on: with what is typed in it kept, or as it was. */
+    fun close(keep: Boolean, then: () -> Unit = {}) {
+        val field = correcting
+        if (keeping) return
+        if (field == null || !keep || !field.typed) {
+            if (field != null) drafts.untype(machine, document)
+            focus.clearFocus()
+            correcting = null
+            later?.let { read = it }
+            later = null
+            return then()
+        }
+        keeping = true
+        writes.launch {
+            val made = try {
+                phone.correctDocument(machine, document, read?.title.orEmpty(), field.from, field.passage.place, field.words.text)
+            } catch (why: PhoneException) {
+                // It is in its field still.
+                onToast("Not saved: ${why.why}")
+                return@launch
+            } finally {
+                keeping = false
+            }
+            drafts.untype(machine, document)
+            focus.clearFocus()
+            correcting = null
+            read = made.text ?: later ?: read
+            later = null
+            then()
+            if (made.write == 0L) return@launch
+            saying = SAVING
+            val settled = try {
+                phone.correctionSettled(made.write)
+            } catch (_: PhoneException) {
+                DocumentSettled.Waits
+            }
+            saying = if (settled is DocumentSettled.Saved) SAVED else null
+            if (settled is DocumentSettled.Saved) settled.notices.forEach(onDone)
+            // A machine that is off is said over the text.
+            if (settled is DocumentSettled.Waits && answers) onToast("Not saved yet: it is kept on this phone, and sent again")
+            again += 1
+            delay(SAVED_FOR)
+            if (saying == SAVED) saying = null
+        }
+    }
+
     fun choose(choice: DocumentChoice, take: Boolean) {
         if (choice.id in choosing) return
         choosing += choice.id
         scope.launch {
             try {
                 phone.choosePassage(machine, document, choice.id, take)
-                onToast(if (take) choice.taken else choice.kept)
+                onDone(if (take) choice.taken else choice.kept)
                 chosen += choice.id
             } catch (why: PhoneException) {
                 onToast("Not chosen: ${why.why}")
@@ -244,7 +375,7 @@ internal fun DocumentPage(
         scope.launch {
             try {
                 val made = phone.restoreDocument(machine, document, number)
-                onToast("Version $number is back, as version $made")
+                onDone(if (made != null) "Version $number is back, as version $made" else "Version $number goes back once $machine has it")
                 onLook(Look.Text)
                 again += 1
             } catch (why: PhoneException) {
@@ -259,7 +390,8 @@ internal fun DocumentPage(
     var choosingVersion by remember(document) { mutableStateOf(false) }
     var sharing by remember(document) { mutableStateOf(false) }
     val reader = rememberLazyListState()
-    BackHandler(enabled = open, onBack = onClose)
+    // Back closes the field first, with what is typed in it.
+    BackHandler(enabled = open) { if (correcting != null) close(keep = true) else onClose() }
     // It takes every tap: none falls to the conversation under it.
     Box(Modifier.fillMaxSize().background(palette.bg).pointerInput(Unit) { detectTapGestures { } }.testTag("document-page")) {
         Column(Modifier.fillMaxSize()) {
@@ -267,19 +399,25 @@ internal fun DocumentPage(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = Space.Xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(Icons.Back, "Back to $whom", onClose, Modifier.testTag("document-back"))
-                Spacer(Modifier.weight(1f))
-                read?.let { VersionButton(versionSaid(drawn, compared?.second, it)) { choosingVersion = true } }
-                IconButton(Icons.Share, "Share", { sharing = true }, Modifier.testTag("document-share"), enabled = read != null)
+                IconButton(Icons.Back, "Back to $whom", { close(keep = true, onClose) }, Modifier.testTag("document-back"))
+                Box(Modifier.weight(1f).padding(horizontal = Space.Xs), contentAlignment = Alignment.CenterEnd) {
+                    Crossfade(saying, animationSpec = Motion.spec(Motion.PANEL), label = "document saved") { said ->
+                        if (said != null) {
+                            Label(said, Modifier.testTag("document-saved").semantics { liveRegion = LiveRegionMode.Polite }, style = Type.Label, color = palette.mute)
+                        }
+                    }
+                }
+                read?.let { VersionButton(versionSaid(drawn, compared?.second, it)) { close(keep = true) { choosingVersion = true } } }
+                IconButton(Icons.Share, "Share", { close(keep = true) { sharing = true } }, Modifier.testTag("document-share"), enabled = read != null)
             }
             Hair()
-            Folding(read?.lastCopy == true) { CopyLine(phone, unreachable, read, zone, now) }
+            Folding(read?.lastCopy == true) { CopyLine(phone, unreachable, read, zone, now, corrects = !readOnly) }
             val look = drawn
             Folding(look != null && look != Look.Text) {
                 CompareBar(
                     compared = compared?.second,
-                    // Its machine alone has its versions; the last one is there already.
-                    restores = compared?.second?.let { it.from ?: it.to }?.takeIf { !readOnly && read?.lastCopy == false && it != read?.version },
+                    // The last one is there already.
+                    restores = compared?.second?.let { it.from ?: it.to }?.takeIf { !readOnly && it != read?.version },
                     enabled = !restoring,
                     onRestore = ::restore,
                     onClose = { onLook(Look.Text) },
@@ -291,16 +429,26 @@ internal fun DocumentPage(
                         null -> NotRead(refused) { again += 1 }
                         Look.Text -> read?.let { text ->
                             Passages(text.passages, reader) { passage, modifier, scroll ->
-                                PassageView(
-                                    passage,
-                                    modifier,
-                                    scroll,
-                                    onTap = { onToast(if (passage.kind == "table") TABLE_IN_WINDOW else CORRECTED_IN_WINDOW) },
-                                    onHold = { held = passage },
-                                    onLink = onLink,
-                                    onCopied = { onToast(COPIED) },
-                                ) { choice ->
-                                    ChoiceCard(choice, choice.id !in choosing, onLink, if (readOnly || text.lastCopy) null else ({ take -> choose(choice, take) }))
+                                val field = correcting?.takeIf { passage.corrected && it.passage.place == passage.place }
+                                InPlace(field, modifier, { words -> PassageField(passage, words, reader, ::type) }) {
+                                    PassageView(
+                                        passage,
+                                        Modifier,
+                                        scroll,
+                                        onTap = when {
+                                            readOnly -> null
+                                            // As a tap beside a field: it closes it.
+                                            correcting != null -> ({ close(keep = true) })
+                                            passage.kind == "table" -> ({ onDone(TABLE_IN_WINDOW) })
+                                            !passage.corrected -> null
+                                            else -> ({ correcting = Correcting(passage, text.text, TextFieldValue(passage.written, TextRange(passage.written.length))) })
+                                        },
+                                        onHold = { if (correcting == null) held = passage },
+                                        onLink = onLink,
+                                        onCopied = { onDone(COPIED) },
+                                    ) { choice ->
+                                        ChoiceCard(choice, choice.id !in choosing, onLink, if (readOnly) null else ({ take -> close(keep = true) { choose(choice, take) } }))
+                                    }
                                 }
                             }
                         }
@@ -311,16 +459,17 @@ internal fun DocumentPage(
                             val first = remember { against.passages.indexOfFirst { it.change.isNotEmpty() } }
                             val state = rememberLazyListState((first - 1).coerceAtLeast(0))
                             Passages(against.passages, state) { passage, modifier, scroll ->
-                                PassageView(passage, modifier, scroll, null, { held = passage }, onLink, { onToast(COPIED) }) {}
+                                PassageView(passage, modifier, scroll, null, { held = passage }, onLink, { onDone(COPIED) }) {}
                             }
                         }
                     }
                 }
             }
+            Folding(correcting != null) { CorrectBar(enabled = !keeping, { close(keep = false) }, { close(keep = true) }) }
         }
-        PassageSheet(held, whom, { held = null }, onToast, onQuote?.let { quote -> { words: String -> quote(words); onClose() } })
+        PassageSheet(held, whom, { held = null }, onDone, onQuote?.let { quote -> { words: String -> quote(words); onClose() } })
         VersionSheet(choosingVersion, phone, unreachable, read, zone, now, { choosingVersion = false }, onLook)
-        ShareSheet(sharing, read, { sharing = false }, onToast)
+        ShareSheet(sharing, read, { sharing = false }, onDone)
     }
 }
 
@@ -360,7 +509,7 @@ private fun VersionButton(said: String, onOpen: () -> Unit) {
 
 /** Its machine does not answer: what is read is its last copy, and from when. */
 @Composable
-private fun CopyLine(phone: Phone, unreachable: String, read: DocumentText?, zone: ZoneId, now: () -> Long) {
+private fun CopyLine(phone: Phone, unreachable: String, read: DocumentText?, zone: ZoneId, now: () -> Long, corrects: Boolean) {
     val palette = LocalPalette.current
     val twelve = !android.text.format.DateFormat.is24HourFormat(LocalContext.current)
     // It says when until it is folded away.
@@ -369,7 +518,7 @@ private fun CopyLine(phone: Phone, unreachable: String, read: DocumentText?, zon
     if (read?.lastCopy == true) said = unreachable
     Column(Modifier.fillMaxWidth().background(palette.side)) {
         Label(
-            "$said: this is its last copy, from ${phone.timeSaid(at, now(), zone, twelve)}.",
+            "$said: this is its last copy, from ${phone.timeSaid(at, now(), zone, twelve)}." + if (corrects) " What you correct goes there once it is back." else "",
             Modifier.padding(horizontal = EDGE, vertical = 10.dp).testTag("document-copy"),
             style = Type.Label,
             color = palette.mute,
@@ -409,6 +558,149 @@ private fun CompareBar(compared: DocumentCompared?, restores: Long?, enabled: Bo
     }
 }
 
+/** What is done of the passage in its field, over the keyboard. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CorrectBar(enabled: Boolean, onCancel: () -> Unit, onDone: () -> Unit) {
+    val palette = LocalPalette.current
+    Column(Modifier.fillMaxWidth().background(palette.side).testTag("correct-bar")) {
+        Hair()
+        FlowRow(
+            Modifier.fillMaxWidth().padding(start = EDGE, top = 6.dp, end = Space.Md, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+            verticalArrangement = Arrangement.spacedBy(Space.Xs),
+        ) {
+            Label("Correcting this passage", Modifier.align(Alignment.CenterVertically).weight(1f).widthIn(min = 140.dp), style = Type.Label, color = palette.mute)
+            Row(Modifier.align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(Space.Xs)) {
+                FButton("Cancel", onCancel, Modifier.testTag("correct-cancel"), kind = ButtonKind.Ghost, enabled = enabled)
+                FButton("Done", onDone, Modifier.testTag("correct-done"), kind = ButtonKind.Primary, enabled = enabled)
+            }
+        }
+    }
+}
+
+/** A passage, or its field in its place while it is corrected: one fades into the other, and the height goes with it. */
+@Composable
+private fun InPlace(correcting: Correcting?, modifier: Modifier, field: @Composable (TextFieldValue) -> Unit, passage: @Composable () -> Unit) {
+    // The field that leaves says what it said.
+    var last by remember { mutableStateOf(correcting?.words) }
+    if (correcting != null) last = correcting.words
+    AnimatedContent(
+        correcting != null,
+        modifier,
+        transitionSpec = {
+            fadeIn(Motion.spec(Motion.HOVER)) togetherWith fadeOut(Motion.spec(Motion.HOVER)) using SizeTransform { _, _ -> Motion.spec(Motion.PANEL) }
+        },
+        label = "passage corrected",
+    ) { open -> if (open) field(last ?: TextFieldValue()) else passage() }
+}
+
+/** The field of a passage, where it stood and as it was drawn: the line that is typed stays in sight, over the keyboard. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PassageField(passage: DocumentPassage, words: TextFieldValue, list: LazyListState, onWords: (TextFieldValue) -> Unit) {
+    val palette = LocalPalette.current
+    val title = passage.kind == "title"
+    val focus = remember { FocusRequester() }
+    val sight = remember { BringIntoViewRequester() }
+    var drawn by remember { mutableStateOf<TextLayoutResult?>(null) }
+    // The keyboard takes of the list's height as it opens.
+    val high by remember(list) { derivedStateOf { list.layoutInfo.viewportSize.height } }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(words, drawn, high) {
+        drawn?.let { sight.bringIntoView(it.getCursorRect(minOf(words.selection.end, it.layoutInput.text.length))) }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(palette.card)
+            .border(1.dp, palette.line2)
+            .padding(
+                start = EDGE + if (title) 0.dp else inward(passage.level),
+                top = if (title && passage.level > 1) 20.dp else 6.dp,
+                end = EDGE,
+                bottom = 6.dp,
+            ),
+    ) {
+        // A task is typed with its box.
+        if (!passage.written.contains(TASK)) Mark(passage.mark)
+        BasicTextField(
+            value = words,
+            onValueChange = onWords,
+            textStyle = (if (title) titleStyle(passage.level) else Body).copy(color = palette.text),
+            cursorBrush = SolidColor(palette.acc),
+            onTextLayout = { drawn = it },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier
+                .weight(1f)
+                .bringIntoViewRequester(sight)
+                .focusRequester(focus)
+                .testTag("passage-field")
+                .semantics { contentDescription = "This passage" },
+        )
+    }
+}
+
+/** What a task is typed with. */
+private val TASK = Regex("^\\S+\\s+\\[[ xX]]")
+
+/** Why what was typed in a document has nowhere to go. */
+internal const val REMOVED = "This document was removed."
+
+/** What was typed and not `Done` goes nowhere any more, for [why]: it is said, and no draft. */
+internal suspend fun setAside(phone: Phone, drafts: Drafts, typed: Typed, why: String) {
+    // One that said it before left none.
+    if (drafts.typed(typed.machine, typed.document) == null) return
+    drafts.untype(typed.machine, typed.document)
+    try {
+        phone.setWordsAside(typed.title, typed.words, why)
+    } catch (_: PhoneException) {
+        // It stays a draft, said at the next start.
+        drafts.type(typed)
+    }
+}
+
+/** Words the user wrote in a document that no machine took, one after the other: theirs to copy, and to let go. */
+@Composable
+internal fun AsideSheet(phone: Phone, asides: List<DocumentAside>, onToast: (String) -> Unit, onDone: (String) -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    // Put off, one is said again at the next start.
+    var later by rememberSaveable { mutableStateOf(emptyList<Long>()) }
+    val aside = asides.firstOrNull { it.id !in later }
+    // Its words stay while it goes down.
+    var last by remember { mutableStateOf(aside) }
+    if (aside != null) last = aside
+    Sheet(aside != null, "Your words were not saved", "aside-sheet", { aside?.let { later = later + it.id } }) {
+        val shown = last ?: return@Sheet
+        Label(
+            "What you wrote in “${shown.title}”. ${shown.why}",
+            Modifier.padding(horizontal = EDGE, vertical = Space.Sm).testTag("aside-why"),
+            color = LocalPalette.current.mute,
+        )
+        BasicText(
+            shown.words,
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = EDGE, vertical = Space.Sm).testTag("aside-words"),
+            style = Body.copy(color = LocalPalette.current.text),
+        )
+        Column(Modifier.padding(horizontal = 5.dp)) {
+            SheetRow("Copy", null, "aside-copy", first = true) {
+                clipboard.setText(AnnotatedString(shown.words))
+                onDone(COPIED)
+            }
+            SheetRow("Let them go", "They are nowhere else", "aside-go") {
+                scope.launch {
+                    try {
+                        phone.letAsideGo(shown.id)
+                    } catch (why: PhoneException) {
+                        onToast(why.why)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Nothing of it is read yet, or it could not be. */
 @Composable
 private fun NotRead(refused: String?, onAgain: () -> Unit) {
@@ -427,7 +719,7 @@ private fun Passages(passages: List<DocumentPassage>, state: LazyListState, row:
     val keys = remember(passages) {
         val seen = mutableMapOf<Int, Int>()
         passages.map { passage ->
-            val said = passage.copy(mine = false, choices = emptyList()).hashCode()
+            val said = passage.copy(mine = false, choices = emptyList(), place = 0).hashCode()
             "$said:${seen.merge(said, 1, Int::plus)}"
         }
     }
@@ -501,6 +793,7 @@ private fun PassageView(
                 .combinedClickable(
                     source,
                     indication = null,
+                    onClickLabel = if (onTap != null && passage.corrected) "Correct" else null,
                     onLongClickLabel = "Quote or copy",
                     onLongClick = onHold,
                     onClick = onTap ?: {},
@@ -646,7 +939,7 @@ private fun wordsOf(passage: DocumentPassage): String =
 
 /** What is done with the passage held. */
 @Composable
-private fun PassageSheet(held: DocumentPassage?, whom: String, onClose: () -> Unit, onToast: (String) -> Unit, onQuote: ((String) -> Unit)?) {
+private fun PassageSheet(held: DocumentPassage?, whom: String, onClose: () -> Unit, onDone: (String) -> Unit, onQuote: ((String) -> Unit)?) {
     val palette = LocalPalette.current
     val clipboard = LocalClipboardManager.current
     // Its words stay while it goes down.
@@ -670,7 +963,7 @@ private fun PassageSheet(held: DocumentPassage?, whom: String, onClose: () -> Un
             }
             SheetRow("Copy", null, "passage-copy") {
                 clipboard.setText(AnnotatedString(words))
-                onToast(COPIED)
+                onDone(COPIED)
                 onClose()
             }
         }
@@ -737,7 +1030,7 @@ private fun versionLine(version: DocumentVersion, mine: Boolean, author: String,
 
 /** The whole text, copied or handed to the phone's own sheet. */
 @Composable
-private fun ShareSheet(visible: Boolean, read: DocumentText?, onClose: () -> Unit, onToast: (String) -> Unit) {
+private fun ShareSheet(visible: Boolean, read: DocumentText?, onClose: () -> Unit, onDone: (String) -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     Sheet(visible, "Share", "share-sheet", onClose) {
@@ -745,7 +1038,7 @@ private fun ShareSheet(visible: Boolean, read: DocumentText?, onClose: () -> Uni
         Column(Modifier.padding(horizontal = 5.dp)) {
             SheetRow("Copy as Markdown", null, "share-copy", first = true) {
                 clipboard.setText(AnnotatedString(text.text))
-                onToast(COPIED)
+                onDone(COPIED)
                 onClose()
             }
             SheetRow("Share…", "Its Markdown, by your phone", "share-system") {

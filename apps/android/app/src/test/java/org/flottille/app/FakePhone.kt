@@ -319,7 +319,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     }
 
     /** As its machine: nothing of that passage is left to choose. */
-    override suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) {
+    override suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean): Boolean {
         refuse("choosePassage")
         chosen += choice to take
         val read = documents.getValue(document)
@@ -328,12 +328,56 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
             passage.copy(markdown = if (take) chosen.other.joinToString("\n\n") { it.markdown } else passage.markdown, choices = passage.choices - chosen)
         }
         documents[document] = read.copy(passages = passages)
+        return !waits
     }
 
-    override suspend fun restoreDocument(machine: String, document: String, number: Long): Long {
+    override suspend fun restoreDocument(machine: String, document: String, number: Long): Long? {
         refuse("restoreDocument")
         restored += number
-        return documents.getValue(document).version + 1
+        return if (waits) null else documents.getValue(document).version + 1
+    }
+
+    /** A passage corrected as the core was given it: from which text, at which place, and what was typed. */
+    data class Corrected(val document: String, val title: String, val from: String, val place: Int, val words: String)
+
+    val corrections = mutableListOf<Corrected>()
+
+    /** The machine of the documents does not answer: what is written there waits. */
+    var waits = false
+
+    /** What a correction becomes; held until it is completed. */
+    var settles: org.flottille.core.DocumentSettled = org.flottille.core.DocumentSettled.Saved()
+    var settling: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    /** As the core: the document is as it says now, with the passage as it was typed. */
+    override suspend fun correctDocument(machine: String, document: String, title: String, from: String, place: Int, words: String): org.flottille.core.DocumentCorrection {
+        refuse("correctDocument")
+        corrections += Corrected(document, title, from, place, words)
+        val read = documents[document] ?: return org.flottille.core.DocumentCorrection(corrections.size.toLong(), null)
+        val made = read.copy(
+            text = "$from\n$words",
+            passages = read.passages.map { if (it.corrected && it.place == place) it.copy(markdown = words, written = words, mine = true) else it },
+        )
+        documents[document] = made
+        return org.flottille.core.DocumentCorrection(corrections.size.toLong(), made)
+    }
+
+    /** What a document said, by its text. */
+    val former = mutableMapOf<String, DocumentText>()
+
+    override suspend fun documentTypedIn(machine: String, document: String, from: String): DocumentText = former.getValue(from)
+
+    override suspend fun correctionSettled(write: Long): org.flottille.core.DocumentSettled {
+        settling?.await()
+        return if (waits) org.flottille.core.DocumentSettled.Waits else settles
+    }
+
+    override suspend fun setWordsAside(title: String, words: String, why: String) {
+        state.value = state.value.copy(asides = state.value.asides + org.flottille.core.DocumentAside(state.value.asides.size + 1L, title, why, words))
+    }
+
+    override suspend fun letAsideGo(aside: Long) {
+        state.value = state.value.copy(asides = state.value.asides.filter { it.id != aside })
     }
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) {

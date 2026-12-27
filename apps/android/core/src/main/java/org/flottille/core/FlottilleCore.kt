@@ -183,9 +183,24 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) =
         core.choosePassage(machine, document, choice.toULong(), take)
 
-    /** Puts a version of a document back (`document.restore`). */
-    suspend fun restoreDocument(machine: String, document: String, number: Long): Long =
-        core.restoreDocument(machine, document, number.toULong()).toLong()
+    /** Puts a version of a document back (`document.restore`): none while it waits for its machine. */
+    suspend fun restoreDocument(machine: String, document: String, number: Long): Long? =
+        core.restoreDocument(machine, document, number.toULong())?.toLong()
+
+    /** The user made `words` of the passage `place` of `from`: kept on the phone, then sent (`document.edit`). */
+    suspend fun correctDocument(machine: String, document: String, title: String, from: String, place: Int, words: String) =
+        core.correctDocument(machine, document, title, from, place.toUInt(), words)
+
+    /** The document as it said `from`, which a passage typed here is written in. */
+    suspend fun documentTypedIn(machine: String, document: String, from: String) = core.documentTypedIn(machine, document, from)
+
+    /** What became of a correction. */
+    suspend fun correctionSettled(write: Long) = core.correctionSettled(write.toULong())
+
+    /** Words typed in a document that nothing takes any more: shown until the user lets them go. */
+    fun setWordsAside(title: String, words: String, why: String) = core.setWordsAside(title, words, why)
+
+    fun letAsideGo(aside: Long) = core.letAsideGo(aside.toULong())
 
     /** The answers to the ask `asked`, one [Reply] per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =

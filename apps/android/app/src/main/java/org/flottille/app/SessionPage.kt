@@ -558,6 +558,15 @@ fun SessionPage(
     val documentOpen = animateFloatAsState(if (reading != null) 1f else 0f, Motion.spec(Motion.PANEL), label = "document over the page")
     val underDocument = covered(reading != null)
 
+    // What was typed in a document removed since goes nowhere: it is said, its page never opened.
+    LaunchedEffect(key, page?.documents, page?.documentsRead) {
+        if (follows && page?.documentsRead == true) {
+            val drafts = Drafts(context)
+            val there = page.documents.map { it.id }
+            drafts.typed().filter { it.machine == key.machine && it.agent == key.agent && it.document !in there }.forEach { setAside(phone, drafts, it, REMOVED) }
+        }
+    }
+
     // A page of the bot's settings is over this one, whole.
     var underSettings by remember(key) { mutableStateOf(false) }
 
@@ -815,6 +824,7 @@ fun SessionPage(
                     zone = zone,
                     now = now,
                     whom = bot?.name ?: "the agent",
+                    agent = key.agent,
                     onLook = { look -> if (reading != null) reading = Reading(shown.document, look) },
                     onQuote = if (!composing) null else ({ passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage, "", 0)
@@ -823,6 +833,7 @@ fun SessionPage(
                     // The phone cut from its hub knows nothing of the machine.
                     unreachable = if (view.hub.isEmpty()) offlineSentence(key.machine, machine, zone) else "${key.machine} is not reachable",
                     onToast = onToast,
+                    onDone = onDone,
                     onClose = { reading = null },
                 )
             }
