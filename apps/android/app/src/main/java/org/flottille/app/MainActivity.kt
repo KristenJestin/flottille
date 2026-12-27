@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
     // Held by a model, which a rotation keeps: the share is read once, so the activity must not
     // lose what it read.
     private val incoming: Incoming by viewModels()
+    private val viewer: PictureViewer by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -145,6 +146,7 @@ class MainActivity : ComponentActivity() {
                 background = background,
                 sounds = sounds,
                 updates = (application as FlottilleApplication).updates,
+                viewer = viewer,
             )
         }
     }
