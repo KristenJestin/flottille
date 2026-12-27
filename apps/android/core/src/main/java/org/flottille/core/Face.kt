@@ -90,7 +90,7 @@ class FaceLife(id: String, expression: String, look: FaceLook) {
         private const val AT_EASE = 4
         private const val DRAWN = 8
 
-        private fun crossing(look: FaceLook) = Look(look.head, look.colour, look.mouth, look.eyes, look.top, look.mark, look.temper)
+        internal fun crossing(look: FaceLook) = Look(look.head, look.colour, look.mouth, look.eyes, look.top, look.mark, look.temper)
 
         /** A look as the core says it. */
         internal fun look(look: Look) = FaceLook(look.head, look.colour, look.mouth, look.eyes, look.top, look.mark, look.temper)

@@ -400,7 +400,7 @@ fn agent_launch_with_new_workspace_is_judged_the_same() {
     let created = held(mcp.call("workspace", json!({"action": "create", "name": "a"})));
     let launched = held(mcp.call(
         "agent_launch",
-        json!({"title": "worker", "brief": "Write the tests.", "new_workspace": "a", "kind": "handed"}),
+        json!({"title": "worker", "brief": "Write the tests.", "base": "base branch", "new_workspace": "a", "kind": "handed"}),
     ));
     let (created, launched) = (request(&user, created), request(&user, launched));
     assert_eq!(launched["class"], "base", "{launched}");
@@ -2359,7 +2359,7 @@ fn a_rename_that_cannot_be_done_is_refused_before_anything_is_asked() {
 /// A session for the user in the new workspace `login`, with `more` arguments.
 fn launch_in_login(mcp: &Mcp, more: Value) -> Answer {
     let mut asked = json!({"title": "Pickup dashboard", "brief": "Build it.", "kind": "handed",
-        "new_workspace": "login"});
+        "base": "base branch", "new_workspace": "login"});
     asked
         .as_object_mut()
         .unwrap()
@@ -2434,7 +2434,7 @@ fn the_launch_card_shows_the_branch_that_will_be_made() {
     let number = held(mcp.call(
         "agent_launch",
         json!({"title": "Other", "brief": "Build it.", "kind": "handed",
-            "new_workspace": "other"}),
+            "base": "base branch", "new_workspace": "other"}),
     ));
     let says = request(&user, number)["says"].to_string();
     assert!(
@@ -2478,7 +2478,7 @@ fn the_launch_card_shows_the_base_chosen_and_refuses_one_the_workspace_cannot_us
     let number = held(launch_in_login(&mcp, json!({"base": {".": "main"}})));
     let says = request(&user, number)["says"].to_string();
     assert!(
-        says.contains("The repository . starts from main, in place of its base rule"),
+        says.contains("It starts from main as origin has it, fetched once allowed"),
         "{says}"
     );
     answer(&user, "deny", number);

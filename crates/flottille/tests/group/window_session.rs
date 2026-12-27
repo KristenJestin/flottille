@@ -27,6 +27,8 @@ mod window_bot_chat;
 mod window_bot_conversation;
 #[path = "../window_bot_create.rs"]
 mod window_bot_create;
+#[path = "../window_bot_listens.rs"]
+mod window_bot_listens;
 #[path = "../window_bot_no_queue.rs"]
 mod window_bot_no_queue;
 #[path = "../window_bot_questions.rs"]
@@ -47,6 +49,8 @@ mod window_cards;
 mod window_catch_up;
 #[path = "../window_charts.rs"]
 mod window_charts;
+#[path = "../window_choices_kept.rs"]
+mod window_choices_kept;
 #[path = "../window_code_colours.rs"]
 mod window_code_colours;
 #[path = "../window_commit_checks.rs"]

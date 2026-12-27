@@ -433,7 +433,7 @@ fn a_late_save_does_not_close_an_entry_form_opened_since(cx: &mut TestAppContext
     let edited = flottille_window::memory::Entry::of(&entry(&user, &id)).unwrap();
     for (typed, said) in [
         ("The staging database is reset", "is in the memory"),
-        ("Acme resets its staging", "The entry was not kept"),
+        ("Acme resets its staging", "was not kept as you wrote it"),
     ] {
         form.update_in(cx, |form, window, cx| match said {
             "is in the memory" => form.open_new(Vec::new(), window, cx),

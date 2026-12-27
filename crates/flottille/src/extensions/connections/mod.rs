@@ -2704,7 +2704,7 @@ fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
                 .map_err(|why| Failure::refused(&why)),
                 (Err(failure), _) | (_, Err(failure)) => Err(failure),
             },
-            "connection.proposed" => requests::proposed(&daemon, &params),
+            "connection.proposed" => requests::proposed(&daemon, &params).await,
             "connection.share_entry" | "connection.bind_entry" => {
                 requests::widened(&daemon, &method, &params).await
             }

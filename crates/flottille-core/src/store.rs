@@ -60,6 +60,7 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 
 mod bots;
 mod documents;
+mod listens;
 use bots::NOT_A_BOT;
 pub use documents::{DocumentCopy, TakenWrite};
 /// The code of one repository that travelled for a launch (`travels`).
@@ -2147,6 +2148,39 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- The agent a request's launch started (#2496), once it was played: what the request kept of
     -- its brief is masked again once that agent's workspace is ready. NULL for any other request.
     ALTER TABLE approval_requests ADD COLUMN started TEXT;
+"#,
+    ),
+    (
+        "runs_listed",
+        r#"
+    -- `run.list` is asked at each refresh of a window (#2512). A run's row holds what it printed,
+    -- 64 KiB at most: the runs going on, and the last ones an agent ended, are found by these
+    -- alone, however many runs the store keeps.
+    CREATE INDEX runs_running ON runs (agent, started_at) WHERE state = 'running';
+    CREATE INDEX runs_ended ON runs (agent, ended_at, id)
+        WHERE state != 'running' AND dismissed = 0;
+"#,
+    ),
+    (
+        "bot_listens",
+        r#"
+    -- What a bot listens to of what the user's programs announce (#2365, `docs/bots.md`, "What it
+    -- listens to"), for good: `asked` is the title, the program, its events, the condition and the
+    -- note, `heard` what came of it lately and what waits to be told, both JSON.
+    CREATE TABLE bot_listens (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        bot     TEXT NOT NULL,
+        asked   TEXT NOT NULL,
+        paused  INTEGER NOT NULL DEFAULT 0,
+        heard   TEXT NOT NULL DEFAULT '{}',
+        made_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX bot_listens_by_bot ON bot_listens (bot);
+    -- The events other machines sent that were taken, the last ones: one sent again is taken once.
+    CREATE TABLE announced_ids (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id  TEXT NOT NULL UNIQUE
+    ) STRICT;
 "#,
     ),
     (
@@ -4927,6 +4961,15 @@ impl Store {
         Ok(())
     }
 
+    /// Gives the delivery `id` another body while the agent has not taken it; whether it still
+    /// waited.
+    pub fn rewrite_queued(&self, id: &str, body: &str) -> Result<bool> {
+        Ok(self.connection.execute(
+            "UPDATE deliveries SET body = ?2 WHERE id = ?1 AND state = 'queued'",
+            params![id, body],
+        )? > 0)
+    }
+
     /// The agent's deliveries in one state, oldest first.
     pub fn deliveries(&self, agent: &str, state: &str) -> Result<Vec<Delivery>> {
         let mut statement = self.connection.prepare_cached(&format!(
@@ -5001,6 +5044,19 @@ impl Store {
              AND json_extract(e.data, '$.by') = 'agent'",
         )?;
         let rows = statement.query_map(params![agent], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The asks of the agent closed with no answer, as their words were `shown` by another ask or are
+    /// `lost` (`agent.answered`, `why`).
+    pub fn asks_closed(&self, agent: &str) -> Result<Vec<u64>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT json_extract(e.data, '$.asked') \
+             FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = 'agent.answered' \
+             AND json_extract(e.data, '$.why') IN ('shown', 'lost')",
+        )?;
+        let rows = statement.query_map(params![agent], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -6543,7 +6599,7 @@ impl Store {
         // which said only when they change would vanish at its next list of sessions (#2105).
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
         for part in [
-            "projects", "pilots", "routines", "words", "bots", "looks", "cards",
+            "projects", "pilots", "routines", "words", "bots", "looks", "cards", "listens",
         ] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
@@ -10412,6 +10468,7 @@ mod tests {
                 resumed: false,
                 resumed_branch: None,
                 laid: None,
+                brought: None,
             }],
             steps: vec![
                 Step {
@@ -13709,18 +13766,28 @@ mod tests {
         assert_eq!(store.agents_with_runs().unwrap(), [agent]);
     }
 
+    /// #2512: a list of runs is found by an index that holds the runs listed only, so that a long
+    /// history makes it no slower: no row is read, with all it printed, to be left out.
     #[test]
-    fn runs_are_looked_up_by_agent_through_an_index() {
-        let store = Store::open_in_memory().unwrap();
-        let plan: String = store
-            .connection
-            .query_row(
-                "EXPLAIN QUERY PLAN SELECT id FROM runs WHERE agent = 'a' AND state = 'running'",
-                [],
-                |row| row.get(3),
-            )
-            .unwrap();
-        assert!(plan.contains("runs_by_agent"), "{plan}");
+    fn the_runs_listed_are_found_without_reading_the_others() {
+        let mut store = Store::open_in_memory().unwrap();
+        let agents = ["a".to_owned()];
+        let plans = plans_of(&mut store, |store| {
+            store.running_runs()?;
+            store.running_runs_of(&agents)?;
+            store.ended_runs_of(&agents, 30, 100).map(drop)
+        });
+        let [all, running, ended] = &plans[..] else {
+            panic!("{plans:#?}");
+        };
+        assert!(all.contains("USING INDEX runs_running"), "{all}");
+        assert!(
+            running.contains("INDEX runs_running (agent=?)"),
+            "{running}"
+        );
+        assert!(ended.contains("INDEX runs_ended (agent=?)"), "{ended}");
+        // In the order of the index: no row past the last one listed is read.
+        assert!(!ended.contains("TEMP B-TREE"), "{ended}");
     }
 
     #[test]

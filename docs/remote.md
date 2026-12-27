@@ -1038,8 +1038,9 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   project of the same name included.
 - **The same project.** Two projects are the same when the remotes of their repositories are the
   same, each normalised (`github.com/acme/app` for `https://GitHub.com/acme/app.git`,
-  `git@github.com:acme/app` and `ssh://git@github.com:22/acme/app/`: no scheme, user, port nor
-  `.git`, the host in lower case, the case of the path kept), and a project of several
+  `git@github.com:acme/app` and `ssh://git@github.com:22/Acme/App/`: no scheme, user, port,
+  `.git` nor case; a machine sends the case of the path as it is written, which one of before
+  compares, and folds what it is sent, #2519), and a project of several
   repositories matches when all of them match. A repository with no remote, or at a path of the
   machine, says nothing: its project matches none. Each runner tells the machines it links to its
   projects by those remotes in a message of its own, after its sessions (`projects`, "What a
@@ -1187,6 +1188,8 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
 | `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list`, its tree's `vault.asks`, `subscription.list {tree}` and `run.list {tree, ended}` there, the runs' card lines left out when they would not fit a frame, then the requests past the oldest that fit, none when even one does not: a view that cannot be sent would end the ghost), and `gone` when it leaves the list. The live children the sender's agents launched on the receiver are served beside the listed sessions by their `view` alone, though no list names them (#1716): when it moves, and `gone` when they end, never an event of their conversation. The sender's root's line counts their browsers from their line there (`browsers`) as it counts those of a child of its own. Kept by the sender of the message, a ghost of 500 sessions a machine at most, a child's included. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there; one of before #1716 serves no ghost of a child, whose browsers its parent's row does not count. |
 | `close` | The user's close of a session of the receiver (`agent.stop`, as their device signed it), kept by the sender while the receiver was off. Taken when its signature is a member's that may stop a session, for the receiver, signed less than 30 days ago; served once (its nonce is remembered 30 days), and not for a session started or resumed after it was signed. |
+| `listens` | What a runner's bots listen to of what programs announce (`bots.md`, "What it listens to"): each subscription by its number, its program, the events it waits for (every one when none is named) and its condition, and `every_until`, until when one of them looks for a program's name (10 minutes at most on the receiver, whatever the clocks say); 300 subscriptions at most, each named as bugle names it. Sent after the sessions and again when it changes, kept by the receiver beside them, which hears those programs for the sender. A message of its own: a machine of before refuses it as a kind it does not know, the sender stops sending it on that link, and what is announced there wakes none of its bots. |
+| `announced` | What a program announced on the sender, to a machine whose `listens` wants it: `{"program", "events", "met", "passed", "lost"}`. `events` (`{"id", "name", "data", "at"}`, masked by the sender) are those a subscription waits for, its condition met: for each, the last five, `met` saying how many there were. `passed` are the last ones nobody waits for, three of a name and 20 at most, for the page of the bot: they alone make no message for a machine that is off. `lost` counts what the sender could not read. 512 KiB of data at most, what is `passed` left out first. Kept by the sender until it is answered, one message a program, and each event taken once by its id. Taken from any machine but a viewer, by the code that takes one announced on the receiver. Never sent to a machine that said no `listens`, one of before included. |
 | `vault_renamed` | The user renamed a vault entry of the sender's (`vault.md`, "Renaming an entry"): `{"from", "to"}`. The receiver renames the copy of it the sender shared with it, if it holds one, through the user's own rename there, its connections following; anything else is left as it is. Kept by the sender until it is answered, sent to each runner of the user's. |
 | `documents` | Asks the receiver, a runner, for the documents its bots and sessions handed (`documents.md`, "Machines are one"), once a link: `{"held": {<id>: <mark>}}`, those the sender holds as they are, 500 at most. Answered `{}`, then, on the same stream for as long as the link lasts, a frame per document that changed (`{"id", "document", "text", "handed", "choices", "mark"}`), `document` left out for one removed, `text` for one too long for a frame, which is read there. Kept by the sender as the last copy. A machine of before refuses it as a kind it does not know: it has none. |
 
@@ -1208,8 +1211,9 @@ runner; left out, this machine, and nothing changes. `handed` takes it too. `pro
 **The transport is the daemons', never the agent's.** The agent gets no network, no remote git and
 no tool to move code: bare mode is unchanged. Its daemon sends the code and brings the commits back.
 **The tool's description says it to the agent**, in these words or close to them: *`machine` starts
-the agent on another of the user's machines. It works on a copy of your place there: your branch and
-your uncommitted changes are sent with it. Its commits come back to you on a branch of their own,
+the agent on another of the user's machines. A child works on a copy of your place there: your branch
+and your uncommitted changes are sent with it; a session in a new workspace that starts where `base`
+says. Its commits come back to you on a branch of their own,
 `refs/flottille/machines/<machine>/<launch>/<branch>`, which you review and merge as you would a
 local child's work; nothing moves your branch.*
 
@@ -1264,8 +1268,14 @@ local child's work; nothing moves your branch.*
   the project: the project travels with the launch (below).
 - **Which project** (decided 2026-11-21, built #1188). The receiving machine recognises a project
   it has by its repositories, whatever its name or folder: each repository of the launch at the
-  same path in the project, with a root commit in common and, when both have a remote, the same URL
-  (`https://github.com/acme/ledgerly.git` and `git@github.com:acme/ledgerly` are the same). A
+  same path in the project, with a root commit in common and, when both have a remote, the same
+  address, read as a forge reads it (`https://github.com/Acme/Ledgerly.git` and
+  `git@github.com:acme/ledgerly` are the same: no scheme, user, port, `.git` nor case, #2519). When
+  no project is, the one of the launch's name is with a root commit in common alone: its address
+  may be written with an alias of SSH's configuration. A shallow clone, on either side, says no root
+  commit (the one it stops at is not one): the same address is then needed, and enough. Its code
+  goes whole or not at all: to a machine that has not the repository, the launch is refused at once
+  and nothing is made there, saying to run `git fetch --unshallow` in it. A
   project of the launch's name whose repository is not there yet takes it too: it is received
   there. One it has: a new workspace on the caller's branch, only the missing commits sent. None:
   it makes the project itself, under the caller's name of it (or `-2`, `-3`… when that name is
@@ -1405,10 +1415,21 @@ local child's work; nothing moves your branch.*
   it needs the user does), and the caller's answer says when the project there keeps its
   own settings or another machine's (`It runs in the project app there, which the user registered
   on server: it keeps its own settings, not yours`).
-- **The place**: a new workspace on that machine, on the caller's branch for each repository of the
-  caller's place, with the caller's uncommitted changes laid on it as uncommitted changes. A `child`
-  on another machine works in that copy of its parent's place: a child still works in its parent's
-  place, which here is the same branch on another machine.
+- **The place**: a new workspace on that machine, with each repository of the caller's place. **A
+  session starts where its launch says** (#2534), as on one machine and with the same words when it
+  does not say it (`docs/tools.md`, "Where a session starts"): with `base` `"as it is"`, on the
+  caller's branch, or a new one `branch` names, at its commit, with the caller's uncommitted changes
+  laid on it as uncommitted changes; with `"base branch"` or a branch's name, at the commit the forge
+  has of it, on the branch `branch` names or `<branch prefix>/<its title>`, nothing uncommitted with
+  it. The caller's machine fetches it, so that a machine that never saw the forge starts there too,
+  and sends it as a snapshot that changes nothing, which a released version lays as any other. The
+  launch says where each repository starts (`starts`: the branch, the commit, how many uncommitted
+  files, and why it is not fresh), which the card there and the caller's answer say; a machine of
+  before refuses a launch that says it, and is sent it again without. The branch it starts from is recorded
+  there as its base. The mode of the launch is read once its code is ready, right before it is sent:
+  a tree taken out of Full while its base is fetched starts nothing in Full. A `child` on another machine
+  works in a copy of its parent's place: a child still works in its parent's place, which here is the
+  same branch on another machine.
 - **Replaced by the rule (#1517)** ([Machines are one](#machines-are-one)): a launch is judged there
   as the same launch is on one machine (a child launch unjudged, a session launch as a local one),
   not because "a machine alone must not be able to start anything unjudged". How a held launch is
@@ -1619,7 +1640,9 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   it never came even when it started it, so its caller is told to check. A launch nobody can say
   anything of keeps its row for a late report, and counts in no cap. One that never came is
   forgotten there as it says so, and one whose code never comes an hour after its last sign,
-  whether that machine sends another or not.
+  whether that machine sends another or not. One whose code could not be sent, or whose workspace
+  could not be made, is said to have failed where it was asked, and is taken back there at once, or
+  as the two link again: its record, and the project made for it, whose name is free (#2519).
 - **What an answer leaves there is brought here**, held or not: its pictures and the whole text of
   a result that was cut, read back in parts (`call-kept`, only by the caller's own machine) and
   kept with the agent, as if the call had been played here.
@@ -2293,15 +2316,23 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   Agents, each folded under its heading and its count; a task's line says its state's mark, its
   title, its ticket and pull request and its state, `Stuck 4 days` as the window's, and a tap
   unfolds its sessions, each opening its page on its machine; its agents that run, by the name the
-  bot gave each), nothing of its tasks above the messages, its
+  bot gave each; then, while it listens to something, **Listens to** (#2550, `docs/bots.md`, "What it
+  listens to"): each subscription folded under its title and its last sign (`2 h ago`, `Nothing heard
+  yet`, `Now, held back by its condition`, or a tag, `Paused`, `Too many`), and unfolded what it
+  listens to and its condition, the bot's note, its last three events, what the limit held back and
+  what was lost, **Pause** or **Resume**, and **Remove**, which asks first; for a viewer, neither. The
+  words are those of `flottille_protocol::listens`, on the phone's clock. A bot of a daemon of before,
+  which has no `bot.listens`, has no such section), nothing of its tasks above the messages, its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
   tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send` and says
   `Tidying its memory…` while the bot does, as the window's (`tidying` of the view state, and `waits`,
   what a message that waits for it says).
+  What another program announced reads `woken by app.timer, Finished`, what it was told under it.
   Its work (#2087) is drawn only while its **Show its work** is on, as on the window: what it told,
   the user's messages, its cards and Flottille's lines stay; a request stays where it came.
 - **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
-  mode, tasks' days and compaction changed, its look, models and machine read), **Notebook** (read
+  mode, tasks' days and compaction changed, its face too when its look is one (`docs/bots.md`,
+  "Choosing a face"), its models and machine read), **Notebook** (read
   only), **Memory** (its own entries, each removed after a confirmation), **Show its work** (a
   switch, `bot.set`; its work unfolds and fades in, folds away and fades out, the lines around it
   sliding), **Mark as default** and **Remove bot…** (the one confirmation, then the page
@@ -2310,7 +2341,10 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   by its kind and ids only, as the gate's requests are; a tap opens the bot's page.
 - **Motion**: a bot's row comes and goes with `animateItem`, its state's words and its mark
   cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the rail's sheet rises and
-  falls, its sections unfold and fold under their headings, a task's line unfolds and fades in,
+  falls, its sections unfold and fold under their headings, **Listens to** unfolding whole with the
+  first subscription and folding away with the last; a subscription's line unfolds and folds away, its
+  chevron turns, its title, its sign and its times cross-fade, its inks move as it is paused, its ear
+  lights as something is heard, an event unfolds over those before it; a task's line unfolds and fades in,
   folds away when done or dropped, its mark turns to the spinner while it is in progress, its title and state cross-fade, its chevron turns and its sessions unfold
   (`PANEL`, `ENTER`); a session attached to a task unfolds and fades in under its line and on its
   card, and folds away when it leaves; a card's changed lines cross-fade, its skeleton fades into
@@ -3347,7 +3381,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   signed refusal between this version and v0.4.1-beta.23 or 24 does not check on either side: each
   falls back to "unreachable", with no false verdict. Accepted for pre-releases.
 
-- The project must be registered by hand on the other machine, under the same name.
+- A launch brings its project to a machine that lacks it ("Which project"). Registered there by
+  hand, the project has its own remote, and its sessions push and open their pull requests there.
 - A launch on another machine is judged by the receiving machine's gate, `child` as `led`; a child
   launch on the same machine stays unjudged.
 - A session on another machine takes the launcher's tree mode, Full included, with no switch
@@ -3883,11 +3918,12 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
 - `agent_launch {machine}` (`crates/flottille/src/launches.rs`): the caller's machine refuses it
   at once when `machine` is no machine of the user's, is this one, is not a runner, is offline, or
   its offer lacks the caller's provider or, for a child, a free slot, naming the
-  runners whose offers would take it; `workspace`, `new_workspace`, `repositories`, `branch`,
-  `base` and `project` are refused with it, since the place is a copy of the caller's. It then
+  runners whose offers would take it; `workspace`, `new_workspace`, `repositories`, `steps` and
+  `project` are refused with it, since its place there is a new workspace, as are `branch` and `base`
+  for a child, whose place is a copy of its parent's. It then
   sends the `launch` machine message (the launch's name, the caller and the root of its tree, the
   kind, the project, the title, the brief, the provider, model, effort and role, the mode, the
-  caller's branch and repositories, each repository's root commits and
+  branch it works on and the repositories, where a session starts in each (`starts`), each repository's root commits and
   remote URL without credentials, and the project's settings that travel), and the code of the
   caller's place
   under the launch's name, and answers with the agent started there or the request waiting there.

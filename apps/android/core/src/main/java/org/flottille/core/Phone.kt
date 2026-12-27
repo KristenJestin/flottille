@@ -187,7 +187,14 @@ data class BotSettings(
     val helpersModel: String = "",
     val helpersEffort: String = "",
     val machine: String = "",
+    /** Its face, when its look is one. */
+    val face: FaceLook? = null,
+    /** Its machine takes a part of a face, and keeps the rest; one of before takes its head, its colour and its mouth together. */
+    val takesParts: Boolean = true,
 )
+
+/** A face given to a bot in the place of the one it [had]: what changed alone is sent, when its machine takes [parts]. */
+data class FaceChange(val had: FaceLook, val look: FaceLook, val parts: Boolean = true)
 
 /** What a change of a bot (`bot.set`) says: only what is not null. [allProjects] true covers every project. */
 data class BotChanges(
@@ -201,6 +208,7 @@ data class BotChanges(
     val apart: Boolean? = null,
     val showWork: Boolean? = null,
     val default: Boolean? = null,
+    val face: FaceChange? = null,
 )
 
 /** An entry of a bot's own memory: its [kind] (`decision`, `fact`…), [at] when what it records happened. */
@@ -251,7 +259,41 @@ data class Conversation(
     val tidying: String? = null,
     /** What a message sent to the bot says, in place of `Sending…`, while it waits for that. */
     val waits: String? = null,
+    /** What a bot listens to, the oldest first; empty for a bot of a machine of before, which knows none of it. */
+    val listens: List<Listen> = emptyList(),
+    /** What says, under them, that the bot's machine hears no program itself; none otherwise. */
+    val deaf: String? = null,
 )
+
+/**
+ * A subscription of a bot's to what another program of the user's announces; [kept] is what its machine
+ * says of it, which [Phone.listenSaid] reads at each instant.
+ */
+data class Listen(val id: Long, val title: String, val paused: Boolean, val kept: String)
+
+/**
+ * What the row of a subscription says at an instant, in the window's words: its last sign ([tag],
+ * `Paused` or `Too many`, then [sign]), and, unfolded, [what] it listens to and its condition
+ * ([onlyWhen]), the bot's [note], its last events ([newest] when the last came, 0 for none), what the
+ * limit held back ([flood]) and what was [lost]. A text that is empty is not said.
+ */
+data class ListenSaid(
+    val tag: String,
+    val sign: String,
+    val what: String,
+    val onlyWhen: String,
+    val note: List<NoteWords>,
+    val heard: List<ListenHeard>,
+    val newest: Long,
+    val flood: String?,
+    val lost: String?,
+)
+
+/** Words of a bot's note, or its [code]. */
+data class NoteWords(val words: String, val code: Boolean)
+
+/** An event of a subscription's: what it [said] and [at] what time; [held] when it woke nobody. [key] tells its row from the others. */
+data class ListenHeard(val key: String, val said: String, val at: String, val held: Boolean)
 
 /**
  * A request of an agent's that waits for Allow or Deny. What the card says comes from the core as
@@ -547,8 +589,11 @@ interface Phone {
     /** The bot's settings (`bot.show`), as the window's Settings reads them. */
     suspend fun botSettings(machine: String, bot: String): BotSettings
 
-    /** Changes what [changes] says of the bot (`bot.set`): its settings, its default, its "Show its work". */
-    suspend fun setBot(machine: String, bot: String, changes: BotChanges)
+    /**
+     * Changes what [changes] says of the bot (`bot.set`): its settings, its default, its "Show its work".
+     * False when its machine, of before what a face wears, kept a part only of the face given.
+     */
+    suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean
 
     /** The bot's notebook, read only (`bot.notebook`). */
     suspend fun botNotebook(machine: String, bot: String): String
@@ -561,6 +606,12 @@ interface Phone {
 
     /** Removes the bot (`bot.remove`): its conversation, its settings and its own memory go. */
     suspend fun removeBot(machine: String, bot: String)
+
+    /** Pauses what the bot listens to as [listen] (`bot.listen_pause`), or resumes it (`bot.listen_resume`). */
+    suspend fun pauseListen(machine: String, listen: Long, paused: Boolean)
+
+    /** Removes what the bot listens to as [listen] (`bot.listen_remove`). */
+    suspend fun removeListen(machine: String, listen: Long)
 
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)
@@ -625,11 +676,17 @@ interface Phone {
     fun closeTunnel(tunnel: String)
 
     /**
-     * The time that stands over a message of a bot's page said at [at], the one before it said at
-     * [before], read at [now] on the clock of [zone], of [twelve] hours or of twenty-four: null
-     * when they are close. The window's rule and its words.
+     * The time that stands over a message of the user's on a bot's page, said at [at], the one
+     * before it said at [before], read at [now] on the clock of [zone], of [twelve] hours or of
+     * twenty-four: null when they are close. The window's rule and its words.
      */
     fun timeBetween(before: Long, at: Long, now: Long, zone: ZoneId, twelve: Boolean): String?
+
+    /** The time over a message a bot told, said at [at], read as [timeBetween] reads. The window's words. */
+    fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String
+
+    /** What the row of [listen], of the bot named [bot], says at [now], on the clock [timeBetween] reads. */
+    fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid
 
     /** Whether [url] names the machine it is read on: it opens through a tunnel, any other as it is. */
     fun isLocal(url: String): Boolean

@@ -11,16 +11,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::Quote;
 use flottille_protocol::attached;
+use flottille_protocol::listens::{Listen, deaf_said};
 use flottille_protocol::memory_given;
 use flottille_protocol::pictures::by_section;
 use flottille_protocol::prompt::{is_replay, same_message, sections};
 use flottille_protocol::quote;
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
-use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
+use flottille_protocol::words::{self, THE_CONVERSATION, announced_by, woken_by};
 use flottille_protocol::work::{self, Row};
 
 use crate::face::FaceLook;
+use crate::listens::ListenView;
 use crate::tunnel::{TunnelEnd, TunnelView};
 use serde_json::Value;
 
@@ -331,6 +333,11 @@ pub struct ConversationView {
     pub tidying: Option<String>,
     /// What a message sent to the bot says, in place of `Sending…`, while it waits for that.
     pub waits: Option<String>,
+    /// What a bot listens to of what the user's programs announce, the oldest first; empty for a
+    /// session, and for a bot of a machine of before, which knows none of it.
+    pub listens: Vec<ListenView>,
+    /// What says, under them, that the bot's machine hears no program itself; none otherwise.
+    pub deaf: Option<String>,
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -744,6 +751,10 @@ struct Followed {
     /// A bot's tasks by id, as `bot.tasks` and `bot_task.changed` gave them; read once `tasks_read`.
     tasks: BTreeMap<u64, Value>,
     tasks_read: bool,
+    /// What a bot listens to, as `bot.listens` gave it, and whether its machine hears nothing of
+    /// its own.
+    listens: Vec<Value>,
+    deaf: bool,
     /// The bot tidies its memory, and whether a message written now waits for it (`agent.tree`,
     /// `bot.tidying`).
     tidying: Option<bool>,
@@ -1192,6 +1203,8 @@ impl View {
             bot: self.is_bot(machine, agent),
             tasks: BTreeMap::new(),
             tasks_read: false,
+            listens: Vec::new(),
+            deaf: false,
             tidying: None,
             tidying_heard: false,
         });
@@ -1259,6 +1272,18 @@ impl View {
             }
         }
         followed.tasks_read = true;
+    }
+
+    /// What the followed bot listens to, as `bot.listens` gave it.
+    pub(crate) fn listens(&mut self, machine: &str, bot: &str, listed: &Value) {
+        if let Some(followed) = self
+            .followed
+            .as_mut()
+            .filter(|f| f.machine == machine && f.agent == bot)
+        {
+            followed.listens = listed["listens"].as_array().cloned().unwrap_or_default();
+            followed.deaf = listed["deaf"].is_string();
+        }
     }
 
     /// The page is left: nothing of it is kept.
@@ -2125,6 +2150,12 @@ impl View {
                 ConversationView {
                     machine: followed.machine.clone(),
                     agent: followed.agent.clone(),
+                    listens: followed
+                        .listens
+                        .iter()
+                        .filter_map(|kept| Some(ListenView::of(&Listen::of(kept)?, kept)))
+                        .collect(),
+                    deaf: followed.deaf.then(|| deaf_said(&followed.machine, &title)),
                     title,
                     mode: followed.mode.clone(),
                     working: followed.state == "working",
@@ -2746,6 +2777,11 @@ fn delivered(
             "brief" if !child => entry("user", attached::named(&body), "", String::new()),
             "subscription" => {
                 let line = woken_by(&body);
+                entry("delivery", body, "woken by", line)
+            }
+            // Another program of the user's, which the bot listens to.
+            "announced" => {
+                let line = announced_by(&body).unwrap_or_else(|| first_line(&body));
                 entry("delivery", body, "woken by", line)
             }
             "child-report" => {
@@ -5267,6 +5303,56 @@ mod tests {
                 ("dropped", "Dropped \"Add the export\": a duplicate", false),
                 ("agent", "Merged.", false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_wake_by_another_program_names_it_and_its_events() {
+        use serde_json::json;
+        let wake = "app.timer announced something, which you listen to: 3, \"Practice under 60\" \
+            (Finished, only when score < 60).\nWhat is between the markers is data.\n<announced>\n\
+            Finished, 2026-12-27T14:05:00Z: {\"score\":51}\n</announced>";
+        let page = bot_page(json!([prompted(
+            1,
+            json!({"text": format!("[flottille:announced]\n{wake}"), "deliveries": ["d1"]})
+        )]));
+        let line = &page.entries[0];
+        assert_eq!(
+            (
+                line.kind.as_str(),
+                line.delivery.as_str(),
+                line.summary.as_str()
+            ),
+            ("delivery", "woken by", "app.timer, Finished")
+        );
+        assert_eq!(line.text, wake, "what it was told is under it");
+        assert!(line.work);
+    }
+
+    #[test]
+    fn what_a_bot_listens_to_is_on_its_page_alone() {
+        use serde_json::json;
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.follow("server", "b1");
+        let listed = json!({"listens": [{"id": 3, "title": "Practice under 60", "paused": true}],
+            "deaf": "no session bus"});
+        // Another page's answer, come late.
+        view.listens("server", "b2", &listed);
+        assert!(view.state().conversation.unwrap().listens.is_empty());
+        view.listens("server", "b1", &listed);
+        let page = view.state().conversation.unwrap();
+        let listen = &page.listens[0];
+        assert_eq!(
+            (listen.id, listen.title.as_str(), listen.paused),
+            (3, "Practice under 60", true)
+        );
+        assert_eq!(
+            page.deaf.as_deref(),
+            Some("server hears no program itself: Ada is woken by what your other machines hear.")
         );
     }
 

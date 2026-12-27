@@ -114,10 +114,11 @@ class RealPhone(
             BotSettings(
                 it.name, it.role, it.mode, it.allProjects, it.scope, it.staleDays.toInt(), it.ceiling.toLong(), it.apart,
                 it.botModel, it.botEffort, it.sessionsModel, it.sessionsEffort, it.helpersModel, it.helpersEffort, it.machine,
+                it.face?.let(FaceLife::look), it.takesParts,
             )
         }
 
-    override suspend fun setBot(machine: String, bot: String, changes: BotChanges) =
+    override suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean =
         guarded {
             core.setBot(
                 machine,
@@ -133,6 +134,7 @@ class RealPhone(
                     apart = changes.apart,
                     showWork = changes.showWork,
                     default = changes.default,
+                    face = changes.face?.let { org.flottille.core.ffi.FaceChange(FaceLife.crossing(it.had), FaceLife.crossing(it.look), it.parts) },
                 ),
             )
         }
@@ -145,6 +147,10 @@ class RealPhone(
     override suspend fun removeMemory(machine: String, id: String) = guarded { core.removeMemory(machine, id) }
 
     override suspend fun removeBot(machine: String, bot: String) = guarded { core.removeBot(machine, bot) }
+
+    override suspend fun pauseListen(machine: String, listen: Long, paused: Boolean) = guarded { core.pauseListen(machine, listen, paused) }
+
+    override suspend fun removeListen(machine: String, listen: Long) = guarded { core.removeListen(machine, listen) }
 
     override suspend fun reply(machine: String, bot: String, text: String, delivery: String) =
         guarded { core.reply(machine, bot, text, delivery) }
@@ -214,6 +220,12 @@ class RealPhone(
 
     override fun timeBetween(before: Long, at: Long, now: Long, zone: ZoneId, twelve: Boolean): String? =
         FlottilleCore.timeBetween(before, at, now, zone, twelve)
+
+    override fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =
+        FlottilleCore.timeSaid(at, now, zone, twelve)
+
+    override fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid =
+        FlottilleCore.listenSaid(listen, bot, now, zone, twelve)
 
     override fun isLocal(url: String): Boolean = FlottilleCore.isLocal(url)
 
@@ -320,6 +332,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 tasksRead = page.tasksRead,
                 tidying = page.tidying,
                 waits = page.waits,
+                listens = page.listens.map { Listen(it.id.toLong(), it.title, it.paused, it.kept) },
+                deaf = page.deaf,
             )
         },
         requests = requests.map {

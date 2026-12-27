@@ -84,9 +84,11 @@ mod incidents;
 mod items;
 mod judge;
 mod landlock;
+mod late_words;
 mod launches;
 mod leaves;
 mod link;
+mod listens;
 mod locks;
 mod looks;
 mod mcp;
@@ -155,6 +157,7 @@ mod skills;
 mod sounds;
 mod ssh_agent;
 mod ssh_owned;
+mod starts;
 mod subject;
 mod subscriptions;
 mod sweep;
@@ -686,12 +689,9 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) => {
             eprintln!("{}: {error}", program::name());
-            if error.is::<client::NotRunning>() {
-                ExitCode::from(client::NotRunning::EXIT)
-            } else if error.is::<bot_command::NoSheet>() {
-                ExitCode::from(bot_command::NoSheet::EXIT)
-            } else {
-                ExitCode::FAILURE
+            match error.is::<client::NotRunning>() {
+                true => ExitCode::from(client::NotRunning::EXIT),
+                false => ExitCode::FAILURE,
             }
         }
     }

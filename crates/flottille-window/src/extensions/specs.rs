@@ -29,7 +29,9 @@ use crate::actions::Command;
 use crate::commands::problem_line;
 use crate::commands::{menu_of, perform_later, section_blocks, spaced, stack};
 use crate::items::ItemRow;
+use crate::opening::{For, Opened, Unread, VALUE};
 use crate::project_settings::{field_frame, styled_input};
+use crate::providers::next_read;
 use crate::shell::{Selection, Shell};
 
 /// Its name, as the daemon declares it.
@@ -87,9 +89,10 @@ pub enum Then {
     Findings {
         spec: u64,
     },
-    /// `spec.write` of one section.
+    /// `spec.write` of one section, by its name.
     Wrote {
         spec: u64,
+        asked: For<&'static str>,
     },
     /// `spec.link` or `spec.unlink` of a ticket.
     Linked {
@@ -115,7 +118,7 @@ impl Then {
             | Then::Develop { spec }
             | Then::Amendment { spec, .. }
             | Then::Findings { spec }
-            | Then::Wrote { spec }
+            | Then::Wrote { spec, .. }
             | Then::Linked { spec, .. }
             | Then::Tickets { spec } => Some(*spec),
             Then::Listed { .. } | Then::New | Then::FromTicket { .. } => None,
@@ -299,6 +302,11 @@ pub(super) fn answered(
             Err(why) => toast(Toast::failure("The spec was not started").detail(why), cx),
         },
         Then::Develop { .. } => developed(&answer, cx),
+        Then::Wrote { spec, asked } => {
+            if let Err(why) = answer {
+                toast(Toast::failure(not_saved(spec, asked.what)).detail(why), cx);
+            }
+        }
         // For a page no longer open.
         Then::Findings { .. } => {}
         // The page's own, when it is no longer open.
@@ -308,7 +316,6 @@ pub(super) fn answered(
         | Then::Draft { .. }
         | Then::Ticket { .. }
         | Then::Departures { .. }
-        | Then::Wrote { .. }
         | Then::Linked { .. }
         | Then::Tickets { .. }
         | Then::Amendment { .. } => {
@@ -1095,6 +1102,13 @@ const EDITABLE: &[Section_] = &[
     },
 ];
 
+/// What says that a save of the section `name` was refused, in a toast: no form is there to say
+/// it.
+fn not_saved(spec: u64, name: &str) -> String {
+    let title = editable(name).map_or(name, |section| section.title);
+    format!("The section {title} of the spec {spec} was not saved")
+}
+
 fn editable(name: &str) -> Option<&'static Section_> {
     EDITABLE.iter().find(|section| section.name == name)
 }
@@ -1357,11 +1371,11 @@ pub struct SpecPage {
     launching: bool,
     narrow: bool,
     /// The editor of a section: its field once first opened, the section it is open on, what it
-    /// refused, and whether the daemon has the text.
+    /// refused, and the saves not read again, on which Edit waits.
     editor: Option<Entity<TextareaState>>,
-    editing: Option<&'static str>,
+    editing: Opened<&'static str>,
     edit_error: Option<SharedString>,
-    edit_saving: bool,
+    unread: Unread,
     /// The picker of a ticket to link: its search once first opened, whether it is open, the
     /// project's tickets once the daemon said them, and the tickets being linked or unlinked.
     link_search: Option<Entity<InputState>>,
@@ -1376,6 +1390,7 @@ pub struct SpecPage {
 
 impl SpecPage {
     pub fn new(shell: crate::commands::ShellOf, project: String, spec: u64) -> Self {
+        let unread = Unread::of(&shell, format!("spec/{spec}"));
         Self {
             shell,
             project,
@@ -1400,9 +1415,9 @@ impl SpecPage {
             launching: false,
             narrow: false,
             editor: None,
-            editing: None,
+            editing: Opened::default(),
             edit_error: None,
-            edit_saving: false,
+            unread,
             link_search: None,
             link_open: false,
             candidates: None,
@@ -1414,8 +1429,8 @@ impl SpecPage {
     }
 
     /// Whether the sections are edited: only a Draft is written, and one write at a time.
-    pub fn can_edit(&self) -> bool {
-        !self.edit_saving && self.shown().is_some_and(|spec| spec.status == "draft")
+    pub fn can_edit(&self, cx: &App) -> bool {
+        !self.unread.holds(VALUE, cx) && self.shown().is_some_and(|spec| spec.status == "draft")
     }
 
     /// Edit on a section: the editor opens on what it says now.
@@ -1443,25 +1458,25 @@ impl SpecPage {
             let focus = editor.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
         }
-        self.editing = Some(name);
+        self.editing.open(name);
         self.edit_error = None;
         cx.notify();
     }
 
     fn close_edit(&mut self, cx: &mut Context<Self>) {
-        self.editing = None;
+        self.editing.close();
         cx.notify();
     }
 
     /// Save: the section is written whole, as the command line writes it.
     fn save_edit(&mut self, cx: &mut Context<Self>) {
-        let (Some(name), Some(editor)) = (self.editing, self.editor.clone()) else {
+        let (Some(name), Some(editor)) = (self.editing.on().copied(), self.editor.clone()) else {
             return;
         };
         let Some(section) = editable(name) else {
             return;
         };
-        if self.edit_saving {
+        if self.unread.is_saving(cx) {
             return;
         }
         let typed = editor.read(cx).value().to_string();
@@ -1480,13 +1495,17 @@ impl SpecPage {
                 }
             },
         };
-        self.edit_saving = true;
+        let asked = self.editing.ask(name);
+        self.unread.saving(VALUE, VALUE, &asked, cx);
         self.edit_error = None;
         ask(
             &self.shell,
             "spec.write",
             json!({"spec": self.spec, "section": name, "content": content}),
-            Then::Wrote { spec: self.spec },
+            Then::Wrote {
+                spec: self.spec,
+                asked,
+            },
             cx,
         );
         cx.notify();
@@ -1588,7 +1607,7 @@ impl SpecPage {
     /// The editor of a section: its text in a box, and what the daemon refused under it.
     fn edit_modal(&self, cx: &mut Context<Self>) -> Modal {
         let this = cx.weak_entity();
-        let section = self.editing.and_then(editable);
+        let section = self.editing.on().copied().and_then(editable);
         let title = section.map_or("Edit".to_owned(), |s| {
             format!("Edit {}", s.title.to_lowercase())
         });
@@ -1621,7 +1640,7 @@ impl SpecPage {
             })
             .children(editor)
             .test_support();
-        let modal = crate::dialogs::modal("spec-edit-modal", title, self.editing.is_some(), cx);
+        let modal = crate::dialogs::modal("spec-edit-modal", title, self.editing.is_open(), cx);
         let error = problem_line("spec-edit-error", self.edit_error.clone(), px(0.), cx);
         modal
             .wide()
@@ -1634,7 +1653,7 @@ impl SpecPage {
             })
             .action(
                 Button::primary("spec-edit-save", "Save")
-                    .disabled(self.edit_saving)
+                    .disabled(self.unread.is_saving(cx))
                     .on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| this.save_edit(cx)).ok();
                     }),
@@ -1770,7 +1789,7 @@ impl SpecPage {
 
     /// Asks the daemon for the spec.
     pub fn read(&mut self, cx: &mut App) {
-        self.asked += 1;
+        self.asked = next_read();
         let then = Then::Shown {
             spec: self.spec,
             asked: self.asked,
@@ -1824,6 +1843,9 @@ impl SpecPage {
                     return;
                 }
                 self.shown_at = asked;
+                if answer.is_ok() {
+                    self.unread.read(asked, cx);
+                }
                 let shown = answer.map(|spec| Spec::of(&spec));
                 if self.shown.as_ref() != Some(&shown) {
                     self.shown = Some(shown);
@@ -1978,15 +2000,26 @@ impl SpecPage {
                 }
                 cx.notify();
             }
-            Then::Wrote { .. } => {
-                self.edit_saving = false;
+            Then::Wrote { asked, .. } => {
+                let its = self.editing.answered(&asked, answer.is_ok());
                 match answer {
                     Ok(spec) => {
                         self.shown = Some(Ok(Spec::of(&spec)));
-                        self.editing = None;
+                        // A read asked before says what it was.
+                        self.shown_at = next_read();
+                        self.unread.known(cx);
                         toast(Toast::success("Section saved"), cx);
                     }
-                    Err(why) => self.edit_error = Some(why.into()),
+                    Err(why) => {
+                        self.read(cx);
+                        match its {
+                            true => self.edit_error = Some(why.into()),
+                            false => toast(
+                                Toast::failure(not_saved(self.spec, asked.what)).detail(why),
+                                cx,
+                            ),
+                        }
+                    }
                 }
                 cx.notify();
             }
@@ -2862,7 +2895,7 @@ impl Render for SpecPage {
                         .space(space::MD),
                     ),
             );
-        let (editor_page, can_edit) = (cx.weak_entity(), self.can_edit());
+        let (editor_page, can_edit) = (cx.weak_entity(), self.can_edit(cx));
         let edit = move |name: &'static str, id: &'static str| {
             let this = editor_page.clone();
             Button::quiet(id, "Edit")

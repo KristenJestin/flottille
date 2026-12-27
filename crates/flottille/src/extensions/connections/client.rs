@@ -2156,7 +2156,10 @@ pub async fn call(
     if let Some(adapter) = adapter.filter(|adapter| adapter.uploads(action))
         && let Some(paths) = super::adapters::upload_paths(&Value::Object(arguments.clone()))
     {
-        let uploads = match super::adapters::uploads(&grant.place, &paths) {
+        let (of, named) = (grant.place.clone(), json!({"line": paths.join(" ")}));
+        let read = move || super::adapters::uploads(&of, &paths);
+        let uploads = crate::mcp::looked_at(&grant.place, "run", &named, read).await;
+        let uploads = match uploads.and_then(|uploads| uploads) {
             Ok(uploads) => uploads,
             Err(why) => return Outcome::Refused(format!("refused: {why}")),
         };
@@ -3696,18 +3699,15 @@ async fn refreshed(
     let place = by
         .map(|grant| grant.place.clone())
         .or_else(|| views.card(name, session).and_then(|card| card.place));
-    let mask = |text: String| match &place {
-        Some(place) => crate::mcp::masked(&text, place),
-        None => flottille_core::secrets::mask(&text, &std::env::vars_os().collect()),
-    };
+    let masks = super::views::Masking::read(place).await;
     let mut listed: Vec<super::views::Listed> = said
         .as_deref()
         .map(super::adapters::tabs_of)
         .unwrap_or_default()
         .into_iter()
         .map(|tab| super::views::Listed {
-            url: mask(tab.url),
-            title: mask(tab.title),
+            url: masks.text(&tab.url),
+            title: masks.text(&tab.title),
             current: tab.current,
             id: None,
         })
@@ -3843,11 +3843,7 @@ async fn refreshed(
             }
             card.shown = Some(shown);
             card.live = true;
-            let place = card.place.clone();
-            let masked = |text: String| match &place {
-                Some(place) => crate::mcp::masked(&text, place),
-                None => flottille_core::secrets::mask(&text, &std::env::vars_os().collect()),
-            };
+            let masked = |text: String| masks.text(&text);
             if let Some(title) = title {
                 card.title = masked(title);
             }

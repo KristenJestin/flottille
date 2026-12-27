@@ -1121,30 +1121,15 @@ pub async fn copy_renamed(
         .map_err(|failure| failure.message)
 }
 
-/// The vault entry made from the file `path` of the project `project`, which its setup copies
-/// (`docs/remote.md`, "What travels"): the user's act, from a launch on another machine that
-/// lacks the file, so that it is shared with that machine through the vault, never as a file. The
-/// daemon reads the file only now: inside the project's folder, reached through no link, a text
-/// of `LARGEST_COPIED` bytes at most; its text is masked, line by line too, before it is kept,
-/// and nothing that is said of it holds a word of it. The entry is bound to the file
-/// (`uses::file_use`), the only entry a launch lays it from; an entry of that name is replaced
-/// only when it is that file's and `replace` says so, never another entry.
-async fn from_file(
-    daemon: &std::sync::Arc<Daemon>,
+/// The text of the file `path` in the folder `folder` of `project`, for [`from_file`]: on a thread
+/// that may wait.
+fn text_of_file(
+    folder: &Path,
     project: &str,
     path: &str,
-    name: Option<String>,
-    replace: bool,
-) -> Result<Value, Failure> {
-    let found = crate::projects::load_project(daemon, project)?;
-    if !crate::travelled::fit_path(path) {
-        return Err(Failure::refused(format!(
-            "{:?} is not a path inside the project {project}",
-            path.chars().take(64).collect::<String>()
-        )));
-    }
-    let root = std::fs::canonicalize(&found.folder)
-        .map_err(|error| Failure::refused(format!("{}: {error}", found.folder.display())))?;
+) -> Result<zeroize::Zeroizing<String>, Failure> {
+    let root = std::fs::canonicalize(folder)
+        .map_err(|error| Failure::refused(format!("{}: {error}", folder.display())))?;
     let file = root.join(path);
     let cannot = |why: &str| Failure::refused(format!("{path} of {project} {why}"));
     // Opened once, never through a link: what is checked is the file that is read, whatever is
@@ -1153,7 +1138,7 @@ async fn from_file(
         use std::os::unix::fs::OpenOptionsExt as _;
         std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&file)
             .map_err(|error| match error.raw_os_error() {
                 _ if error.kind() == std::io::ErrorKind::NotFound => cannot("is not there"),
@@ -1187,7 +1172,38 @@ async fn from_file(
     if text.len() as u64 > crate::travelled::LARGEST_COPIED {
         return Err(cannot("grew while it was read"));
     }
-    let text = zeroize::Zeroizing::new(String::from_utf8(text).map_err(|_| cannot("is not text"))?);
+    String::from_utf8(text)
+        .map(zeroize::Zeroizing::new)
+        .map_err(|_| cannot("is not text"))
+}
+
+/// The vault entry made from the file `path` of the project `project`, which its setup copies
+/// (`docs/remote.md`, "What travels"): the user's act, from a launch on another machine that
+/// lacks the file, so that it is shared with that machine through the vault, never as a file. The
+/// daemon reads the file only now: inside the project's folder, reached through no link, a text
+/// of `LARGEST_COPIED` bytes at most; its text is masked, line by line too, before it is kept,
+/// and nothing that is said of it holds a word of it. The entry is bound to the file
+/// (`uses::file_use`), the only entry a launch lays it from; an entry of that name is replaced
+/// only when it is that file's and `replace` says so, never another entry.
+async fn from_file(
+    daemon: &std::sync::Arc<Daemon>,
+    project: &str,
+    path: &str,
+    name: Option<String>,
+    replace: bool,
+) -> Result<Value, Failure> {
+    let found = crate::projects::load_project(daemon, project)?;
+    if !crate::travelled::fit_path(path) {
+        return Err(Failure::refused(format!(
+            "{:?} is not a path inside the project {project}",
+            path.chars().take(64).collect::<String>()
+        )));
+    }
+    let (folder, of, named) = (found.folder.clone(), project.to_owned(), path.to_owned());
+    let read = move || text_of_file(&folder, &of, &named);
+    let text = crate::git::held::read_in(&found.folder, crate::git::Class::Read, read)
+        .await
+        .map_err(|why| Failure::new("unavailable", why))??;
     let bound = uses::file_use(project, path);
     mask_lines(&text, Some(&bound));
     let name = name.unwrap_or_else(|| crate::travelled::entry_for(project, path));

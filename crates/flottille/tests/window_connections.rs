@@ -4709,3 +4709,37 @@ fn a_browser_far_from_playwrights_version_says_so_under_its_row(cx: &mut TestApp
         assert!(line.contains(words), "{words}: {line}");
     }
 }
+
+#[gpui_kit::test]
+fn a_server_opened_again_before_its_answer_shows_what_was_saved(cx: &mut TestAppContext) {
+    let user = user();
+    turn_on(&user);
+    // Off, so that nothing reaches its address from here.
+    user.call(
+        "connection.add",
+        json!({"name": "notes", "about": "The user's notes.", "enabled": false,
+            "url": "https://notes.example.com/mcp"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_page(&shell, cx);
+    let section = section(&shell, cx);
+    until(&shell, cx, "the server is listed", |cx| {
+        visible(cx, "connection-notes")
+    });
+    section.update_in(cx, |s, window, cx| s.edit("notes", window, cx));
+    let about = section.read_with(cx, |s, _| s.form_fields().unwrap().about);
+    type_in(&about, "What the user wrote down.", cx);
+    // The window reads an answer only as it is polled.
+    section.update_in(cx, |s, window, cx| {
+        s.save(cx);
+        s.close(cx);
+        s.edit("notes", window, cx);
+    });
+    until(&shell, cx, "the server is opened again", |cx| {
+        toasts(&shell, cx).contains(&"Server notes saved".to_owned())
+            && section.read_with(cx, |s, _| s.form_is_open())
+    });
+    let shown = about.read_with(cx, |f, _| f.value().to_string());
+    assert_eq!(shown, "What the user wrote down.");
+}

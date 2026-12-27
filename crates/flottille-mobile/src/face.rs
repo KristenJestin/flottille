@@ -14,7 +14,7 @@
 use std::sync::{Arc, Mutex};
 
 use flottille_face::{
-    Drawing, Expression, FaceSize, Head, Life, PALETTE, Rgb, Sketch, Style, VIEW, free_shade,
+    Drawing, Expression, FaceSize, Head, Life, Look, PALETTE, Rgb, Sketch, Style, VIEW, free_shade,
     seed_of,
 };
 
@@ -62,6 +62,27 @@ impl FaceLook {
     fn head(&self) -> Head {
         let named = Head::ALL.into_iter().find(|head| head.name() == self.head);
         named.unwrap_or(Head::Squircle)
+    }
+
+    /// The face as the model draws it.
+    pub(crate) fn drawn(&self) -> Look {
+        let [r, g, b] = shade(&self.colour).map(|v| v.round() as u32);
+        Look {
+            head: self.head(),
+            colour: r << 16 | g << 8 | b,
+            mouth: self.mouth,
+            style: self.style(),
+        }
+    }
+
+    /// What it has beside its head, its colour and its mouth, by its key in a look.
+    pub(crate) fn worn(&self) -> [(&'static str, &str); 4] {
+        [
+            ("eyes", &self.eyes),
+            ("top", &self.top),
+            ("mark", &self.mark),
+            ("temper", &self.temper),
+        ]
     }
 
     fn style(&self) -> Style {
@@ -447,6 +468,42 @@ mod tests {
                 }
             }
             assert!((40..300).contains(&drawings), "{drawings} drawings in 10 s");
+        }
+    }
+
+    #[test]
+    fn a_bot_wears_the_same_on_the_phone_and_in_the_window() {
+        use flottille_core::bot::{FaceStyle, Look};
+        for (i, wears) in looks().iter().enumerate() {
+            // As the daemon keeps it and lists it to the phone; the last is a bot's of before.
+            let said = |name: &String| (!name.is_empty()).then(|| name.clone());
+            let kept = Look::Face {
+                head: wears.head.clone(),
+                colour: wears.colour.clone(),
+                mouth: i % 2 == 0,
+                style: FaceStyle {
+                    eyes: said(&wears.eyes),
+                    top: said(&wears.top),
+                    mark: said(&wears.mark),
+                    temper: said(&wears.temper),
+                },
+            };
+            let mut view = crate::view::View::default();
+            view.bots(
+                "server",
+                &serde_json::json!({"bots": [{"id": "b1", "name": "Ada", "look": kept}]}),
+            );
+            let bot = view.state().bots.remove(0);
+            let face = FaceLife::new("ada", "awake", &bot.face.expect("a face"));
+            let ours = read(&face.tick(36.0, 0.0, true, 0));
+
+            let window_s = FaceLook {
+                mouth: i % 2 == 0,
+                ..wears.clone()
+            };
+            let mut life = window("ada", Expression::Awake, &window_s, FaceSize::Row);
+            let sketch = life.sketch(0.0, true);
+            assert_draws(&ours, &life.build(&sketch), &format!("{wears:?}"));
         }
     }
 

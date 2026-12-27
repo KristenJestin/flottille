@@ -25,6 +25,10 @@ mod connections;
 mod connections_agent_browser;
 #[path = "../connections_system_browser.rs"]
 mod connections_system_browser;
+#[path = "../far_rest.rs"]
+mod far_rest;
+#[path = "../launch_starts.rs"]
+mod launch_starts;
 #[path = "../mcp.rs"]
 mod mcp;
 #[path = "../remote_accounts.rs"]
@@ -35,6 +39,8 @@ mod remote_asks;
 mod remote_bot_attached_sessions;
 #[path = "../remote_bot_launches.rs"]
 mod remote_bot_launches;
+#[path = "../remote_bot_listens.rs"]
+mod remote_bot_listens;
 #[path = "../remote_bot_project.rs"]
 mod remote_bot_project;
 #[path = "../remote_bot_reads.rs"]

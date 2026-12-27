@@ -1258,3 +1258,47 @@ fn stopping_a_service_nothing_running_needs_asks_nothing(cx: &mut TestAppContext
     assert!(!has("service-stopping", cx));
     assert_eq!(pending_frames(cx), 0);
 }
+
+#[gpui_kit::test]
+fn a_late_save_does_not_close_a_service_form_opened_since(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    let page = open_services(&shell, cx);
+    let form = page.read_with(cx, |p, _| p.form().clone());
+    // One added, then one refused: shell syntax.
+    for (line, said) in [
+        ("sleep 60", "Service mongo added"),
+        ("sleep 60 | tee log", "The service mongo was not added"),
+    ] {
+        page.update_in(cx, |p, window, cx| p.edit(None, window, cx));
+        let (name, line_field) = form.read_with(cx, |f, _| {
+            (
+                f.name_field().unwrap().clone(),
+                f.line_field().unwrap().clone(),
+            )
+        });
+        cx.update(|window, cx| {
+            name.update(cx, |f, cx| f.set_value("mongo", window, cx));
+            line_field.update(cx, |f, cx| f.set_value(line, window, cx));
+        });
+        // The window reads an answer only as it is polled.
+        form.update(cx, |f, cx| {
+            f.save(cx);
+            assert!(f.is_open(), "the answer waits");
+            f.close(cx);
+        });
+        page.update_in(cx, |p, window, cx| p.edit(None, window, cx));
+        name.update_in(cx, |f, window, cx| f.set_value("redis", window, cx));
+        until(&shell, cx, said, |cx| {
+            shell.read_with(cx, |s, cx| {
+                let mut toasts = s.toasts().read(cx).toasts();
+                toasts.any(|toast| toast.title() == said)
+            })
+        });
+        let held = form.read_with(cx, |f, cx| {
+            let name = name.read(cx).value().to_string();
+            (f.is_open(), name, f.form_error().map(str::to_owned))
+        });
+        assert_eq!(held, (true, "redis".to_owned(), None), "{said}");
+    }
+}

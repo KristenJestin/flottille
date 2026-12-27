@@ -136,7 +136,7 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun botSettings(machine: String, bot: String): BotSettings = throw PhoneException("no bot on the played phone")
 
-    override suspend fun setBot(machine: String, bot: String, changes: BotChanges) = Unit
+    override suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean = true
 
     override suspend fun botNotebook(machine: String, bot: String): String = ""
 
@@ -243,6 +243,15 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
         }
 
     override fun timeBetween(before: Long, at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String? = null
+
+    override fun timeSaid(at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String = "16:12"
+
+    override suspend fun pauseListen(machine: String, listen: Long, paused: Boolean) = Unit
+
+    override suspend fun removeListen(machine: String, listen: Long) = Unit
+
+    override fun listenSaid(listen: org.flottille.core.Listen, bot: String, now: Long, zone: java.time.ZoneId, twelve: Boolean): org.flottille.core.ListenSaid =
+        throw PhoneException("nothing is listened to on the played phone")
 
     override fun isLocal(url: String): Boolean =
         Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)

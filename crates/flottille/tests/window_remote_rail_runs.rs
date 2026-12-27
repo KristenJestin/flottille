@@ -179,7 +179,7 @@ fn led_running(server: &Machine, pilot: &Mcp, task: &str) -> (String, String) {
     let opened = server.user.received_requests("session/new").len();
     let answer = pilot.call(
         "agent_launch",
-        json!({"kind": "led", "machine": "server", "title": DOCS, "brief": "Write the docs."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": DOCS, "brief": "Write the docs."}),
     );
     assert!(!answer.error, "{}", answer.text);
     let at = answer

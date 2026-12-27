@@ -1409,6 +1409,7 @@ struct TicketOf {
 fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
     Box::pin(async move {
         match method.as_str() {
+            "spec.new" => new(&daemon, serde_json::from_value(params)?).await,
             "spec.from_ticket" => from_ticket(daemon, serde_json::from_value(params)?).await,
             "spec.ready" => {
                 let Named { spec } = serde_json::from_value(params)?;
@@ -1435,7 +1436,6 @@ fn answer_now(
     params: Value,
 ) -> std::result::Result<Value, Failure> {
     match method {
-        "spec.new" => new(daemon, serde_json::from_value(params)?),
         "spec.answer" => answer(daemon, serde_json::from_value(params)?),
         "spec.list" => {
             let asked: Listed = serde_json::from_value(params)?;
@@ -1770,7 +1770,7 @@ fn developer(daemon: &Daemon, id: u64) -> Option<String> {
 /// `spec.new`: a Draft in the project's language, alone without tickets and in the default mode
 /// for a ticket with them, unless the mode is given. From an idea ("New spec"), a session is
 /// started to write it, and the title is the idea's first line unless one is given.
-fn new(daemon: &Arc<Daemon>, asked: New) -> std::result::Result<Value, Failure> {
+async fn new(daemon: &Arc<Daemon>, asked: New) -> std::result::Result<Value, Failure> {
     let project = super::active(daemon, &EXTENSION, &asked.project)?;
     let idea = asked
         .idea
@@ -1820,7 +1820,7 @@ fn new(daemon: &Arc<Daemon>, asked: New) -> std::result::Result<Value, Failure> 
     match idea {
         Some(idea) => {
             let message = first_message(&spec, &idea, None, Writer::Started);
-            start_writing(daemon, &project, &spec, &message, Writer::Started)
+            start_writing(daemon, &spec, &message, Writer::Started).await
         }
         None => Ok(spec.to_json()),
     }
@@ -1908,7 +1908,7 @@ async fn from_ticket(
     };
     let (spec, message) =
         of_ticket(&daemon, &project, &asked.ticket, mode, Writer::Started).await?;
-    start_writing(&daemon, &project, &spec, &message, Writer::Started)
+    start_writing(&daemon, &spec, &message, Writer::Started).await
 }
 
 /// A Draft of the ticket, its description remembered as read, and the first message of the
@@ -2025,9 +2025,8 @@ fn on_a_spec(space: &Space, agent: &str) -> Result<Option<String>> {
 
 /// Gives the spec its writer: a session started to write it, recorded before the session is
 /// written, or the session that asked for it.
-fn start_writing(
+async fn start_writing(
     daemon: &Arc<Daemon>,
-    project: &Project,
     spec: &Spec,
     message: &str,
     writer: Writer<'_>,
@@ -2040,9 +2039,11 @@ fn start_writing(
     // A title, maybe a ticket's, is shown as a session's name: masked, on one line, cut.
     let masked = secrets::mask(&spec.title, &std::env::vars_os().collect());
     let title = format!("Spec {}: {}", spec.id, title_of(&masked));
-    let agent = super::start_session(daemon, project, None, &title, message, |agent| {
+    let agent = super::start_session(daemon, &spec.project, None, &title, message, |agent| {
+        super::active(daemon, &EXTENSION, &spec.project)?;
         record_writer(daemon, spec, &agent.id, false)
     })
+    .await
     .map_err(|failure| {
         Failure::new(
             failure.code,
@@ -3024,7 +3025,7 @@ async fn tool_new(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                 ));
             }
         };
-        start_writing(daemon, &project, &spec, &message, writer)?;
+        start_writing(daemon, &spec, &message, writer).await?;
         Ok::<_, Failure>(message)
     };
     match started.await {
@@ -3343,11 +3344,12 @@ async fn develop(daemon: Arc<Daemon>, id: u64) -> std::result::Result<Value, Fai
     let title = format!("Develop spec {id}: {}", title_of(&masked));
     let agent = super::start_session(
         &daemon,
-        &project,
+        &project.name,
         Some(&workspace),
         &title,
         &message,
         |agent| {
+            super::active(&daemon, &EXTENSION, &project.name)?;
             daemon.write(|store| {
                 let space = store.space(EXTENSION.name)?;
                 let spec =
@@ -3376,6 +3378,7 @@ async fn develop(daemon: Arc<Daemon>, id: u64) -> std::result::Result<Value, Fai
             Ok(())
         },
     )
+    .await
     .map_err(|failure| {
         Failure::new(
             failure.code,
