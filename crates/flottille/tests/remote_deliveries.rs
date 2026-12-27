@@ -1529,3 +1529,34 @@ fn a_report_of_a_child_whose_secrets_cannot_be_read_reaches_its_parent_after_it_
         assert_eq!(stored_or_prompted(machine, secret), 0, "shown in clear");
     }
 }
+
+#[test]
+fn the_conversation_of_a_child_there_is_whole_while_its_project_s_folder_there_is_silent() {
+    let server = server_user(allowing());
+    let folder = server.path("work/app");
+    let server = server
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", folder.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "2000");
+    let (_hub, pc, server) = pc_and_server(server, Some(""));
+    let long = format!("{} THE-END", "The export is written. ".repeat(200));
+    script(
+        &server,
+        json!([{"when": "Write the tests of the export.", "do": [{"say": long}]}]),
+    );
+    let (child, _launch, mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    let ask = json!({"agent_id": child, "action": "conversation"});
+    let read = || mcp.call("agent_status", ask.clone()).text;
+    eventually("its message", || read().contains("THE-END"));
+    // The child works in a workspace of its own, which answers.
+    let hangs = folder.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&hangs).status();
+    assert!(made.unwrap().success());
+
+    let said = read();
+
+    let mut open = std::fs::OpenOptions::new();
+    drop(open.read(true).write(true).open(&hangs).unwrap());
+    std::fs::remove_file(&hangs).unwrap();
+    assert!(said.contains("THE-END"), "{said}");
+    assert!(said.contains("read on with after"), "{said}");
+}

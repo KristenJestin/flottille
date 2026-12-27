@@ -2249,12 +2249,18 @@ impl Masks {
         place.secrets().await.map(Masks::with)
     }
 
+    /// [`Masks::read`] for what an agent of `place` said, read by another one: a place that cannot
+    /// be read is one that does not answer ([`Place::secrets_there`]).
+    pub async fn read_strictly(place: &Place) -> Result<Masks, String> {
+        place.secrets_there().await.map(Masks::with)
+    }
+
     /// [`Masks::read`] for a call of `tool`: what an agent says ([`speaks`]) is read by others, so
     /// that a place gone, or a secret file that cannot be read, is one that does not answer.
     /// [`STATUS`] waits for no folder.
     async fn to_play(tool: &str, place: &Place) -> Result<Masks, String> {
         match tool {
-            _ if speaks(tool) => place.secrets_there().await.map(Masks::with),
+            _ if speaks(tool) => Masks::read_strictly(place).await,
             STATUS => {
                 let read = |place: Place| async move { place.secrets().await };
                 place.at_once(read).await.map(Masks::with)
@@ -4560,8 +4566,17 @@ fn answered_plainly(
     | Outcome::Invalid(text)
     | Outcome::Failed(text)
     | Outcome::Unknown(text)) = outcome;
+    // A child of an agent of another machine works in a place of its own, which may answer: what it
+    // said is shown whole.
+    let (text, limit) = match tool == STATUS && !error {
+        true => (
+            secrets::mask(&text, &std::env::vars_os().collect()),
+            RESULT_LIMIT,
+        ),
+        false => (text, ERROR_LIMIT),
+    };
     Played {
-        text: cut(&deliveries::escape(&text), ERROR_LIMIT),
+        text: cut(&deliveries::escape(&text), limit),
         error,
         word,
         request: None,

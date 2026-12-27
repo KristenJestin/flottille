@@ -2672,6 +2672,15 @@ pub(crate) fn reached_there(daemon: &Daemon, bot: &str, session: &str) -> Option
     stand_in_of(daemon, bot, session, &launch.machine)
 }
 
+/// Whether the bot `bot` of this machine launched `session` on another one with a brief that says its
+/// task's handoff waits: the brief itself is kept of a launch sent with its code alone.
+pub(crate) fn said_to_wait(daemon: &Daemon, bot: &str, session: &str) -> bool {
+    led_by_ever(daemon, bot, session).is_some_and(|launch| {
+        let brief = launch.asked["brief"].as_str();
+        launch.asked["handoff_waits"] == true || brief.is_some_and(crate::bot_handoff::said_to_wait)
+    })
+}
+
 /// The stand-in here of `session`, a session of the machine of key `machine` that serves a task of
 /// `holder`: made when it has none yet.
 fn stand_in_of(daemon: &Daemon, holder: &str, session: &str, machine: &str) -> Option<String> {
@@ -6641,6 +6650,7 @@ fn launching(daemon: &Daemon, call: &AskedCall, args: &Value) -> Result<(), Stri
         workspace: None,
         workspace_id: None,
         asked: json!({"kind": word("kind"), "title": word("title"), "task": args["task"],
+            "handoff_waits": crate::bot_handoff::said_to_wait(&word("brief")),
             "mode": crate::judge::mode(daemon, &call.agent).as_str(),
             "lent": crate::bot_talk::bound(daemon, &call.agent),
             "there": {"project": project, "made": false}}),

@@ -855,3 +855,102 @@ fn a_handoff_whose_place_never_answers_is_said_lost() {
     assert!(why.contains("its words are lost"), "{why}");
     nothing_in_clear(&user, &bot, id);
 }
+
+#[test]
+fn the_words_of_a_handoff_are_not_given_to_a_session_that_writes_its_own() {
+    let user = often(json!([]));
+    user.fake_script(json!({"turns": [
+        {"when": "Write your handoff", "times": 1, "do": reporting(SAID)},
+        {"when": "Write your handoff", "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}}
+        ]},
+        {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}]}
+    ]}));
+    let folder = with_a_secret(&user);
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let first = launch(&user, &mcp, "Login", "Fix the login.", id);
+    unreadable(&folder);
+    stopped(&user, &mcp, &first);
+    let second = launch(&user, &mcp, "Login again", "Take the login up again.", id);
+    let stop = mcp.call("agent_stop", json!({"agent_id": second}));
+    assert!(!stop.error, "{}", stop.text);
+    let prompts = |agent: &str| prompts_of(&user, &native(&user, agent));
+    eventually("the turn of its handoff", || {
+        let prompts = prompts(&second);
+        prompts.last().unwrap().contains("Write your handoff")
+    });
+
+    readable(&folder);
+
+    eventually("the bot told the words", || {
+        prompts(&bot).iter().any(|prompt| prompt.contains(SHOWN))
+    });
+    let given = store(&user).last_deliveries(&second, 64).unwrap();
+    assert!(!given.iter().any(|given| given.kind == "handoff-words"));
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("the second session's end", || {
+        state(&user, &second) == "ended"
+    });
+    let kept = task(&user, &bot, id);
+    assert_eq!(kept["handoff"]["text"], HANDOFF, "{kept}");
+    nothing_in_clear(&user, &bot, id);
+}
+
+#[test]
+fn a_handoff_whose_words_a_stop_of_flottille_lost_is_said_lost_as_it_starts() {
+    let user = often(reporting(SAID));
+    let folder = with_a_secret(&user);
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let first = launch(&user, &mcp, "Login", "Fix the login.", id);
+    unreadable(&folder);
+    stopped(&user, &mcp, &first);
+    let second = launch(&user, &mcp, "Login again", "Take the login up again.", id);
+
+    restart(&user);
+
+    eventually("its words said lost", || {
+        task(&user, &bot, id)["handoff"]["state"] == "none"
+    });
+    let kept = task(&user, &bot, id);
+    let why = kept["handoff"]["why"].as_str().unwrap();
+    assert!(why.contains("Flottille stopped before"), "{why}");
+    eventually("the session started since told", || {
+        prompts_of(&user, &native(&user, &second))
+            .iter()
+            .any(|prompt| prompt.contains("does not come: Flottille stopped before"))
+    });
+    nothing_in_clear(&user, &bot, id);
+}
+
+#[test]
+fn a_refused_launch_then_another_one_gives_the_words_of_a_handoff_once() {
+    let user = often(reporting(SAID));
+    let folder = with_a_secret(&user);
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let first = launch(&user, &mcp, "Login", "Fix the login.", id);
+    unreadable(&folder);
+    stopped(&user, &mcp, &first);
+    let refused = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Login again", "brief": "Take it up.", "project": "app",
+            "workspace": "nowhere", "task": id}),
+    );
+    assert!(refused.error, "{}", refused.text);
+    readable(&folder);
+    eventually("its words kept", || {
+        task(&user, &bot, id)["handoff"]["text"] == SHOWN
+    });
+
+    let second = launch(&user, &mcp, "Login again", "Take the login up again.", id);
+
+    std::thread::sleep(Duration::from_millis(500));
+    let prompts = prompts_of(&user, &native(&user, &second));
+    let given: usize = prompts.iter().map(|p| p.matches(SHOWN).count()).sum();
+    assert_eq!(given, 1, "{prompts:?}");
+    let told = store(&user).last_deliveries(&second, 64).unwrap();
+    assert!(!told.iter().any(|told| told.kind == "handoff-words"));
+}

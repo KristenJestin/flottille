@@ -2674,6 +2674,9 @@ cannot be read being one that does not answer for them too (#2539):
   goes through when the caller's own place does not answer, where its children work: it says then
   each child's id and state alone, as nothing masks a command's line or a title.
 
+`session_read` reads them as strictly: a session whose place cannot be read is refused, `cannot be
+shown yet`, until it can.
+
 #### Detach
 
 A led or handed session can be **detached** from the agent that started it, by the user, at any

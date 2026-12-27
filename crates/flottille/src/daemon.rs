@@ -1143,6 +1143,7 @@ async fn serve(
     crate::bots::give_own_faces(&daemon);
     tree::brief_at_start(&daemon);
     crate::subscriptions::resume_at_start(&daemon);
+    crate::bot_handoff::settle_at_start(&daemon);
     approvals::settle_at_start(&daemon);
     approvals::reword_at_start(&daemon);
     projects::migrate_files(&daemon);

@@ -940,3 +940,26 @@ fn agent_status_shows_no_secret_of_the_child_s_place() {
         status(&mcp, asks[0].clone()).contains(SHOWN)
     });
 }
+
+#[test]
+fn session_read_shows_no_secret_of_a_place_whose_secrets_cannot_be_read() {
+    let (user, _) = with_a_secret(user("3000"));
+    says_the_secret(&user);
+    let (said, _) = session(&user, None);
+    user.call("agent.send", json!({"agent": said, "message": "TELL"}))
+        .unwrap();
+    let (_, mcp) = session(&user, None);
+    let read = || mcp.call("session_read", json!({"session": said}));
+    eventually("its message", || read().text.contains("the key was"));
+    assert!(read().text.contains(SHOWN), "{}", read().text);
+
+    unreadable(&user.path("work/app"));
+
+    let refused = read();
+    assert!(refused.error, "{}", refused.text);
+    let why = "cannot be shown yet";
+    assert!(refused.text.contains(why), "{}", refused.text);
+    assert!(!refused.text.contains("The disk is gone"));
+    readable(&user.path("work/app"));
+    assert!(read().text.contains(SHOWN), "{}", read().text);
+}

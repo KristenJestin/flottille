@@ -118,11 +118,6 @@ fn served(daemon: &Daemon, caller: &str, session: &str) -> Vec<BotTaskRef> {
         .unwrap_or_default()
 }
 
-/// The tasks a brief was given for that says the handoff's words wait (`brief`), until its session is
-/// attached (`launched`): what became of these words, when they come before.
-static GIVEN: crate::locks::Lock<Option<HashMap<u64, Option<String>>>> =
-    crate::locks::Lock::named("HANDOFF_GIVEN", None);
-
 /// The handoff asked of a session: the bot that asked it (its id here, a stand-in for one of
 /// another machine), its name, the tasks it is for, when, and the event that says it.
 struct Asked {
@@ -348,13 +343,11 @@ pub fn told(daemon: &Arc<Daemon>, bot: &str, body: &str) {
 
 /// The words of a handoff that waited came, or are lost: they take their place on each of the bot's
 /// tasks that still says they wait, and go to the sessions of the task started since, whose brief
-/// said they come. The bot itself is told those that neither a task nor a session has: another
-/// handoff took their place, and its session is over.
+/// said they come; one that starts now is given them as it is attached (`launched`). A session whose
+/// own handoff took their place is ending: it is given nothing. The bot itself is told those that
+/// neither a task nor a session has.
 fn words_told(daemon: &Arc<Daemon>, bot: &str, ids: &[u64], handoff: &TaskHandoff) {
     let words = words_said(handoff);
-    // Held over the read of the task: a session attached after it takes what is left here
-    // (`launched`).
-    let mut given = GIVEN.lock().unwrap();
     let tasks: Vec<BotTask> = daemon
         .read(|store| store.bot_tasks(bot))
         .unwrap_or_default()
@@ -362,29 +355,28 @@ fn words_told(daemon: &Arc<Daemon>, bot: &str, ids: &[u64], handoff: &TaskHandof
         .filter(|task| ids.contains(&task.id) && task.sessions.contains(&handoff.session))
         .collect();
     let mut left = !tasks.is_empty();
-    for task in tasks {
+    let kept: Vec<&str> = tasks
+        .iter()
+        .filter_map(|task| Some(task.handoff.as_ref()?.session.as_str()))
+        .collect();
+    for task in &tasks {
         let since = task
             .sessions
             .iter()
             .skip_while(|id| **id != handoff.session)
-            .skip(1);
+            .filter(|id| **id != handoff.session && !kept.contains(&id.as_str()));
         for session in since {
             left &= !give(daemon, bot, session, &handoff.session, &words);
-        }
-        if let Some(starting) = given.as_mut().and_then(|given| given.get_mut(&task.id)) {
-            *starting = Some(words.clone());
-            left = false;
         }
         if task
             .handoff
             .as_ref()
             .is_some_and(|kept| kept.session == handoff.session)
         {
-            keep(daemon, std::slice::from_ref(&task), handoff);
+            keep(daemon, std::slice::from_ref(task), handoff);
             left = false;
         }
     }
-    drop(given);
     if left {
         let id = format!("{WORDS}-{}-{bot}", handoff.session);
         crate::deliveries::deliver(
@@ -431,16 +423,37 @@ fn give(daemon: &Arc<Daemon>, bot: &str, session: &str, from: &str, words: &str)
     crate::deliveries::deliver(daemon, &to, WORDS, Some(id), words, approval::URGENT).is_some()
 }
 
-/// `session` was launched for the task `task` of the bot, and is attached to it: the words of the
-/// handoff its brief said to wait are given to it when they came as it started.
+/// `session` was launched for the task `task` of the bot, and is attached to it: the handoff its brief
+/// said to wait is given to it when its words came, or were lost, as it started. The task still says
+/// they wait otherwise, and they come to it as to any session of the task (`words_told`).
 pub(crate) fn launched(daemon: &Arc<Daemon>, bot: &str, task: u64, session: &str) {
-    let words = {
-        let mut given = GIVEN.lock().unwrap();
-        given.as_mut().and_then(|given| given.remove(&task))
+    let told = match daemon.read(|store| store.agent(session)) {
+        Ok(Some(agent)) => agent.brief.as_deref().is_some_and(said_to_wait),
+        _ => crate::across::said_to_wait(daemon, bot, session),
     };
-    if let Some(words) = words.flatten() {
-        give(daemon, bot, session, &task.to_string(), &words);
+    if !told {
+        return;
     }
+    let task = daemon.read(|store| store.bot_task(task)).ok().flatten();
+    let Some(handoff) = task.and_then(|task| task.handoff) else {
+        return;
+    };
+    let waits = |text: &String| crate::late_words::handoff_waits(text);
+    if handoff.state != HandoffState::Asked && !handoff.text.as_ref().is_some_and(waits) {
+        let words = words_said(&handoff);
+        give(daemon, bot, session, &handoff.session, &words);
+    }
+}
+
+/// How a brief opens on a handoff whose words wait, before what is kept of it meanwhile.
+const GIVEN_WAITING: &str = "was stopped before its work was done and wrote a handoff.";
+
+/// Whether `brief`, as [`brief`] made it, says that the handoff's words wait.
+pub(crate) fn said_to_wait(brief: &str) -> bool {
+    brief
+        .split(GIVEN_WAITING)
+        .skip(1)
+        .any(|kept| crate::late_words::handoff_waits(kept.trim_start()))
 }
 
 /// Keeps `handoff` on each of `tasks`, and tells the window.
@@ -479,11 +492,15 @@ fn finish(
         Some(_) => HandoffState::Written,
         None => HandoffState::None,
     };
+    // Read as Flottille starts again, which has lost the words then (`settle_at_start`).
+    let waits = text
+        .as_deref()
+        .is_some_and(crate::late_words::handoff_waits);
     crate::agents::record(
         daemon,
         session,
         ENDED,
-        json!({"state": state, "why": why}),
+        json!({"state": state, "why": why, "waits": waits}),
         false,
     );
     let handoff = handoff_of(&agent, state, text, why);
@@ -513,16 +530,59 @@ fn written(
     finish(daemon, &session.id, &asked, Some(waits), None);
     let session = session.clone();
     crate::late_words::handoff_comes(daemon, place, words.to_owned(), move |daemon, said| {
-        let handoff = match said {
-            Ok(text) => {
-                let text = crate::mcp::cut(&text, CHARS);
-                handoff_of(&session, HandoffState::Written, Some(text), None)
-            }
-            Err(why) => handoff_of(&session, HandoffState::None, None, Some(why)),
-        };
-        tell_pilot(daemon, &asked.pilot, &session, &asked.tasks, &handoff, true);
+        settled(daemon, &session, &asked, said);
     });
     true
+}
+
+/// The words of the handoff of `session`, which waited, are `said`, masked, or lost, and why: said in
+/// its events and told its bot.
+fn settled(
+    daemon: &Arc<Daemon>,
+    session: &Agent,
+    asked: &Asked,
+    said: std::result::Result<String, String>,
+) {
+    let (state, text, why) = match said {
+        Ok(text) => (
+            HandoffState::Written,
+            Some(crate::mcp::cut(&text, CHARS)),
+            None,
+        ),
+        Err(why) => (HandoffState::None, None, Some(why)),
+    };
+    crate::agents::record(
+        daemon,
+        &session.id,
+        ENDED,
+        json!({"state": state, "why": why}),
+        false,
+    );
+    let handoff = handoff_of(session, state, text, why);
+    tell_pilot(daemon, &asked.pilot, session, &asked.tasks, &handoff, true);
+}
+
+/// The words that waited as Flottille stopped were in memory alone: each handoff of a session of
+/// this machine that still says they come is told lost.
+pub fn settle_at_start(daemon: &Arc<Daemon>) {
+    let ended = daemon
+        .read(|store| store.events_named(&[ENDED], 0))
+        .unwrap_or_default();
+    // The last one of each session.
+    let last: HashMap<&str, bool> = ended
+        .iter()
+        .filter_map(|event| Some((event.data["agent"].as_str()?, event.data["waits"] == true)))
+        .collect();
+    for (session, _) in last.into_iter().filter(|(_, waits)| *waits) {
+        let Some(asked) = asked_of(daemon, session) else {
+            continue;
+        };
+        if let Ok(Some(session)) = daemon.read(|store| store.agent(session)) {
+            let why = "Flottille stopped before what it wrote could be masked, and its words are \
+                       lost";
+            settled(daemon, &session, &asked, Err(why.to_owned()));
+        }
+    }
 }
 
 /// The session `caller` reports: when its handoff is asked, the report is it, cut to [`CHARS`]
@@ -711,11 +771,8 @@ pub fn brief(daemon: &Daemon, task: u64, brief: &str) -> String {
     let from = format!("\"{}\" (agent {})", handoff.title, handoff.session);
     match (handoff.state, handoff.text) {
         (HandoffState::Written, Some(text)) if crate::late_words::handoff_waits(&text) => {
-            let mut given = GIVEN.lock().unwrap();
-            given.get_or_insert_default().insert(task.id, None);
             format!(
-                "{brief}\n\nThe previous session of this task, {from}, was stopped before its work \
-                 was done and wrote a handoff. {text} Start without waiting for it, from the \
+                "{brief}\n\nThe previous session of this task, {from}, {GIVEN_WAITING} {text} Start without waiting for it, from the \
                  ticket, the branch and the pull request."
             )
         }

@@ -1629,6 +1629,7 @@ activity.
 | `agent` | The session. |
 | `state` | `written` or `none`. |
 | `why` | Why there is none; `null` when written. |
+| `waits` | `true` when its words wait for its place to answer (`docs/tools.md`, "Words said from a place that does not answer"): another event follows once they came or are lost. |
 
 #### `agent.released`
 

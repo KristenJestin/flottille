@@ -445,7 +445,7 @@ async fn open_to_user(daemon: &Daemon, session: &str) -> Vec<(u64, String)> {
         }
     };
     let masks = match &place {
-        Some(place) if !open.is_empty() => Some(crate::mcp::Masks::read(place).await),
+        Some(place) if !open.is_empty() => Some(crate::mcp::Masks::read_strictly(place).await),
         _ => None,
     };
     open.iter()
