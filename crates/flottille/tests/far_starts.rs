@@ -1169,8 +1169,8 @@ fn the_events_the_outside_server_gives_show_none_of_an_agent_s_words() {
     assert!(!all.contains("hunter2"), "{all}");
     assert!(!all.contains("The disk is gone"), "{all}");
     // The user's own watch gives them what was said.
-    let shown = user.call("agent.show", json!({"agent": id})).unwrap();
-    assert!(shown["events"].to_string().contains(SAID), "{shown}");
+    let shown = user.call("agent.read", json!({"agent": id})).unwrap();
+    assert!(shown["lines"].to_string().contains(SAID), "{shown}");
 }
 
 #[test]

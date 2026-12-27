@@ -72,8 +72,6 @@ const ENDED: usize = 200;
 /// The user's messages a run is given of each session, at most, and of each their characters.
 const MESSAGES: usize = 30;
 const MESSAGE_CHARS: usize = 4_000;
-/// The moves of an agent out of a workspace looked at, at most, the last first.
-const MOVES: usize = 20;
 
 /// The runs of different projects side by side, at most.
 static SLOTS: Semaphore = Semaphore::const_new(2);
@@ -462,7 +460,9 @@ async fn places_of(
             };
             let (agent, moves) = daemon
                 .read(|store| {
-                    let moves = store.last_agent_events(id, "agent.moved", MOVES)?;
+                    // Kept among all the events, not with the agent's own.
+                    let mut moves = store.events_named(&["agent.moved"], 0)?;
+                    moves.retain(|moved| moved.data["agent"] == id);
                     Ok((store.agent(id)?, moves))
                 })
                 .map_err(|error| error.to_string())?;
@@ -476,7 +476,7 @@ async fn places_of(
             }
             add(&mut places, crate::mcp::grant_of(daemon, &agent)?.place);
             // Out of a workspace it worked in before: the last that is gone says until when.
-            for moved in moves {
+            for moved in moves.iter().rev() {
                 let Some(from) = moved.data["from"].as_str() else {
                     continue;
                 };
