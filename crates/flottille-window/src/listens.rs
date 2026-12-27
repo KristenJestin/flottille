@@ -15,9 +15,9 @@ use gpui_design_system::{
     icon, palette, presence, presence_of, space, turning,
 };
 use gpui_kit::{
-    AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, StyledText, TestSupportExt as _,
-    Transformation, WeakEntity, Window, div, px, radians, size,
+    AnyElement, Context, ElementId, Entity, HighlightStyle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, StyledText,
+    TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians, size,
 };
 use serde_json::Value;
 
@@ -658,7 +658,7 @@ impl ListenList {
                     .flex()
                     .items_start()
                     .gap(space::SM)
-                    .mono(12.)
+                    .mono(11.5)
                     .child(div().flex_1().min_w_0().child(changing(
                         part("said-fade"),
                         said,
@@ -724,6 +724,10 @@ impl ListenList {
                     move |note| {
                         let (plain, spans) = code_spans(&note);
                         let plain = SharedString::from(plain);
+                        let code = HighlightStyle {
+                            color: Some(p.text),
+                            ..Default::default()
+                        };
                         div()
                             .flex()
                             .flex_col()
@@ -732,9 +736,18 @@ impl ListenList {
                                 div()
                                     .id(note_id)
                                     .reads(plain.clone())
-                                    .child(StyledText::new(plain).with_font_family_overrides(
-                                        spans.into_iter().map(|span| (span, MONO.into())),
-                                    ))
+                                    // The runs the ink cuts are those the face is given to.
+                                    .child(
+                                        StyledText::new(plain)
+                                            .with_highlights(
+                                                spans.iter().map(|span| (span.clone(), code)),
+                                            )
+                                            .with_font_family_overrides(
+                                                spans
+                                                    .iter()
+                                                    .map(|span| (span.clone(), MONO.into())),
+                                            ),
+                                    )
                                     .test_support(),
                             )
                             .into_any_element()
