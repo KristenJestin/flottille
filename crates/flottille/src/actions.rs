@@ -698,7 +698,18 @@ async fn written_says(
             tasks_says(&project, &call)
         }
         "setup" => setup_says(&project, &arguments(tool, args.clone())?),
-        "skills" => skills_says(daemon, &project, &arguments(tool, args.clone())?),
+        "skills" => {
+            let call: SkillsCall = arguments(tool, args.clone())?;
+            if call.path.is_none() {
+                return skills_says(daemon, &project, &call);
+            }
+            // Its path is looked at in the project's folder.
+            let (of, folder) = (daemon.clone(), project.folder.clone());
+            let says = move || skills_says(&of, &project, &call);
+            crate::git::held::read_in(&folder, crate::git::Class::Read, says)
+                .await
+                .map_err(Outcome::Failed)?
+        }
         "commands" => commands_says(&project, &arguments(tool, args.clone())?),
         _ => {
             let call: ProjectCall = arguments(tool, args.clone())?;
@@ -1998,7 +2009,7 @@ async fn performed(
     pinned: &[String],
 ) -> Result<String, Outcome> {
     if lists_machines(tool, &args) {
-        return machines_text(daemon).await;
+        return machines_text(daemon, grant).await;
     }
     if says_done(tool, &args) {
         let call: ProjectCall = arguments(tool, args)?;
@@ -2027,17 +2038,19 @@ async fn performed(
                     params[key] = value.clone().into();
                 }
             }
-            let answer = |method: &str, params: Value| {
-                crate::skills::call(daemon, method, params).map_err(refusal)
+            let answer = |method: &'static str, params: Value| async move {
+                let call = move |daemon: &Arc<Daemon>| crate::skills::call(daemon, method, params);
+                let answer = crate::daemon::aside_as(daemon, method, call);
+                answer.await.map_err(refusal)
             };
             match call.action.as_str() {
                 "list" => Ok(skills_text(&project)),
                 "show" => {
-                    let shown = answer("skill.show", params)?;
+                    let shown = answer("skill.show", params).await?;
                     Ok(skill_text(&shown))
                 }
                 "add" => {
-                    answer("skill.add", params)?;
+                    answer("skill.add", params).await?;
                     Ok(format!(
                         "Skill {} added: skill_read reads it now, and the agents started from now \
                          on see it in their instructions.",
@@ -2045,14 +2058,14 @@ async fn performed(
                     ))
                 }
                 "edit" => {
-                    answer("skill.edit", params)?;
+                    answer("skill.edit", params).await?;
                     Ok(format!(
                         "Skill {} changed: skill_read reads it as it is now.",
                         call.name.unwrap_or_default()
                     ))
                 }
                 "remove" => {
-                    answer("skill.remove", params)?;
+                    answer("skill.remove", params).await?;
                     Ok(format!("Skill {} removed.", call.name.unwrap_or_default()))
                 }
                 other => Err(unknown("skills", other, ACTIONS)),
@@ -2193,14 +2206,17 @@ async fn performed(
         }
         "commands" => {
             let call: CommandsCall = arguments(tool, args)?;
-            let answer = |method: &str, params: Value| {
-                crate::commands::call(daemon, method, params).map_err(refusal)
+            let answer = |method: &'static str, params: Value| async move {
+                let call =
+                    move |daemon: &Arc<Daemon>| crate::commands::call(daemon, method, params);
+                let answer = crate::daemon::aside_as(daemon, method, call);
+                answer.await.map_err(refusal)
             };
             match call.action.as_str() {
                 "list" => Ok(commands_text(&project)),
                 "show" => {
                     let shown =
-                        answer("command.show", json!({"project": name, "name": call.name}))?;
+                        answer("command.show", json!({"project": name, "name": call.name})).await?;
                     Ok(command_text(&shown))
                 }
                 "add" => {
@@ -2213,7 +2229,7 @@ async fn performed(
                             params["instructions"] = call.instructions.clone().into();
                         }
                     }
-                    answer("command.add", params)?;
+                    answer("command.add", params).await?;
                     Ok(format!(
                         "Command {command} added: /{command} at the start of a message sends it."
                     ))
@@ -2226,7 +2242,7 @@ async fn performed(
                     if let Some(instructions) = &call.instructions {
                         params["instructions"] = instructions.clone().into();
                     }
-                    answer("command.edit", params)?;
+                    answer("command.edit", params).await?;
                     Ok(format!(
                         "Command {} changed.",
                         call.name.unwrap_or_default()
@@ -2236,7 +2252,8 @@ async fn performed(
                     answer(
                         "command.remove",
                         json!({"project": name, "name": call.name}),
-                    )?;
+                    )
+                    .await?;
                     Ok(format!(
                         "Command {} removed.",
                         call.name.unwrap_or_default()
@@ -3052,11 +3069,12 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
     {
         checked.remove("project");
     }
-    crate::tree::launch_refusal(
-        &grant.place.project,
+    let from = (
+        grant.place.project.as_str(),
         grant.place.workspace.as_deref(),
-        &checked,
-    )?;
+    );
+    crate::tree::launch_refusal(from.0, from.1, &checked)?;
+    let starts = crate::starts::chosen(daemon, &grant.agent, from, args).await?;
     // A child says nothing to the user, a bot's as any other.
     if bot && !root {
         return Ok(Card::of_arguments(Vec::new()));
@@ -3066,7 +3084,7 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
         return Ok(Card::of_arguments(Vec::new()));
     }
     if let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args) {
-        return launch_elsewhere_says(daemon, grant, elsewhere, args).await;
+        return launch_elsewhere_says(daemon, grant, elsewhere, args, starts).await;
     }
     let title = args["title"].as_str().unwrap_or_default();
     let mut card = match (args["new_workspace"].as_str(), args["workspace"].is_null()) {
@@ -3075,11 +3093,6 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
             let repositories: Option<Vec<String>> =
                 serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
             let branch = args["branch"].as_str();
-            let bases = bases_of(
-                &project,
-                serde_json::from_value(args["base"].clone()).unwrap_or_default(),
-                repositories.as_deref(),
-            )?;
             let steps: Option<Vec<String>> =
                 serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             let mut card = create_says(
@@ -3089,11 +3102,12 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
                     name,
                     repositories: &repositories,
                     branch,
-                    bases: &bases,
+                    bases: &BTreeMap::new(),
                     steps: steps.as_deref(),
                 },
             )
             .await?;
+            starts_said(&mut card, starts).await;
             let whose = match args["kind"].as_str() {
                 Some("led") => "a session led by this agent",
                 Some("handed") => "a session of the user's, handed over",
@@ -3136,6 +3150,15 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
     Ok(card)
 }
 
+/// Says on the `card` of a workspace made for a session where it starts. Not held to: the choice is
+/// the call's own argument, and what it leads to (a commit, the files changed) moves on while the
+/// request waits.
+async fn starts_said(card: &mut Card, starts: Option<crate::starts::Chosen>) {
+    if let Some(starts) = starts {
+        card.says.splice(1..1, starts.says().await);
+    }
+}
+
 /// What a launch in another project does, in words, for the user who decides it every time: the
 /// two projects and the caller, the kind, the place in that project and the first message whole
 /// (`docs/tools.md`, "Sessions an agent starts"). A project that is not registered is refused
@@ -3145,6 +3168,7 @@ async fn launch_elsewhere_says(
     grant: &Grant,
     elsewhere: &str,
     args: &Value,
+    starts: Option<crate::starts::Chosen>,
 ) -> Result<Card, Outcome> {
     let project = projects::load_project(daemon, elsewhere).map_err(|failure| {
         Outcome::Refused(format!(
@@ -3172,11 +3196,6 @@ async fn launch_elsewhere_says(
         (Some(name), None) => {
             let repositories: Option<Vec<String>> =
                 serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
-            let bases = bases_of(
-                &project,
-                serde_json::from_value(args["base"].clone()).unwrap_or_default(),
-                repositories.as_deref(),
-            )?;
             let steps: Option<Vec<String>> =
                 serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             // The services its setup starts are told as that project's own place reaches them.
@@ -3187,11 +3206,12 @@ async fn launch_elsewhere_says(
                     name,
                     repositories: &repositories,
                     branch: args["branch"].as_str(),
-                    bases: &bases,
+                    bases: &BTreeMap::new(),
                     steps: steps.as_deref(),
                 },
             )
             .await?;
+            starts_said(&mut card, starts).await;
             card.says[0].push_str(&format!(" of project {}", project.name));
             format!("the new workspace {name}")
         }
@@ -3404,8 +3424,9 @@ fn only_done_takes(tool: &str, args: &Value) -> Result<(), Outcome> {
 }
 
 /// The user's machines as `remote.machines` says them to the window: each one's name, role, state
-/// and agent providers, never its key nor how it is reached.
-async fn machines_text(daemon: &Arc<Daemon>) -> Result<String, Outcome> {
+/// and agent providers, never its key nor how it is reached; and of the caller's projects, those
+/// it has and those a launch brings there.
+async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Outcome> {
     if daemon.link().is_none() {
         return Ok(
             "This machine is linked to no other (remote is off): machine takes no name.".into(),
@@ -3417,11 +3438,107 @@ async fn machines_text(daemon: &Arc<Daemon>) -> Result<String, Outcome> {
     let mut text = "The user's machines. agent_launch and bot_create take as machine the name of \
                     another one that is a runner and online."
         .to_owned();
+    let (names, runners) = {
+        let (daemon, caller) = (daemon.clone(), grant.agent.clone());
+        let own = grant.place.project.clone();
+        crate::timings::spawn_blocking(move || {
+            (
+                crate::bots::launches_in(&daemon, &caller, &own),
+                crate::link::projects_elsewhere(&daemon),
+            )
+        })
+        .await
+        .unwrap_or_default()
+    };
+    let here: Vec<Project> = names
+        .iter()
+        .filter_map(|name| projects::load_project(daemon, name).ok())
+        .collect();
     text.push_str(&machine_line(&read["this"], true));
+    if !here.is_empty() {
+        let has: Vec<&str> = here.iter().map(|project| project.name.as_str()).collect();
+        text.push_str(&format!("; has {}", has.join(", ")));
+    }
+    // What each project a launch would bring needs there, read once.
+    let mut needs: BTreeMap<&str, String> = BTreeMap::new();
+    let mut brings = false;
     for machine in read["machines"].as_array().into_iter().flatten() {
         text.push_str(&machine_line(machine, false));
+        let Some(runner) = runners.iter().find(|r| machine["name"] == r.name.as_str()) else {
+            continue;
+        };
+        let has: Vec<String> = runner
+            .projects
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(name, remotes)| match remotes.is_empty() {
+                true => format!("{name} (no remote there)"),
+                false => name.clone(),
+            })
+            .collect();
+        if !has.is_empty() {
+            text.push_str(&format!("; has {}", has.join(", ")));
+        }
+        let mut brought = Vec::new();
+        for project in &here {
+            if runner
+                .projects
+                .iter()
+                .any(|(name, _)| *name == project.name)
+            {
+                continue;
+            }
+            if !needs.contains_key(project.name.as_str()) {
+                needs.insert(&project.name, needed_there(project).await);
+            }
+            brought.push(format!("{}{}", project.name, needs[project.name.as_str()]));
+        }
+        if !brought.is_empty() {
+            brings = true;
+            text.push_str(&format!("; a launch brings {}", brought.join(", ")));
+        }
+    }
+    if brings {
+        text.push_str(&format!(
+            "\nagent_launch with machine takes a project it brings there at once, code and \
+             settings: nothing is to be added by hand; {}.",
+            crate::starts::SAY_IT
+        ));
+        if needs.values().any(|needed| !needed.is_empty()) {
+            text.push_str(
+                " A file one needs comes from the vault: the launch waits for the user, whose \
+                 card shares it.",
+            );
+        }
+        text.push(' ');
+        text.push_str(&crate::bots::brought("<machine>"));
     }
     Ok(text)
+}
+
+/// The files the setup of `project` copies, which a launch that brings it to another machine lays
+/// there from the vault, as its line says them; nothing when it copies none. Its folder may be on
+/// a disk that does not answer, which holds the listing 2 seconds at most.
+async fn needed_there(project: &Project) -> String {
+    if project.setup.iter().all(|step| step.copy.is_none()) {
+        return String::new();
+    }
+    let paths: Vec<String> = project
+        .repositories
+        .iter()
+        .map(|repository| repository.path.clone())
+        .collect();
+    let project = project.clone();
+    let reading =
+        crate::timings::spawn_blocking(move || crate::travelled::copied(&project, &paths));
+    match tokio::time::timeout(std::time::Duration::from_secs(2), reading).await {
+        Ok(Ok(files)) if files.is_empty() => String::new(),
+        Ok(Ok(files)) => format!(
+            " (needs {} from the vault)",
+            crate::travelled::listed(&files)
+        ),
+        _ => " (the files its setup copies could not be read)".to_owned(),
+    }
 }
 
 /// A machine of `remote.machines` as an agent reads it.

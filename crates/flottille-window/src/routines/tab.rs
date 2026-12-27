@@ -14,7 +14,7 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
     Button, EmptyLine, Group, Icon, LINE_GAP, LabelledLine, ListCard, ListRow, Listing, Menu,
-    PageHeader, Section, Skeleton, Toast, Type as _, awaiting, enter, fade, hoverable, icon,
+    PageHeader, Section, Skeleton, Tag, Toast, Type as _, awaiting, enter, fade, hoverable, icon,
     palette, presence, presence_of, sliding, space, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -30,7 +30,8 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
 use crate::extensions::Then as Extension;
-use crate::opening::For;
+use crate::opening::{For, OPENING, forget_edit};
+use crate::providers::next_read;
 use crate::session::{MarkdownText, said_at};
 use crate::shell::Selection;
 
@@ -212,7 +213,7 @@ impl RoutinesTab {
 
     /// Asks the daemon for the routines, and for the history of the one whose page is shown.
     pub fn read(&mut self, cx: &mut App) {
-        self.asked += 1;
+        self.asked = next_read();
         let then = Extension::Routines(Then::Listed {
             project: self.project.clone(),
             asked: self.asked,
@@ -286,7 +287,8 @@ impl RoutinesTab {
                 }
                 self.open_waiting(cx);
                 if known
-                    && let Some([id, _]) = self.form.update(cx, |form, _| form.unread.read(asked))
+                    && let Some([id, _]) =
+                        self.form.update(cx, |form, cx| form.unread.read(asked, cx))
                 {
                     self.edit_routine(&id, window, cx);
                 }
@@ -318,27 +320,16 @@ impl RoutinesTab {
                     toast(Toast::failure(title).detail(why), cx);
                 }
             }
-            Then::Saved {
-                name,
-                editing,
-                asked,
-                ..
-            } => {
-                if let Some(id) = &editing {
-                    let read = self.asked;
-                    self.form
-                        .update(cx, |form, _| form.unread.answered(id, read));
-                }
+            Then::Saved { name, asked, .. } => {
+                let done = answer.is_ok();
+                self.form
+                    .update(cx, |form, cx| form.answered(&asked, done, cx));
                 self.read(cx);
                 match answer {
                     Ok(_) => {
-                        self.form
-                            .update(cx, |form, cx| form.answered(&asked, true, cx));
                         toast(Toast::success(format!("{name} is kept")), cx);
                     }
                     Err(why) => {
-                        self.form
-                            .update(cx, |form, cx| form.answered(&asked, false, cx));
                         toast(
                             Toast::failure(format!("{name} was not kept")).detail(why),
                             cx,
@@ -371,7 +362,7 @@ impl RoutinesTab {
     }
 
     fn open_routine(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.at = Where::Routine(id.to_owned());
+        self.show(Where::Routine(id.to_owned()), cx);
         self.read_history(id, cx);
         cx.notify();
     }
@@ -410,11 +401,19 @@ impl RoutinesTab {
         }
     }
 
+    /// Shows another page of the tab: what waited to open on the one left no longer does.
+    fn show(&mut self, at: Where, cx: &mut Context<Self>) {
+        if self.at != at {
+            forget_edit(cx);
+            self.at = at;
+        }
+    }
+
     /// Shows the list of the project's routines, read again: the project's group in the sidebar
     /// opens it (#1893).
     pub fn show_list(&mut self, cx: &mut Context<Self>) {
         self.only = None;
-        self.at = Where::List;
+        self.show(Where::List, cx);
         self.status = None;
         self.read(cx);
         cx.notify();
@@ -424,7 +423,7 @@ impl RoutinesTab {
     /// menu asks it.
     pub fn show_only(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
         self.only = Some((id.to_owned(), name.to_owned()));
-        self.at = Where::List;
+        self.show(Where::List, cx);
         self.status = None;
         self.read(cx);
         cx.notify();
@@ -438,7 +437,7 @@ impl RoutinesTab {
 
     /// Opens the page of the routine `id`, the list read again first: a bot's settings ask it.
     pub fn show_routine(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.at = Where::Routine(id.to_owned());
+        self.show(Where::Routine(id.to_owned()), cx);
         self.status = None;
         self.read(cx);
         cx.notify();
@@ -446,7 +445,7 @@ impl RoutinesTab {
 
     /// Opens a run's result: it is read by the user from now on, which the daemon is told.
     pub fn open_result(&mut self, routine: &str, run: u64, cx: &mut Context<Self>) {
-        self.at = Where::Result(routine.to_owned(), run);
+        self.show(Where::Result(routine.to_owned(), run), cx);
         self.status = None;
         if !self.history.contains_key(routine) {
             self.read_history(routine, cx);
@@ -562,7 +561,7 @@ impl RoutinesTab {
     /// One whose save is not read again yet opens once it is: filled with what it was, it would be
     /// saved back so.
     fn edit_routine(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.form.update(cx, |form, _| form.unread.waits(id)) {
+        if self.form.update(cx, |form, cx| form.unread.waits(id, cx)) {
             self.read(cx);
             return;
         }
@@ -596,7 +595,7 @@ impl RoutinesTab {
             name,
         });
         self.ask("routine.remove", json!({"routine": id}), then, cx);
-        self.at = Where::List;
+        self.show(Where::List, cx);
         self.history.remove(&id);
         cx.notify();
     }
@@ -1021,7 +1020,21 @@ impl RoutinesTab {
             "Edited by",
             routine.edited_by.clone(),
         );
+        // Its Edit is in the page's menu, which closes: the page says that it waits.
+        let waits = self.form.read(cx).unread.is_awaited(id, cx);
+        let opening = presence_of(
+            "routine-opening-block",
+            waits.then(|| SharedString::from(OPENING)),
+            |said| {
+                div()
+                    .flex()
+                    .child(Tag::new("routine-opening", said))
+                    .into_any_element()
+            },
+        )
+        .space(LINE_GAP);
         let facts = stack(LINE_GAP)
+            .child(opening)
             .child(fact(
                 "routine-trigger",
                 Icon::Clock,

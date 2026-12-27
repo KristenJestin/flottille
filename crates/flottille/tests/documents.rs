@@ -640,6 +640,24 @@ fn a_secret_is_masked_in_what_either_writes() {
 }
 
 #[test]
+fn a_secret_that_a_passage_completes_is_masked() {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let (start, end) = SECRET.split_at(14);
+    let id = handed(&user, &mcp, &format!("The key is {start}HERE.\n"));
+
+    done(
+        &mcp,
+        json!({"action": "change", "document": id, "passage": "HERE", "with": end,
+            "changed": "The key"}),
+    );
+
+    let shown = show(&user, &id);
+    assert_eq!(shown["text"], "The key is [masked].\n");
+    assert!(!shown.to_string().contains(SECRET), "{shown}");
+}
+
+#[test]
 fn after_its_compaction_a_bot_has_the_list_of_its_documents() {
     let user = user();
     let (bot, mcp) = bot(&user);

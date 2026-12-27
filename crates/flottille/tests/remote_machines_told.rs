@@ -6,6 +6,7 @@
 
 use crate::common::User;
 use crate::common::mcp::{Mcp, server_of};
+use crate::remote_bot_scope::bot;
 use crate::remote_launch::{
     Machine, done, eventually, pair, pc_and_server, refused, runner_user, server_user, sign_in,
 };
@@ -48,15 +49,15 @@ fn an_agent_lists_the_users_machines_as_the_window_does() {
     let text = machines(&mcp);
     assert_eq!(
         line(&text, "pc"),
-        "- pc (this machine): runner, online, runs claude"
+        "- pc (this machine): runner, online, runs claude; has app"
     );
     assert_eq!(
         line(&text, "server"),
-        "- server: runner, online, runs claude"
+        "- server: runner, online, runs claude; a launch brings app"
     );
     assert_eq!(
         line(&text, "attic"),
-        "- attic: runner, offline, what it runs is said once it is back"
+        "- attic: runner, offline, what it runs is said once it is back; a launch brings app"
     );
     assert_eq!(
         line(&text, "laptop"),
@@ -108,7 +109,7 @@ fn a_bot_lists_the_users_machines_with_no_project_of_its_own() {
     let text = machines(&mcp);
     assert_eq!(
         line(&text, "server"),
-        "- server: runner, online, runs claude"
+        "- server: runner, online, runs claude; a launch brings app"
     );
 
     // Its tools say where the names come from.
@@ -120,6 +121,56 @@ fn a_bot_lists_the_users_machines_with_no_project_of_its_own() {
         let tool = listed(name).to_string();
         assert!(tool.contains("project machines"), "{tool}");
     }
+}
+
+#[test]
+fn the_machines_say_which_projects_a_launch_would_bring() {
+    // The server has `site`; pc has `app`, whose setup copies its `.env`.
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    pc.register("[[setup]]\ncopy = [\".env\"]\n");
+    std::fs::write(pc.folder().join(".env"), "TOKEN=invented\n").unwrap();
+    let site = server.user.path("work/site");
+    server.user.git_init(&site);
+    server
+        .user
+        .call("project.add", json!({"folder": site, "name": "site"}))
+        .unwrap();
+    let (id, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+
+    eventually("the server's projects told", || {
+        line(&machines(&mcp), "server").contains("has site")
+    });
+    let text = machines(&mcp);
+    assert_eq!(
+        line(&text, "pc"),
+        "- pc (this machine): runner, online, runs claude; has app"
+    );
+    // `site` has no remote there: its sessions push nothing.
+    assert_eq!(
+        line(&text, "server"),
+        "- server: runner, online, runs claude; has site (no remote there); a launch brings app \
+         (needs .env from the vault)"
+    );
+    for said in [
+        "nothing is to be added by hand",
+        "the launch waits for the user, whose card shares it",
+        "has no remote there",
+        "refs/flottille/machines/<machine>/<launch>/<branch>",
+        "flottille --machine <machine> project add <folder>",
+    ] {
+        assert!(text.contains(said), "lost: {said}\n{text}");
+    }
+    assert!(!text.contains("invented"), "{text}");
+
+    // Out of its scope, a project is not said.
+    pc.user
+        .call("bot.set", json!({"bot": id, "scope": ["site"]}))
+        .unwrap();
+    let text = machines(&mcp);
+    assert!(
+        !text.contains("has app") && !text.contains("brings"),
+        "{text}"
+    );
 }
 
 #[test]

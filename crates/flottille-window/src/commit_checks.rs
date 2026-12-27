@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, section_blocks, spaced, stack};
+use crate::opening::{For, Opened, Unread};
 use crate::project::{only_at_root, repository_label};
 use crate::project_settings::value_row;
 
@@ -61,6 +62,12 @@ impl Proposal {
     }
 }
 
+/// What says that a save of `repository`'s was refused, in a toast: no form is there to say it.
+pub fn refused(project: &str, repository: &str) -> String {
+    let label = repository_label(project, repository);
+    format!("Commit checks of {label} were not saved")
+}
+
 /// One repository's checks: its two fields, what was saved, what its hooks propose.
 pub struct RepositoryChecks {
     pub path: String,
@@ -73,7 +80,6 @@ pub struct RepositoryChecks {
     /// What the dialog's list drew: brought up to date as it draws, the section read, never
     /// updated (#2019).
     rows: RefCell<Listing<Proposal>>,
-    waiting: bool,
     /// Why the last save was refused, under the fields until the text changes.
     problem: Option<SharedString>,
 }
@@ -107,7 +113,6 @@ impl RepositoryChecks {
             saved: [lines(HOOKS[0].1), lines(HOOKS[1].1)],
             proposals,
             rows: RefCell::default(),
-            waiting: false,
             problem: None,
         }
     }
@@ -137,10 +142,6 @@ impl RepositoryChecks {
             self.lines(at, cx)
                 .is_some_and(|lines| lines != self.saved[at])
         })
-    }
-
-    pub fn savable(&self, cx: &App) -> bool {
-        !self.waiting && self.typing(cx)
     }
 
     pub fn saved(&self, at: usize) -> &[String] {
@@ -196,19 +197,23 @@ pub struct CommitChecks {
     repositories: Option<Vec<RepositoryChecks>>,
     /// Why the checks could not be read.
     unread: Option<SharedString>,
-    /// The repository whose dialog is open.
-    editing: Option<String>,
+    /// The dialog, on the repository it is of.
+    form: Opened<String>,
+    /// The repositories whose checks are saved and not read again, on which Edit waits.
+    saves: Unread,
     _subscriptions: Vec<Subscription>,
 }
 
 impl CommitChecks {
     pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
+        let saves = Unread::of(&shell, format!("{project}/commit_checks"));
         Self {
             shell,
             project,
             repositories: None,
             unread: None,
-            editing: None,
+            form: Opened::default(),
+            saves,
             _subscriptions: Vec::new(),
         }
     }
@@ -273,21 +278,22 @@ impl CommitChecks {
         {
             repository.problem = None;
         }
-        self.editing = Some(path.to_owned());
+        self.form.open(path.to_owned());
         cx.notify();
     }
 
     /// The dialog closed by Cancel, Escape or its scrim: what was typed is dropped as it opens
     /// again.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.editing.take().is_some() {
+        if self.form.is_open() {
+            self.form.close();
             cx.notify();
         }
     }
 
     /// The repository whose dialog is open.
     pub fn editing(&self) -> Option<&str> {
-        self.editing.as_deref()
+        self.form.on().map(String::as_str)
     }
 
     /// Adds a proposed line at the end of its field: its row folds away, since the field holds it.
@@ -324,51 +330,72 @@ impl CommitChecks {
         else {
             return;
         };
-        if !repository.savable(cx) {
+        // One at a time: the answer says the checks of every repository.
+        if self.saves.is_saving(cx) || !repository.typing(cx) {
             return;
         }
-        repository.waiting = true;
+        let asked = self.form.ask(());
+        self.saves.saving(path, path, &asked, cx);
         repository.problem = None;
         let command = Command::SaveCommitChecks {
             project,
             repository: path.to_owned(),
             pre_commit,
             commit_msg,
+            asked,
         };
         perform_later(&self.shell, command, cx);
         cx.notify();
     }
 
-    /// The daemon's answer to a read, or to the save of `saved`'s repository: every repository's
-    /// checks and proposals, or why nothing was read or written. A field follows what was saved
-    /// unless something is being typed in its repository; a saved one takes what was written.
+    /// The daemon's answer to the read `asked_at`, or to the save of `saved`'s repository: every
+    /// repository's checks and proposals, or why nothing was read or written. The dialog a save was
+    /// asked from closes, or says why it was refused; a field follows what was saved unless
+    /// something is being typed in its repository.
     pub fn answered(
         &mut self,
+        asked_at: u64,
         read: Result<Value, String>,
-        saved: Option<String>,
+        saved: Option<(String, For)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let its = saved
+            .as_ref()
+            .is_some_and(|(_, asked)| self.form.answered(asked, read.is_ok()));
+        if saved.is_none() && self.saves.is_old(asked_at) {
+            return;
+        }
+        if its
+            && let Some((path, _)) = &saved
+            && let Some(repository) = self
+                .repositories
+                .as_mut()
+                .and_then(|all| all.iter_mut().find(|r| r.path == *path))
+        {
+            repository.problem = read.as_ref().err().map(|why| why.clone().into());
+        }
         let read = match read {
             Ok(read) => read,
             Err(why) => {
-                match saved.as_deref().and_then(|path| {
-                    self.repositories
-                        .as_mut()?
-                        .iter_mut()
-                        .find(|r| r.path == path)
-                }) {
-                    Some(repository) => {
-                        repository.waiting = false;
-                        repository.problem = Some(why.into());
-                    }
-                    None => self.unread = Some(why.into()),
+                match &saved {
+                    // Read again: a machine that stopped answering may have saved it.
+                    Some(_) => self.read(cx),
+                    None => self.unread = Some(why.clone().into()),
+                }
+                if let Some((path, _)) = saved.filter(|_| !its) {
+                    let said = refused(&self.project, &path);
+                    toast(Toast::failure(said).detail(why), cx);
                 }
                 cx.notify();
                 return;
             }
         };
         self.unread = None;
+        match saved {
+            Some(_) => self.saves.known(cx),
+            None => self.saves.read(asked_at, cx),
+        };
         let mut old: HashMap<String, RepositoryChecks> = self
             .repositories
             .take()
@@ -380,12 +407,11 @@ impl CommitChecks {
         for answer in read["repositories"].as_array().into_iter().flatten() {
             let mut new = RepositoryChecks::of(answer);
             if let Some(kept) = old.remove(&new.path) {
-                let written = saved.as_deref() == Some(new.path.as_str());
-                let typing = kept.typing(cx) && !written;
+                let written = saved.as_ref().is_some_and(|(path, _)| *path == new.path);
+                let typing = self.form.on() == Some(&new.path) && kept.typing(cx);
                 new.fields = kept.fields;
                 new.rows = kept.rows;
-                new.problem = if written { None } else { kept.problem };
-                new.waiting = kept.waiting && !written;
+                new.problem = kept.problem;
                 if !typing {
                     for at in 0..2 {
                         if let Some(field) = new.fields[at].clone() {
@@ -395,10 +421,6 @@ impl CommitChecks {
                     }
                 }
                 if written {
-                    // Saved: its dialog closes.
-                    if self.editing.as_deref() == Some(new.path.as_str()) {
-                        self.editing = None;
-                    }
                     let count = new.saved[0].len() + new.saved[1].len();
                     let detail = match count {
                         0 => "No check runs on your agents' commits in it.".to_owned(),
@@ -471,10 +493,11 @@ impl CommitChecks {
             return div().into_any_element();
         };
         let label = repository_label(&self.project, path);
+        let waits = self.saves.holds(path, cx);
         let rows = HOOKS.iter().enumerate().map(|(at, (hook, _))| {
             let editing = path.to_owned();
             let edit = Button::secondary(id(&format!("{hook}-edit")), "Edit")
-                .disabled(repository.waiting)
+                .disabled(waits)
                 .on_click(cx.listener(move |this, _, window, cx| this.edit(&editing, window, cx)));
             let title = match at {
                 0 => "Before the commit (pre-commit)",
@@ -547,7 +570,7 @@ impl CommitChecks {
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let s = this.read(cx);
         let project = s.project.clone();
-        let open = s.editing.clone();
+        let open = s.form.on().cloned();
         let title = match &open {
             Some(path) => format!("Commit checks of {}", repository_label(&s.project, path)),
             None => "Commit checks".to_owned(),
@@ -568,10 +591,10 @@ impl CommitChecks {
         })
         .sentence(SENTENCE);
         if let (Some(body), Some(path)) = (body, open) {
-            let savable = this
-                .read(cx)
-                .repository(&path)
-                .is_some_and(|repository| repository.savable(cx));
+            let s = this.read(cx);
+            let savable = !s.saves.is_saving(cx)
+                && s.repository(&path)
+                    .is_some_and(|repository| repository.typing(cx));
             let id = ElementId::Name(format!("commit-checks-save-{project}-{path}").into());
             modal =
                 modal

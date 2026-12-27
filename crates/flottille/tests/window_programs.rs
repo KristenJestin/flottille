@@ -16,6 +16,7 @@ use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::programs::ProgramChecks;
 use flottille_window::project_settings::{ProjectSettingsPage, Reveal};
+use flottille_window::providers::next_read;
 use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::space;
@@ -822,7 +823,7 @@ fn a_first_program_read_that_fails_offers_check_again(cx: &mut TestAppContext) {
             "repositories": [{"path": "api", "remote": "origin", "base": ["main"],
                 "forge": {"kind": "github", "repository": "acme/api"}}],
         });
-        page.answered(Ok(settings), None, window, cx)
+        page.answered(next_read(), Ok(settings), None, window, cx)
     });
     let serial = repositories.read_with(cx, |section, _| section.last_request());
     repositories.update_in(cx, |section, window, cx| {

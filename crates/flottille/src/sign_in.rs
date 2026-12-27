@@ -10,7 +10,7 @@
 //! agent reaches them.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,6 +26,7 @@ use tokio::sync::Notify;
 
 use crate::daemon::Daemon;
 use crate::forge::{Gh, masked};
+use crate::git::{Class, held};
 use crate::projects::Failure;
 
 type Answer = Result<Value, Failure>;
@@ -189,20 +190,60 @@ impl Program {
 /// Where the sign-in finds `program`: on the daemon's PATH, or in the test's folder of programs
 /// alone when `FLOTTILLE_TEST_PROGRAMS` names one in a test build, so that no test ever runs a
 /// program the machine has installed (a release build never reads it).
-fn locate(program: Program) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
+/// An error when one of its folders does not answer and none of the others has it.
+async fn locate(program: Program) -> Result<Option<PathBuf>, String> {
+    let mut unread = None;
+    for dir in folders() {
+        let file = dir.join(program.name());
+        match held::read_in(&dir, Class::Read, move || runs(&file).then_some(file)).await {
+            Ok(Some(file)) => return Ok(Some(file)),
+            Ok(None) => {}
+            Err(why) => unread = unread.or(Some(why)),
+        }
+    }
+    unread.map_or(Ok(None), Err)
+}
+
+/// The program at the path `locate` finds, or why it is not run.
+async fn located(program: Program) -> Result<PathBuf, Failure> {
+    let name = program.name();
+    match locate(program).await {
+        Ok(Some(path)) => Ok(path),
+        Ok(None) => Err(Failure::new(
+            "refused",
+            format!("{name} is not installed on this machine"),
+        )),
+        Err(why) => Err(Failure::new(
+            "unavailable",
+            format!("{name} could not be looked for: {why}"),
+        )),
+    }
+}
+
+/// The folders the programs are looked for in.
+fn folders() -> Vec<PathBuf> {
     let tests = std::env::var_os("FLOTTILLE_TEST_PROGRAMS").filter(|_| cfg!(debug_assertions));
     let path = match tests {
         Some(folder) => folder,
-        None => std::env::var_os("PATH")?,
+        None => std::env::var_os("PATH").unwrap_or_default(),
     };
     std::env::split_paths(&path)
         .filter(|dir| !dir.as_os_str().is_empty())
-        .map(|dir| dir.join(program.name()))
-        .find(|file| {
-            std::fs::metadata(file)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
+        .collect()
+}
+
+/// Asks the folders of the programs whether they answer, once each: one that does not is then
+/// refused at once to each program looked for in it.
+async fn folders_asked() {
+    let folders = folders();
+    futures::future::join_all(folders.iter().map(|dir| held::answers(dir))).await;
+}
+
+/// Whether `file` is a program.
+fn runs(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file)
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 /// A command of `program` at `path`, without a shell, with the daemon's environment (the user's
@@ -301,8 +342,19 @@ async fn status(program: Program, path: &PathBuf, host: Option<&str>) -> Status 
         // OpenCode's status is a list asked in a terminal: its login file is checked for its
         // presence only, as the providers' check does.
         Program::Opencode => {
+            let Some(file) = crate::opencode::login_file() else {
+                return Status {
+                    signed_in: Some(false),
+                    ..unknown_status()
+                };
+            };
+            let folder = file.parent().unwrap_or(&file).to_owned();
+            let there = held::read_in(&folder, Class::Read, move || file.exists()).await;
             return Status {
-                signed_in: Some(crate::opencode::login_file().is_some_and(|file| file.exists())),
+                signed_in: there.as_ref().ok().copied(),
+                problem: there
+                    .err()
+                    .map(|why| masked(&format!("no answer in time: {why}"))),
                 ..unknown_status()
             };
         }
@@ -796,16 +848,17 @@ struct Listed {
 }
 
 async fn listed(daemon: &Daemon, asked: Listed) -> Answer {
+    folders_asked().await;
     if let Some(name) = asked.program {
         let program = program_of(&name)?;
         let host = host_of(daemon, program);
         return Ok(json!({"programs": [row(program, host).await]}));
     }
     if asked.checked == Some(false) {
-        let rows: Vec<Value> = programs(daemon)
+        let rows = programs(daemon)
             .into_iter()
-            .map(|(program, host)| unchecked_row(program, host))
-            .collect();
+            .map(|(program, host)| unchecked_row(program, host));
+        let rows = futures::future::join_all(rows).await;
         return Ok(json!({"programs": rows}));
     }
     Ok(list(daemon).await)
@@ -813,15 +866,32 @@ async fn listed(daemon: &Daemon, asked: Listed) -> Answer {
 
 /// The row of a program whose check has not run: what is known without running anything, `checking`
 /// until it is.
-fn unchecked_row(program: Program, host: Option<String>) -> Value {
-    let found = locate(program);
-    let mut state = shown_row(program, host, found.as_ref(), None, unknown_status());
+async fn unchecked_row(program: Program, host: Option<String>) -> Value {
+    let mut state = match locate(program).await {
+        Ok(found) => shown_row(program, host, found.as_ref(), None, unknown_status()),
+        Err(why) => unread_row(program, host, &why),
+    };
     state["checking"] = json!(true);
     state
 }
 
+/// The row of a program that could not be looked for, for `why`: never said not installed. A window
+/// of before says it as one whose check got no answer.
+fn unread_row(program: Program, host: Option<String>, why: &str) -> Value {
+    let status = Status {
+        problem: Some(masked(&format!("no answer in time: {why}"))),
+        ..unknown_status()
+    };
+    let mut state = shown_row(program, host, None, None, status);
+    state["found"] = json!(true);
+    state
+}
+
 async fn row(program: Program, host: Option<String>) -> Value {
-    let found = locate(program);
+    let found = match locate(program).await {
+        Ok(found) => found,
+        Err(why) => return unread_row(program, host, &why),
+    };
     let (version, status) = match &found {
         Some(path) => {
             let (version, status) = tokio::join!(
@@ -877,12 +947,7 @@ fn shown_row(
 /// the code it shows), or ended.
 async fn start(daemon: Arc<Daemon>, program: Program) -> Answer {
     let host = host_of(&daemon, program);
-    let Some(path) = locate(program) else {
-        return Err(Failure::new(
-            "refused",
-            format!("{} is not installed on this machine", program.name()),
-        ));
-    };
+    let path = located(program).await?;
     let (args, asks_code) = match program.sign_in(host.as_deref()) {
         Way::Run { args, asks_code } => (args, asks_code),
         Way::Terminal(line) => {
@@ -1164,12 +1229,7 @@ fn cancel(daemon: &Daemon, program: Program) -> Answer {
 /// `signin.sign_out`: runs the program's own sign-out, then says its state.
 async fn sign_out(daemon: &Daemon, program: Program) -> Answer {
     let host = host_of(daemon, program);
-    let Some(path) = locate(program) else {
-        return Err(Failure::new(
-            "refused",
-            format!("{} is not installed on this machine", program.name()),
-        ));
-    };
+    let path = located(program).await?;
     let args = match program.sign_out(host.as_deref()) {
         Way::Run { args, .. } => args,
         Way::Terminal(line) => {

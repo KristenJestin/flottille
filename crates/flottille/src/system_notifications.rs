@@ -310,7 +310,7 @@ fn sender_of(message: &zbus::Message) -> Option<String> {
 /// The session bus's socket when it is a path nobody listens on: the connection is not tried
 /// then. A failed attempt leaves a thread of the D-Bus library's pool behind, which wakes twice a
 /// second for good, and the daemon wakes at rest for nothing (`daemon_at_rest.rs`).
-fn absent_bus_socket() -> Option<String> {
+pub(crate) fn absent_bus_socket() -> Option<String> {
     let address = std::env::var("DBUS_SESSION_BUS_ADDRESS")
         .ok()
         .filter(|address| !address.is_empty())

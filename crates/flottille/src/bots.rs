@@ -204,6 +204,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             let bot = find(daemon, &asked.bot)?;
             crate::bot_tasks::listed(daemon, &bot.id)
         }
+        "bot.listens" | "bot.listen_pause" | "bot.listen_resume" | "bot.listen_remove" => {
+            crate::listens::call(daemon, method, params)
+        }
         "bot.send" => {
             let mut params = params;
             let asked = params
@@ -250,6 +253,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
                 Ok(((), None::<flottille_core::protocol::Event>))
             })?;
             crate::routines::bot_removed(daemon, &routines);
+            crate::listens::refresh(daemon);
             crate::deliveries::forget_images(&daemon.paths, &bot.id);
             let _ = std::fs::remove_dir_all(daemon.paths.bot(&bot.id));
             let _ = daemon.emit("bot.removed", json!({"bot": bot.id}));
@@ -627,6 +631,15 @@ fn known_projects(daemon: &Daemon) -> Vec<String> {
     known
 }
 
+/// The projects `caller` may launch in on another machine: those of a bot's scope, else its own,
+/// `own`.
+pub(crate) fn launches_in(daemon: &Daemon, caller: &str, own: &str) -> Vec<String> {
+    match scope_of(daemon, caller) {
+        Some(scope) => projects_in(daemon, &scope),
+        None => vec![own.to_owned()],
+    }
+}
+
 /// The projects of `scope`, sorted: those it lists, or every project of the user's machines.
 fn projects_in(daemon: &Daemon, scope: &Scope) -> Vec<String> {
     match scope {
@@ -904,6 +917,7 @@ fn with_bot_tools(
         (true, CREATE),
         (true, crate::bot_talk::LIST),
         (true, crate::bot_talk::SEND),
+        (true, crate::listens::TOOL),
     ] {
         let named = format!("{}{tool}", provider.tool_prefix);
         if given && !tools.contains(&named) {
@@ -939,6 +953,20 @@ pub fn acts_as_bot(daemon: &Daemon, caller: &str) -> bool {
 /// and on every other alike.
 pub fn covers(daemon: &Daemon, caller: &str, project: &str) -> bool {
     scope_of(daemon, caller).is_some_and(|scope| scope.covers(project))
+}
+
+/// Whether the agent `caller` is a bot whose scope covers the session `id` of `project`: that
+/// project is of its scope, or it launched the session from one that is, which the machine it runs
+/// on calls otherwise (`docs/bots.md`, "Its scope").
+pub fn covers_session(daemon: &Daemon, caller: &str, id: &str, project: &str) -> bool {
+    scope_of(daemon, caller).is_some_and(|scope| reaches(daemon, &scope, caller, id, project))
+}
+
+/// [`covers_session`], of the scope `scope` of the bot `caller`.
+fn reaches(daemon: &Daemon, scope: &Scope, caller: &str, id: &str, project: &str) -> bool {
+    scope.covers(project)
+        || crate::launches::named_from(daemon, caller, id)
+            .is_some_and(|project| scope.covers(&project))
 }
 
 /// The scope of the bot `caller`, as its calls to another machine carry it; `None` for a session.
@@ -1128,7 +1156,7 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     };
     let id = args[field].as_str()?.trim();
     let project = project_of_session(daemon, id)?;
-    (!scope.covers(&project)).then(|| outside(&scope, &project))
+    (!reaches(daemon, &scope, caller, id, &project)).then(|| outside(&scope, &project))
 }
 
 /// Why a call that acts in the project it names cannot be played there, here or on the machine that
@@ -1209,6 +1237,19 @@ enum Where {
     Refused(String),
 }
 
+/// What a project a launch brings to `machine` gives, and what the user does to have more
+/// (`docs/remote.md`, "What travels").
+pub(crate) fn brought(machine: &str) -> String {
+    format!(
+        "A project a launch brings has no remote there: its sessions cannot push nor open a pull \
+         request, and their commits come back here, on \
+         refs/flottille/machines/{machine}/<launch>/<branch>, to be merged and pushed from here. \
+         For sessions there to open their pull requests themselves, the user adds the project on \
+         {machine}: Add a project (+ beside Projects) in the window, then On which machine?, or \
+         flottille --machine {machine} project add <folder>."
+    )
+}
+
 /// Where the call of the bot `caller` that names a project of its scope is played: on the machine
 /// it names (`machine`), otherwise on this one when it has the project, else on the one that does.
 /// Other machines that have different projects of that name (`docs/remote.md`, "The same project")
@@ -1259,10 +1300,26 @@ fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             return (tool != "workspace")
                 .then(|| Where::Refused(format!("refused: no project named {project}")));
         }
-        return Some(Where::Refused(format!(
-            "refused: {machine} has no project {project}: name one that has it as machine ({})",
-            names()
-        )));
+        // A launch from here takes it to any machine that runs agents.
+        let brings = here
+            && is_bot(daemon, caller)
+            && crate::link::projects_elsewhere(daemon)
+                .iter()
+                .any(|runner| runner.name == machine);
+        return Some(Where::Refused(match brings {
+            true => format!(
+                "refused: {machine} has no project {project}. To work in it there, agent_launch \
+                 with machine {machine} takes it there at once, code and settings: nothing is to \
+                 be added by hand; {}. For this call, name one that has it as machine ({}). {}",
+                crate::starts::SAY_IT,
+                names(),
+                brought(machine)
+            ),
+            false => format!(
+                "refused: {machine} has no project {project}: name one that has it as machine ({})",
+                names()
+            ),
+        }));
     }
     if here {
         return Some(Where::Here);
@@ -1441,11 +1498,11 @@ pub struct CheckedIn {
 
 impl CheckedIn {
     /// `place`, in the deepest of its repositories that holds `at`, else at its top.
-    fn of(place: crate::place::Place, at: &Path) -> CheckedIn {
+    fn of(place: crate::place::Place, at: &Path, led: &crate::git::held::Led) -> CheckedIn {
         let (repository, folder) = place
             .repositories
             .iter()
-            .filter(|(_, folder)| at.starts_with(real(folder)))
+            .filter(|(_, folder)| at.starts_with(led.at(folder)))
             .max_by_key(|(_, folder)| folder.components().count())
             .cloned()
             .unwrap_or_else(|| (".".to_owned(), place.root.clone()));
@@ -1476,14 +1533,16 @@ pub async fn checked_in(
 ) -> Result<Vec<CheckedIn>, String> {
     use crate::message_checks::{commits_after_all, makes_no_commit, pushes};
     let mut found: Vec<CheckedIn> = Vec::new();
-    let gits: Vec<_> = crate::gate::gits(own, from, words)
+    const NOTHING: &str = "nothing was committed nor pushed";
+    let gits: Vec<_> = crate::message_checks::gits(own, from, words)
+        .await
+        .map_err(|why| format!("refused: {why}; {NOTHING}"))?
         .into_iter()
         .filter(|git| pushes(git) || !makes_no_commit(git))
         .collect();
     if gits.is_empty() {
         return Ok(found);
     }
-    const NOTHING: &str = "nothing was committed nor pushed";
     let unread = |why: String| {
         format!(
             "refused: the user's projects cannot be read, so their checks cannot run ({why}); {NOTHING}"
@@ -1497,6 +1556,11 @@ pub async fn checked_in(
         .map_err(|error| unread(error.to_string()))?;
     let scope = scope_of(daemon, bot).unwrap_or(Scope::All);
     let env = crate::runs::environment(daemon, own, ".").map_err(unread)?;
+    let folders = loaded.projects.iter().map(|project| project.folder.clone());
+    let led = crate::git::held::Led::of(
+        folders.chain(workspaces.iter().map(|workspace| workspace.folder.clone())),
+    )
+    .await;
     for git in gits {
         // Its folder says nothing of a commit or a push another program, an option or a variable
         // leads elsewhere.
@@ -1505,12 +1569,14 @@ pub async fn checked_in(
             false if !commits_after_all(&git, &env).await => continue,
             false => crate::commit_checks::doubt(&git).is_some(),
         };
-        let at = real(&git.folder);
+        let at = crate::message_checks::in_folder(&git.folder, |at| Ok(real(at)))
+            .await
+            .map_err(|why| format!("refused: {why}; {NOTHING}"))?;
         let within = |at: &Path| {
             loaded
                 .projects
                 .iter()
-                .filter(|project| at.starts_with(real(&project.folder)))
+                .filter(|project| at.starts_with(led.at(&project.folder)))
                 .max_by_key(|project| project.folder.components().count())
                 .map(|project| crate::place::Place::main(project, project.folder.clone()))
         };
@@ -1519,7 +1585,7 @@ pub async fn checked_in(
             false => {
                 let workspace = workspaces
                     .iter()
-                    .filter(|workspace| at.starts_with(real(&workspace.folder)))
+                    .filter(|workspace| at.starts_with(led.at(&workspace.folder)))
                     .max_by_key(|workspace| workspace.folder.components().count())
                     .map(|workspace| {
                         crate::place::Place::of_workspace(workspace, workspace.folder.clone())
@@ -1534,6 +1600,14 @@ pub async fn checked_in(
                 }
             }
         };
+        // It may be in one that does not answer, whose checks would not run.
+        if place.is_none()
+            && !astray
+            && let Some(silent) = led.silent()
+        {
+            let why = format!("{} does not answer", silent.display());
+            return Err(unread(why));
+        }
         let place = place.or_else(|| {
             let only = projects_in(daemon, &scope);
             let [only] = only.as_slice() else {
@@ -1564,7 +1638,14 @@ pub async fn checked_in(
             }
             continue;
         };
-        let checked = CheckedIn::of(place, &at);
+        let led =
+            crate::git::held::Led::of(place.repositories.iter().map(|(_, folder)| folder.clone()))
+                .await;
+        if let Some(silent) = led.silent() {
+            let why = format!("{} does not answer", silent.display());
+            return Err(unread(why));
+        }
+        let checked = CheckedIn::of(place, &at, &led);
         if !found.iter().any(|known| {
             (&known.place.root, &known.repository) == (&checked.place.root, &checked.repository)
         }) {
@@ -1712,9 +1793,15 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
     // Those other machines list, as theirs: a session is the same wherever it runs.
     let mut away = crate::across::sessions_elsewhere(daemon, None);
     away.retain(|away| {
+        let session = &away.session;
+        // One it launched is of the project it named, whatever that machine calls it.
+        let of = |project: &str| {
+            bot.scope.covers(project) && wanted.is_none_or(|wanted| project == wanted)
+        };
         away.users
-            && bot.scope.covers(&away.session.project)
-            && wanted.is_none_or(|wanted| away.session.project == wanted)
+            && (of(&session.project)
+                || crate::launches::named_from(daemon, &bot.id, &session.id)
+                    .is_some_and(|project| of(&project)))
     });
     away.sort_by_key(|away| std::cmp::Reverse(away.session.exchanged_at));
     if roots.is_empty() && away.is_empty() {
@@ -2681,8 +2768,10 @@ mod tests {
         // `bots` and `bot_send` (#2238), its own shorter `session_send`, and `session_read`,
         // `routine`, `notebook` and `bot_create` read on demand, made the
         // room. `notebook`'s `edit` (#2442) took 200 more: some 40 cached tokens a call, for a
-        // notebook of up to 8,000 characters no longer written whole at each compaction. With
-        // `document` (#2387), `fs_read` and `search` read on demand made the room. A change
+        // notebook of up to 8,000 characters no longer written whole at each compaction. `listen`
+        // (#2397), listed short, took the room of what the role and the short texts said that a
+        // delivery, a guide or another line says too. With `document` (#2387), `fs_read` and
+        // `search` read on demand made the room. A change
         // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
         const BOUND: usize = 62_200;

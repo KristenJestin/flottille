@@ -700,7 +700,7 @@ fn a_launch_refused_at_the_limit_says_that_its_workspace_stays() {
     never_answers(&rules);
 
     let launch = json!({"kind": "led", "title": "worker", "brief": "Do it.",
-        "new_workspace": "fresh"});
+        "base": "base branch", "new_workspace": "fresh"});
     let said = mcp.call("agent_launch", launch).text;
 
     assert!(said.contains("does not answer"), "{said}");

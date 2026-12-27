@@ -27,6 +27,8 @@ mod cross_project;
 mod far_calls;
 #[path = "../far_folders.rs"]
 mod far_folders;
+#[path = "../far_starts.rs"]
+mod far_starts;
 #[path = "../inactive.rs"]
 mod inactive;
 #[path = "../items.rs"]

@@ -204,7 +204,7 @@ fn kinds(user: &User) -> Vec<Kind> {
     let (led, led_at) = launched(
         user,
         &full,
-        json!({"kind": "led", "title": "led", "brief": "Do the work.", "new_workspace": "l"}),
+        json!({"kind": "led", "title": "led", "brief": "Do the work.", "base": "base branch", "new_workspace": "l"}),
     );
     let (session, extended, extended_at) = root(user, "app", Some("w"));
     let (extended_worker, extended_worker_at) = child(&extended, "extended worker", None);

@@ -737,7 +737,9 @@ or without a spec. Project-scoped.
 - **Stopped** (#2222) by the session reviewed, the one that leads it (`review {action: stop}`) or
   the user (`/stop-review` in the composer, of the window or the phone, the Stop of the review's
   conversation, `flottille review <session> --stop`): its agents and their commands end, what the
-  passes had found is kept and given, and it counts as no round (`tools.md`, "Review").
+  passes had found is kept and given, and it counts as no round (`tools.md`, "Review"). What a pass
+  that had not reported last said is given masked of the secrets of its place, or said not to be shown
+  yet when they cannot be read (#2541), here as when its pilot fails.
 - **Instructions**: its fixed text, the project's rules from the base branch (the standards
   pass checks the change against them; to each agent of the review they only say what not to run,
   never what to), an editable guidance shared by every agent of a review, and, for each pass, an optional

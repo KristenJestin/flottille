@@ -5,7 +5,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.flottille.core.BotChanges
 import org.flottille.core.BotSettings
 import org.flottille.core.Conversation
+import org.flottille.core.FlottilleCore
 import org.flottille.core.HubCard
+import org.flottille.core.Listen
+import org.flottille.core.ListenSaid
 import org.flottille.core.MemoryEntry
 import org.flottille.core.NewSession
 import org.flottille.core.OpenedTunnel
@@ -185,6 +188,9 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     val botSettings = mutableMapOf<String, BotSettings>()
     val botSettingsAsked = mutableListOf<String>()
 
+    /** The machines of before what a face wears: they keep its head, its colour and its mouth. */
+    val before = mutableSetOf<String>()
+
     /** A change of a bot asked (`bot.set`). */
     data class BotSet(val machine: String, val bot: String, val changes: BotChanges)
 
@@ -209,7 +215,11 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     }
 
     /** As its machine: the change is done, and its event changes the bot in the list. */
-    override suspend fun setBot(machine: String, bot: String, changes: BotChanges) {
+    /** Holds the answers of [setBot] while it is not null. */
+    var setting: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    override suspend fun setBot(machine: String, bot: String, changes: BotChanges): Boolean {
+        setting?.await()
         refuse("setBot")
         botSets += BotSet(machine, bot, changes)
         state.value = state.value.copy(
@@ -219,6 +229,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
                         name = changes.name ?: it.name,
                         showWork = changes.showWork ?: it.showWork,
                         default = changes.default ?: it.default,
+                        face = changes.face?.look?.let { face -> if (machine in before) face.copy(eyes = "", top = "", mark = "", temper = "") else face } ?: it.face,
                     )
                     // One default at most on a machine.
                     changes.default == true && it.machine == machine -> it.copy(default = false)
@@ -226,6 +237,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
                 }
             },
         )
+        return changes.face == null || machine !in before
     }
 
     override suspend fun botNotebook(machine: String, bot: String): String {
@@ -250,6 +262,33 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         botsRemoved += "$machine:$bot"
         state.value = state.value.copy(bots = state.value.bots.filterNot { it.machine == machine && it.bot == bot })
     }
+
+    /** Each pause (true) and resume (false) of a subscription asked, and each removal, as `machine:listen`. */
+    val listenPauses = mutableListOf<Pair<String, Boolean>>()
+    val listensRemoved = mutableListOf<String>()
+
+    /** As its machine: the change is done, and what the bot listens to is read again. */
+    private fun relisten(change: (List<Listen>) -> List<Listen>) {
+        state.value = state.value.copy(conversation = state.value.conversation?.let { it.copy(listens = change(it.listens)) })
+    }
+
+    override suspend fun pauseListen(machine: String, listen: Long, paused: Boolean) {
+        refuse("pauseListen")
+        listenPauses += "$machine:$listen" to paused
+        relisten { all ->
+            all.map { if (it.id == listen) it.copy(paused = paused, kept = org.json.JSONObject(it.kept).put("paused", paused).toString()) else it }
+        }
+    }
+
+    override suspend fun removeListen(machine: String, listen: Long) {
+        refuse("removeListen")
+        listensRemoved += "$machine:$listen"
+        relisten { all -> all.filterNot { it.id == listen } }
+    }
+
+    /** The core's own words. */
+    override fun listenSaid(listen: Listen, bot: String, now: Long, zone: java.time.ZoneId, twelve: Boolean): ListenSaid =
+        FlottilleCore.listenSaid(listen, bot, now, zone, twelve)
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) {
         sending?.await()
@@ -396,10 +435,15 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         )
     }
 
-    /** What the core says stands over a message, by when the one before it and it were said. */
+    /** What the core says stands over a message of the user's, by when the one before it and it were said. */
     val times = mutableMapOf<Pair<Long, Long>, String>()
 
     override fun timeBetween(before: Long, at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String? = times[before to at]
+
+    /** What the core says over a message a bot told, by when it was said. */
+    val said = mutableMapOf<Long, String>()
+
+    override fun timeSaid(at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String = said[at] ?: "at $at"
 
     override fun isLocal(url: String): Boolean = Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)
 

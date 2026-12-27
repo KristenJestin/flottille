@@ -704,3 +704,41 @@ fn no_tool_of_a_bot_says_no_project_named() {
         }
     }
 }
+
+#[test]
+fn a_commit_of_a_bot_that_may_be_in_a_project_that_never_answers_is_refused() {
+    let user = User::with_fake_agent();
+    // The project's folder is a link, which alone never answers: what it leads to does.
+    let linked = user.path("work/linked");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", linked.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "3000");
+    project(&user, "app");
+    let folder = project(&user, "kit");
+    std::os::unix::fs::symlink(&folder, &linked).unwrap();
+    let file = user.project_file("kit");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let text = text.replace(folder.to_str().unwrap(), linked.to_str().unwrap());
+    assert!(text.contains("work/linked"), "{text}");
+    std::fs::write(&file, text).unwrap();
+    checked(&user, "kit");
+    let (_, mcp) = bot(&user, json!(["app", "kit"]));
+    let bad = "commit --allow-empty -m 'a bad change'";
+    let checked = git_in(&mcp, &folder, bad);
+    assert!(
+        refused(&checked).contains("kit says no"),
+        "{}",
+        checked.text
+    );
+    let hangs = folder.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&hangs).status();
+    assert!(made.unwrap().success());
+
+    let answer = git_in(&mcp, &folder, bad);
+
+    let why = refused(&answer);
+    assert!(why.contains("does not answer"), "{why}");
+    assert_eq!(last(&user, &folder), "start");
+    let mut open = std::fs::OpenOptions::new();
+    drop(open.read(true).write(true).open(&hangs).unwrap());
+}

@@ -199,7 +199,7 @@ fn pilot(pc: &Machine) -> (String, Mcp) {
 fn led_built(server: &Machine, pilot: &Mcp) -> (String, String) {
     let answer = pilot.call(
         "agent_launch",
-        json!({"kind": "led", "machine": "server", "title": DOCS, "brief": "BUILD the docs."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": DOCS, "brief": "BUILD the docs."}),
     );
     assert!(!answer.error, "{}", answer.text);
     let at = answer

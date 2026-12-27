@@ -7,24 +7,6 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 
-/// The expression asked has no sheet: the command ends with [`NoSheet::EXIT`], and the face at rest
-/// is what there is to show.
-#[derive(Debug)]
-pub struct NoSheet(String);
-
-impl NoSheet {
-    /// An exit code of its own (`docs/cli.md`), so that a program knows it from a failure.
-    pub const EXIT: u8 = 4;
-}
-
-impl std::fmt::Display for NoSheet {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for NoSheet {}
-
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
@@ -192,10 +174,46 @@ pub enum BotAction {
         #[arg(long, requires = "sheet")]
         json: bool,
     },
+    /// What the bots listen to of what your programs announce: each subscription, with its last
+    /// events
+    Listens {
+        /// Its name or its id: every bot's when left out
+        bot: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pause, resume or remove a subscription of a bot's to a program
+    Listen {
+        #[command(subcommand)]
+        action: ListenAction,
+    },
     /// Remove a bot, its conversation and its settings
     Remove {
         /// Its name or its id
         bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ListenAction {
+    /// It wakes its bot no more, until it is resumed
+    Pause {
+        /// Its number, as `flottille bot listens` gives it
+        subscription: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// It wakes its bot again
+    Resume {
+        subscription: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// It is over
+    Remove {
+        subscription: u64,
         #[arg(long)]
         json: bool,
     },
@@ -464,19 +482,13 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     .ok_or_else(|| format!("there is no bot {bot}"))?
             };
             if let Some(file) = sheet {
-                let told = |expression: &str| match Sheet::none_for(expression) {
-                    Some(why) => Err(NoSheet(why)),
-                    None => Ok(()),
-                };
                 let drawn = match sailor {
                     Some(sailor) => {
                         let expression = asked.unwrap_or("awake");
-                        told(expression)?;
                         Sheet::sailor(sailor, expression, [size, scale])?
                     }
                     None => {
                         let face = face_of(&found, asked)?;
-                        told(face.expression)?;
                         let (head, colour) = (face.head, face.colour);
                         let sizes = [size, scale];
                         Sheet::named(head, colour, face.expression, sizes, face.mouth, face.style)?
@@ -512,6 +524,30 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             std::io::Write::flush(&mut out)?;
         }
+        BotAction::Listens { bot, json } => {
+            let mut client = client()?;
+            let listed = client.request("bot.listens", json!({"bot": bot}))?;
+            let bots = client.whole("bot.list", json!({}))?;
+            say(json, &listed, || listens_text(&listed, &bots));
+        }
+        BotAction::Listen { action } => {
+            let (method, done, id, json) = match action {
+                ListenAction::Pause { subscription, json } => {
+                    ("bot.listen_pause", "Paused", subscription, json)
+                }
+                ListenAction::Resume { subscription, json } => {
+                    ("bot.listen_resume", "Resumed", subscription, json)
+                }
+                ListenAction::Remove { subscription, json } => {
+                    ("bot.listen_remove", "Removed", subscription, json)
+                }
+            };
+            let answer = client()?.request(method, json!({"listen": id}))?;
+            say(json, &answer, || {
+                let title = answer["listen"]["title"].as_str().unwrap_or_default();
+                format!("{done} {id}, \"{title}\".")
+            });
+        }
         BotAction::Remove { bot, json } => {
             let removed = client()?.request("bot.remove", json!({"bot": bot}))?;
             say(json, &removed, || "Removed.".into());
@@ -539,11 +575,18 @@ fn replace(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     new.persist(file).map(drop).map_err(|failed| failed.error)
 }
 
-/// What a sheet is played by: the size of a picture, where each is in the grid, and which to show,
-/// for how long.
+/// What a sheet is played by: the size of a picture, where each is in the grid, the scenes, each
+/// with which to show and for how long, and how to vary them.
 fn played(sheet: &flottille_window::face::Sheet) -> Value {
-    let play = sheet.play.iter();
-    let play = play.map(|(image, ms)| json!({"image": image, "ms": ms}));
+    let scenes = sheet.scenes.iter().map(|scene| {
+        let play = scene.play.iter();
+        let play = play.map(|(image, ms)| json!({"image": image, "ms": ms}));
+        json!({
+            "name": scene.name,
+            "weight": scene.weight,
+            "play": play.collect::<Vec<_>>(),
+        })
+    });
     json!({
         "expression": sheet.expression,
         "width": sheet.cell,
@@ -551,7 +594,9 @@ fn played(sheet: &flottille_window::face::Sheet) -> Value {
         "columns": sheet.columns,
         "frames": sheet.frames(),
         "loops": sheet.loops,
-        "play": play.collect::<Vec<_>>(),
+        "pause": sheet.pause,
+        "tempo": flottille_face::TEMPO,
+        "scenes": scenes.collect::<Vec<_>>(),
     })
 }
 
@@ -688,6 +733,91 @@ fn say(json: bool, answer: &Value, text: impl FnOnce() -> String) {
     } else {
         println!("{}", text());
     }
+}
+
+/// The subscriptions `bot.listens` answered, each with its last events, under the name of its bot.
+fn listens_text(listed: &Value, bots: &Value) -> String {
+    let listens = listed["listens"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut lines: Vec<String> = Vec::new();
+    if listens.is_empty() {
+        lines.push("No bot listens to a program. Ask one to, in words.".into());
+    }
+    for listen in listens {
+        let text = |key: &str| listen[key].as_str().unwrap_or_default();
+        let bot = named(bots, text("bot"), &[]).ok().flatten();
+        let events = match listen["events"].as_array() {
+            Some(names) => names
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            None => "all its events".into(),
+        };
+        let condition = match listen["only_when"].as_str() {
+            Some(condition) => format!(", only when {condition}"),
+            None => String::new(),
+        };
+        let paused = match listen["paused"] == true {
+            true => " (paused)",
+            false => "",
+        };
+        lines.push(format!(
+            "{}  {}  {}: {} {events}{condition}{paused}",
+            listen["id"],
+            bot.map_or_else(|| text("bot").to_owned(), |(_, name)| name),
+            text("title"),
+            text("program"),
+        ));
+        if !text("note").is_empty() {
+            lines.push(format!("    Note: {}", text("note")));
+        }
+        if !listen["too_many"].is_null() {
+            lines.push(format!(
+                "    Too many: {} held back in an hour, {} wakes",
+                listen["too_many"]["held_back"], listen["too_many"]["woken"]
+            ));
+        }
+        if !listen["lost"].is_null() {
+            lines.push(format!(
+                "    {} announcements lost in an hour, too many at once or malformed",
+                listen["lost"]["count"]
+            ));
+        }
+        let last = listen["last"].as_array().map_or(&[][..], Vec::as_slice);
+        if last.is_empty() {
+            lines.push("    Nothing heard yet".into());
+        }
+        lines.extend(last.iter().map(|row| format!("    {}", heard_text(row))));
+    }
+    if let Some(why) = listed["deaf"].as_str() {
+        lines.push(format!(
+            "This machine hears nothing of its own: {why}. What your other machines hear still \
+             comes."
+        ));
+    }
+    lines.join("\n")
+}
+
+/// `2026-12-27T14:05:00Z  Finished {"score":78}, held back by its condition`.
+fn heard_text(row: &Value) -> String {
+    let text = |key: &str| row[key].as_str().unwrap_or_default();
+    let at = crate::session_read::shown_date(row["at"].as_u64().unwrap_or_default());
+    let mut line = format!("{at}  {} {}", text("name"), text("data"))
+        .trim_end()
+        .to_owned();
+    if let Some(machine) = row["machine"].as_str() {
+        line.push_str(&format!(", on {machine}"));
+    }
+    if row["count"].as_u64().unwrap_or(1) > 1 {
+        line.push_str(&format!(", {} times", row["count"]));
+    }
+    line.push_str(match row["held"].as_str() {
+        Some("condition") => ", held back by its condition",
+        Some("too_many") => ", held back: too many",
+        Some(_) => ", not told yet",
+        None => "",
+    });
+    line
 }
 
 /// What a bot's state is called.

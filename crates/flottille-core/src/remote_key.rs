@@ -1,7 +1,8 @@
 //! What makes two repositories on two machines the same one: the address of their remote, said
 //! alike whatever the way it was written (`docs/remote.md`, "One list of every machine"). The
-//! scheme, the user and the port, the `.git` suffix, the slashes at its ends and the case of the
-//! host do not tell repositories apart; the case of the path does, as it does on a forge.
+//! scheme, the user and the port, the `.git` suffix, the slashes at its ends and the case do not
+//! tell repositories apart, as they do not on a forge. The machines tell each other the case of the
+//! path as it is written, which one of before compares: each folds it to compare ([`folded`]).
 
 /// `host/path` of a remote's address, or `None` when it names no host (a path of the machine, a
 /// `file://` address): a repository that has none is the same as no other.
@@ -36,6 +37,15 @@ pub fn normalised(url: &str) -> Option<String> {
         return None;
     }
     Some(format!("{}/{path}", host.to_ascii_lowercase()))
+}
+
+/// The keys of a project ([`project_key`], this machine's or another's) as two are compared: with no
+/// case, sorted and each once.
+pub fn folded(keys: Vec<String>) -> Vec<String> {
+    let mut keys: Vec<String> = keys.iter().map(|key| key.to_lowercase()).collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// The key of a project: its repositories' remotes, normalised, sorted and each once. `None` when
@@ -74,11 +84,15 @@ mod tests {
     }
 
     #[test]
-    fn the_case_of_the_path_tells_repositories_apart() {
-        assert_ne!(
-            normalised("https://github.com/acme/App"),
-            normalised("https://github.com/acme/app")
+    fn the_case_of_the_path_is_told_and_tells_no_repositories_apart() {
+        let told = |url| project_key([Some(url)]).unwrap();
+        let (one, other) = (
+            told("https://github.com/Acme/App"),
+            told("git@github.com:acme/app.git"),
         );
+        assert_eq!(one, ["github.com/Acme/App"]);
+        assert_ne!(one, other);
+        assert_eq!(folded(one), folded(other));
     }
 
     #[test]

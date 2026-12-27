@@ -31,7 +31,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
     section_blocks, spaced, stack,
 };
-use crate::opening::{For, Opened, Unread};
+use crate::opening::{For, Opened, Unread, said_opening};
 use crate::runs::{CommandOutput, CommandPanel, Readied, address_link, ready_mark};
 use crate::tasks::{
     AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, needs_line, ready_and_url,
@@ -570,6 +570,7 @@ impl ServicesPage {
         let panel = cx.new(|_| CommandPanel::new(this));
         let drawer = cx.new(|cx| Drawer::detail("service-drawer", panel.clone(), cx));
         let _drawer = cx.subscribe(&drawer, |this, _, _: &Closed, cx| this.close_output(cx));
+        let unread = Unread::of(&shell, "services");
         Self {
             shell,
             listed: None,
@@ -578,7 +579,7 @@ impl ServicesPage {
             menus: HashMap::new(),
             marks: HashMap::new(),
             form,
-            unread: Unread::default(),
+            unread,
             confirming: None,
             asked: String::new(),
             stopping: None,
@@ -806,6 +807,9 @@ impl ServicesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.unread.is_old(read) {
+            return;
+        }
         let known = listed.is_ok();
         match listed {
             Ok(list) => {
@@ -816,7 +820,7 @@ impl ServicesPage {
             }
             Err(why) => self.problem = Some(why.into()),
         }
-        if known && let Some([name, _]) = self.unread.read(read) {
+        if known && let Some([name, _]) = self.unread.read(read, cx) {
             self.edit(Some(&name), window, cx);
         }
         cx.notify();
@@ -825,8 +829,8 @@ impl ServicesPage {
     /// Opens the form on a new service, or on one. One whose save is not read again yet opens once
     /// it is: filled with what it was, it would be saved back so.
     pub fn edit(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.unread.forget();
-        if name.is_some_and(|name| self.unread.waits(name)) {
+        self.unread.forget(cx);
+        if name.is_some_and(|name| self.unread.waits(name, cx)) {
             self.read(cx);
             return;
         }
@@ -842,7 +846,7 @@ impl ServicesPage {
 
     fn write(&mut self, method: &'static str, params: Value, asked: For<Writing>, cx: &mut App) {
         if let Writing::Saved(name) = &asked.what {
-            self.unread.saving(name, name);
+            self.unread.saving(name, name, &asked, cx);
         }
         let command = Command::ServiceWrite {
             method,
@@ -863,9 +867,6 @@ impl ServicesPage {
         let its = self
             .form
             .update(cx, |form, cx| form.written(&asked, refused.as_deref(), cx));
-        if let Writing::Saved(name) = &asked.what {
-            self.unread.answered(name, crate::providers::next_read());
-        }
         self.read(cx);
         match refused {
             None => {
@@ -1347,6 +1348,7 @@ impl ServicesPage {
             row = row.tag("asks");
         }
         let edit = info.name.clone();
+        let row = said_opening(row, self.unread.is_awaited(&info.name, cx));
         row.on_click(cx.listener(move |this, _, window, cx| this.edit(Some(&edit), window, cx)))
     }
 
