@@ -6,7 +6,10 @@
 //! is its daemon stopped, then started again on the same folders; throwaway repositories.
 
 use crate::common;
-use crate::remote::{Machine, eventually, json_of, pc_and_server_on, signed};
+use crate::remote::{
+    Machine, cut_before_its_answer, eventually, hold_answers, holding_answers, json_of,
+    pc_and_server_on, signed,
+};
 
 use common::User;
 use common::mcp::{Mcp, server_of};
@@ -239,6 +242,54 @@ fn a_message_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_onc
                 .is_some_and(|ids| ids.iter().any(|id| id == "user-0123456789abcdef"))),
         "{shown}"
     );
+}
+
+#[test]
+fn a_message_to_a_bot_sent_again_after_a_restart_is_told_once() {
+    let server = holding_answers(agent_user());
+    let (mut hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server);
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+    hub.stop();
+    pc.wait_for("server", "offline");
+    // Neither names its delivery, as a client that does not: the second says when both came.
+    let device = pc.device();
+    for (number, message) in [("1", "hello once"), ("2", "hello last")] {
+        let params = json!({"bot": id, "message": message});
+        let kept = pc.raw(&signed(&device, number, "server", "bot.send", params));
+        assert!(kept["result"]["waits"].is_string(), "{kept}");
+    }
+    let shown = || {
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .unwrap()
+    };
+    hold_answers(&server);
+    hub.start_again();
+    // Told and answered: the restart cuts no turn, whose message would be told again.
+    eventually("the first message answered", || {
+        said(&shown()).contains("Hello from the server")
+            && listed(&server, &id).is_some_and(|bot| bot["state"] == "at_rest")
+    });
+    cut_before_its_answer(&mut hub, &pc, &server, "server");
+
+    hub.start_again();
+
+    eventually("the second message reaches the bot", || {
+        said_to(&shown()).contains("hello last")
+    });
+    let told = said_to(&shown());
+    assert_eq!(told.matches("hello once").count(), 1, "{told}");
 }
 
 /// A bot of the server's, which is off since pc listed it, and two messages two commands of pc's

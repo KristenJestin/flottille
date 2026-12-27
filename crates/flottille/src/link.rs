@@ -2896,6 +2896,7 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 let (remote, request, peer) = (remote.clone(), (**request).clone(), link.peer());
                 tokio::spawn(async move {
                     let answered = remote.written(&peer, request).await;
+                    crate::across::held_while("FLOTTILLE_TEST_HELD_WRITE_FILE").await;
                     received.answer(crate::across::answer_of(answered, "a message"));
                 });
             }

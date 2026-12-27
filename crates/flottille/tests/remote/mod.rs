@@ -469,3 +469,29 @@ impl Phone {
         self.told().len() == count
     }
 }
+
+/// `user`, whose daemon holds the answers of what another machine kept for it while
+/// [`hold_answers`] says so.
+pub fn holding_answers(user: User) -> User {
+    let file = user.path("held-write");
+    user.with_env("FLOTTILLE_TEST_HELD_WRITE_FILE", file.to_str().unwrap())
+}
+
+/// From now on `machine` (of [`holding_answers`]) serves what is kept for it, and answers nothing.
+pub fn hold_answers(machine: &Machine) {
+    std::fs::write(machine.user.path("held-write"), "").unwrap();
+}
+
+/// `machine` served what `pc` kept for it: the link is cut before its answer and its daemon
+/// started again. The hub is left down, so that nothing is sent again before
+/// [`TestHub::start_again`].
+pub fn cut_before_its_answer(hub: &mut TestHub, pc: &Machine, machine: &Machine, name: &str) {
+    let reached = machine.user.path("held-write.reached");
+    eventually("what was kept is served", || reached.exists());
+    hub.stop();
+    pc.wait_for(name, "offline");
+    let stopped = machine.user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{}", machine.log());
+    std::fs::remove_file(machine.user.path("held-write")).unwrap();
+    machine.user.status();
+}
