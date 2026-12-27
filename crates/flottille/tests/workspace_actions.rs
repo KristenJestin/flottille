@@ -2123,8 +2123,11 @@ fn in_full_a_workspace_with_commits_on_no_remote_is_held_until_the_discard() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    eventually("the removal", || !folder.exists());
-    assert_eq!(agent(&user, &id)["workspace"], Value::Null);
+    // The folder goes first, and then the session is in `main`.
+    eventually("the session in main", || {
+        agent(&user, &id)["workspace"].is_null()
+    });
+    assert!(!folder.exists());
 }
 
 #[test]
