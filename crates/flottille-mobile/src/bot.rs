@@ -275,6 +275,30 @@ impl Core {
             .map(drop)
     }
 
+    /// Pauses what the bot listens to as `listen`, or resumes it (`bot.listen_pause`,
+    /// `bot.listen_resume`).
+    pub async fn pause_listen(
+        &self,
+        machine: String,
+        listen: u64,
+        paused: bool,
+    ) -> Result<(), MobileError> {
+        let method = match paused {
+            true => "bot.listen_pause",
+            false => "bot.listen_resume",
+        };
+        self.call(machine, method, json!({"listen": listen}))
+            .await
+            .map(drop)
+    }
+
+    /// Removes what the bot listens to as `listen` (`bot.listen_remove`).
+    pub async fn remove_listen(&self, machine: String, listen: u64) -> Result<(), MobileError> {
+        self.call(machine, "bot.listen_remove", json!({"listen": listen}))
+            .await
+            .map(drop)
+    }
+
     /// Removes the bot (`bot.remove`): its conversation, its settings and its own memory go.
     pub async fn remove_bot(&self, machine: String, bot: String) -> Result<(), MobileError> {
         self.call(machine, "bot.remove", json!({"bot": bot}))
