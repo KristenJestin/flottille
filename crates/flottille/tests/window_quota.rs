@@ -489,8 +489,9 @@ fn window_signing<'a>(
             &request.method,
             &request.params,
             std::time::SystemTime::now(),
-        );
-        signed.map_err(|error| std::io::Error::other(error.to_string()))
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        serde_json::to_value(signed).map_err(std::io::Error::other)
     });
     shell.update(cx, |shell, _| shell.sign_with(sign));
     (shell, cx)

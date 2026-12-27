@@ -26,7 +26,6 @@ use flottille_core::notification_settings::{
 };
 use flottille_core::question::{Choice, Question};
 use flottille_core::secrets;
-use flottille_core::store::now_ms;
 use flottille_link::{PublicKey, RingAct, RingAction, RingSays};
 use flottille_protocol::Event;
 use flottille_protocol::offers::Offers;
