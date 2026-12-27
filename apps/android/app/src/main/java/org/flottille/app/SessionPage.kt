@@ -737,6 +737,7 @@ fun SessionPage(
                 onLink = { url -> opening.open("rail:$url", null, url, true) },
                 onFile = opening.file,
                 documents = page?.documents.orEmpty(),
+                documentsRead = page?.documentsRead == true,
                 onDocument = {
                     railOpen = false
                     reading = Reading(it)
@@ -815,7 +816,9 @@ fun SessionPage(
                     onQuote = if (!composing) null else ({ passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage, "", 0)
                     }),
-                    onLink = { url -> opening.open("document:$url", null, url, false) },
+                    onLink = { url -> opening.follow("document:$url", url) },
+                    // The phone cut from its hub knows nothing of the machine.
+                    unreachable = if (view.hub.isEmpty()) offlineSentence(key.machine, machine, zone) else "${key.machine} is not reachable",
                     onToast = onToast,
                     onClose = { reading = null },
                 )
@@ -1447,11 +1450,7 @@ private fun MessageView(
     // of the web in the user's browser, any other scheme not at all.
     val onLink: (String) -> Unit = { url ->
         // A link to a path the machine did not say is no file of the session's: a tap says so.
-        if (url.startsWith("/") || url.startsWith("~/") || url.startsWith("file:")) {
-            opening.file(FileLink(url, 0, "", false, refused = "$url is no file this agent showed"))
-        } else {
-            opening.open("message:$id", null, url, false)
-        }
+        opening.follow("message:$id", url)
     }
     val quote = onQuote?.let { add -> { passage: String -> add(entry, passage) } }
     if (entry.kind != "user") {

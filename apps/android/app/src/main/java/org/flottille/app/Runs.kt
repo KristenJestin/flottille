@@ -54,6 +54,22 @@ class Opening(
 )
 
 /**
+ * A link of what an agent wrote, by [slot] while it opens: the machine's own address through a tunnel, a
+ * page of the web in the user's browser. What opens nothing (a path its machine did not say, a place in
+ * a text, any other scheme) says why.
+ */
+fun Opening.follow(slot: String, url: String) {
+    fun refused(why: String) = file(FileLink(url, 0, "", false, refused = why))
+    when {
+        url.startsWith("/") || url.startsWith("~/") || url.startsWith("file:") -> refused("$url is no file this agent showed")
+        url.startsWith("#") -> refused("$url is a place in this text, which has no link to it here")
+        isLocal(url) || isWebAddress(url) -> open(slot, null, url, false)
+        Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(url) -> refused("$url is no page of the web")
+        else -> refused("$url is no file this agent showed")
+    }
+}
+
+/**
  * The commands of the session that run and report an address, each with **Open** (in the app) and
  * **Open in browser**, and the tunnel the phone holds to it, with Close. A row unfolds and fades in
  * when the run starts and folds away when it ends; the tunnel's line unfolds when it opens.

@@ -2,6 +2,7 @@ package org.flottille.app
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,13 +28,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -46,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
@@ -131,6 +139,18 @@ internal fun MarkdownPassage(source: String, onCopied: () -> Unit, onLink: (Stri
     val ink = LocalPalette.current.text
     val document = remember(source) { parser.parse(source) }
     Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) { MarkdownBlocks(document, ink, Actions(onCopied, onLink), 0) }
+}
+
+/**
+ * A part of a long table: it [goesOn] from the one before, or [more] follow it. [widest] is the rows that
+ * make the whole's columns as wide as they are, so that each part's are, and [scroll] moves them together.
+ */
+internal class TablePart(val goesOn: Boolean, val more: Boolean, val widest: String, val scroll: ScrollState)
+
+@Composable
+internal fun MarkdownTable(source: String, part: TablePart, onCopied: () -> Unit, onLink: (String) -> Unit) {
+    val table = remember(source) { parser.parse(source).firstChild as? TableBlock } ?: return
+    Table(table, LocalPalette.current.text, Actions(onCopied, onLink), part)
 }
 
 /** The words of [source], without its marks. */
@@ -291,21 +311,24 @@ private fun SourceBlock(label: String, meta: String?, code: String, tag: String,
 
 /** A table: its columns as wide as their widest cell, each cell one line; it scrolls sideways. */
 @Composable
-private fun Table(table: TableBlock, ink: Color, actions: Actions) {
+private fun Table(table: TableBlock, ink: Color, actions: Actions, part: TablePart? = null) {
     val palette = LocalPalette.current
-    val rows = table.children().flatMap { it.children() }.filterIsInstance<TableRow>()
-        .map { row -> row.children().filterIsInstance<TableCell>() }
+    val all = rowsOf(table)
+    // Its head is on its first part.
+    val rows = if (part?.goesOn == true) all.drop(1) else all
+    val widest = remember(part?.widest) { part?.let { (parser.parse(it.widest).firstChild as? TableBlock)?.let(::rowsOf) }.orEmpty() }
     val columns = rows.maxOfOrNull { it.size } ?: 0
     val shape = RoundedCornerShape(8.dp)
-    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("table")) {
-        Row(Modifier.border(1.dp, palette.line, shape)) {
+    Box(Modifier.fillMaxWidth().horizontalScroll(part?.scroll ?: rememberScrollState()).testTag("table")) {
+        Row(if (part == null) Modifier.border(1.dp, palette.line, shape) else Modifier.partOfFrame(palette.line, part)) {
             for (column in 0 until columns) {
                 Column(Modifier.width(IntrinsicSize.Max)) {
+                    widest.forEach { row -> row.getOrNull(column)?.let { Measured(it, ink, actions) } }
                     rows.forEachIndexed { index, row ->
                         val cell = row.getOrNull(column)
                         val header = cell?.isHeader == true
                         val line = palette.line
-                        val last = index == rows.lastIndex
+                        val last = index == rows.lastIndex && part?.more != true
                         Box(
                             Modifier
                                 .fillMaxWidth()
@@ -320,13 +343,53 @@ private fun Table(table: TableBlock, ink: Color, actions: Actions) {
                                 else -> Alignment.CenterStart
                             },
                         ) {
-                            val style = Body.copy(color = ink, fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal)
-                            BasicText(cell?.let { inlines(it, palette, actions) } ?: AnnotatedString(""), style = style, softWrap = false, maxLines = 1)
+                            BasicText(cell?.let { inlines(it, palette, actions) } ?: AnnotatedString(""), style = cellStyle(ink, header), softWrap = false, maxLines = 1)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private fun rowsOf(table: TableBlock): List<List<TableCell>> =
+    table.children().flatMap { it.children() }.filterIsInstance<TableRow>().map { row -> row.children().filterIsInstance<TableCell>() }
+
+private fun cellStyle(ink: Color, header: Boolean): TextStyle = Body.copy(color = ink, fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal)
+
+/** A cell of another part, which takes its width alone: neither drawn nor said. */
+@Composable
+private fun Measured(cell: TableCell, ink: Color, actions: Actions) {
+    BasicText(
+        inlines(cell, LocalPalette.current, actions),
+        Modifier
+            .clearAndSetSemantics {}
+            .layout { measurable, _ ->
+                val placeable = measurable.measure(Constraints())
+                layout(placeable.width, 0) {}
+            }
+            .padding(horizontal = Space.Md),
+        style = cellStyle(ink, cell.isHeader),
+        softWrap = false,
+        maxLines = 1,
+    )
+}
+
+/** The frame of a table, open where another part of it touches this one. */
+private fun Modifier.partOfFrame(line: Color, part: TablePart): Modifier = drawWithContent {
+    drawContent()
+    val wide = 1.dp.toPx()
+    val round = 8.dp.toPx()
+    val above = if (part.goesOn) 2 * round else 0f
+    val below = if (part.more) 2 * round else 0f
+    clipRect {
+        drawRoundRect(
+            line,
+            Offset(wide / 2, wide / 2 - above),
+            Size(size.width - wide, size.height - wide + above + below),
+            CornerRadius(round),
+            Stroke(wide),
+        )
     }
 }
 

@@ -298,13 +298,22 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     val versions = mutableMapOf<Pair<Long, DocumentAgainst>, DocumentCompared>()
     val chosen = mutableListOf<Pair<Long, Boolean>>()
     val restored = mutableListOf<Long>()
+    val versionsAsked = mutableListOf<Long>()
 
+    /** Holds each read of a document until it is completed. */
+    var documentHeld: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    /** As the core: its last copy, without its versions, while its machine is not linked. */
     override suspend fun document(machine: String, document: String): DocumentText {
+        documentHeld?.await()
         refuse("document")
-        return documents[document] ?: throw PhoneException("there is no document $document", gone = true)
+        val read = documents[document] ?: throw PhoneException("there is no document $document", gone = true)
+        val linked = state.value.hub.isEmpty() && state.value.machines.any { it.name == machine && it.state == org.flottille.core.MachineState.Online }
+        return if (linked) read else read.copy(lastCopy = true, versions = emptyList())
     }
 
     override suspend fun documentVersion(machine: String, document: String, number: Long, against: DocumentAgainst): DocumentCompared {
+        versionsAsked += number
         refuse("documentVersion")
         return versions[number to against] ?: throw PhoneException("the document has no version $number")
     }
@@ -316,7 +325,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         val read = documents.getValue(document)
         val passages = read.passages.map { passage ->
             val chosen = passage.choices.firstOrNull { it.id == choice } ?: return@map passage
-            passage.copy(markdown = if (take) chosen.other else passage.markdown, choices = passage.choices - chosen)
+            passage.copy(markdown = if (take) chosen.other.joinToString("\n\n") { it.markdown } else passage.markdown, choices = passage.choices - chosen)
         }
         documents[document] = read.copy(passages = passages)
     }

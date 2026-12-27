@@ -267,6 +267,8 @@ data class Conversation(
     val deaf: String? = null,
     /** The documents the bot or the session handed, the last changed first; empty on a machine of before. */
     val documents: List<Document> = emptyList(),
+    /** Whether its machine listed them: nothing is said of documents until then, nor on a machine of before. */
+    val documentsRead: Boolean = false,
 )
 
 /**
@@ -356,6 +358,8 @@ data class DocumentCompared(val from: Long?, val to: Long, val said: String, val
  * `text`; [level] a title's level, or how many items it is under; [mark] stands before an item. It is
  * its [markdown], or [words] or [rows] once compared; [change] is `added`, `removed`, `changed` or
  * `moved`, empty when it is as it was; [mine] when the user corrected it; [choices] what both wrote of it.
+ * A long table is several passages: one [goesOn] from the one before, and [more] follow it; [widest] is
+ * the rows that make the columns of the whole as wide as they are.
  */
 data class DocumentPassage(
     val kind: String,
@@ -365,9 +369,15 @@ data class DocumentPassage(
     val words: List<DocumentWords> = emptyList(),
     val rows: List<DocumentRow> = emptyList(),
     val change: String = "",
+    val goesOn: Boolean = false,
+    val more: Boolean = false,
+    val widest: String = "",
     val mine: Boolean = false,
     val choices: List<DocumentChoice> = emptyList(),
 )
+
+/** A passage of the other words of a choice: its [mark] and its [markdown], under [level] items. */
+data class DocumentPiece(val markdown: String, val level: Int = 0, val mark: String = "")
 
 /** Words of a comparison: [change] is `added`, `removed` or empty. */
 data class DocumentWords(val words: String, val change: String = "")
@@ -376,11 +386,11 @@ data class DocumentWords(val words: String, val change: String = "")
 data class DocumentRow(val cells: List<List<DocumentWords>>, val change: String = "")
 
 /**
- * A passage both wrote, the user's words being in the text: [other] is the others, as Markdown (empty
+ * A passage both wrote, the user's words being in the text: [other] is the others (none
  * for a passage taken out), [said] whose they are, [take] the button that takes them, [kept] and
  * [taken] what is said once it is done.
  */
-data class DocumentChoice(val id: Long, val said: String, val other: String, val take: String, val kept: String, val taken: String)
+data class DocumentChoice(val id: Long, val said: String, val other: List<DocumentPiece>, val take: String, val kept: String, val taken: String)
 
 /**
  * A request of an agent's that waits for Allow or Deny. What the card says comes from the core as

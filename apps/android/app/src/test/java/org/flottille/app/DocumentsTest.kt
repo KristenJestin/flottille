@@ -3,16 +3,20 @@ package org.flottille.app
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.filterToOne
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,6 +24,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Document
@@ -28,6 +33,8 @@ import org.flottille.core.DocumentCard
 import org.flottille.core.DocumentChoice
 import org.flottille.core.DocumentCompared
 import org.flottille.core.DocumentPassage
+import org.flottille.core.DocumentPiece
+import org.flottille.core.DocumentRow
 import org.flottille.core.DocumentText
 import org.flottille.core.DocumentVersion
 import org.flottille.core.DocumentWords
@@ -55,7 +62,7 @@ class DocumentsTest {
 
     private val now = Instant.parse("2026-12-27T14:15:00Z").toEpochMilli()
 
-    private val choice = DocumentChoice(4, "Ada wrote meanwhile", "I suggest **dropping** it.", "Take Ada's", "Yours stays; Ada's is kept in version 2", "Ada's is in; yours is kept in version 2")
+    private val choice = DocumentChoice(4, "Ada wrote meanwhile", listOf(DocumentPiece("I suggest **dropping** it.")), "Take Ada's", "Yours stays; Ada's is kept in version 2", "Ada's is in; yours is kept in version 2")
 
     private val week = DocumentText(
         "The week", "Ada", 2, byUser = false, at = now - 300_000, text = "# The week\n\nEleven **merged**.\n",
@@ -92,6 +99,7 @@ class DocumentsTest {
                 Entry(3, "document", "The week", document = DocumentCard("d1", "The week", "Summary", 2, "Eleven merged.", "Numbers added")),
             ),
             children = emptyList(), bot = true, tasksRead = true,
+            documentsRead = true,
             documents = listOf(
                 Document("d1", "The week", "Summary", 2, byUser = false, at = now - 300_000, choices = 1),
                 Document("d2", "Plan of the export", "Plan", 1, byUser = false, at = now - 26 * 3_600_000),
@@ -243,16 +251,155 @@ class DocumentsTest {
         tap("document-open:d1")
         rule.onNodeWithTag("document-copy").assertDoesNotExist()
         // Its machine goes while it is read.
-        phone.documents["d1"] = week.copy(lastCopy = true, versions = emptyList())
-        rule.runOnIdle { phone.state.value = phone.state.value.copy(machines = listOf(Machine("laptop", MachineState.Offline, now))) }
-        rule.waitForIdle()
-        says("document-copy", "laptop is off: this is its last copy, from 14:10.")
+        link(phone, MachineState.Offline)
+        says("document-copy", "laptop is offline since 14:15: this is its last copy, from 14:10.")
         passage("Eleven merged.").assertIsDisplayed()
         // What both wrote is there to read, and chosen once that machine is back.
         rule.onNodeWithTag("choice:4").assertIsDisplayed()
         rule.onNodeWithTag("choice-keep:4").assertDoesNotExist()
         tap("document-versions")
-        says("versions-away", "The versions of this document are on laptop alone, which is off.")
+        says("versions-away", "laptop is offline since 14:15, and the versions of this document are there alone.")
+        // It is back: the document is its own again.
+        link(phone, MachineState.Online)
+        rule.onNodeWithTag("document-copy").assertDoesNotExist()
+        rule.onNodeWithTag("version:2").assertExists()
+    }
+
+    private fun link(phone: FakePhone, state: MachineState, hub: String = "") {
+        rule.runOnIdle { phone.state.value = phone.state.value.copy(machines = listOf(Machine("laptop", state, now)), hub = hub) }
+        rule.waitForIdle()
+    }
+
+    /** The phone alone lost its hub: nothing is known of the machine. */
+    @Test
+    fun a_phone_cut_from_its_hub_says_no_machine_is_off() {
+        val phone = start(phone())
+        tap("document-open:d1")
+        link(phone, MachineState.Offline, hub = "the hub does not answer")
+        says("document-copy", "laptop is not reachable: this is its last copy, from 14:10.")
+    }
+
+    /** The empty part of the header, the words said while it loads: a tap there is no tap on what is under. */
+    @Test
+    fun a_tap_on_the_page_never_falls_to_the_conversation_under_it() {
+        val phone = phone()
+        val held = CompletableDeferred<Unit>()
+        phone.documentHeld = held
+        start(phone)
+        val under = listOf("document-changes:d1", "document-former:d1:1").map { rule.onNodeWithTag(it).getBoundsInRoot() }
+        tap("document-open:d1")
+        rule.onNodeWithText("Loading the document…").assertIsDisplayed()
+        for (bounds in under) {
+            rule.onNodeWithTag("document-page").performTouchInput { click(Offset(bounds.left.toPx() + 20f, bounds.top.toPx() + 20f)) }
+            rule.waitForIdle()
+        }
+        held.complete(Unit)
+        rule.waitForIdle()
+        says("document-version", "Version 2")
+        rule.onNodeWithTag("document-compared").assertDoesNotExist()
+        assertEquals(emptyList<Long>(), phone.versionsAsked)
+    }
+
+    /** A machine of before lists none, and one that has not answered neither: nothing is said to ask the bot for. */
+    @Test
+    fun a_rail_has_no_documents_until_they_are_listed() {
+        val phone = phone()
+        val listed = phone.pages.getValue("b1")
+        phone.pages["b1"] = listed.copy(documents = emptyList(), documentsRead = false)
+        start(phone)
+        tap("open-rail")
+        rule.onNodeWithTag("rail-agents").assertIsDisplayed()
+        rule.onNodeWithTag("rail-documents").assertDoesNotExist()
+        rule.onNodeWithTag("documents-none").assertDoesNotExist()
+        rule.runOnIdle { phone.state.value = phone.state.value.copy(conversation = listed.copy(documents = emptyList())) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("rail-documents").assertIsDisplayed()
+        rule.onNodeWithTag("documents-none", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun a_document_that_changes_slides_to_the_top_of_the_rail() {
+        val phone = start(phone())
+        tap("open-rail")
+        rule.mainClock.autoAdvance = false
+        rule.runOnIdle {
+            phone.state.value = phone.state.value.let { view ->
+                val page = view.conversation!!
+                view.copy(conversation = page.copy(documents = page.documents.asReversed().map { if (it.id == "d2") it.copy(at = now) else it }))
+            }
+        }
+        val before = rule.onNodeWithTag("rail-document:d2").getBoundsInRoot().top.value
+        val tops = (1..30).map {
+            rule.mainClock.advanceTimeByFrame()
+            rule.onNodeWithTag("rail-document:d2").getBoundsInRoot().top.value
+        }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        val first = rule.onNodeWithTag("rail-document:d1").getBoundsInRoot().top.value
+        assertTrue("$tops then d1 at $first", tops.last() < first && tops.last() < before)
+        assertTrue("it goes there little by little: $before $tops", tops.distinct().size > 4)
+    }
+
+    /** The second tap waits for the document to be read again, which has nothing left to choose. */
+    @Test
+    fun keep_then_take_at_once_is_one_choice() {
+        val phone = start(phone())
+        tap("document-open:d1")
+        val held = CompletableDeferred<Unit>()
+        phone.documentHeld = held
+        tap("choice-keep:4")
+        tap("choice-take:4")
+        assertEquals(listOf(4L to false), phone.chosen)
+        toasted("Yours stays; Ada's is kept in version 2")
+        held.complete(Unit)
+        rule.waitForIdle()
+        rule.onNodeWithTag("choice:4").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_table_taken_out_is_copied_with_its_words() {
+        val phone = phone()
+        fun row(vararg cells: String) = DocumentRow(cells.map { listOf(DocumentWords(it, "removed")) }, "removed")
+        phone.versions[2L to DocumentAgainst.Handed] =
+            changed.copy(passages = listOf(DocumentPassage("table", rows = listOf(row("Project", "Open"), row("app", "4")), change = "removed")))
+        start(phone)
+        tap("document-changes:d1")
+        hold("Project")
+        tap("passage-copy")
+        assertEquals("Project | Open\napp | 4", clipboard())
+    }
+
+    @Test
+    fun a_link_that_opens_nothing_says_why() {
+        val links = listOf("[the plan](docs/plan.md)", "[below](#next)")
+        start(phone(document = week.copy(passages = links.map { DocumentPassage("text", markdown = it) })))
+        tap("document-open:d1")
+        rule.onAllNodesWithTag("passage")[0].performTouchInput { click(Offset(60f, height / 2f)) }
+        rule.waitForIdle()
+        rule.onNodeWithText("Not opened: docs/plan.md is no file this agent showed").assertExists()
+        rule.onAllNodesWithTag("passage")[1].performTouchInput { click(Offset(60f, height / 2f)) }
+        rule.waitForIdle()
+        rule.onNodeWithText("Not opened: #next is a place in this text, which has no link to it here").assertExists()
+    }
+
+    /** A table of hundreds of rows, in parts: those in sight alone composed, their columns one under the other. */
+    @Test
+    fun a_long_table_composes_what_is_in_sight_and_its_columns_stand_in_line() {
+        fun rows(from: Int, to: Int) = (from..to).joinToString("\n") { "| ${if (it == 333) "the longest name of them all" else "row $it"} | $it |" }
+        val head = "| Name | Number |\n|---|---|\n"
+        val widest = head + rows(333, 333)
+        val parts = (0 until 20).map { DocumentPassage("table", markdown = head + rows(it * 20 + 1, it * 20 + 20), goesOn = it > 0, more = it < 19, widest = widest) }
+        start(phone(document = week.copy(passages = parts)))
+        tap("document-open:d1")
+        rule.onAllNodesWithText("Name", useUnmergedTree = true).assertCountEquals(1)
+        val left = rule.onNodeWithText("Number", useUnmergedTree = true).getBoundsInRoot().left
+        rule.onNodeWithTag("document-text").performScrollToIndex(16)
+        rule.waitForIdle()
+        rule.onNodeWithText("row 321", useUnmergedTree = true).assertIsDisplayed()
+        // Its head is not said again.
+        rule.onNodeWithText("Name", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(left.value, rule.onNodeWithText("321", useUnmergedTree = true).getBoundsInRoot().left.value, 1f)
+        assertTrue(rule.onAllNodesWithTag("passage").fetchSemanticsNodes().size < 8)
     }
 
     @Test
@@ -314,13 +461,19 @@ class DocumentsTest {
         passage("Eleven merged.").assertIsDisplayed()
     }
 
-    /** Two thousand passages: those in sight alone are composed, wherever it is scrolled. */
+    /** Two thousand passages, a long table among them: those in sight alone are composed, wherever it is scrolled. */
     @Test
     fun a_long_document_composes_what_is_in_sight() {
-        val long = week.copy(passages = (1..2_000).map { DocumentPassage("text", markdown = "Passage number $it.") })
+        val long = week.copy(passages = (1..2_000).map {
+            if (it in 902..1_100) {
+                DocumentPassage("table", markdown = "| A |\n|---|\n| Passage number $it. |", goesOn = it > 902, more = it < 1_100, widest = "| A |\n|---|\n| Passage number 1100. |")
+            } else {
+                DocumentPassage("text", markdown = "Passage number $it.")
+            }
+        })
         start(phone(document = long))
         tap("document-open:d1")
-        for (at in listOf(0, 900, 1_999)) {
+        for (at in listOf(0, 900, 1_000, 1_999)) {
             rule.onNodeWithTag("document-text").performScrollToIndex(at)
             rule.waitForIdle()
             passage("Passage number ${at + 1}.").assertIsDisplayed()

@@ -154,21 +154,25 @@ As the maintainer validated it on a prototype (2026-12-27).
 
 - **The card** is the window's. A tap opens the document over the whole page; on the line a card
   before folds to, the version of that card as it was; on **See what changed**, what it changed.
-- **The document is its passages**, each drawn as a message's Markdown is, a table whole; those in
-  sight alone are composed. A line in the margin marks those the user corrected since the last text
-  the agent handed, in whichever client. It is read again as its machine says it changed.
+- **The document is its passages**, each drawn as a message's Markdown is; those in sight alone are
+  composed, a table by parts of 20 rows whose columns stand in line. A line in the margin marks
+  those the user corrected since the last text the agent handed, in whichever client. It is read
+  again as its machine says it changed.
 - **What both wrote** is under the user's words: `Ada wrote meanwhile`, the other words, **Keep
   mine** and **Take Ada's** (**Take the agent's** in a session).
-- **Its versions** are behind the button that says which is shown: a tap on one says what it changed
-  since the one before, on the first, what it said. The bar above says so, with **Restore**, which
-  puts back the version compared from, or the one shown as it was.
+- **Its versions** are behind the button that says which is shown: a tap on one says what it
+  changed since the one before, on the first, what it said. The bar above says so, with
+  **Restore**, which puts back the version compared from, or the one shown as it was.
 - **A passage held** is quoted to the bot with the next message, or copied. A quote of a document
   names no message it was written in. **Share** copies the whole as Markdown, or hands it to the
   phone's own sheet.
-- **Its machine is off**: the phone reads the newest of the copies the user's other machines keep
-  and of what it read itself, held in memory alone, and says from when it is. The versions, what is
-  left to choose and Restore wait for that machine.
-- **The rail** of a bot has Documents, as the window's; a session's are under its agents.
+- **Its machine does not answer**: the phone waits 3 seconds for a link just lost, then reads the
+  newest of the copies the user's other machines keep and of what it read itself, held in memory
+  alone, and says from when it is and what is known of the machine (`laptop is offline since
+  14:05`; when the phone is the one cut from its hub, that it is not reachable, no more). The
+  versions, what is left to choose and Restore wait for that machine.
+- **The rail** of a bot has Documents, as the window's, once its machine listed them; a session's
+  are under its agents.
 - **Not corrected there yet**: a tap on a passage says that it is corrected in the window.
 
 What is merged, compared and cut in passages is `flottille_protocol::document`, one code for the

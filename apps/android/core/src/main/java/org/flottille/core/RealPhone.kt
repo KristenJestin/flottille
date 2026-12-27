@@ -361,6 +361,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 listens = page.listens.map { Listen(it.id.toLong(), it.title, it.paused, it.kept) },
                 deaf = page.deaf,
                 documents = page.documents.map { Document(it.id, it.title, it.kind, it.version.toLong(), it.byUser, it.at.toLong(), it.choices.toInt()) },
+                documentsRead = page.documentsRead,
             )
         },
         requests = requests.map {
@@ -396,8 +397,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
 
 private fun org.flottille.core.ffi.DocumentPassage.toPassage() = DocumentPassage(
     kind, level.toInt(), mark, markdown, words.map { it.toWords() },
-    rows.map { row -> DocumentRow(row.cells.map { cell -> cell.map { it.toWords() } }, row.change) }, change, mine,
-    choices.map { DocumentChoice(it.id.toLong(), it.said, it.other, it.take, it.kept, it.taken) },
+    rows.map { row -> DocumentRow(row.cells.map { cell -> cell.map { it.toWords() } }, row.change) }, change, goesOn, more, widest, mine,
+    choices.map { DocumentChoice(it.id.toLong(), it.said, it.other.map { piece -> DocumentPiece(piece.markdown, piece.level.toInt(), piece.mark) }, it.take, it.kept, it.taken) },
 )
 
 private fun org.flottille.core.ffi.DocumentWords.toWords() = DocumentWords(words, change)

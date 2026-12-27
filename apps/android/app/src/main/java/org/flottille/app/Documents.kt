@@ -160,7 +160,7 @@ internal fun DocumentLines(documents: List<Document>, now: () -> Long, none: Str
                 Label(none, Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs).testTag("documents-none"), style = Type.Small, color = palette.faint)
             }
         }
-        Unfolding(documents, id = { it.id }, newestFirst = true) { DocumentLine(it, at, onOpen) }
+        Unfolding(documents, id = { it.id }, ordered = true) { DocumentLine(it, at, onOpen) }
     }
 }
 
