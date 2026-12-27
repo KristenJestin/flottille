@@ -843,7 +843,7 @@ fn two_questions_asked_in_silence_are_each_asked_again_once() {
 fn says_the_secret(user: &User) {
     user.fake_script(json!({"turns": [
         {"when": "TELL and die", "do": [{"say": SAID}, {"die": 3}]},
-        {"when": "TELL", "do": [{"say": SAID}, {"hang": true}]},
+        {"when": "TELL", "do": [{"say": SAID}]},
         {"when": "HANG", "do": [{"hang": true}]}
     ]}));
 }
@@ -910,8 +910,9 @@ fn agent_status_shows_no_secret_of_the_child_s_place() {
         json!({"detail": "full"}),
         json!({"agent_id": child, "action": "conversation"}),
     ];
+    // The end of a reply is held back until its turn ends.
     eventually("its message", || {
-        status(&mcp, asks[0].clone()).contains("The disk is gone")
+        status(&mcp, asks[0].clone()).contains("the key was")
     });
     let shown = |what: &str| {
         for ask in &asks {
