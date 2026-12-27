@@ -12,7 +12,11 @@
 //! (`carried`). The session's machine keeps where its handoff stands in the session's own events,
 //! and tells the bot's machine each step (`TOLD`) as a delivery to the bot, which a stand-in's
 //! reaches on its machine; there, the handoff is kept on the task (`told`).
+//!
+//! One written in a place that does not answer waits as a report's words do (`late_words`): its task
+//! keeps meanwhile that it does, and the words are told apart once they come (`words_told`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,12 +28,16 @@ use flottille_link::BotTaskRef;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
+use crate::mcp::Outcome;
 
 /// The kind of the message that asks the session for its handoff.
 pub const KIND: &str = "handoff";
 
 /// The kind of what the session's machine tells the bot's of where the handoff stands.
 pub const TOLD: &str = "handoff-told";
+
+/// The kind of the words of a handoff that waited, given to a session that started without them.
+const WORDS: &str = "handoff-words";
 
 /// The longest handoff kept, in characters: about 500 tokens, a few lines of a brief. A longer one
 /// is cut, said.
@@ -109,6 +117,11 @@ fn served(daemon: &Daemon, caller: &str, session: &str) -> Vec<BotTaskRef> {
         .map(|(_, tasks)| tasks.clone())
         .unwrap_or_default()
 }
+
+/// The tasks a brief was given for that says the handoff's words wait (`brief`), until its session is
+/// attached (`launched`): what became of these words, when they come before.
+static GIVEN: crate::locks::Lock<Option<HashMap<u64, Option<String>>>> =
+    crate::locks::Lock::named("HANDOFF_GIVEN", None);
 
 /// The handoff asked of a session: the bot that asked it (its id here, a stand-in for one of
 /// another machine), its name, the tasks it is for, when, and the event that says it.
@@ -203,6 +216,7 @@ pub fn ask(daemon: &Arc<Daemon>, caller: &Agent, session: &Agent) -> Option<Stri
         session,
         &tasks,
         &handoff_of(session, HandoffState::Asked, None, None),
+        false,
     );
     crate::subscriptions::hand_to_bot(daemon, &session.id, &caller.id, &tasks);
     // The turn under way is cut: the stop leaves the session the one turn of its handoff.
@@ -267,29 +281,34 @@ fn handoff_of(
 
 /// Tells the bot `pilot` where the handoff of `session` for `tasks` stands: kept on its tasks here
 /// when it is a bot of this machine, sent to its machine as a delivery to its stand-in otherwise,
-/// which keeps it there by the same code (`told`).
+/// which keeps it there by the same code (`told`). `late` when it is what became of words that waited.
 fn tell_pilot(
     daemon: &Arc<Daemon>,
     pilot: &str,
     session: &Agent,
     tasks: &[BotTaskRef],
     handoff: &TaskHandoff,
+    late: bool,
 ) {
     let ids: Vec<u64> = tasks.iter().map(|task| task.id).collect();
-    let body = json!({"tasks": ids, "handoff": handoff}).to_string();
+    let mut body = json!({"tasks": ids, "handoff": handoff});
+    if late {
+        body["late"] = true.into();
+    }
+    let body = body.to_string();
     if crate::bots::is_bot(daemon, pilot) {
         return told(daemon, pilot, &body);
     }
     let state = serde_json::to_value(handoff.state).unwrap_or_default();
+    let step = match late {
+        true => "words",
+        false => state.as_str().unwrap_or_default(),
+    };
     crate::deliveries::deliver(
         daemon,
         pilot,
         TOLD,
-        Some(format!(
-            "{TOLD}-{}-{}",
-            session.id,
-            state.as_str().unwrap_or_default()
-        )),
+        Some(format!("{TOLD}-{}-{step}", session.id)),
         &body,
         approval::BETWEEN_TURNS,
     );
@@ -298,7 +317,7 @@ fn tell_pilot(
 /// What the session's machine tells the bot `bot` of this machine of the handoff of one of its
 /// sessions (`body`): kept on each of the bot's open tasks it names that the session serves.
 /// Anything else is ignored: a machine changes no task the session does not serve.
-pub fn told(daemon: &Daemon, bot: &str, body: &str) {
+pub fn told(daemon: &Arc<Daemon>, bot: &str, body: &str) {
     let Ok(told) = serde_json::from_str::<Value>(body) else {
         return;
     };
@@ -311,6 +330,9 @@ pub fn told(daemon: &Daemon, bot: &str, body: &str) {
         crate::mcp::cut(&text, CHARS)
     });
     let ids: Vec<u64> = serde_json::from_value(told["tasks"].clone()).unwrap_or_default();
+    if told["late"] == true {
+        return words_told(daemon, bot, &ids, &handoff);
+    }
     let tasks: Vec<BotTask> = daemon
         .read(|store| store.bot_tasks(bot))
         .unwrap_or_default()
@@ -322,6 +344,103 @@ pub fn told(daemon: &Daemon, bot: &str, body: &str) {
         })
         .collect();
     keep(daemon, &tasks, &handoff);
+}
+
+/// The words of a handoff that waited came, or are lost: they take their place on each of the bot's
+/// tasks that still says they wait, and go to the sessions of the task started since, whose brief
+/// said they come. The bot itself is told those that neither a task nor a session has: another
+/// handoff took their place, and its session is over.
+fn words_told(daemon: &Arc<Daemon>, bot: &str, ids: &[u64], handoff: &TaskHandoff) {
+    let words = words_said(handoff);
+    // Held over the read of the task: a session attached after it takes what is left here
+    // (`launched`).
+    let mut given = GIVEN.lock().unwrap();
+    let tasks: Vec<BotTask> = daemon
+        .read(|store| store.bot_tasks(bot))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|task| ids.contains(&task.id) && task.sessions.contains(&handoff.session))
+        .collect();
+    let mut left = !tasks.is_empty();
+    for task in tasks {
+        let since = task
+            .sessions
+            .iter()
+            .skip_while(|id| **id != handoff.session)
+            .skip(1);
+        for session in since {
+            left &= !give(daemon, bot, session, &handoff.session, &words);
+        }
+        if let Some(starting) = given.as_mut().and_then(|given| given.get_mut(&task.id)) {
+            *starting = Some(words.clone());
+            left = false;
+        }
+        if task
+            .handoff
+            .as_ref()
+            .is_some_and(|kept| kept.session == handoff.session)
+        {
+            keep(daemon, std::slice::from_ref(&task), handoff);
+            left = false;
+        }
+    }
+    drop(given);
+    if left {
+        let id = format!("{WORDS}-{}-{bot}", handoff.session);
+        crate::deliveries::deliver(
+            daemon,
+            bot,
+            WORDS,
+            Some(id),
+            &words,
+            approval::BETWEEN_TURNS,
+        );
+    }
+}
+
+/// What is said of a handoff that waited to one that started, or goes on, without its words.
+fn words_said(handoff: &TaskHandoff) -> String {
+    let from = format!("\"{}\" (agent {})", handoff.title, handoff.session);
+    match &handoff.text {
+        Some(text) => format!(
+            "The handoff of the previous session of this task, {from}, which could not be shown \
+             before: check it against the branch and the pull request.\n\n<handoff>\n{}\n</handoff>",
+            crate::compaction::escaped(text)
+        ),
+        None => format!(
+            "The handoff of the previous session of this task, {from}, does not come: {}. Go on \
+             from the branch and the pull request.",
+            handoff.why.as_deref().unwrap_or_default()
+        ),
+    }
+}
+
+/// Gives `words`, of the handoff of the session `from`, to `session` of the bot, wherever it runs:
+/// `false` for one that ended.
+fn give(daemon: &Arc<Daemon>, bot: &str, session: &str, from: &str, words: &str) -> bool {
+    let to = match daemon.read(|store| store.agent(session)) {
+        Ok(Some(agent)) if agent.state.is_final() => return false,
+        Ok(Some(agent)) => agent.id,
+        _ => match crate::across::reached_there(daemon, bot, session) {
+            Some(stand_in) => stand_in,
+            None => return false,
+        },
+    };
+    let id = format!("{WORDS}-{from}-{to}");
+    // It works on that task meanwhile.
+    crate::deliveries::deliver(daemon, &to, WORDS, Some(id), words, approval::URGENT).is_some()
+}
+
+/// `session` was launched for the task `task` of the bot, and is attached to it: the words of the
+/// handoff its brief said to wait are given to it when they came as it started.
+pub(crate) fn launched(daemon: &Arc<Daemon>, bot: &str, task: u64, session: &str) {
+    let words = {
+        let mut given = GIVEN.lock().unwrap();
+        given.as_mut().and_then(|given| given.remove(&task))
+    };
+    if let Some(words) = words.flatten() {
+        give(daemon, bot, session, &task.to_string(), &words);
+    }
 }
 
 /// Keeps `handoff` on each of `tasks`, and tells the window.
@@ -368,31 +487,69 @@ fn finish(
         false,
     );
     let handoff = handoff_of(&agent, state, text, why);
-    tell_pilot(daemon, &asked.pilot, &agent, &asked.tasks, &handoff);
+    tell_pilot(daemon, &asked.pilot, &agent, &asked.tasks, &handoff, false);
+}
+
+/// `session` wrote `words`, its handoff, in `place`: kept masked of the secrets `known` of it, cut to
+/// [`CHARS`]. When these cannot be read, what is kept says why its words wait, and they follow once
+/// they can (`late_words`). Whether they wait.
+fn written(
+    daemon: &Arc<Daemon>,
+    session: &Agent,
+    asked: Asked,
+    words: &str,
+    (place, known): (&crate::place::Place, Result<Vec<String>, String>),
+) -> bool {
+    let why = match known {
+        Ok(values) => {
+            let text = crate::late_words::mask_with(words, &values);
+            let text = crate::mcp::cut(&text, CHARS);
+            finish(daemon, &session.id, &asked, Some(text), None);
+            return false;
+        }
+        Err(why) => why,
+    };
+    let waits = crate::late_words::handoff(&why);
+    finish(daemon, &session.id, &asked, Some(waits), None);
+    let session = session.clone();
+    crate::late_words::handoff_comes(daemon, place, words.to_owned(), move |daemon, said| {
+        let handoff = match said {
+            Ok(text) => {
+                let text = crate::mcp::cut(&text, CHARS);
+                handoff_of(&session, HandoffState::Written, Some(text), None)
+            }
+            Err(why) => handoff_of(&session, HandoffState::None, None, Some(why)),
+        };
+        tell_pilot(daemon, &asked.pilot, &session, &asked.tasks, &handoff, true);
+    });
+    true
 }
 
 /// The session `caller` reports: when its handoff is asked, the report is it, cut to [`CHARS`]
 /// and masked, and the answer says the session ends with its turn. `None` for any other report.
-pub fn reported(daemon: &Arc<Daemon>, caller: &Agent, text: &str) -> Option<String> {
+pub fn reported(
+    daemon: &Arc<Daemon>,
+    grant: &crate::mcp::Grant,
+    caller: &Agent,
+    text: &str,
+) -> Option<Outcome> {
     let asked = waiting(daemon, &caller.id)?;
-    let text = flottille_core::secrets::mask(text.trim(), &std::env::vars_os().collect());
-    let cut = text.chars().count() > CHARS;
-    finish(
-        daemon,
-        &caller.id,
-        &asked,
-        Some(crate::mcp::cut(&text, CHARS)),
-        None,
-    );
+    let cut = text.trim().chars().count() > CHARS;
     let ids: Vec<String> = asked.tasks.iter().map(|task| task.id.to_string()).collect();
-    Some(format!(
+    let from = (&grant.place, crate::late_words::known(grant));
+    let waits = written(daemon, caller, asked, text.trim(), from);
+    let said = Outcome::Done(format!(
         "Your handoff is kept on task {}{}. End your turn now: this session ends with it.",
         ids.join(", "),
         match cut {
             true => format!(", cut to its first {CHARS} characters"),
             false => String::new(),
         }
-    ))
+    ));
+    Some(match waits {
+        true => crate::late_words::said_later(said),
+        false => said,
+    })
 }
 
 /// The session leaves no handoff, for `why`, and ends.
@@ -413,6 +570,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) -> b
     let Some(asked) = asked_of(daemon, &session.id) else {
         return false;
     };
+    let bot = asked.bot.clone();
     let prompts = daemon
         .read(|store| crate::cut_turn::prompts(store, &session.id))
         .unwrap_or_default();
@@ -439,16 +597,16 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) -> b
                 None,
                 Some("it wrote nothing".into()),
             ),
-            ("end_turn", said) => {
-                let text = flottille_core::secrets::mask(said, &std::env::vars_os().collect());
-                finish(
-                    daemon,
-                    &session.id,
-                    &asked,
-                    Some(crate::mcp::cut(&text, CHARS)),
-                    None,
-                )
-            }
+            ("end_turn", said) => match crate::mcp::grant_of(daemon, session) {
+                Ok(grant) => {
+                    let known = crate::mcp::secrets_read(&grant.place);
+                    written(daemon, session, asked, said, (&grant.place, known));
+                }
+                Err(why) => {
+                    let why = format!("what it wrote cannot be shown: {why}");
+                    finish(daemon, &session.id, &asked, None, Some(why));
+                }
+            },
             (stop, _) => finish(
                 daemon,
                 &session.id,
@@ -461,11 +619,8 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) -> b
     let written =
         last(daemon, &session.id, ENDED).is_some_and(|event| event.data["state"] == "written");
     let reason = match written {
-        true => format!(
-            "ended by the bot {}, its handoff kept on its task",
-            asked.bot
-        ),
-        false => format!("ended by the bot {}, with no handoff", asked.bot),
+        true => format!("ended by the bot {bot}, its handoff kept on its task"),
+        false => format!("ended by the bot {bot}, with no handoff"),
     };
     crate::tree::stop_tree(daemon, &session.id, &reason);
     true
@@ -555,6 +710,15 @@ pub fn brief(daemon: &Daemon, task: u64, brief: &str) -> String {
     };
     let from = format!("\"{}\" (agent {})", handoff.title, handoff.session);
     match (handoff.state, handoff.text) {
+        (HandoffState::Written, Some(text)) if crate::late_words::handoff_waits(&text) => {
+            let mut given = GIVEN.lock().unwrap();
+            given.get_or_insert_default().insert(task.id, None);
+            format!(
+                "{brief}\n\nThe previous session of this task, {from}, was stopped before its work \
+                 was done and wrote a handoff. {text} Start without waiting for it, from the \
+                 ticket, the branch and the pull request."
+            )
+        }
         (HandoffState::Written, Some(text)) => format!(
             "{brief}\n\nThe previous session of this task, {from}, was stopped before its work \
              was done and wrote this handoff: start from it, check it against the branch and the \

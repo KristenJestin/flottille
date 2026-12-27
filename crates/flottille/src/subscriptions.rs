@@ -1126,7 +1126,7 @@ pub(crate) fn masked_of(daemon: &Daemon, agent: &Agent) -> impl Fn(&str) -> Stri
 }
 
 /// Why the secrets of a place were not looked for, where nothing may wait.
-const NOT_READ: &str = "its place did not answer as it was made";
+pub(crate) const NOT_READ: &str = "its place did not answer as it was made";
 
 /// The place whose secrets mask what the end of a turn of `agent` tells its lead of its last
 /// message ([`masked_of`]): to read as the turn ends. None for one that tells no one.
@@ -1136,9 +1136,19 @@ pub(crate) fn read_at_end(daemon: &Daemon, agent: &str) -> Option<crate::place::
         || crate::across::remote_child(daemon, &agent)
         || crate::bot_sessions::led_by_bot(daemon, &agent)
         || !followers(daemon, &agent.id).is_empty()
-        || crate::across::remote_led(daemon, &agent);
+        || crate::across::remote_led(daemon, &agent)
+        || crate::bot_handoff::asked_at(daemon, &agent.id).is_some();
     let grant = told.then(|| crate::mcp::grant_of(daemon, &agent).ok())??;
     Some(grant.place)
+}
+
+/// `then`, which may tell whom `agent` works for of its last messages, the secrets of its place read
+/// first, off the runtime's thread ([`read_at_end`]).
+pub(crate) async fn telling<T>(daemon: &Daemon, agent: &str, then: impl FnOnce() -> T) -> T {
+    match read_at_end(daemon, agent) {
+        Some(place) => crate::mcp::with_read(crate::mcp::read_there(&place).await, then),
+        None => then(),
+    }
 }
 
 /// The messages of its lead a wake quotes at most, and how much of each, in characters.

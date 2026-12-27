@@ -793,7 +793,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.read" => {
             let asked: AgentName = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            let page = tree::conversation(daemon, &agent, asked.after.unwrap_or(0))?;
+            let page = tree::conversation(daemon, &agent, asked.after.unwrap_or(0), &[])?;
             Ok(
                 json!({"agent": agent.id, "name": tree::named(&agent), "lines": page.lines,
                 "after": page.after, "more": page.more}),
@@ -2224,7 +2224,7 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
             Ok(true) => continue,
             Ok(false) => return,
             Err(reason) => {
-                fail(&daemon, &id, &reason);
+                crate::subscriptions::telling(&daemon, &id, || fail(&daemon, &id, &reason)).await;
                 return;
             }
         }
@@ -2575,7 +2575,8 @@ async fn process(
             // run on as an orphan, with its tools.
             signal_group(pid, libc::SIGKILL);
             mcp::retire(daemon, &agent.id);
-            Ok(died(daemon, &agent.id, status, turns))
+            let ends = || died(daemon, &agent.id, status, turns);
+            Ok(crate::subscriptions::telling(daemon, &agent.id, ends).await)
         }
         Ok(Exit::Replace(reason)) => {
             stop(&mut child, pid).await;
@@ -2747,7 +2748,8 @@ async fn fresh(
     orders: &mut mpsc::UnboundedReceiver<Order>,
 ) -> bool {
     let reason = secrets::mask(reason, &std::env::vars_os().collect());
-    if counted && keeps_failing(daemon, id, &reason) {
+    let failing = || counted && keeps_failing(daemon, id, &reason);
+    if crate::subscriptions::telling(daemon, id, failing).await {
         let _ = daemon.write(|store| Ok(((), store.give_back(id)?)));
         return false;
     }
@@ -3709,7 +3711,7 @@ impl acp::Events for Recorder {
         if let Some(place) = crate::subscriptions::read_at_end(&self.daemon, &self.agent) {
             let kept = self.read_at_end.clone();
             checks.push(tokio::spawn(async move {
-                let read = crate::mcp::read_of(&place).await;
+                let read = crate::mcp::read_there(&place).await;
                 *kept.lock().unwrap() = Some(read);
             }));
         }

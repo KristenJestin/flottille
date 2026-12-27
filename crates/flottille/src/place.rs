@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use flottille_core::secrets;
 use rustix::fs::{AtFlags, FileType, Mode};
@@ -21,6 +22,9 @@ const LINKS_MAX: usize = 40;
 
 /// The longest name of one part of a path Linux takes; a longer one is not there.
 const NAME_MAX: usize = 255;
+
+/// How long a place is waited for by what is answered at once ([`Place::at_once`]).
+const AT_ONCE: Duration = Duration::from_secs(1);
 
 /// What a process's folder in `/proc` holds that leads elsewhere: its root, its working folder,
 /// its open files, its program, its mapped files.
@@ -349,6 +353,20 @@ impl Place {
     /// same, had nothing from it either.
     pub async fn secrets_there(&self) -> Result<Vec<String>, String> {
         self.aside(Place::read_secrets_there).await?
+    }
+
+    /// `read` ([`Place::secrets`] or [`Place::secrets_there`]) for what is answered at once: an error
+    /// too when it takes longer than [`AT_ONCE`]. It goes on all the same, as its end alone says
+    /// whether the folder is silent.
+    pub async fn at_once<F>(&self, read: impl FnOnce(Place) -> F) -> Result<Vec<String>, String>
+    where
+        F: Future<Output = Result<Vec<String>, String>> + Send + 'static,
+    {
+        let reading = tokio::spawn(read(self.clone()));
+        match tokio::time::timeout(AT_ONCE, reading).await {
+            Ok(read) => read.map_err(|error| error.to_string())?,
+            Err(_) => Err(format!("{} has not answered yet", self.root.display())),
+        }
     }
 
     fn read_secrets_there(&self) -> Result<Vec<String>, String> {

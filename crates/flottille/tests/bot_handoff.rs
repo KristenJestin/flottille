@@ -685,3 +685,173 @@ fn a_session_that_wrote_its_handoff_before_a_restart_cut_its_turn_ends_with_the_
         json!([{"say": "Done."}]),
     );
 }
+
+const SECRET: &str = "hunter2-hunter2";
+const SAID: &str = "Done: the form, signed with hunter2-hunter2.";
+const SHOWN: &str = "Done: the form, signed with [masked].";
+
+/// The workspace `login` holds [`SECRET`] in its `.env`: its folder.
+fn with_a_secret(user: &User) -> std::path::PathBuf {
+    let shown = user.call("workspace.show", json!({"project": "app", "name": "login"}));
+    let folder = std::path::PathBuf::from(shown.unwrap()["folder"].as_str().unwrap());
+    readable(&folder);
+    folder
+}
+
+/// The read of the secrets of `folder` fails: its `.env` is a link to itself, until [`readable`].
+fn unreadable(folder: &std::path::Path) {
+    std::fs::remove_file(folder.join(".env")).unwrap();
+    std::os::unix::fs::symlink(".env", folder.join(".env")).unwrap();
+}
+
+fn readable(folder: &std::path::Path) {
+    // In one step: never seen missing.
+    let written = folder.join("written");
+    std::fs::write(&written, format!("WHERE={SECRET}\n")).unwrap();
+    std::fs::rename(written, folder.join(".env")).unwrap();
+}
+
+/// Nothing an agent was given, nor what is kept of the task, holds the secret.
+fn nothing_in_clear(user: &User, bot: &str, task_id: u64) {
+    for request in user.received_requests("session/prompt") {
+        assert!(!request["params"]["prompt"].to_string().contains(SECRET));
+    }
+    assert!(!task(user, bot, task_id).to_string().contains(SECRET));
+}
+
+/// A user whose place is asked again often, whose sessions hand off with `handoff`.
+fn often(handoff: Value) -> User {
+    user_with(plain().with_env("FLOTTILLE_TEST_AGAIN_MS", "300"), handoff)
+}
+
+#[test]
+fn a_handoff_shows_no_secret_of_its_session_s_place_to_the_next_one() {
+    // Reported, or its last message.
+    for handoff in [reporting(SAID), json!([{"say": SAID}])] {
+        let user = often(handoff);
+        with_a_secret(&user);
+        let (bot, mcp) = bot(&user);
+        let id = add(&mcp, "Fix the login");
+        let first = launch(&user, &mcp, "Login", "Fix the login.", id);
+
+        stopped(&user, &mcp, &first);
+
+        assert_eq!(task(&user, &bot, id)["handoff"]["text"], SHOWN);
+        let second = launch(&user, &mcp, "Login again", "Take the login up again.", id);
+        let brief = &prompts_of(&user, &native(&user, &second))[0];
+        assert!(brief.contains(SHOWN), "{brief}");
+        nothing_in_clear(&user, &bot, id);
+    }
+}
+
+#[test]
+fn a_handoff_written_in_a_silent_place_waits_and_reaches_the_session_that_started_without_it() {
+    for handoff in [reporting(SAID), json!([{"say": SAID}])] {
+        let user = often(handoff);
+        let folder = with_a_secret(&user);
+        let (bot, mcp) = bot(&user);
+        let id = add(&mcp, "Fix the login");
+        let first = launch(&user, &mcp, "Login", "Fix the login.", id);
+        unreadable(&folder);
+
+        stopped(&user, &mcp, &first);
+
+        let kept = task(&user, &bot, id);
+        assert_eq!(kept["handoff"]["state"], "written", "{kept}");
+        let text = kept["handoff"]["text"].as_str().unwrap();
+        assert!(text.contains("cannot be shown yet"), "{text}");
+        assert!(text.contains("its words are lost"), "{text}");
+        // The next session starts without waiting for them.
+        let second = launch(&user, &mcp, "Login again", "Take the login up again.", id);
+        let prompts = || prompts_of(&user, &native(&user, &second));
+        assert!(prompts()[0].contains("cannot be shown yet"));
+        assert!(!prompts()[0].contains("Done: the form"));
+        nothing_in_clear(&user, &bot, id);
+
+        readable(&folder);
+
+        eventually("its words given to the session", || {
+            prompts().iter().any(|prompt| prompt.contains(SHOWN))
+        });
+        assert_eq!(task(&user, &bot, id)["handoff"]["text"], SHOWN);
+        nothing_in_clear(&user, &bot, id);
+    }
+}
+
+#[test]
+fn a_handoff_whose_words_come_after_the_next_session_ended_is_kept_for_the_one_after() {
+    let user = often(reporting(SAID));
+    let folder = with_a_secret(&user);
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let first = launch(&user, &mcp, "Login", "Fix the login.", id);
+    unreadable(&folder);
+    stopped(&user, &mcp, &first);
+    let second = launch(&user, &mcp, "Login again", "Take the login up again.", id);
+    user.call("agent.stop", json!({"agent": second})).unwrap();
+
+    readable(&folder);
+
+    eventually("its words kept", || {
+        task(&user, &bot, id)["handoff"]["text"] == SHOWN
+    });
+    let third = launch(&user, &mcp, "Login at last", "Take the login up again.", id);
+    let brief = &prompts_of(&user, &native(&user, &third))[0];
+    assert!(brief.contains(SHOWN), "{brief}");
+    nothing_in_clear(&user, &bot, id);
+}
+
+#[test]
+fn a_handoff_whose_words_come_after_another_one_goes_to_the_bot() {
+    let user = often(reporting(SAID));
+    user.fake_script(json!({"turns": [
+        {"when": "Write your handoff", "times": 1, "do": reporting(SAID)},
+        {"when": "Write your handoff", "do": reporting("")},
+        {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}]}
+    ]}));
+    let folder = with_a_secret(&user);
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let first = launch(&user, &mcp, "Login", "Fix the login.", id);
+    unreadable(&folder);
+    stopped(&user, &mcp, &first);
+    let second = launch(&user, &mcp, "Login again", "Take the login up again.", id);
+    stopped(&user, &mcp, &second);
+    let kept = task(&user, &bot, id)["handoff"].clone();
+    assert_eq!(kept["session"], second.as_str(), "{kept}");
+
+    readable(&folder);
+
+    eventually("the bot told its words", || {
+        prompts_of(&user, &native(&user, &bot))
+            .iter()
+            .any(|prompt| prompt.contains(SHOWN))
+    });
+    assert_eq!(task(&user, &bot, id)["handoff"]["session"], second.as_str());
+    nothing_in_clear(&user, &bot, id);
+}
+
+#[test]
+fn a_handoff_whose_place_never_answers_is_said_lost() {
+    let user = user_with(
+        plain()
+            .with_env("FLOTTILLE_TEST_AGAIN_MS", "300")
+            .with_env("FLOTTILLE_TEST_WORDS_MS", "1500"),
+        reporting(SAID),
+    );
+    let folder = with_a_secret(&user);
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let first = launch(&user, &mcp, "Login", "Fix the login.", id);
+    unreadable(&folder);
+
+    stopped(&user, &mcp, &first);
+
+    eventually("its words said lost", || {
+        task(&user, &bot, id)["handoff"]["state"] == "none"
+    });
+    let kept = task(&user, &bot, id);
+    let why = kept["handoff"]["why"].as_str().unwrap();
+    assert!(why.contains("its words are lost"), "{why}");
+    nothing_in_clear(&user, &bot, id);
+}

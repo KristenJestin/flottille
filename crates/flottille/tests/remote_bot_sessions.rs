@@ -5,7 +5,7 @@
 //! temporary HOME and XDG folders and fake agents.
 
 use crate::remote_asks::offline;
-use crate::remote_deliveries::{off, script};
+use crate::remote_deliveries::{off, script, stored_or_prompted};
 use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pc_and_server,
     pc_and_server_with, prompted, runner_user, server_user, sign_in, titled,
@@ -925,6 +925,55 @@ fn a_session_on_another_machine_its_bot_stops_writes_a_handoff_kept_on_the_task(
     eventually("the session's end there", || {
         server.agent(&session)["state"] == "ended"
     });
+}
+
+#[test]
+fn a_handoff_written_in_a_silent_place_there_reaches_the_task_and_its_next_session_masked() {
+    let server = server_user(allowing()).with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+    let (_hub, pc, server) = pc_and_server(server, Some(""));
+    let secret = "hunter2-hunter2";
+    script(
+        &server,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"mcp": {"tool": "report", "arguments": {
+                    "text": format!("Done: the CSV, signed with {secret}.")}}}
+            ]}
+        ]),
+    );
+    let (bot, first, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&first)["state"] == "idle"
+    });
+    // The read of its `.env`, a link to itself, fails.
+    let folder = server.agent(&first)["folder"].as_str().unwrap().to_owned();
+    let secrets = std::path::Path::new(&folder).join(".env");
+    std::os::unix::fs::symlink(".env", &secrets).unwrap();
+
+    done(&mcp.call("agent_stop", json!({"agent_id": first})));
+
+    let text = || the_task(&pc, &bot)["handoff"]["text"].to_string();
+    eventually("the handoff said to wait here", || {
+        text().contains("cannot be shown yet")
+    });
+    let task = the_task(&pc, &bot)["id"].clone();
+    let next = json!({"kind": "led", "base": "as it is", "machine": "server", "task": task,
+        "title": "Finish it", "brief": "Take the export up again."});
+    let next = id_in(done(&launched(&mcp, next)));
+    prompted(&server, "Take the export up again.");
+    eventually("the next one on the task", || {
+        the_task(&pc, &bot)["sessions"].to_string().contains(&next)
+    });
+    // In one step: never seen missing.
+    let written = secrets.with_file_name("written");
+    std::fs::write(&written, format!("WHERE={secret}\n")).unwrap();
+    std::fs::rename(written, &secrets).unwrap();
+
+    prompted(&server, "Done: the CSV, signed with [masked].");
+    assert!(text().contains("signed with [masked]"), "{}", text());
+    for machine in [&pc, &server] {
+        assert_eq!(stored_or_prompted(machine, secret), 0, "shown in clear");
+    }
 }
 
 #[test]

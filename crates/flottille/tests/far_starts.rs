@@ -838,3 +838,104 @@ fn two_questions_asked_in_silence_are_each_asked_again_once() {
     assert_eq!(asked.len(), 4, "{asked:?}");
     nothing_in_clear(&user);
 }
+
+/// An agent told `TELL` says the secret in its turn, and one told `TELL and die` dies of it.
+fn says_the_secret(user: &User) {
+    user.fake_script(json!({"turns": [
+        {"when": "TELL and die", "do": [{"say": SAID}, {"die": 3}]},
+        {"when": "TELL", "do": [{"say": SAID}, {"hang": true}]},
+        {"when": "HANG", "do": [{"hang": true}]}
+    ]}));
+}
+
+/// What `agent_status` answers `mcp`'s agent with `args`.
+fn status(mcp: &Mcp, args: Value) -> String {
+    let said = mcp.call("agent_status", args);
+    assert!(!said.error, "{}", said.text);
+    said.text
+}
+
+#[test]
+fn the_last_messages_of_a_child_that_failed_show_no_secret_of_its_place() {
+    let (user, _) = with_a_secret(user("3000"));
+    says_the_secret(&user);
+    let (_, mcp) = session(&user, None);
+    let launch = json!({"kind": "child", "title": "Another", "brief": "TELL and die"});
+    let launched = mcp.call("agent_launch", launch);
+    assert!(!launched.error, "{}", launched.text);
+
+    // It dies in each turn it is given again, until it fails.
+    eventually("its parent told", || {
+        prompted(&user, "[flottille:child-failed]")
+    });
+
+    assert!(prompted(&user, "Its last messages:"));
+    assert!(prompted(&user, SHOWN));
+    nothing_in_clear(&user);
+}
+
+#[test]
+fn the_last_messages_of_a_child_that_failed_in_a_silent_place_are_said_to_wait() {
+    let (user, _) = with_a_secret(user("3000"));
+    says_the_secret(&user);
+    let (_, mcp) = session(&user, None);
+    let (child, _) = launched(&user, &mcp, "child", "Do it.");
+    idle(&user, &child);
+    unreadable(&user.path("work/app"));
+
+    let die = json!({"agent_id": child, "message": "TELL and die"});
+    let sent = mcp.call("agent_send", die);
+    assert!(!sent.error, "{}", sent.text);
+
+    eventually("its parent told", || {
+        prompted(&user, "[flottille:child-failed]")
+    });
+    assert!(prompted(&user, "Its last messages cannot be shown yet"));
+    assert!(!prompted(&user, "The disk is gone"));
+    nothing_in_clear(&user);
+    // Where it is told to read them.
+    readable(&user.path("work/app"));
+    let shown = status(&mcp, json!({"agent_id": child}));
+    assert!(shown.contains(SHOWN), "{shown}");
+}
+
+#[test]
+fn agent_status_shows_no_secret_of_the_child_s_place() {
+    let (user, hangs) = with_a_secret(user("20000"));
+    says_the_secret(&user);
+    let (_, mcp) = session(&user, None);
+    let (child, _) = launched(&user, &mcp, "child", "TELL");
+    let asks = [
+        json!({"agent_id": child}),
+        json!({"detail": "full"}),
+        json!({"agent_id": child, "action": "conversation"}),
+    ];
+    eventually("its message", || {
+        status(&mcp, asks[0].clone()).contains("The disk is gone")
+    });
+    let shown = |what: &str| {
+        for ask in &asks {
+            let said = status(&mcp, ask.clone());
+            assert!(said.contains(what), "{ask}: {said}");
+            assert!(!said.contains(SECRET), "{ask}: {said}");
+            assert_eq!(what == SHOWN, said.contains("The disk is gone"), "{said}");
+        }
+    };
+
+    shown(SHOWN);
+
+    // A file that cannot be read, then a place that does not answer: said so at once, and the words
+    // are there at a later call.
+    unreadable(&user.path("work/app"));
+    shown("cannot be shown yet");
+    readable(&user.path("work/app"));
+    shown(SHOWN);
+    never_answers(&hangs);
+    let asked = Instant::now();
+    shown("cannot be shown yet");
+    assert!(asked.elapsed() < Duration::from_secs(15), "it waited");
+    answers_again(&hangs);
+    eventually("its words again", || {
+        status(&mcp, asks[0].clone()).contains(SHOWN)
+    });
+}

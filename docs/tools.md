@@ -2662,6 +2662,18 @@ back, as the agent, which has the user's rights, had nothing from it either: a s
 repository's folder its rights refuse, a secret file that is a link leading nowhere. Nor does a
 repository of the project that is not on this machine, or a project whose folder never held anything.
 
+Three more texts of an agent go to another one masked with the secrets of its place, a place that
+cannot be read being one that does not answer for them too (#2539):
+
+- **The handoff** a session writes as its bot stops it waits as a report does, and nobody waits for
+  it: its task keeps meanwhile that its words come (`docs/bots.md`, "A stopped task's handoff").
+- **The last messages of a child that failed**: its parent is told at once that it failed, and that
+  they cannot be shown yet, with the call that reads them later.
+- **The last messages and the conversation `agent_status` shows** of a child: `cannot be shown yet`
+  in their place, and they are there at a later call. It waits a second at most for a folder. It
+  goes through when the caller's own place does not answer, where its children work: it says then
+  each child's id and state alone, as nothing masks a command's line or a title.
+
 #### Detach
 
 A led or handed session can be **detached** from the agent that started it, by the user, at any

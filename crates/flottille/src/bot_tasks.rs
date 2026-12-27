@@ -922,6 +922,7 @@ pub fn launched(
     // What the bot held for the task since its last session was stopped is the new one's (#2077),
     // wherever each runs (#2084).
     crate::across::task_taken(daemon, bot, task, &was.sessions, session, elsewhere);
+    crate::bot_handoff::launched(daemon, bot, task, session);
 }
 
 /// What is known of the sessions read once for a list of tasks.
