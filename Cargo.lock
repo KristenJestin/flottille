@@ -3368,7 +3368,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-alpha.feat-2418-text-in-place.81#4fdabb16d75ba5e6c4e08000b83cd47544cc4133"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-beta.88#653d1edec76edc996e2fb02a6ce4eb1938e2855a"
 dependencies = [
  "gpui-kit",
  "markdown",
