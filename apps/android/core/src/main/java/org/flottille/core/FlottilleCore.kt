@@ -24,6 +24,7 @@ import org.flottille.core.ffi.addressIsLocal as addressIsLocalIn
 import org.flottille.core.ffi.hubCard as hubCardOf
 import org.flottille.core.ffi.keepPanics as keepPanicsIn
 import org.flottille.core.ffi.lastPanic as lastPanicIn
+import org.flottille.core.ffi.listenSaid as listenSaidIn
 import org.flottille.core.ffi.timeBetween as timeBetweenIn
 import org.flottille.core.ffi.timeSaid as timeSaidIn
 
@@ -165,6 +166,12 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** Removes the bot (`bot.remove`). */
     suspend fun removeBot(machine: String, bot: String) = core.removeBot(machine, bot)
 
+    /** Pauses what a bot listens to, or resumes it. */
+    suspend fun pauseListen(machine: String, listen: Long, paused: Boolean) = core.pauseListen(machine, listen.toULong(), paused)
+
+    /** Removes what a bot listens to. */
+    suspend fun removeListen(machine: String, listen: Long) = core.removeListen(machine, listen.toULong())
+
     /** The answers to the ask `asked`, one [Reply] per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         core.answerAsk(machine, agent, asked.toULong(), replies)
@@ -219,6 +226,17 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
         /** The time over a message a bot told. */
         fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =
             timeSaidIn(moment(at, zone), moment(now, zone), twelve)
+
+        /** What the row of a subscription says at [now]. */
+        fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid =
+            listenSaidIn(listen.kept, bot, moment(now, zone), twelve).let { said ->
+                ListenSaid(
+                    said.tag, said.sign, said.what, said.onlyWhen,
+                    said.note.map { NoteWords(it.words, it.code) },
+                    said.heard.map { ListenHeard(it.key, it.said, it.`when`, it.held) },
+                    said.newest.toLong(), said.flood, said.lost,
+                )
+            }
 
         /** At the app's start: a panic of the core is kept in `folder`. */
         fun keepPanics(folder: File) = keepPanicsIn(folder.path)
