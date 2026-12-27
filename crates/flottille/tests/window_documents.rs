@@ -1094,11 +1094,13 @@ enum Way {
     Deaf,
 }
 
+type Ways = Arc<Mutex<Way>>;
+
 /// A window on the documents' folder of `user`, whose connections go as the way says.
 fn window_on<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
-) -> (Arc<Mutex<Way>>, Entity<Shell>, &'a mut VisualTestContext) {
+) -> (Ways, Entity<Shell>, &'a mut VisualTestContext) {
     let env = gpui_design_system::omarchy::Environment {
         os_release: user.path("os-release"),
         state_home: user.path("state"),
@@ -1147,18 +1149,13 @@ fn deaf(daemon: UnixStream) -> std::io::Result<UnixStream> {
 fn week_on<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
-) -> (
-    Arc<Mutex<Way>>,
-    (Mcp, String),
-    Entity<Shell>,
-    &'a mut VisualTestContext,
-) {
+) -> (Ways, String, Entity<Shell>, &'a mut VisualTestContext) {
     let (_, mcp) = bot(user);
     let id = handed(user, &mcp, "The week in app", "summary", WEEK);
     let (way, shell, cx) = window_on(user, cx);
     on_its_page(&shell, cx, &id, 1);
     opened(&shell, cx, &id, 1);
-    (way, (mcp, id), shell, cx)
+    (way, id, shell, cx)
 }
 
 /// The files of the words no machine took.
@@ -1185,7 +1182,7 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
 #[gpui_kit::test]
 fn a_save_that_fails_is_tried_again_and_loses_nothing(cx: &mut TestAppContext) {
     let user = user();
-    let (way, (_, id), shell, cx) = week_on(&user, cx);
+    let (way, id, shell, cx) = week_on(&user, cx);
 
     *way.lock().unwrap() = Way::Cut;
     written_after(&shell, cx, 1, " A calm week.");
@@ -1416,8 +1413,15 @@ fn typing_in_a_document_of_two_thousand_lines_draws_no_slow_frame(cx: &mut TestA
     println!("opened and settled in {:?}", start.elapsed());
     written_after(&shell, cx, 1, "");
 
-    let mut taken = Vec::new();
+    let (mut taken, mut still) = (Vec::new(), Vec::new());
     for _ in 0..60 {
+        // The same frame drawn whole with nothing typed, for what the page itself costs.
+        let start = Instant::now();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.simulate_next_frame(cx)
+        });
+        still.push(start.elapsed());
         let start = Instant::now();
         cx.simulate_input("x");
         cx.update(|window, cx| window.simulate_next_frame(cx));
@@ -1425,10 +1429,12 @@ fn typing_in_a_document_of_two_thousand_lines_draws_no_slow_frame(cx: &mut TestA
         step(&shell, cx);
     }
     taken.sort();
+    still.sort();
     println!(
-        "{} lines, {} bytes: a key and its frame {:?} (the longest {:?})",
+        "{} lines, {} bytes: the window drawn whole {:?}, a key and its frame {:?} (the longest {:?})",
         long.lines().count(),
         long.len(),
+        still[30],
         taken[30],
         taken[59]
     );
@@ -1474,7 +1480,7 @@ fn a_correction_nothing_takes_is_left_in_a_file_the_next_window_says(
     second: &mut TestAppContext,
 ) {
     let user = user();
-    let (way, (_, id), shell, cx) = week_on(&user, first);
+    let (way, id, shell, cx) = week_on(&user, first);
     *way.lock().unwrap() = Way::Cut;
     written_after(&shell, cx, 1, " A calm week.");
     until(&shell, cx, "it is said", |cx| {
@@ -1495,7 +1501,7 @@ fn a_correction_nothing_takes_is_left_in_a_file_the_next_window_says(
 #[gpui_kit::test]
 fn a_document_removed_leaves_the_words_not_saved_in_a_file(cx: &mut TestAppContext) {
     let user = user();
-    let (way, (_, id), shell, cx) = week_on(&user, cx);
+    let (way, id, shell, cx) = week_on(&user, cx);
     *way.lock().unwrap() = Way::Cut;
     written_after(&shell, cx, 1, " A calm week.");
     until(&shell, cx, "it is said", |cx| {
@@ -1517,7 +1523,7 @@ fn a_document_removed_leaves_the_words_not_saved_in_a_file(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn words_undone_after_an_answer_lost_do_not_come_back(cx: &mut TestAppContext) {
     let user = user();
-    let (way, (_, id), shell, cx) = week_on(&user, cx);
+    let (way, id, shell, cx) = week_on(&user, cx);
     *way.lock().unwrap() = Way::Deaf;
     written_after(&shell, cx, 1, " A calm week.");
     let mine = WEEK.replace("closed.", "closed. A calm week.");
