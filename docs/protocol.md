@@ -18,7 +18,8 @@ it (`docs/design.md` §3, §11).
   daemon started while another still holds the store (one whose runtime folder was removed, which
   is stopping its agents) waits for it to exit before it opens the store: it never kills, settles
   or resumes the agents of a daemon still alive, and it takes over, as at any start, what that one
-  left.
+  left. Meanwhile `daemon.held-up`, in the runtime folder, holds its pid and the other's: a client
+  says so rather than take it for a slow start (`docs/cli.md`).
 - The daemon and its agents end with the user's last session, unless `loginctl enable-linger` keeps
   the runtime folder. The socket and the lock carry the sticky bit, so that a cleanup of files
   untouched for 6 hours does not remove them.

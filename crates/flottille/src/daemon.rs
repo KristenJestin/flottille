@@ -357,10 +357,7 @@ fn start_again(paths: &Paths, binary: &std::path::Path) -> Box<dyn std::error::E
 /// daemon: one that starts or stops holds it, and so does an update while it replaces the binary
 /// (`keep_from_starting`). It is waited for, as long as a store's migration may take.
 fn wait_for_lock(paths: &Paths) -> Result<Option<File>> {
-    let wait = std::env::var("FLOTTILLE_START_WAIT_MS")
-        .ok()
-        .and_then(|ms| ms.parse().ok())
-        .map_or(crate::client::UPDATE_WAIT, std::time::Duration::from_millis);
+    let wait = crate::client::start_wait();
     let deadline = Instant::now() + wait;
     let mut said = false;
     loop {
@@ -447,7 +444,14 @@ fn hold_store(paths: &Paths) -> Result<File> {
                 "flottille daemon: waiting for the daemon {} to stop, which still holds the store",
                 pid.trim()
             );
-            lock.lock()?;
+            // The clients waiting for this one to listen are told why it does not.
+            let mark = format!("{} {}\n", std::process::id(), pid.trim());
+            if let Err(error) = std::fs::write(paths.held_up(), mark) {
+                eprintln!("flottille daemon: cannot say it waits for another one: {error}");
+            }
+            let locked = lock.lock();
+            let _ = std::fs::remove_file(paths.held_up());
+            locked?;
         }
         Err(TryLockError::Error(error)) => return Err(error.into()),
     }
