@@ -16,6 +16,10 @@ const DOCUMENT: &str = "SELECT d.id, d.agent, d.author, d.project, d.title, d.ki
     JOIN document_versions v ON v.document = d.id AND v.number = \
     (SELECT max(number) FROM document_versions WHERE document = d.id)";
 
+/// How long a request that wrote in a document is remembered: a day past the thirty for which it
+/// may be sent again (`flottille_link::CLOSE_LASTS`).
+const WRITES_KEPT_MS: u64 = 31 * 24 * 3600 * 1000;
+
 /// The last copy this machine keeps of a document of another (`docs/documents.md`, "Machines are
 /// one").
 #[derive(Clone, Debug, PartialEq)]
@@ -189,7 +193,22 @@ impl Store {
         text: &Text,
         known: Option<&str>,
     ) -> Result<()> {
+        self.write_document_once(document, text, known, None)
+    }
+
+    /// [`Store::write_document`], and remembers in the same transaction that the request `nonce`
+    /// made it.
+    pub fn write_document_once(
+        &mut self,
+        document: &Document,
+        text: &Text,
+        known: Option<&str>,
+        nonce: Option<&str>,
+    ) -> Result<()> {
         let transaction = self.connection.transaction()?;
+        if let Some(nonce) = nonce {
+            remember(&transaction, nonce, document.version.at)?;
+        }
         let version = &document.version;
         transaction.execute(
             "INSERT INTO documents (id, agent, author, project, title, kind, known, choices, \
@@ -226,6 +245,24 @@ impl Store {
         while let_one_go(&transaction, &document.id)? {}
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Whether the request `nonce` was served already: what it wrote is made.
+    pub fn document_write_served(&self, nonce: &str) -> Result<bool> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT 1 FROM document_writes WHERE nonce = ?1",
+                params![nonce],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// The request `nonce` was served at `at`, and changed nothing of what its document says.
+    pub fn serve_document_write(&self, nonce: &str, at: u64) -> Result<()> {
+        remember(&self.connection, nonce, at)
     }
 
     /// The passages left to choose of a document, in place of those it had.
@@ -395,6 +432,20 @@ impl Store {
     }
 }
 
+/// Remembers that the request `nonce` was served, and forgets those past the time one may still
+/// come again.
+fn remember(connection: &Connection, nonce: &str, at: u64) -> Result<()> {
+    connection.execute(
+        "INSERT OR IGNORE INTO document_writes (nonce, at) VALUES (?1, ?2)",
+        params![nonce, at],
+    )?;
+    connection.execute(
+        "DELETE FROM document_writes WHERE at < ?1",
+        params![at.saturating_sub(WRITES_KEPT_MS)],
+    )?;
+    Ok(())
+}
+
 /// What `machine` took of its document `id` that the copy here does not have; none without a copy.
 fn taken_of(connection: &Connection, machine: &str, id: &str) -> Result<Option<Vec<TakenWrite>>> {
     let taken: Option<String> = connection
@@ -494,6 +545,21 @@ mod tests {
         assert!(store.remove_document("d1").unwrap());
         assert!(!store.remove_document("d1").unwrap());
         assert_eq!(store.document_versions("d1").unwrap(), []);
+    }
+
+    #[test]
+    fn a_request_that_wrote_in_a_document_is_remembered_with_what_it_made() {
+        let (_dir, mut store) = store();
+        store
+            .write_document_once(&document(1, By::User), &text("One.\n"), None, Some("n1"))
+            .unwrap();
+        assert!(store.document_write_served("n1").unwrap());
+        assert!(!store.document_write_served("n2").unwrap());
+        store
+            .serve_document_write("n2", WRITES_KEPT_MS + 2)
+            .unwrap();
+        assert!(store.document_write_served("n2").unwrap());
+        assert!(!store.document_write_served("n1").unwrap());
     }
 
     #[test]

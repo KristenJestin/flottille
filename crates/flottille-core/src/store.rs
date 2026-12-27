@@ -2238,6 +2238,18 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE documents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
 "#,
     ),
+    (
+        "document_writes",
+        r#"
+    -- What the user wrote in the documents of this machine and a device signed, by the nonce of its
+    -- request: one that comes again, from that device or from a machine that kept it, is not made
+    -- twice (`docs/documents.md`, "Machines are one").
+    CREATE TABLE document_writes (
+        nonce TEXT PRIMARY KEY,
+        at    INTEGER NOT NULL
+    ) STRICT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

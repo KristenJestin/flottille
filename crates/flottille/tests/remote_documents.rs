@@ -6,8 +6,9 @@
 
 use crate::common::User;
 use crate::common::mcp::{Mcp, server_of};
-use crate::remote::{Machine, TestHub, eventually, pc_and_server_on, signed};
+use crate::remote::{self, Machine, TestHub, eventually, pair, pc_and_server_on, signed};
 
+use flottille_link::{Message, PublicKey, Traffic};
 use serde_json::{Value, json};
 
 const WATCHED: std::time::Duration = std::time::Duration::from_secs(2);
@@ -449,4 +450,134 @@ fn a_version_restored_while_its_machine_is_off_waits_for_it() {
             && text(&pc, &id).as_deref() == Some(PLAN)
             && listed(&pc)[0]["waiting"] == 0
     });
+}
+
+/// What a device of the user's that is no machine of theirs (a phone) is answered on its own link
+/// to `machine`, for each of `lines` in turn; `laptop` holds its keys, its own daemon stopped.
+fn on_its_own_link(laptop: &Machine, machine: &Machine, name: &str, lines: &[&str]) -> Vec<Value> {
+    let key: PublicKey = serde_json::from_value(machine.remote()["this"]["key"].clone()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let endpoint = remote::endpoint_of(&laptop.folder()).await;
+        let link = remote::dial(&endpoint, key, Traffic::Client, name)
+            .await
+            .unwrap();
+        let mut said = Vec::new();
+        for line in lines {
+            let request = Message::Client(serde_json::from_str(line).unwrap());
+            let mut answers = link.ask(&request).await.unwrap();
+            said.push(answers.next().await.unwrap().unwrap());
+        }
+        endpoint.close().await;
+        said
+    })
+}
+
+#[test]
+fn a_correction_sent_again_after_its_answer_was_lost_is_made_once() {
+    let (_hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    let params = json!({"document": id, "from": PLAN, "text": mine});
+    let line = signed(&pc.device(), "1", "server", "document.edit", params);
+    assert_eq!(pc.raw(&line)["result"]["changed"], true);
+    // Written over since, from another client.
+    let newer = PLAN.replace("on Friday", "on Saturday");
+    let write = json!({"document": id, "text": newer});
+    server.user.call("document.edit", write).unwrap();
+
+    let again = pc.raw(&line);
+    assert!(again["error"].is_null(), "{again}");
+    assert_eq!(text(&server, &id).as_deref(), Some(newer.as_str()));
+
+    // The daemon that took it started again since: it knows it still.
+    off(&server);
+    server.user.status();
+    pc.wait_for("server", "online");
+    let again = pc.raw(&line);
+    assert!(again["error"].is_null(), "{again}");
+    assert_eq!(text(&server, &id).as_deref(), Some(newer.as_str()));
+    let shown = json!({"document": id});
+    let shown = server.user.call("document.show", shown).unwrap();
+    assert_eq!(shown["choices"], json!([]));
+
+    // Removed since: it was made, and is not said lost.
+    let gone = json!({"document": id});
+    server.user.call("document.remove", gone).unwrap();
+    assert!(pc.raw(&line)["error"].is_null());
+}
+
+#[test]
+fn a_version_put_back_or_a_choice_sent_again_is_made_once() {
+    let (_hub, pc, server) = pc_and_server();
+    let (mcp, id) = handed(&server);
+    let mine = json!({"document": id, "text": PLAN.replace("on Friday", "on Thursday")});
+    server.user.call("document.edit", mine).unwrap();
+    change(&mcp, &id, &PLAN.replace("on Friday", "on Sunday"));
+    let shown = || {
+        let asked = json!({"document": id});
+        server.user.call("document.show", asked).unwrap()
+    };
+    let choice = shown()["choices"][0]["id"].clone();
+    let line = |number: &str, method: &str, params: Value| {
+        signed(&pc.device(), number, "server", method, params)
+    };
+    let params = json!({"document": id, "choice": choice, "take": false});
+    let kept = line("1", "document.choose", params);
+    let params = json!({"document": id, "version": 1});
+    let restored = line("2", "document.restore", params);
+    for sent in [&kept, &restored] {
+        assert!(pc.raw(sent)["error"].is_null());
+        let made = shown();
+        let again = pc.raw(sent);
+        assert!(again["error"].is_null(), "{again}");
+        assert_eq!(shown()["document"], made["document"]);
+    }
+}
+
+#[test]
+fn what_a_phone_writes_for_a_machine_that_is_off_waits_on_another_and_is_made_once() {
+    let (hub, pc, server) = pc_and_server();
+    let phone = Machine::new();
+    pair(&hub, &phone, "laptop", "controller");
+    pc.wait_for_member("laptop", true);
+    server.wait_for_member("laptop", true);
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    off(&phone);
+    off(&server);
+    pc.wait_for("server", "offline");
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    let params = json!({"document": id, "from": PLAN, "text": mine});
+    let line = signed(&phone.device(), "1", "server", "document.edit", params);
+    // What is no writing of theirs, and what no member signed, is for no other machine.
+    let read = json!({"document": id});
+    let read = signed(&phone.device(), "2", "server", "document.show", read);
+    let forged = line.replace("on Thursday", "on Sunday");
+
+    // Sent twice, its answer lost.
+    let said = on_its_own_link(&phone, &pc, "pc", &[&line, &line, &read, &forged]);
+    for waits in &said[..2] {
+        let why = waits["result"]["waits"].as_str().unwrap_or_default();
+        assert!(why.contains("server is offline"), "{waits}");
+    }
+    for refused in &said[2..] {
+        assert!(refused["error"].is_object(), "{refused}");
+    }
+    assert_eq!(text(&pc, &id).as_deref(), Some(mine.as_str()));
+    assert_eq!(listed(&pc)[0]["waiting"], 1);
+
+    server.user.status();
+    eventually("the correction is there", || {
+        text(&server, &id).as_deref() == Some(mine.as_str())
+    });
+    // The phone brings it too, once it reaches that machine: it is made already.
+    let newer = json!({"document": id, "text": PLAN.replace("on Friday", "on Saturday")});
+    server.user.call("document.edit", newer).unwrap();
+    let said = on_its_own_link(&phone, &server, "server", &[&line]);
+    assert!(said[0]["error"].is_null(), "{said:?}");
+    assert!(text(&server, &id).unwrap().contains("on Saturday"));
 }

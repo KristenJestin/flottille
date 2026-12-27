@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use flottille_core::document::aside;
-use flottille_core::document::merge::{Both, Choice};
+use flottille_core::document::merge::Both;
 use flottille_core::store::{DocumentCopy, Outgoing, TakenWrite};
 use flottille_link::{
     DocumentNews, DocumentsAsk, Link, MOST_DOCUMENT_BYTES, MOST_DOCUMENTS, MachineMessage, Message,
@@ -348,7 +348,14 @@ impl Away {
                 .unwrap_or(0),
         };
         for (method, params) in writes {
-            both = written(both, method, params);
+            // As its machine keeps them.
+            let mut params = params.clone();
+            for key in ["from", "text"] {
+                if let Some(text) = params[key].as_str().map(crate::documents::of_user) {
+                    params[key] = json!(text);
+                }
+            }
+            both = both.written(method, &params);
         }
         // What the corrections that wait leave to choose is numbered there, once they are merged.
         both.choices
@@ -368,28 +375,6 @@ impl Away {
         document["waiting"] = json!(self.waiting);
         document["choices"] = json!(self.both.choices.len());
         document
-    }
-}
-
-/// `both` with a write of the user's, as its machine will make it. A version restored is on that
-/// machine alone: the copy reads as it did until then.
-fn written(mut both: Both, method: &str, params: &Value) -> Both {
-    let text = |key: &str| params[key].as_str().map(crate::documents::of_user);
-    match (
-        method,
-        text("from"),
-        text("text"),
-        params["choice"].as_u64(),
-    ) {
-        ("document.edit", Some(from), Some(text), _) => both.corrected(&from, &text),
-        ("document.choose", _, _, Some(choice)) if params["take"] == true => {
-            both.took(choice).unwrap_or(both)
-        }
-        ("document.choose", _, _, Some(choice)) => {
-            both.choices.retain(|left: &Choice| left.id != choice);
-            both
-        }
-        _ => both,
     }
 }
 

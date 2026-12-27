@@ -3613,6 +3613,39 @@ impl Remote {
 }
 
 impl Remote {
+    /// The answer to what the user wrote on the device `from` (a phone, which holds no outbox of a
+    /// daemon's) and that is no request of now for this machine; none for one refused as it was.
+    /// What it wrote for a machine that is off waits here as if it were written here (`forward`);
+    /// what it kept in a document of this one is served as another machine's outbox is (`written`).
+    async fn kept_by(
+        self: &Arc<Self>,
+        from: &PublicKey,
+        request: &Value,
+    ) -> Option<flottille_core::protocol::Message> {
+        use crate::across::Refused;
+        use flottille_core::protocol::Message as Answer;
+        let kept = kept_write(request)?;
+        let (members, name) = self.listed().ok()?;
+        flottille_link::kept_write(&kept, &kept.machine, &members, wall_now()).ok()?;
+        if kept.machine != name {
+            let (out, mut said) = tokio::sync::mpsc::channel(1);
+            forward(self.daemon()?, request.clone(), out).await;
+            return said.recv().await;
+        }
+        // A message says itself which delivery it is; a document remembers what wrote in it.
+        if !crate::documents_away::is_document_s(&kept) {
+            return None;
+        }
+        let id = kept.id.clone();
+        Some(match self.written(from, kept).await {
+            Ok(taken) => Answer::result(id, taken),
+            Err(Refused::Now(why)) => Answer::error(Some(id), "unavailable", why),
+            Err(Refused::Never(why)) => {
+                Answer::error(Some(id), flottille_protocol::code::REFUSED, why)
+            }
+        })
+    }
+
     /// What the user wrote to a session or a bot of this machine while it was off, kept by
     /// another machine and sent now (`docs/remote.md`, "Machines are one"): served once, as the
     /// method it was signed as, through the very path a request of theirs takes.
@@ -4051,7 +4084,9 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
             let accepted = match remote.accept(&request) {
                 Ok(accepted) => accepted,
                 Err(refused) => {
-                    let _ = answer.send(&message_bytes(&refused)).await;
+                    let said = remote.kept_by(&link.peer(), &request).await;
+                    let said = said.unwrap_or(*refused);
+                    let _ = answer.send(&message_bytes(&said)).await;
                     answer.end().await;
                     return;
                 }
