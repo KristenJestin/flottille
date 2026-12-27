@@ -4,6 +4,9 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -108,6 +111,9 @@ class BotListensTest {
 
     private fun says(tag: String, text: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).assertTextContains(text)
 
+    private fun tagged(id: Int, tag: String) =
+        rule.onNode(hasText(tag) and hasAnyAncestor(hasTestTag("listen-tag:$id")), useUnmergedTree = true).assertExists()
+
     private fun relisten(phone: FakePhone, listens: List<Listen>) {
         rule.runOnIdle { phone.state.value = phone.state.value.let { it.copy(conversation = it.conversation!!.copy(listens = listens)) } }
         rule.waitForIdle()
@@ -124,9 +130,9 @@ class BotListensTest {
         rule.onNodeWithText("Practice under 60", useUnmergedTree = true).assertIsDisplayed()
         says("listen-sign:1", "2 h ago")
         says("listen-sign:2", "Nothing heard yet")
-        says("listen-tag:3", "Too many")
+        tagged(3, "Too many")
         says("listen-sign:3", "5 min ago")
-        says("listen-tag:4", "Paused")
+        tagged(4, "Paused")
         rule.onNodeWithTag("listen-sign:4", useUnmergedTree = true).assertDoesNotExist()
         val tops = (1..4).map { rule.onNodeWithTag("listen-line:$it").getBoundsInRoot().top.value }
         assertEquals(tops.sorted(), tops)
@@ -150,7 +156,7 @@ class BotListensTest {
         tap("listen-line:3")
         says("listen-what:3", "app.printer · all its events")
         says("listen-flood:3", "41 held back in an hour: Ada was woken 6 times.")
-        says("listen-lost:3", "9 more were lost since 13:50: too many at once, or not readable.")
+        says("listen-lost:3", "9 more were lost since 1:50 PM: too many at once, or not readable.")
         rule.onNodeWithTag("listen-when:3", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithTag("listen-note:3", useUnmergedTree = true).assertDoesNotExist()
     }
@@ -162,7 +168,7 @@ class BotListensTest {
         rule.onNodeWithTag("listen-pause:1").performScrollTo()
         tap("listen-pause:1")
         assertEquals(listOf("server:1" to true), phone.listenPauses)
-        says("listen-tag:1", "Paused")
+        tagged(1, "Paused")
         rule.onNodeWithTag("listen-pause:1").assertContentDescriptionEquals("Resume Practice under 60")
         tap("listen-pause:1")
         assertEquals("server:1" to false, phone.listenPauses.last())
