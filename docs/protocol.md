@@ -4569,6 +4569,10 @@ looked like a secret, `over` why the document is past its bounds with what both 
 when the user's own words are past the bounds of `docs/documents.md`. One that waited for its
 machine is always `apart`.
 
+A request a device signed for `document.edit`, `document.choose` or `document.restore` is made once:
+sent again as it was, up to thirty days after, it is answered (`{"document", "changed": false}`, or
+`{"mark"}`, the number of times the document was written) and changes nothing.
+
 #### `document.choose`
 
 `{"document", "choice", "take"}`: `take` true puts the other words in place of the user's, as a
