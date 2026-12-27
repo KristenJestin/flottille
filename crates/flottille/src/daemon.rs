@@ -1116,6 +1116,8 @@ async fn serve(
     }));
     // What came in chunks to a daemon that stopped waits for no message any more.
     crate::uploads::clear(&daemon);
+    // Read before anything is served: a command taken from here is this daemon's, not one cut.
+    let cut = daemon.read(|store| store.begun_commands())?;
     if let Some(key) = machine_key
         && let Err(why) = start_link(&daemon, key)
     {
@@ -1173,7 +1175,7 @@ async fn serve(
     let _ = crate::timings::spawn_blocking(move || providers::pick_judge(&picking)).await;
     tokio::spawn(mcp::serve(daemon.clone(), tools, daemon.closed.subscribe()));
     // Once the tools are served: what they launch is an agent's, which reaches them.
-    tokio::spawn(extensions::resume_commands(daemon.clone()));
+    tokio::spawn(extensions::resume_commands(daemon.clone(), cut));
     // Once the tools are served: a run started again is an agent's, which reaches them.
     tokio::spawn(runs::after_stop_at_start(daemon.clone(), updated));
     tokio::spawn(sweep::run(daemon.clone(), daemon.stopping.subscribe()));

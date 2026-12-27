@@ -1141,17 +1141,10 @@ pub async fn typed(daemon: &Arc<Daemon>, agent: &Agent, message: &str) -> Option
 }
 
 /// Runs again, one after the other, the composer commands a daemon that stopped had taken and not
-/// done. One that cannot be is said to the session it was typed in, whose conversation every machine
+/// done (`Store::begun_commands`, read before this one took any). One that cannot be is said to the session it was typed in, whose conversation every machine
 /// shows.
-pub async fn resume_commands(daemon: Arc<Daemon>) {
-    let begun = match daemon.read(|store| store.begun_commands()) {
-        Ok(begun) => begun,
-        Err(error) => {
-            eprintln!("flottille daemon: reading the commands to run again: {error}");
-            return;
-        }
-    };
-    for (id, agent, message) in begun {
+pub async fn resume_commands(daemon: Arc<Daemon>, cut: Vec<(String, String, String)>) {
+    for (id, agent, message) in cut {
         let Ok(Some(session)) = daemon.read(|store| store.agent(&agent)) else {
             continue;
         };

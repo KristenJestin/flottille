@@ -374,13 +374,20 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 // (`extensions::resume_commands`).
                 let done = crate::daemon::doing(&id, running).await;
                 crate::across::held_while("FLOTTILLE_TEST_HELD_COMMAND_FILE").await;
-                daemon.write(|store| {
+                let kept = daemon.write(|store| {
                     match &done {
                         Ok(_) => store.end_command(&id)?,
                         Err(_) => store.give_command_back(&id)?,
                     }
                     Ok(((), None))
-                })?;
+                });
+                // What it did stands, or why it was refused.
+                if let Err(error) = kept {
+                    eprintln!(
+                        "flottille daemon: the end of {} is not kept: {error}",
+                        asked.message
+                    );
+                }
                 let done = done?;
                 return Ok(
                     json!({"agent": agent.to_json(), "after": after, "delivery": null,
