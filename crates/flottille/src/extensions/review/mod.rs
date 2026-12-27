@@ -1733,6 +1733,10 @@ fn claim(daemon: &Daemon, review: &Review, state: &str, why: &str) -> Result<boo
              WHERE id = ?1 AND state = 'running'",
             params![review.id, state, why, now_ms()],
         )?;
+        // `/stop-review`: found stopped, it would be said to have had nothing to stop.
+        if changed > 0 {
+            space.command_done()?;
+        }
         Ok((changed > 0, None))
     })
 }

@@ -59,6 +59,7 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 }
 
 mod bots;
+mod commands;
 mod documents;
 mod listens;
 use bots::NOT_A_BOT;
@@ -69,6 +70,7 @@ mod memory_corrections;
 mod routines;
 mod served;
 pub use bots::WatchElsewhere;
+pub use commands::doing;
 pub use memory::{
     Global, HubCopy, NoteBatch, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain,
     written_plain,
@@ -3101,6 +3103,7 @@ impl Store {
             params![agent.id, agent.parent],
         )?;
         let event = append_agent_event(&transaction, &agent.id, event.0, event.1)?;
+        commands::done(&transaction)?;
         transaction.commit()?;
         Ok(event)
     }
@@ -4939,26 +4942,6 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok(Some(event))
-    }
-
-    /// Takes `id` for `command`, typed as a message and run by an extension: a delivery that no
-    /// agent reads. `false` when one of its id was stored already.
-    pub fn take_command(&self, agent: &str, id: &str, command: &str) -> Result<bool> {
-        let taken = self.connection.execute(
-            "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, state, created_at) \
-             VALUES (?1, ?2, 'command', ?3, 'sent', ?4)",
-            params![id, agent, command, now_ms()],
-        )?;
-        Ok(taken > 0)
-    }
-
-    /// Gives `id` back: its command was refused, and nothing was done.
-    pub fn give_command_back(&self, agent: &str, id: &str) -> Result<()> {
-        self.connection.execute(
-            "DELETE FROM deliveries WHERE id = ?1 AND agent = ?2 AND kind = 'command'",
-            params![id, agent],
-        )?;
-        Ok(())
     }
 
     /// Gives the delivery `id` another body while the agent has not taken it; whether it still
@@ -8980,6 +8963,13 @@ impl Space<'_> {
         self.confinement.lifted(&self.transaction, || {
             append_event(&self.transaction, name, data)
         })
+    }
+
+    /// The composer command being run, if one is, did its work with this change: it is not run
+    /// again (`Store::take_command`).
+    pub fn command_done(&self) -> Result<()> {
+        self.confinement
+            .lifted(&self.transaction, || commands::done(&self.transaction))
     }
 
     pub fn commit(self) -> Result<()> {

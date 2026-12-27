@@ -355,23 +355,32 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     crate::extensions::typed(daemon, &agent, &asked.message).await
             {
                 let after = daemon.read(Store::last_seq)?;
+                let id = match asked.delivery {
+                    Some(id) => id,
+                    None => format!(
+                        "command-{}",
+                        flottille_core::agent::new_id()
+                            .map_err(|error| Failure::new("unavailable", error.to_string()))?
+                    ),
+                };
                 // Sent again under its id, it is taken once, as any message is.
-                if let Some(id) = &asked.delivery
-                    && !daemon.write(|store| {
-                        let taken = store.take_command(&agent.id, id, asked.message.trim())?;
-                        Ok((taken, None::<flottille_core::protocol::Event>))
-                    })?
-                {
+                if !daemon.write(|store| {
+                    let taken = store.take_command(&agent.id, &id, asked.message.trim())?;
+                    Ok((taken, None))
+                })? {
                     return Ok(json!({"agent": agent.to_json(), "after": after, "delivery": id}));
                 }
-                let done = running.await;
+                // Taken, it is run to its end, or again if the daemon stops before
+                // (`extensions::resume_commands`).
+                let done = crate::daemon::doing(&id, running).await;
                 crate::across::held_while("FLOTTILLE_TEST_HELD_COMMAND_FILE").await;
-                if let (Err(_), Some(id)) = (&done, &asked.delivery) {
-                    daemon.write(|store| {
-                        store.give_command_back(&agent.id, id)?;
-                        Ok(((), None::<flottille_core::protocol::Event>))
-                    })?;
-                }
+                daemon.write(|store| {
+                    match &done {
+                        Ok(_) => store.end_command(&id)?,
+                        Err(_) => store.give_command_back(&id)?,
+                    }
+                    Ok(((), None))
+                })?;
                 let done = done?;
                 return Ok(
                     json!({"agent": agent.to_json(), "after": after, "delivery": null,

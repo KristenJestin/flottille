@@ -97,6 +97,8 @@ tokio::task_local! {
     /// machine: the events its serving emits name it (`docs/remote.md`, "Requests from another
     /// machine's clients").
     static ASKED_BY: Arc<Asked>;
+    /// The composer command being run, by its delivery: what it writes says when it is done.
+    static COMMAND: String;
 }
 
 /// A request a device of the user's signed, being served.
@@ -116,6 +118,11 @@ pub(crate) struct Asked {
 /// The request a device signed that is being served, when it is one.
 pub(crate) fn asked() -> Option<Arc<Asked>> {
     ASKED_BY.try_with(Arc::clone).ok()
+}
+
+/// `future`, the work of the composer command taken as `command`.
+pub(crate) async fn doing<F: std::future::Future>(command: &str, future: F) -> F::Output {
+    COMMAND.scope(command.to_owned(), future).await
 }
 
 /// [`as_asked_by`], what it serves named to the watchdog while the runtime's thread runs it.
@@ -934,6 +941,8 @@ impl Daemon {
     fn in_store<T>(&self, query: impl FnOnce() -> T) -> T {
         let asked = asked();
         let served = asked.as_ref().and_then(|asked| asked.served.as_ref());
+        let command = COMMAND.try_with(String::clone).ok();
+        let query = || flottille_core::store::doing(command.as_deref(), query);
         let query = || flottille_core::store::serving(served, query);
         if !self.timings.on() {
             return query();
@@ -1163,6 +1172,8 @@ async fn serve(
     // Files written: off the daemon's workers.
     let _ = crate::timings::spawn_blocking(move || providers::pick_judge(&picking)).await;
     tokio::spawn(mcp::serve(daemon.clone(), tools, daemon.closed.subscribe()));
+    // Once the tools are served: what they launch is an agent's, which reaches them.
+    tokio::spawn(extensions::resume_commands(daemon.clone()));
     // Once the tools are served: a run started again is an agent's, which reaches them.
     tokio::spawn(runs::after_stop_at_start(daemon.clone(), updated));
     tokio::spawn(sweep::run(daemon.clone(), daemon.stopping.subscribe()));
