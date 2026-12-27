@@ -92,7 +92,7 @@ pub struct Written {
     /// What it said before the agent's version that came, until what is new in it is lit.
     news: Option<String>,
     /// The passages being compared, away from the window's thread: a newer text takes its place.
-    looking: Option<Task<()>>,
+    looking: Task<()>,
     unlight: Option<Task<()>>,
 }
 
@@ -139,7 +139,7 @@ impl Written {
             lit: HashSet::new(),
             cards: Vec::new(),
             news: None,
-            looking: None,
+            looking: Task::ready(()),
             unlight: None,
         }
     }
@@ -263,7 +263,7 @@ impl Written {
     fn look(&mut self, cx: &mut Context<DocumentPage>) {
         let (handed, news) = (self.handed.clone(), self.news.clone());
         if handed.is_none() && news.is_none() {
-            self.looking = None;
+            self.looking = Task::ready(());
             return self.looked(HashSet::new(), None, cx);
         }
         let text = self.field.read(cx).text();
@@ -274,7 +274,7 @@ impl Written {
             let lit = news.map(|news| changed(&news, &text, &rows));
             (marked.unwrap_or_default(), lit)
         });
-        self.looking = Some(cx.spawn(async move |page, cx| {
+        self.looking = cx.spawn(async move |page, cx| {
             let (marked, lit) = looking.await;
             page.update(cx, |page, cx| {
                 if let Some(written) = page.written() {
@@ -282,7 +282,7 @@ impl Written {
                 }
             })
             .ok();
-        }));
+        });
     }
 
     fn looked(

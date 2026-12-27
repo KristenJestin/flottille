@@ -114,12 +114,17 @@ fn every_confirmation_of_the_window_is_a_dialog() {
 
 // ── 3. An action's result is a toast ───────────────────────────────────────────────────────────
 
+/// The one that is no action's: a document saves by itself as it is written, and its header says so
+/// quietly, as the maintainer validated it (#2418).
+const SAVED_BY_ITSELF: &str = "const SAVED: &str = \"Saved\";";
+
 /// The words that say an action's result, written as a line of a page instead of a toast.
 fn results_under_a_form(source: &str) -> Vec<(usize, String)> {
     code(source)
         .filter(|(_, line)| {
             (line.contains("\"Saved") || line.contains("\"Added:") || line.contains("\"Removed:"))
                 && !line.contains("Toast::")
+                && line.trim() != SAVED_BY_ITSELF
         })
         .map(|(at, line)| (at, line.to_owned()))
         .collect()
