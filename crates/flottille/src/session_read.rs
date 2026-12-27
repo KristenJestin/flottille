@@ -336,8 +336,11 @@ fn page(
     values.extend(crate::mcp::secrets_of(&grant.place).map_err(Outcome::Failed)?);
     let env = std::env::vars_os().collect();
     let mask = |text: &str| secrets::mask_also(text, &env, &values);
+    // Masked of the daemon's own secrets alone, a message still being written may end inside one
+    // of these: its last pieces wait for what follows them.
+    let until_event = crate::tree::readable_to(daemon, &session.id, &values).map_err(failed)?;
     if let Reading::Rest { seq, from } = asked.reading {
-        return rest(daemon, (&session, &caller), seq, from, &mask);
+        return rest(daemon, (&session, &caller), seq, from, until_event, &mask);
     }
     // A question asked with ask is no message: said apart, before them, for the reader to
     // relay it, each cut as a message is, the oldest first, in at most half a page.
@@ -377,7 +380,7 @@ fn page(
         Reading::Before(before) => before_page(
             daemon,
             (&session, &caller),
-            before,
+            before.min(until_event.saturating_add(1)),
             asked.count,
             room,
             &mask,
@@ -388,6 +391,7 @@ fn page(
             seq,
             since,
             until,
+            until_event,
             asked.count,
             room,
             &mask,
@@ -475,14 +479,19 @@ fn rest(
     (session, reader): (&Agent, &Agent),
     seq: u64,
     from: usize,
+    until_event: u64,
     mask: &dyn Fn(&str) -> String,
 ) -> Result<String, Outcome> {
     let mut joiner = Joiner::new();
     let mut read = seq.saturating_sub(1);
     while joiner.done.is_empty() {
-        let events = daemon
+        let mut events = daemon
             .read(|store| store.agent_events(&session.id, read, BATCH))
             .map_err(failed)?;
+        // A question is masked whole as it is asked: it waits for nothing.
+        events.retain(|event| {
+            event.seq <= until_event || (event.seq == seq && event.name == "agent.asked")
+        });
         if events.is_empty() {
             joiner.close();
             break;
@@ -883,8 +892,8 @@ fn before_page(
     Ok((page, next))
 }
 
-/// The messages after the event `after`, said from `since` and before `until`, oldest first, at
-/// most `count` and as many as fit a page.
+/// The messages after the event `after` and up to `until_event`, said from `since` and before
+/// `until`, oldest first, at most `count` and as many as fit a page.
 #[allow(clippy::too_many_arguments)]
 fn after_page(
     daemon: &Daemon,
@@ -892,6 +901,7 @@ fn after_page(
     after: u64,
     since: u64,
     until: Option<u64>,
+    until_event: u64,
     count: usize,
     room: usize,
     mask: &dyn Fn(&str) -> String,
@@ -922,9 +932,10 @@ fn after_page(
         Some(false)
     };
     'reading: loop {
-        let events = daemon
+        let mut events = daemon
             .read(|store| store.agent_events(&session.id, read, BATCH))
             .map_err(failed)?;
+        events.retain(|event| event.seq <= until_event);
         if events.is_empty() {
             break;
         }
@@ -951,7 +962,8 @@ fn after_page(
             }
         }
     }
-    // A reply still open at the end of what is stored is whole: its pieces are recorded at once.
+    // A reply still open at the end of what is stored is shown as far as it goes: what follows is
+    // on the next page, and no secret lies across the two (`tree::readable_to`).
     if !ended && !full {
         joiner.close();
         for message in joiner.done.drain(..) {

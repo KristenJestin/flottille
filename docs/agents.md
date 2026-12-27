@@ -1192,6 +1192,14 @@ short reply to the end of its message. `agent.read` and `agent_status`'s convers
 each other into one line, led by the number of the first, and mask the joined text again, as
 `agent_status`'s last messages: replies kept before this held back nothing. A reply longer than a line goes on, whole, on the next ones.
 
+The daemon's own secrets alone mask a piece as it is kept, not the values of the `.env` files of
+the agent's place: these are masked for the agent that reads it (`agent_status`, `session_read`),
+in the message joined whole, before it is cut in lines and pages (#2542). `after` stays an event's
+number: a page ends between two pieces, and the next one goes back to the start of the message to
+mask it whole again, then shows what follows `after`. A value over two pieces is masked in the one
+it starts in. Of a message still being written, the last pieces wait while they end with what may
+be the start of such a value: they are there at a later call, once what follows them is.
+
 Two messages in a row are not one. A piece carries the id of its message when its source gives
 one (`message_id` of `agent.message`, from ACP's `messageId`): the joining stops where the id
 changes, and goes on across the events the daemon records itself meanwhile (a tool it serves

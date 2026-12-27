@@ -941,6 +941,43 @@ fn agent_status_shows_no_secret_of_the_child_s_place() {
     });
 }
 
+/// The recorder cuts a message at 2,000 characters and knows nothing of the `.env` of its place.
+#[test]
+fn a_secret_across_the_cut_of_a_long_message_is_masked() {
+    let (user, _) = with_a_secret(user("3000"));
+    let long = format!("{}{SECRET}{}", "word ".repeat(399), " and more".repeat(100));
+    user.fake_script(json!({"turns": [{"when": "TELL", "do": [{"say": long}]}]}));
+    let (_, mcp) = session(&user, None);
+    let (child, _) = launched(&user, &mcp, "child", "TELL");
+    idle(&user, &child);
+    let store = Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let pieces: Vec<String> = store
+        .agent_events(&child, 0, 1_000)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "agent.message")
+        .map(|event| event.data["text"].as_str().unwrap().to_owned())
+        .collect();
+    // It says `ok` too, reminded that it gave no report.
+    assert!(pieces.concat().starts_with(&long), "{pieces:?}");
+    assert!(!pieces.iter().any(|piece| piece.contains(SECRET)));
+
+    let page = status(&mcp, json!({"agent_id": child, "action": "conversation"}));
+    let whole = status(&mcp, json!({"agent_id": child}));
+
+    let said: String = page
+        .lines()
+        .filter_map(|line| Some(line.split_once(" said: ")?.1))
+        .collect();
+    assert!(
+        said.starts_with(&long.replace(SECRET, "[masked]")),
+        "{said}"
+    );
+    for shown in [page, whole] {
+        assert!(!shown.contains("hunte"), "{shown}");
+    }
+}
+
 #[test]
 fn session_read_shows_no_secret_of_a_place_whose_secrets_cannot_be_read() {
     let (user, _) = with_a_secret(user("3000"));
