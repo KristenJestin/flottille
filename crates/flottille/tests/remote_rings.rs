@@ -630,6 +630,36 @@ fn an_old_input_said_late_does_not_move_the_user_to_its_machine() {
     desk.at_server.desktop.wait_for(1);
 }
 
+#[test]
+fn a_ring_beside_an_old_input_said_late_rings_where_the_user_is() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let (_, mcp) = session(&desk);
+    // An older input on the pc, then the user at the server.
+    let mut pc = at_the_pc(&desk);
+    a_moment();
+    Window::input(&desk.server.user);
+    known(&desk, "server");
+
+    // The server is busy while the pc says again when its input was, and something rings as soon as
+    // it has taken it.
+    let daemon = desk.server.user.status()["pid"].as_u64().unwrap() as i32;
+    // SAFETY: kill has no memory precondition; the process is the daemon this test started.
+    unsafe { libc::kill(daemon, libc::SIGSTOP) };
+    pc.tell(true, None);
+    std::thread::sleep(Duration::from_secs(4));
+    // SAFETY: as above.
+    unsafe { libc::kill(daemon, libc::SIGCONT) };
+    std::thread::sleep(Duration::from_millis(300));
+    mcp.call("fs_read", json!({"path": ".env"}));
+
+    desk.at_server.desktop.wait_for(1);
+    a_moment();
+    let there = desk.at_pc.desktop.notified();
+    assert!(there.is_empty(), "{there:?}");
+}
+
 /// Until the pc's screen has one notification again, another than `before`: what it says.
 fn back(desk: &Desk, before: &Notified) -> Notified {
     eventually("it is back on the pc's screen", || {
@@ -1116,7 +1146,7 @@ impl Speaking {
         use flottille_link::{MachineMessage, Message, Ring, RingHere};
         let here = Ring::Here(RingHere {
             age_ms: 0,
-            focused: false,
+            ..RingHere::default()
         });
         let here = Message::Machine(MachineMessage::Ring(here));
         self.runtime.block_on(self.link.send(&here)).unwrap();
@@ -1218,7 +1248,7 @@ fn an_answer_is_taken_only_for_what_was_told_and_as_it_was_said() {
     // From now on the user is at the pc.
     let here = flottille_link::Ring::Here(flottille_link::RingHere {
         age_ms: 0,
-        focused: false,
+        ..Default::default()
     });
     let here = flottille_link::Message::Machine(flottille_link::MachineMessage::Ring(here));
     speaking
