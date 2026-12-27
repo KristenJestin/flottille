@@ -681,9 +681,9 @@ impl Render for PictureViewer {
                                 }
                             }
                         })
-                        .on_scroll_wheel({
+                        .on_scroll({
                             let viewer = on(&viewer);
-                            move |_: &gpui_kit::ScrollWheelEvent, _, cx| {
+                            move |_: &gpui_kit::ScrollEvent, _, cx| {
                                 // The wheel scrolls it: an arrow's glide gives way. Ctrl
                                 // and the wheel zoom, caught before this (`zoom_wheel`).
                                 viewer.update(cx, |viewer, _| viewer.glide_way = None).ok();
@@ -731,34 +731,32 @@ fn zoom_wheel(viewer: gpui_kit::WeakEntity<PictureViewer>) -> impl IntoElement {
         |_, _, _| {},
         move |bounds, _, window, _| {
             let viewer = viewer.clone();
-            window.on_mouse_event(
-                move |event: &gpui_kit::ScrollWheelEvent, phase, window, cx| {
-                    if phase != gpui_kit::DispatchPhase::Capture
-                        || !event.modifiers.control
-                        || !bounds.contains(&event.position)
-                    {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    let up = match event.delta {
-                        ScrollDelta::Pixels(delta) => delta.y,
-                        ScrollDelta::Lines(delta) => px(delta.y),
-                    };
-                    let by = if up > px(0.) {
-                        1
-                    } else if up < px(0.) {
-                        -1
-                    } else {
-                        return;
-                    };
-                    viewer
-                        .update(cx, |viewer, cx| {
-                            let anchor = viewer.off_middle(event.position);
-                            viewer.zoom_by(by, anchor, window, cx)
-                        })
-                        .ok();
-                },
-            );
+            window.on_mouse_event(move |event: &gpui_kit::ScrollEvent, phase, window, cx| {
+                if phase != gpui_kit::DispatchPhase::Capture
+                    || !event.modifiers.control
+                    || !bounds.contains(&event.position)
+                {
+                    return;
+                }
+                cx.stop_propagation();
+                let up = match event.delta {
+                    ScrollDelta::Pixels(delta) => delta.y,
+                    ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => px(delta.y),
+                };
+                let by = if up > px(0.) {
+                    1
+                } else if up < px(0.) {
+                    -1
+                } else {
+                    return;
+                };
+                viewer
+                    .update(cx, |viewer, cx| {
+                        let anchor = viewer.off_middle(event.position);
+                        viewer.zoom_by(by, anchor, window, cx)
+                    })
+                    .ok();
+            });
         },
     )
     .absolute()

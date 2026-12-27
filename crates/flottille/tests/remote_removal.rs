@@ -26,7 +26,7 @@ fn led_on_server(
     let (_root, mcp) = pc.root("auto");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export", "brief": brief}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export", "brief": brief}),
     );
     let text = done(&answer).to_owned();
     prompted(server, brief);
@@ -99,7 +99,7 @@ fn the_pilot_removes_the_workspace_of_its_led_session_on_another_machine() {
     let (_root, mcp) = pc.root("ask");
     let asked = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     // Held for the user of the machine it runs on.
@@ -312,7 +312,7 @@ fn a_removal_takes_the_workspace_of_its_own_launch_when_two_projects_hold_its_na
     let (caller, mcp) = pc.root("auto");
     let first = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "First export", "brief": "One."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "First export", "brief": "One."}),
     );
     let first = (id_in(done(&first)), launch_in(done(&first)));
     // pc's branch, made again from a root of its own: server recognises its project no more and
@@ -324,7 +324,7 @@ fn a_removal_takes_the_workspace_of_its_own_launch_when_two_projects_hold_its_na
     pc.git(&repo, &["branch", "--quiet", "-M", "feat/export"]);
     let second = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Second export", "brief": "Two."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Second export", "brief": "Two."}),
     );
     let second = (id_in(done(&second)), launch_in(done(&second)));
     prompted(&server, "One.");
@@ -387,7 +387,7 @@ fn in_full_a_removal_from_another_machine_that_would_lose_work_is_held() {
     assert!(switched.status.success(), "{}", pc.log());
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -429,7 +429,7 @@ fn in_full_a_removal_from_another_machine_that_loses_nothing_is_done() {
     assert!(switched.status.success(), "{}", pc.log());
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -471,7 +471,7 @@ fn in_full_a_removal_from_another_machine_is_not_done_when_work_came_after_its_c
     assert!(switched.status.success(), "{}", pc.log());
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -536,7 +536,7 @@ fn the_snapshot_is_kept_while_its_workspace_lives() {
     let (_root, mcp) = pc.root("full");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -573,7 +573,7 @@ fn a_removal_there_is_judged_as_a_removal_of_that_machine_s_own_agent() {
     let agent = server.agent(&session);
     let handed = launched(
         &mcp,
-        json!({"kind": "handed", "machine": "server", "title": "Let go", "brief": "Yours."}),
+        json!({"kind": "handed", "base": "as it is", "machine": "server", "title": "Let go", "brief": "Yours."}),
     );
     let handed_session = id_in(done(&handed));
     let handed_agent = server.agent(&handed_session);

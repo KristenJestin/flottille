@@ -16,7 +16,7 @@
 //! last one at the daemon's start (what waited before is not rung again), so that a notification
 //! is rung once whatever the number of events that tell of it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -26,10 +26,12 @@ use flottille_core::notification_settings::{
 };
 use flottille_core::question::{Choice, Question};
 use flottille_core::secrets;
+use flottille_core::store::now_ms;
 use flottille_link::{PublicKey, RingAct, RingAction, RingSays};
 use flottille_protocol::Event;
 use flottille_protocol::offers::Offers;
 use flottille_window::instance::{self, Taken};
+use futures::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
@@ -51,6 +53,7 @@ fn rings(settings: &Settings, kind: &str, project: Option<&str>) -> bool {
 pub(crate) type Origin = Option<PublicKey>;
 
 /// A notification the desktop shows.
+#[derive(Clone)]
 pub(crate) struct Showing {
     pub from: Origin,
     pub says: RingSays,
@@ -147,6 +150,12 @@ pub struct Rings {
     pub(crate) shown: Mutex<HashMap<Shown, Showing>>,
     /// The refusals of an answer the desktop shows, each with the page a click on it opens.
     refusals: Mutex<HashMap<Shown, Page>>,
+    /// The last ones taken off the desktop, until it says that they are gone: what the user did with
+    /// one meanwhile is on its way, and is done or refused aloud, never lost.
+    withdrawn: Mutex<VecDeque<(Shown, Showing)>>,
+    /// Held to read while the desktop is told of a notification, until its number there is kept: what
+    /// it says of a number not known yet waits for it.
+    telling: tokio::sync::RwLock<()>,
     /// The notifications of other machines rung in the window here.
     pub(crate) toasted: Mutex<Vec<Toasted>>,
     /// Those of other machines taken off this desktop, their machine being off or this daemon
@@ -192,6 +201,8 @@ impl Rings {
             sounds: Sounds::open(paths),
             shown: Mutex::new(HashMap::new()),
             refusals: Mutex::default(),
+            withdrawn: Mutex::default(),
+            telling: tokio::sync::RwLock::default(),
             toasted: Mutex::new(Vec::new()),
             off: Mutex::new(off),
             held: Mutex::default(),
@@ -222,6 +233,13 @@ impl Rings {
     /// Whether the desktop has a sound of its own to play.
     pub fn desktop_sounds(&self) -> bool {
         self.desktop.sounds()
+    }
+
+    /// Whether the desktop shows, or was just showing, a notification of Flottille's as `shown`.
+    fn numbered(&self, shown: &Shown) -> bool {
+        self.shown.lock().unwrap().contains_key(shown)
+            || self.refusals.lock().unwrap().contains_key(shown)
+            || (self.withdrawn.lock().unwrap().iter()).any(|(gone, _)| gone == shown)
     }
 
     fn shown_as(&self, from: Origin, notification: u64) -> Option<Shown> {
@@ -369,6 +387,9 @@ impl Rings {
     }
 }
 
+/// How many notifications taken off the desktop are kept, for a server that never says they are gone.
+const WITHDRAWN_MOST: usize = 16;
+
 const DESKTOP_FILE: &str = "desktop.json";
 const TOLD_FILE: &str = "told.json";
 
@@ -382,7 +403,10 @@ fn read<T: Default + serde::de::DeserializeOwned>(file: &Path) -> T {
 /// What is done with what the desktop tells back.
 pub(crate) fn hears_of(daemon: &Arc<Daemon>) -> Hears {
     let daemon = daemon.clone();
-    Arc::new(move |heard| on_heard(&daemon, heard))
+    Arc::new(move |heard| {
+        let daemon = daemon.clone();
+        async move { on_heard(&daemon, heard).await }.boxed()
+    })
 }
 
 /// Follows the centre until the daemon stops, from the notification numbered `from`.
@@ -711,9 +735,13 @@ pub(crate) async fn ring_here(
 /// The title of a notification here: one of another machine names it, as the bell does (two machines
 /// may have a request #3), but a bot's message, titled by the bot wherever it runs.
 fn title_here(says: &RingSays, machine: Option<&str>) -> String {
-    match machine.filter(|_| says.kind != "told") {
-        Some(machine) => format!("{} · {machine}", says.title),
+    let title = match says.resets_at {
+        Some(at) => flottille_core::provider::reset_retold(&says.title, at, now_ms()),
         None => says.title.clone(),
+    };
+    match machine.filter(|_| says.kind != "told") {
+        Some(machine) => format!("{title} · {machine}"),
+        None => title,
     }
 }
 
@@ -782,6 +810,10 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
         question: notification.question,
         event: notification.event,
         link: notification.link.clone(),
+        resets_at: match notification.kind == "usage_limit" {
+            true => crate::quota::reset_told(daemon, notification.id),
+            false => None,
+        },
         image: (bot.as_ref())
             .zip(expression)
             .and_then(|(bot, expression)| face_of(daemon, bot, expression)),
@@ -931,6 +963,7 @@ pub(crate) async fn to_the_desktop(
         sounds,
         passes: false,
     };
+    let telling = daemon.rings.telling.read().await;
     let Some(shown) = daemon.rings.desktop.notify(hears, &outgoing).await else {
         return false;
     };
@@ -942,6 +975,7 @@ pub(crate) async fn to_the_desktop(
             offers,
         },
     );
+    drop(telling);
     let bus = daemon.rings.desktop.bus().await;
     *daemon.rings.bus.lock().unwrap() = bus;
     daemon.rings.keep_screen();
@@ -1047,10 +1081,21 @@ fn face_of(daemon: &Daemon, bot: &flottille_core::bot::Bot, expression: &str) ->
             head,
             colour,
             mouth,
-        } => flottille_window::face::Still::named(head, colour, expression, FACE_SIDE, *mouth)
+            style,
+        } => {
+            let style = flottille_face::Style::named(
+                style.eyes.as_deref(),
+                style.top.as_deref(),
+                style.mark.as_deref(),
+                style.temper.as_deref(),
+            );
+            flottille_window::face::Still::named_dressed(
+                head, colour, expression, FACE_SIDE, *mouth, style,
+            )
             .ok()?
             .png()
-            .ok()?,
+            .ok()?
+        }
         Look::Picture(true) => daemon.read(|store| store.bot_picture(&bot.id)).ok()??,
         _ => return None,
     };
@@ -1220,6 +1265,13 @@ pub(crate) async fn withdraw(daemon: &Arc<Daemon>, from: Origin, notification: u
 /// Closes what the desktop shows as `shown`: what it was, unless it left meanwhile.
 pub(crate) async fn take_from_the_desktop(daemon: &Arc<Daemon>, shown: &Shown) -> Option<Showing> {
     let showing = daemon.rings.shown.lock().unwrap().remove(shown);
+    if let Some(showing) = &showing {
+        let mut withdrawn = daemon.rings.withdrawn.lock().unwrap();
+        withdrawn.push_back((shown.clone(), showing.clone()));
+        if withdrawn.len() > WITHDRAWN_MOST {
+            withdrawn.pop_front();
+        }
+    }
     daemon.rings.desktop.close(shown).await;
     daemon.rings.keep_screen();
     showing
@@ -1227,17 +1279,28 @@ pub(crate) async fn take_from_the_desktop(daemon: &Arc<Daemon>, shown: &Shown) -
 
 /// What the user does with a notification of the desktop. Only what the notification offered,
 /// of the server that shows it, is done: one of its buttons, their words where it took some, Open.
-fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
+/// What crosses its withdrawal is answered as what comes too late.
+async fn on_heard(daemon: &Arc<Daemon>, heard: Heard) {
+    // The user, or a server that closes at once, may be faster than the answer that gives the number.
+    if !daemon.rings.numbered(&heard.shown()) {
+        drop(daemon.rings.telling.write().await);
+    }
     let showing = |server: String, number: u32| {
-        let shown = daemon.rings.shown.lock().unwrap();
-        let one = shown.get(&(server, number))?;
-        Some((one.from, one.says.clone(), one.offers.clone()))
+        let shown = (server, number);
+        let one = daemon.rings.shown.lock().unwrap().get(&shown).cloned();
+        let one = one.or_else(|| {
+            let withdrawn = daemon.rings.withdrawn.lock().unwrap();
+            let one = withdrawn.iter().find(|(gone, _)| *gone == shown);
+            one.map(|(_, one)| one.clone())
+        })?;
+        Some((one.from, one.says, one.offers))
     };
     let (from, says, action) = match heard {
         Heard::Closed { server, number } => {
             let shown = (server, number);
             let refusal = daemon.rings.refusals.lock().unwrap().remove(&shown);
             let gone = daemon.rings.shown.lock().unwrap().remove(&shown);
+            (daemon.rings.withdrawn.lock().unwrap()).retain(|(gone, _)| *gone != shown);
             if refusal.is_some() || gone.is_some() {
                 daemon.rings.keep_screen();
             }
@@ -1430,9 +1493,11 @@ async fn refused(
         ..Outgoing::default()
     };
     let desktop = &daemon.rings.desktop;
+    let telling = daemon.rings.telling.read().await;
     if let Some(shown) = desktop.notify(&hears_of(daemon), &outgoing).await {
         let page = Page::of(from, says);
         daemon.rings.refusals.lock().unwrap().insert(shown, page);
+        drop(telling);
         let bus = daemon.rings.desktop.bus().await;
         *daemon.rings.bus.lock().unwrap() = bus;
         daemon.rings.keep_screen();

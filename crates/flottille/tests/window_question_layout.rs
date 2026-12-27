@@ -19,11 +19,12 @@ use flottille_window::tree::session_id;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::seen::seen;
+use gpui_design_system::skeleton::blocks_drawn;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, ScrollDelta,
-    ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size,
+    ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use serde_json::json;
 
@@ -146,6 +147,15 @@ fn asked_by<'a>(message: &str, cx: &'a mut TestAppContext) -> Asked<'a> {
         .unwrap();
     let ask = page.read_with(cx, |page, cx| {
         page.ask_dock().read(cx).shown().unwrap().read(cx).seq()
+    });
+    // What the page reads beside its conversation has come: a skeleton that waits for it pulses ten
+    // times a second, which draws the page more than what a test counts.
+    until(&shell, cx, "what the page reads", |cx| {
+        let drawn = blocks_drawn();
+        for _ in 0..8 {
+            frame(16, cx);
+        }
+        blocks_drawn() == drawn
     });
     // Its row pulses while the wait is new, by design.
     cx.executor().advance_clock(PULSE_SPAN);
@@ -289,7 +299,7 @@ impl Asked<'_> {
     }
 
     fn wheel(&mut self, at: gpui_kit::Point<Pixels>, by: f32) {
-        self.cx.simulate_event(ScrollWheelEvent {
+        self.cx.simulate_event(ScrollEvent {
             position: at,
             delta: ScrollDelta::Pixels(point(px(0.), px(by))),
             ..Default::default()
@@ -767,12 +777,12 @@ fn the_wheel_goes_as_fast_over_the_header_as_over_the_questions(cx: &mut TestApp
         // A trackpad turns several times between two frames.
         for _ in 0..5 {
             t.cx.update(|window, cx| {
-                let turn = ScrollWheelEvent {
+                let turn = ScrollEvent {
                     position: over,
                     delta: ScrollDelta::Pixels(point(px(0.), px(-8.))),
                     ..Default::default()
                 };
-                window.dispatch_event(gpui_kit::PlatformInput::ScrollWheel(turn), cx);
+                window.dispatch_event(gpui_kit::PlatformInput::Scroll(turn), cx);
             });
         }
         rest(t.cx);

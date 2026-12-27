@@ -211,10 +211,17 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("bot send", Window(&["bot.send"])),
     ("bot set", Window(&["bot.set"])),
     ("bot remove", Window(&["bot.remove"])),
+    // The section Listens to of its page's rail, and the buttons of each row there.
+    ("bot listens", Window(&["bot.listens"])),
+    ("bot listen pause", Window(&["bot.listen_pause"])),
+    ("bot listen resume", Window(&["bot.listen_resume"])),
+    ("bot listen remove", Window(&["bot.listen_remove"])),
     (
         "bot face",
         Script("draws a bot's face as an image for another program: the window draws it live"),
     ),
+    // The grids of New bot and of a bot's settings offer each of them.
+    ("bot looks", Window(&["bot.create", "bot.set"])),
     // ── Routines: the Routines tab of a project ──────────────────────────────────────────────
     ("routine add", Window(&["routine.add"])),
     ("routine list", Window(&["routine.list"])),

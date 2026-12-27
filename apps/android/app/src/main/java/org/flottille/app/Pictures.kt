@@ -97,11 +97,18 @@ class SystemPictures(private val activity: ComponentActivity) : PictureSource {
     private var cameraDone: ((Picture?) -> Unit)? = null
     private var shot: File? = null
 
+    /** An update of the app waits from the opening of the camera or a picker to what came of it. */
+    private val uncut: Uncut? get() = (activity.application as? FlottilleApplication)?.updates?.uncut
+
+    private fun whenRead(read: suspend () -> Unit) {
+        activity.lifecycleScope.launch { read() }.invokeOnCompletion { uncut?.picked() }
+    }
+
     // What is read stays off the main thread: a picture can be megabytes.
     private val pick = activity.registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(PictureLimits.MOST)) { uris ->
         val done = galleryDone
         galleryDone = null
-        activity.lifecycleScope.launch {
+        whenRead {
             val read = withContext(Dispatchers.IO) { readPictures(uris, ResolverReader(activity.contentResolver)) }
             done?.invoke(read)
         }
@@ -111,7 +118,7 @@ class SystemPictures(private val activity: ComponentActivity) : PictureSource {
     private val open = activity.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val done = filesDone
         filesDone = null
-        activity.lifecycleScope.launch {
+        whenRead {
             val read = withContext(Dispatchers.IO) { readFiles(uris, ResolverReader(activity.contentResolver)) }
             done?.invoke(read)
         }
@@ -122,7 +129,7 @@ class SystemPictures(private val activity: ComponentActivity) : PictureSource {
         shot = null
         val done = cameraDone
         cameraDone = null
-        activity.lifecycleScope.launch {
+        whenRead {
             // Read, then deleted, whatever came of it: a shot is never left in the cache.
             val picture = withContext(Dispatchers.IO) {
                 if (file == null) null else if (taken) readShot(file) else file.delete().let { null }
@@ -137,16 +144,19 @@ class SystemPictures(private val activity: ComponentActivity) : PictureSource {
 
     override fun gallery(done: (Pictured) -> Unit) {
         galleryDone = done
+        uncut?.picks()
         pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
 
     override fun files(done: (Pictured) -> Unit) {
         filesDone = done
+        uncut?.picks()
         open.launch(arrayOf("*/*"))
     }
 
     override fun camera(done: (Picture?) -> Unit) {
         cameraDone = done
+        uncut?.picks()
         // The app declares the camera permission (the QR reader), so the camera app is refused
         // for it unless it is granted.
         if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -174,6 +184,7 @@ class SystemPictures(private val activity: ComponentActivity) : PictureSource {
 
     private fun finish(picture: Picture?) {
         cameraDone?.invoke(picture)
+        uncut?.picked()
         cameraDone = null
     }
 }

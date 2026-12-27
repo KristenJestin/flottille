@@ -391,7 +391,7 @@ fn every_heading_is_in_sight_with_twenty_tasks_and_ten_agents(cx: &mut TestAppCo
     let heading = top(cx, TASKS_HEADING);
     let area = bounds_of(cx, TASKS_AREA);
     let before = top(cx, task_line_id(ids[0]));
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: area.center(),
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
         ..Default::default()

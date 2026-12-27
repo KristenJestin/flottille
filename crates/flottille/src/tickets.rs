@@ -26,7 +26,9 @@ use flottille_core::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cut_writes::{self, Back, Before, Candidate, Undone, Unwritten, settled};
+use crate::cut_writes::{
+    self, Back, Before, Candidate, Undone, Unwritten, settled, settled_in_steps,
+};
 use crate::daemon::Daemon;
 use crate::forge::{self, Checkout, Forge, Gh, masked, masked_cut};
 use crate::mcp::{Outcome, arguments, full_detail, workspace_named};
@@ -1122,6 +1124,10 @@ struct TicketsCall {
     /// tracker gave, never by its words. Not a field of the tool: an agent cannot ask for it.
     #[serde(skip)]
     by_id_only: bool,
+    /// An edit refused after some of it was done: which part is said, and none is recorded as the
+    /// agent's. Not a field of the tool.
+    #[serde(skip)]
+    in_part: std::sync::atomic::AtomicBool,
 }
 
 /// A field that is there even when it is `null`: `Some(None)` for `null`, `None` when left out.
@@ -1252,6 +1258,10 @@ pub fn keyed(daemon: &Daemon, project: &Project) -> bool {
 }
 
 pub fn unwritable(project: &Project, keyed: bool, args: &Value) -> Option<String> {
+    refused_by_action(project, keyed, args).or_else(|| crate::given::empty("tickets", args))
+}
+
+fn refused_by_action(project: &Project, keyed: bool, args: &Value) -> Option<String> {
     let action = args["action"].as_str()?;
     if action != "sprints" && !args["board"].is_null() {
         return Some(format!(
@@ -1351,7 +1361,9 @@ pub fn unwritable(project: &Project, keyed: bool, args: &Value) -> Option<String
             Some("refused: tickets status needs status, the name of the status to move to".into())
         }
         ProjectTracker::Github { .. }
-            if ["create", "edit"].contains(&action) && !args["assignee"].is_null() =>
+            if (action == "create" && !args["assignee"].is_null())
+                // `null` takes an assignee away, which only Jira's edit does.
+                || (action == "edit" && args.get("assignee").is_some()) =>
         {
             Some(format!(
                 "refused: tickets {action} on GitHub takes assignees, a list of logins, not \
@@ -1699,7 +1711,8 @@ pub async fn tickets(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Val
             };
             daemon.kept_tickets.drop_all();
             daemon.kept_searches.drop_all();
-            if matches!(written, Outcome::Done(_)) {
+            let in_part = asked.in_part.load(std::sync::atomic::Ordering::Relaxed);
+            if matches!(written, Outcome::Done(_)) && !in_part {
                 record_changes(daemon, &project, agent, &asked, &key);
             }
             written
@@ -2764,12 +2777,13 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
         Ok(part) => part,
         Err(why) => return Outcome::Refused(why),
     };
-    // A section's new text is its part's, never the whole description.
-    let body = asked
-        .body
-        .as_deref()
-        .filter(|b| !b.trim().is_empty() && part.is_none());
-    let title = asked.title.as_deref().filter(|t| !t.trim().is_empty());
+    // A section's new text is its part's, never the whole description. Given empty, an edit's body
+    // empties the description; a comment has none to say.
+    let body = match asked.body.as_deref().filter(|_| part.is_none()) {
+        Some(body) if !body.trim().is_empty() => Some(body),
+        given => given.map(|_| "").filter(|_| action == "edit"),
+    };
+    let title = asked.title.as_deref();
     // `me` is the user, `gh`'s `@me` as `acli`'s.
     let people = |list: &'_ Option<Vec<String>>| -> Vec<String> {
         named(list)
@@ -2926,7 +2940,19 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
         _ => format!("#{number} of {slug} was reopened"),
     };
     let look = "read it with tickets show, fresh,";
-    match settled(written, (&what, look), read).await {
+    // `gh issue edit` changes the labels, the assignees and the rest each by a request of its own.
+    let requests = [
+        title.is_some()
+            || body.is_some()
+            || edited.is_some()
+            || milestone.is_some()
+            || asked.remove_milestone,
+        !flagged[0].1.is_empty(),
+        !flagged[1].1.is_empty(),
+        !flagged[2].1.is_empty() || !flagged[3].1.is_empty(),
+    ];
+    let several = action == "edit" && requests.into_iter().filter(|asked| *asked).count() > 1;
+    match settled_in_steps(written, several, (&what, look), read).await {
         Ok((id, note)) => {
             match (action, body) {
                 ("comment", Some(body)) => {
@@ -2939,7 +2965,11 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
             }
             let done = match action {
                 "comment" => format!("The comment was posted on #{number} of {slug}."),
-                "edit" => format!("#{number} of {slug} was changed."),
+                "edit" => {
+                    let emptied = body.filter(|body| body.is_empty());
+                    let end = emptied.map_or(String::new(), |_| crate::given::emptied(None));
+                    format!("#{number} of {slug} was changed.{end}")
+                }
                 "close" => match reason {
                     Some(reason) => format!("#{number} of {slug} was closed as {reason}."),
                     None => format!("#{number} of {slug} was closed."),
@@ -2948,7 +2978,13 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
             };
             Outcome::Done(note + &done)
         }
-        Err(why) => why.into(),
+        Err(why) => {
+            let in_part = matches!(why, Undone::Part(_));
+            asked
+                .in_part
+                .store(in_part, std::sync::atomic::Ordering::Relaxed);
+            why.into()
+        }
     }
 }
 
@@ -3768,7 +3804,9 @@ async fn write_work_item(
             if let (Some(body), "edit", false) = (body, action, described) {
                 crate::posts::record_body(daemon, on, &crate::adf::round_trip(body));
             }
-            Outcome::Done(format!("{note}{key} was changed."))
+            let emptied = body.filter(|body| body.is_empty());
+            let end = emptied.map_or(String::new(), |_| crate::given::emptied(None));
+            Outcome::Done(format!("{note}{key} was changed.{end}"))
         }
         Err(why) => why.into(),
     };

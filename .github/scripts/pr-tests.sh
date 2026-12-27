@@ -21,8 +21,6 @@
 # - the unit tests (`--lib`) of the crates whose `src/` the pull request changes, when the crate
 #   has a library and is not `flottille`, a binary whose unit tests the job `guards` runs on every
 #   pull request (#1680: a change of the window's source broke one of its unit tests unseen).
-# - the window's unit tests for a change of the phone's face (`apps/android/app/.../face/`), which
-#   the window's `face::phone` holds to the fixture both faces follow (#2027);
 # - for a changed file of a fake program's `src/` (`crates/flottille-fake-<name>/`), that crate's own
 #   tests, which say what the fake answers (#2303: the fake `bkt` changed and they did not run).
 #
@@ -51,6 +49,7 @@ valid='^[A-Za-z0-9_][A-Za-z0-9_-]*$'
 # The tests of `group_daemon` that read the sources and start nothing.
 source_rules=(
   protocol::every_method_the_sources_name_is_catalogued
+  protocol::no_source_prunes_the_worktrees
   protocol::every_method_has_a_class
   release::every_test_file_is_declared_by_exactly_one_group
   release::every_path_a_group_declares_is_a_file_that_exists
@@ -230,9 +229,6 @@ while IFS= read -r path; do
       crates/flottille/src/ssh_owned.rs | crates/flottille/src/runs.rs)
       add_file flottille real_programs
       ;;&
-    apps/android/app/src/main/java/org/flottille/app/face/*)
-      if ! has flottille-window ${crates[@]+"${crates[@]}"}; then crates+=(flottille-window); fi
-      ;;
     crates/flottille-fake-*/src/*)
       crate=${path#crates/}
       crate=${crate%%/*}

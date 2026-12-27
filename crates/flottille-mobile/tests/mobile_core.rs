@@ -23,8 +23,8 @@ use flottille_link::{
     Requests, Role, Tls, ToDevice, arrive,
 };
 use flottille_mobile::{
-    AttachedFile, Batch, BotChanges, Core, Listener, MobileError, Picture, Quote, Reply, Sealer,
-    ViewState, hub_card,
+    AttachedFile, Batch, BotChanges, Core, Listener, MobileError, Moment, Picture, Quote, Reply,
+    Sealer, ViewState, hub_card, listen_said,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -441,6 +441,30 @@ impl Runner {
                         .get(&accepted.method)
                         .cloned()
                         .unwrap_or_else(|| json!({}));
+                    // A list of several pages, each asked for by its number, or one of a runner of
+                    // a version before the pages, which knows no `cursor`.
+                    let cursor = accepted.params["cursor"].as_str();
+                    if result["released"] == true && cursor.is_some() {
+                        let refused = json!({"id": accepted.id, "error": {"code": "invalid-params",
+                            "message": "unknown field `cursor`, expected `project`"}});
+                        stream.send(&line(refused)).await;
+                        stream.end().await;
+                        return;
+                    }
+                    let page = cursor
+                        .and_then(|cursor| cursor.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let result = match result["pages"].as_array() {
+                        Some(pages) => pages[page].clone(),
+                        None => result,
+                    };
+                    if let Some(why) = result["refused"].as_str() {
+                        let refused = json!({"id": accepted.id,
+                            "error": {"code": "unavailable", "message": why}});
+                        stream.send(&line(refused)).await;
+                        stream.end().await;
+                        return;
+                    }
                     let paged = runner.paged.lock().unwrap().clone();
                     let result = match paged.filter(|_| accepted.method == "agent.show") {
                         Some((agent, size)) => {
@@ -2043,6 +2067,51 @@ async fn a_message_says_the_ask_in_sight() {
     place.served.stop().await;
 }
 
+/// #2428: a bot takes the phone's quotes as a session does, and a machine of before, whose
+/// `bot.send` knows none, gets the passage in the words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quote_to_a_bot_of_a_machine_of_before_is_in_its_words() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let send = || {
+        phone.send_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            "I agree with [Quote 1] but not yet".to_owned(),
+            vec![],
+            vec![],
+            vec![Quote {
+                text: "Merged this morning.".to_owned(),
+                answer: String::new(),
+                agent: "b1".to_owned(),
+                seq: 4,
+            }],
+        )
+    };
+    send().await.unwrap();
+    let sent = params_of(&place.runner.taken("bot.send")[0]);
+    assert_eq!(sent["message"], "I agree with [Quote 1] but not yet");
+    assert_eq!(
+        sent["quotes"],
+        json!([{"text": "Merged this morning.", "from": {"agent": "b1", "seq": 4}}])
+    );
+
+    place.runner.refuse_as(
+        "bot.send",
+        "invalid-params",
+        "unknown field `quotes`, expected one of `agent`, `message`",
+    );
+    // Refused both times by this one; the second has the passage in its words.
+    send().await.unwrap_err();
+    let sent = place.runner.taken("bot.send");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        params_of(&sent[2]),
+        json!({"bot": "b1", "message": "I agree with\n> Merged this morning.\n\nbut not yet"})
+    );
+    place.served.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_with_a_picture_is_sent() {
     let place = Place::new().await;
@@ -2518,6 +2587,38 @@ async fn a_card_reworded_is_read_again_and_an_answer_names_the_words_it_showed()
     assert_eq!(
         params_of(taken.last().unwrap()),
         json!({"number": 4, "discard": true, "words": "0ld0"})
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_of_a_launch_is_read_again_with_the_brief_its_event_leaves_out() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let card = |brief: &str, cut: Value| {
+        json!({"number": 4, "agent": "a1", "tool": "agent_launch",
+            "call": {"kind": "led", "new_workspace": "export", "title": "Export", "brief": brief},
+            "reasons": [], "class": "base", "kind": "action", "judgement": null,
+            "held_by": "user", "created_at": 1, "words": "0ld0", "cut": cut,
+            "says": ["Create the workspace export", format!("Its first message: {brief}")]})
+    };
+    place.runner.answer(
+        "approval.list",
+        json!({"requests": [card("Sign the export.", Value::Null)]}),
+    );
+    place.runner.emit(
+        "approval.requested",
+        card("‹+16 chars›", json!({"chars": 16, "items": 0})),
+    );
+
+    let shown = until(&phone, "its brief", |view| {
+        view.requests.iter().any(|request| !request.cut)
+    })
+    .await;
+    let said = format!("{:?}", shown.requests[0]);
+    assert!(
+        said.contains("Its first message: Sign the export."),
+        "{said}"
     );
     place.served.stop().await;
 }
@@ -4571,6 +4672,108 @@ async fn the_phone_starts_a_session_in_a_project_with_no_session_yet_on_this_mac
     place.served.stop().await;
 }
 
+/// #2481: a runner with more sessions than one answer holds shows them all on the phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_several_answers_is_read_whole_on_the_phone() {
+    let place = Place::new().await;
+    let session = |id: &str| {
+        json!({"id": id, "depth": 0, "title": id, "project": "atlas", "state": "idle",
+            "created_at": 100})
+    };
+    place.runner.answer(
+        "agent.list",
+        json!({"pages": [
+            {"agents": [session("a1"), session("a2")], "more": true, "cursor": "1"},
+            {"agents": [session("a3")], "more": false},
+        ]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "every session", |view| {
+        view.projects
+            .iter()
+            .any(|project| project.sessions.len() == 3)
+    })
+    .await;
+    assert!(view.said.is_empty(), "{:?}", view.said);
+    place.served.stop().await;
+}
+
+/// #2481: a list whose second page is refused adds to the cards known and drops none, and says so
+/// once, however many times it is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_refused_half_way_drops_no_card_and_is_said_once() {
+    let place = Place::new().await;
+    let card = |number: u64| {
+        json!({"number": number, "agent": "a1", "tool": "run", "call": {"line": "make"},
+            "reasons": [], "class": "base", "kind": "call", "says": [], "judgement": null,
+            "held_by": "user", "created_at": number})
+    };
+    place
+        .runner
+        .answer("approval.list", json!({"requests": [card(1), card(2)]}));
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "both cards", |view| view.requests.len() == 2).await;
+
+    place.runner.answer(
+        "approval.list",
+        json!({"pages": [
+            {"requests": [card(1), card(3)], "more": true, "cursor": "1"},
+            {"refused": "the store is busy"},
+        ]}),
+    );
+    place
+        .runner
+        .emit("approval.reworded", json!({"number": 1, "agent": "a1"}));
+    let view = until(&phone, "the card it gave", |view| view.requests.len() == 3).await;
+    let said = [
+        "server: The requests that wait for you could not be read: the store is busy".to_owned(),
+    ];
+    assert_eq!(view.said, said);
+
+    // Read again, with another card: nothing more is said.
+    place.runner.answer(
+        "approval.list",
+        json!({"pages": [
+            {"requests": [card(4)], "more": true, "cursor": "1"},
+            {"refused": "the store is busy"},
+        ]}),
+    );
+    place
+        .runner
+        .emit("approval.reworded", json!({"number": 1, "agent": "a1"}));
+    let view = until(&phone, "the next card", |view| view.requests.len() == 4).await;
+    assert_eq!(view.said, said);
+    place.served.stop().await;
+}
+
+/// #2481: a runner of a released version, which cannot give the rest, is read as before, and the
+/// phone says what is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_runner_that_cannot_give_the_rest_is_said_on_the_phone() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "agent.list",
+        json!({"released": true, "more": true, "agents": [{"id": "a1", "parent": null,
+            "depth": 0, "title": "Notes", "project": "atlas", "state": "idle",
+            "created_at": 100}]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "the session it gave", |view| {
+        view.projects
+            .iter()
+            .any(|project| project.sessions.len() == 1)
+    })
+    .await;
+    assert_eq!(
+        view.said,
+        [
+            "server: Some sessions are not shown: the Flottille of that machine is too old to give \
+             them all. Update it there to see them."
+        ]
+    );
+    place.served.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_project_list_holds_every_project_of_every_machine_most_recent_first() {
     let place = Place::new().await;
@@ -5492,6 +5695,124 @@ async fn an_ask_card_answered_on_the_phone_answers_the_bot_s_ask() {
         .emit("agent.answered", json!({"agent": "b1", "asked": asked}));
     let view = until(&phone, "the ask answered", |view| view.asks.is_empty()).await;
     assert_eq!(view.bots[0].waiting, 0);
+    place.served.stop().await;
+}
+
+/// What Ada listens to, as `bot.listens` gives it.
+fn practice(paused: bool, last: Value) -> Value {
+    json!({"id": 3, "bot": "b1", "title": "Practice under 60", "program": "app.timer",
+        "events": ["Finished"], "condition": {"field": "score", "is": "less", "value": 60},
+        "only_when": "score < 60", "note": "Read `timer show`.", "paused": paused, "made_at": 1,
+        "last": last, "too_many": null, "lost": null})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_of_a_bot_follows_what_it_listens_to() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "bot.listens",
+        json!({"listens": [practice(false, json!([]))], "deaf": null}),
+    );
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    let listens = |view: &ViewState| match &view.conversation {
+        Some(page) => page.listens.clone(),
+        None => Vec::new(),
+    };
+    let view = until(&phone, "what Ada listens to", |view| {
+        !listens(view).is_empty()
+    })
+    .await;
+    assert_eq!(
+        params_of(&place.runner.taken("bot.listens")[0]),
+        json!({"bot": "b1"})
+    );
+    assert_eq!(the_page(&view).deaf, None);
+    let at = 1_795_000_200_000;
+    let now = Moment {
+        ms: at + 5 * 60_000,
+        offset: 0,
+    };
+    let said = |view: &ViewState| {
+        let kept = listens(view)[0].kept.clone();
+        listen_said(kept, "Ada".to_owned(), now, false)
+    };
+    let first = said(&view);
+    assert_eq!(
+        (
+            first.sign.as_str(),
+            first.what.as_str(),
+            first.only_when.as_str()
+        ),
+        (
+            "Nothing heard yet",
+            "app.timer · Finished",
+            "only when score < 60"
+        )
+    );
+
+    // Something is heard: the event says only whose it is, and it is read again.
+    let heard = json!([{"name": "Finished", "data": "{\"score\":78}", "value": "78", "at": at,
+        "machine": null, "held": "condition", "count": 1}]);
+    place.runner.answer(
+        "bot.listens",
+        json!({"listens": [practice(false, heard)], "deaf": "no session bus"}),
+    );
+    place
+        .runner
+        .emit("bot_listen.changed", json!({"bot": "b1"}));
+    let view = until(&phone, "what it heard", |view| {
+        view.conversation
+            .as_ref()
+            .is_some_and(|page| page.deaf.is_some())
+    })
+    .await;
+    let row = said(&view);
+    assert_eq!(row.sign, "5 min ago, held back by its condition");
+    assert_eq!((row.newest, row.heard[0].held), (at, true));
+    assert_eq!(
+        (row.heard[0].said.as_str(), row.heard[0].when.as_str()),
+        ("score 78, held back", "5 min ago")
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_bot_listens_to_is_paused_resumed_and_removed_on_its_machine() {
+    let place = Place::new().await;
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    let server = || "server".to_owned();
+    phone.pause_listen(server(), 3, true).await.unwrap();
+    phone.pause_listen(server(), 3, false).await.unwrap();
+    phone.remove_listen(server(), 3).await.unwrap();
+    for method in ["bot.listen_pause", "bot.listen_resume", "bot.listen_remove"] {
+        let asked = place.runner.taken(method);
+        assert_eq!(asked.len(), 1, "{method}");
+        assert_eq!(params_of(&asked[0]), json!({"listen": 3}));
+    }
+    place.runner.refuse_as(
+        "bot.listen_remove",
+        "not-found",
+        "no bot listens to anything as 3",
+    );
+    let refused = phone.remove_listen(server(), 3).await.unwrap_err();
+    assert!(refused.to_string().contains("no bot listens"), "{refused}");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_of_before_what_a_bot_listens_to_says_nothing_of_it() {
+    let place = Place::new().await;
+    place.runner.refuse_as(
+        "bot.listens",
+        "unknown-method",
+        "unknown method `bot.listens`",
+    );
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    assert_eq!(place.runner.taken("bot.listens").len(), 1);
+    let view = phone.view();
+    let page = the_page(&view);
+    assert!(page.listens.is_empty() && page.deaf.is_none());
+    assert!(view.said.is_empty(), "{:?}", view.said);
     place.served.stop().await;
 }
 

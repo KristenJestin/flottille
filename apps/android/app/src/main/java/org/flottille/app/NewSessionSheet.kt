@@ -1,6 +1,5 @@
 package org.flottille.app
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
@@ -41,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +89,7 @@ fun NewSessionSheet(
     onClose: () -> Unit,
     onStarted: (machine: String, agent: String) -> Unit,
 ) {
+    val context = LocalContext.current
     var project by remember { mutableStateOf<ListedProject?>(null) }
     var query by remember { mutableStateOf("") }
     // What Full's confirmation applies, to the form that asked: none while it is not asked.
@@ -100,12 +101,8 @@ fun NewSessionSheet(
             query = ""
         }
     }
-    if (visible) {
-        BackHandler {
-            if (project != null) project = null else onClose()
-        }
-    }
-    Sheet(visible = visible, title = "New session", tag = "new-session-sheet", onClose = onClose) {
+    // Back goes from the form to the list, then closes.
+    Sheet(visible = visible, title = "New session", tag = "new-session-sheet", onClose = onClose, onBack = { if (project != null) project = null else onClose() }) {
         // From the list to the form and back, the one sliding over the other.
         AnimatedContent(
             targetState = project,
@@ -120,7 +117,7 @@ fun NewSessionSheet(
                 Projects(view, zone, query, { query = it }) { project = it }
             } else {
                 // A form of its own per project: an answer for another project never lands here.
-                val form = remember(chosen) { FormState() }
+                val form = remember(chosen) { FormState().apply { message = Drafts(context)[Drafts.start(chosen)] } }
                 Form(
                     phone, view, zone, chosen, form,
                     onBack = { project = null },
@@ -246,6 +243,12 @@ private fun Form(
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val drafts = remember { Drafts(context) }
+    val uncut = LocalUncut.current
+    Writing(form.message)
+    Holding(Until.Written) { form.workspaceName.isNotEmpty() || form.branch.isNotEmpty() }
+    val draft = Drafts.start(project)
     val known = view.machines.firstOrNull { it.name == project.machine }
     val online = known?.state == MachineState.Online
     // Asked of the machine once it is linked, and again on Try again: nothing is asked of one
@@ -379,6 +382,7 @@ private fun Form(
                 {
                     form.message = it
                     form.refused = null
+                    if (!form.sending) drafts[draft] = it
                 },
                 tag = "new-session-message",
                 singleLine = false,
@@ -394,21 +398,25 @@ private fun Form(
                     form.refused = null
                     scope.launch {
                         try {
-                            val started = phone.start(
-                                NewSession(
-                                    machine = project.machine,
-                                    project = project.name,
-                                    workspace = form.workspace,
-                                    agent = agent?.name,
-                                    model = agent?.model,
-                                    effort = agent?.effort,
-                                    mode = form.mode,
-                                    message = form.message.trim(),
-                                ),
-                            )
+                            val started = uncut.going(Until.Sent) {
+                                drafts[draft] = ""
+                                phone.start(
+                                    NewSession(
+                                        machine = project.machine,
+                                        project = project.name,
+                                        workspace = form.workspace,
+                                        agent = agent?.name,
+                                        model = agent?.model,
+                                        effort = agent?.effort,
+                                        mode = form.mode,
+                                        message = form.message.trim(),
+                                    ),
+                                )
+                            }
                             onStarted(project.machine, started)
                         } catch (refused: PhoneException) {
                             form.refused = refused.why
+                            drafts[draft] = form.message
                         } finally {
                             form.sending = false
                         }

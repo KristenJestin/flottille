@@ -4,14 +4,20 @@
 pub mod address;
 pub mod attached;
 mod catalogue;
+pub mod condition;
 pub mod hidden;
+pub mod listens;
 pub mod memory_given;
 pub mod message_times;
 pub mod models;
 pub mod offers;
+pub mod pages;
+pub mod pictures;
 pub mod prompt;
+pub mod quote;
 pub mod routines;
 pub mod talk;
+pub mod titles;
 pub mod words;
 pub mod work;
 
@@ -291,6 +297,9 @@ pub struct WorkspaceList {
     /// Only this project's; every workspace when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The page after this place, as the answer before gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// The parameters of `agent.start` (once `agent.run`).
@@ -480,7 +489,8 @@ pub struct AgentFile {
     pub length: Option<u64>,
 }
 
-/// The parameters of `agent.trees`: a page of root agents with their trees, newest first.
+/// The parameters of `agent.trees`: a page of root agents with their trees, newest first, or with
+/// `needs_user` the sessions of the live trees that need the user, by their ids alone.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTrees {
@@ -492,10 +502,17 @@ pub struct AgentTrees {
     /// Read on: only the roots created before this one (a root id, the last of the page before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// Only the ids of the sessions that need the user (#2485), what an open window reads again at
+    /// each event. Left out when false: a released daemon does not know it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_user: bool,
+    /// As [`AgentRead::to_agent`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_agent: bool,
 }
 
-/// The parameters of `agent.show`, `agent.read`, `agent.status`, `agent.cancel`, `agent.stop` and
-/// `agent.tree`.
+/// The parameters of `agent.show`, `agent.cancel` and `agent.stop`, and all the user's own clients
+/// send of [`AgentRead`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentName {
@@ -504,6 +521,22 @@ pub struct AgentName {
     /// out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u64>,
+}
+
+/// The parameters of `agent.read`, `agent.status` and `agent.tree`: those of [`AgentName`], and who
+/// reads the answer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRead {
+    pub agent: String,
+    /// `agent.read` only, as [`AgentName::after`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    /// An agent outside Flottille reads it (`flottille mcp`), not the user: the secrets of the
+    /// agent's place are masked in it too (#2541). Left out when false: a released daemon does not
+    /// know it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_agent: bool,
 }
 
 /// The parameters of `agent.rename`: the user names a session.

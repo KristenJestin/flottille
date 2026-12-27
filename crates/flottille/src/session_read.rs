@@ -126,8 +126,9 @@ pub fn bot_reads_in_scope(daemon: &Daemon, grant: &Grant, args: &Value) -> bool 
     let Some(id) = other(&read, &caller) else {
         return false;
     };
-    session_of(daemon, &caller, id)
-        .is_ok_and(|session| crate::bots::covers(daemon, &caller.id, &session.project))
+    session_of(daemon, &caller, id).is_ok_and(|session| {
+        crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
+    })
 }
 
 /// Whether a read of another project's session asks the user's leave: one the caller did not
@@ -149,7 +150,7 @@ pub fn needs_leave(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
             session.project != caller.project
                 && session.launched_by.as_deref() != Some(caller.id.as_str())
                 && !own_agent(daemon, &caller, &session)
-                && !crate::bots::covers(daemon, &caller.id, &session.project)
+                && !crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
                 && !daemon
                     .read(|store| store.has_leave(&caller.id, &session.id))
                     .unwrap_or(false)
@@ -271,14 +272,57 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
 }
 
 /// `session_read`: a page of another session's conversation, framed as that session's data.
-pub fn read(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
-    match page(daemon, grant, args) {
+pub async fn read(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+    // The secrets of the session's place are read first, off the runtime's thread; whether it may
+    // be read is decided after.
+    let tops = || place_read(daemon, grant, &args).map(|place| place.tops());
+    let had_leave = !needs_leave(daemon, grant, &args);
+    let theirs = loop {
+        let Some(place) = place_read(daemon, grant, &args) else {
+            break Vec::new();
+        };
+        // What cannot be read is not taken for no secret: what a session said there waits.
+        let values = match place.secrets_there().await {
+            Ok(values) => values,
+            Err(why) => {
+                return Outcome::Failed(format!(
+                    "the session cannot be shown yet, as the secrets of its place cannot be read \
+                     ({why}): call session_read again later"
+                ));
+            }
+        };
+        if tops() == Some(place.tops()) {
+            break values;
+        }
+    };
+    if let Some(stale) = crate::mcp::stale(daemon, grant, "session_read") {
+        return stale;
+    }
+    if had_leave && needs_leave(daemon, grant, &args) {
+        return refused(crate::mcp::READ_LEAVE_WITHDRAWN);
+    }
+    match page(daemon, grant, args, theirs) {
         Ok(text) => Outcome::Done(text),
         Err(outcome) => outcome,
     }
 }
 
-fn page(daemon: &Daemon, grant: &Grant, args: Value) -> Result<String, Outcome> {
+/// The place of the session `args` names, when `grant` may read it and it still has one.
+fn place_read(daemon: &Daemon, grant: &Grant, args: &Value) -> Option<crate::place::Place> {
+    let read: SessionRead = serde_json::from_value(args.clone()).ok()?;
+    let caller = caller_of(daemon, grant).ok()?;
+    let session = session_of(daemon, &caller, other(&read, &caller)?).ok()?;
+    let theirs = crate::mcp::grant_of(daemon, &session).ok()?;
+    Some(theirs.place)
+}
+
+/// The page `args` asks for, `theirs` the secrets of the place of the session it reads.
+fn page(
+    daemon: &Daemon,
+    grant: &Grant,
+    args: Value,
+    theirs: Vec<String>,
+) -> Result<String, Outcome> {
     let read: SessionRead = arguments("session_read", args)?;
     let caller = caller_of(daemon, grant)?;
     let Some(id) = other(&read, &caller) else {
@@ -288,14 +332,28 @@ fn page(daemon: &Daemon, grant: &Grant, args: Value) -> Result<String, Outcome> 
     let asked = asked(&read)?;
     // Each message is masked of the secrets of the session's place and of the reader's before it
     // is cut: masking the page afterwards would leave the start of a secret the cut went through.
-    let mut values = crate::mcp::grant_of(daemon, &session)
-        .map(|grant| grant.place.secret_values())
-        .unwrap_or_default();
-    values.extend(grant.place.secret_values());
-    let env = std::env::vars_os().collect();
-    let mask = |text: &str| secrets::mask_also(text, &env, &values);
+    let mut values = theirs;
+    values.extend(crate::mcp::secrets_of(&grant.place).map_err(Outcome::Failed)?);
+    let known = secrets::Secrets::new(&std::env::vars_os().collect(), &values);
+    let mask = |text: &str| known.mask(text);
+    // A reply too, with what of it is shown apart: another message, or an event, may part it.
+    let mask_message = |message: &Message| match message.pieces.is_empty() {
+        true => mask(&message.text),
+        false => crate::tree::masked_there(daemon, &session.id, &message.pieces, &known, &values)
+            .unwrap_or_else(|_| "(this message cannot be read)".to_owned()),
+    };
+    // Masked of the daemon's own secrets alone, a message still being written may end inside one
+    // of these: its last pieces wait for what follows them.
+    let until_event = crate::tree::readable_to(daemon, &session.id, &values).map_err(failed)?;
     if let Reading::Rest { seq, from } = asked.reading {
-        return rest(daemon, (&session, &caller), seq, from, &mask);
+        return rest(
+            daemon,
+            (&session, &caller),
+            seq,
+            from,
+            until_event,
+            &mask_message,
+        );
     }
     // A question asked with ask is no message: said apart, before them, for the reader to
     // relay it, each cut as a message is, the oldest first, in at most half a page.
@@ -335,10 +393,10 @@ fn page(daemon: &Daemon, grant: &Grant, args: Value) -> Result<String, Outcome> 
         Reading::Before(before) => before_page(
             daemon,
             (&session, &caller),
-            before,
+            before.min(until_event.saturating_add(1)),
             asked.count,
             room,
-            &mask,
+            &mask_message,
         )?,
         Reading::After { seq, since, until } => after_page(
             daemon,
@@ -346,9 +404,10 @@ fn page(daemon: &Daemon, grant: &Grant, args: Value) -> Result<String, Outcome> 
             seq,
             since,
             until,
+            until_event,
             asked.count,
             room,
-            &mask,
+            &mask_message,
         )?,
         Reading::Rest { .. } => unreachable!("answered above"),
     };
@@ -433,14 +492,19 @@ fn rest(
     (session, reader): (&Agent, &Agent),
     seq: u64,
     from: usize,
-    mask: &dyn Fn(&str) -> String,
+    until_event: u64,
+    mask: &dyn Fn(&Message) -> String,
 ) -> Result<String, Outcome> {
     let mut joiner = Joiner::new();
     let mut read = seq.saturating_sub(1);
     while joiner.done.is_empty() {
-        let events = daemon
+        let mut events = daemon
             .read(|store| store.agent_events(&session.id, read, BATCH))
             .map_err(failed)?;
+        // A question is masked whole as it is asked: it waits for nothing.
+        events.retain(|event| {
+            event.seq <= until_event || (event.seq == seq && event.name == "agent.asked")
+        });
         if events.is_empty() {
             joiner.close();
             break;
@@ -467,7 +531,7 @@ fn rest(
         .next()
         .filter(|message| message.first == seq)
         .ok_or_else(|| refused("refused: that message is no longer in the conversation"))?;
-    let whole = mask(&message.text);
+    let whole = mask(&message);
     let mut part = String::new();
     let (mut taken, mut size) = (0, 0);
     for piece in whole.chars().skip(from) {
@@ -561,13 +625,14 @@ impl Who {
 
 /// A message of the conversation: the numbers of its first and last events, when it was said, by
 /// whom, and its text; `rest`, once a page cut it: the character it goes on from and how many are
-/// left.
+/// left. A reply has its pieces, each with its event's number.
 struct Message {
     first: u64,
     last: u64,
     at: u64,
     who: Who,
     text: String,
+    pieces: Vec<(u64, String)>,
     rest: Option<(usize, usize)>,
 }
 
@@ -713,6 +778,7 @@ impl Joiner {
                     at: event.at,
                     who,
                     text,
+                    pieces: Vec::new(),
                     rest: None,
                 });
             }
@@ -732,13 +798,18 @@ impl Joiner {
         open.pieces.sort_by_key(|(seq, _, _)| *seq);
         let (first, at, _) = open.pieces[0];
         let last = open.pieces[open.pieces.len() - 1].0;
-        let text = open.pieces.into_iter().map(|(_, _, text)| text).collect();
+        let pieces: Vec<(u64, String)> = open
+            .pieces
+            .into_iter()
+            .map(|(seq, _, text)| (seq, text))
+            .collect();
         self.done.push(Message {
             first,
             last,
             at,
             who: Who::Agent,
-            text,
+            text: pieces.iter().map(|(_, text)| text.as_str()).collect(),
+            pieces,
             rest: None,
         });
     }
@@ -766,8 +837,8 @@ fn cut_short(whole: &str) -> (String, Option<(usize, usize)>) {
 /// lengthens counted, and its heading.
 ///
 /// A report is shown whole, up to its bound, unless its escaping makes it longer than half a page.
-fn shown(mut message: Message, mask: &dyn Fn(&str) -> String) -> (Message, usize) {
-    let whole = mask(&message.text);
+fn shown(mut message: Message, mask: &dyn Fn(&Message) -> String) -> (Message, usize) {
+    let whole = mask(&message);
     let count = whole.chars().count();
     let fits = message.who == Who::Report
         && count <= crate::tree::REPORT_CHARS
@@ -792,7 +863,7 @@ fn before_page(
     before: u64,
     count: usize,
     room: usize,
-    mask: &dyn Fn(&str) -> String,
+    mask: &dyn Fn(&Message) -> String,
 ) -> Result<(Vec<Message>, Next), Outcome> {
     let mut joiner = Joiner::new();
     let mut page: Vec<Message> = Vec::new();
@@ -841,8 +912,8 @@ fn before_page(
     Ok((page, next))
 }
 
-/// The messages after the event `after`, said from `since` and before `until`, oldest first, at
-/// most `count` and as many as fit a page.
+/// The messages after the event `after` and up to `until_event`, said from `since` and before
+/// `until`, oldest first, at most `count` and as many as fit a page.
 #[allow(clippy::too_many_arguments)]
 fn after_page(
     daemon: &Daemon,
@@ -850,9 +921,10 @@ fn after_page(
     after: u64,
     since: u64,
     until: Option<u64>,
+    until_event: u64,
     count: usize,
     room: usize,
-    mask: &dyn Fn(&str) -> String,
+    mask: &dyn Fn(&Message) -> String,
 ) -> Result<(Vec<Message>, Next), Outcome> {
     let mut joiner = Joiner::new();
     let mut page: Vec<Message> = Vec::new();
@@ -880,9 +952,10 @@ fn after_page(
         Some(false)
     };
     'reading: loop {
-        let events = daemon
+        let mut events = daemon
             .read(|store| store.agent_events(&session.id, read, BATCH))
             .map_err(failed)?;
+        events.retain(|event| event.seq <= until_event);
         if events.is_empty() {
             break;
         }
@@ -909,7 +982,8 @@ fn after_page(
             }
         }
     }
-    // A reply still open at the end of what is stored is whole: its pieces are recorded at once.
+    // A reply still open at the end of what is stored is shown as far as it goes: what follows is
+    // on the next page, and no secret lies across the two (`tree::readable_to`).
     if !ended && !full {
         joiner.close();
         for message in joiner.done.drain(..) {

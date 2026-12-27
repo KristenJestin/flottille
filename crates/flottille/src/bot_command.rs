@@ -42,6 +42,11 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
+    /// The names a face takes, by family: its head, colour, eyes, what is on its head, mark, temper
+    Looks {
+        #[arg(long)]
+        json: bool,
+    },
     /// Make a bot: a name, a look and its role, which starts empty
     Create {
         name: String,
@@ -58,6 +63,8 @@ pub enum BotAction {
         /// `#rrggbb`, with a mouth when `:mouth` ends it
         #[arg(long)]
         look: Option<String>,
+        #[command(flatten)]
+        worn: crate::looks::Worn,
         /// What it may do alone, and what it asks you first
         #[arg(long)]
         role: Option<String>,
@@ -96,6 +103,8 @@ pub enum BotAction {
         /// `#rrggbb`, with a mouth when `:mouth` ends it
         #[arg(long)]
         look: Option<String>,
+        #[command(flatten)]
+        worn: crate::looks::Worn,
         /// ask, auto or full
         #[arg(long, value_parser = ["ask", "auto", "full"])]
         mode: Option<String>,
@@ -132,14 +141,20 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
-    /// Write a bot's face at rest, drawn as the window draws it, as an SVG or a PNG
+    /// Write a bot's face, drawn as the window draws it: at rest, as an SVG or a PNG, or alive, as
+    /// a sheet of pictures to play
     Face {
         /// Its name or its id
-        bot: String,
+        #[arg(required_unless_present = "look")]
+        bot: Option<String>,
+        /// A sailor instead of a bot: deckhand, sea-dog or dandy
+        #[arg(long, conflicts_with = "bot",
+            value_parser = flottille_face::Sailor::ALL.map(flottille_face::Sailor::name))]
+        look: Option<String>,
         /// Its side, in pixels
         #[arg(long, default_value_t = 128)]
         size: u32,
-        /// The expression drawn: the bot's own now unless given
+        /// The expression drawn: the bot's own now unless given, awake for a sailor
         #[arg(long)]
         expression: Option<String>,
         /// An SVG on the standard output (the default)
@@ -148,11 +163,57 @@ pub enum BotAction {
         /// A PNG on the standard output
         #[arg(long)]
         png: bool,
+        /// The face alive: its pictures in a grid, one PNG written to this file, and how long to
+        /// show each on the standard output
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["svg", "png"])]
+        sheet: Option<std::path::PathBuf>,
+        /// The pixels of a sheet's picture for each of its size, 1 to 4
+        #[arg(long, default_value_t = 1, requires = "sheet")]
+        scale: u32,
+        /// What to play of the sheet, as JSON
+        #[arg(long, requires = "sheet")]
+        json: bool,
+    },
+    /// What the bots listen to of what your programs announce: each subscription, with its last
+    /// events
+    Listens {
+        /// Its name or its id: every bot's when left out
+        bot: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pause, resume or remove a subscription of a bot's to a program
+    Listen {
+        #[command(subcommand)]
+        action: ListenAction,
     },
     /// Remove a bot, its conversation and its settings
     Remove {
         /// Its name or its id
         bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ListenAction {
+    /// It wakes its bot no more, until it is resumed
+    Pause {
+        /// Its number, as `flottille bot listens` gives it
+        subscription: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// It wakes its bot again
+    Resume {
+        subscription: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// It is over
+    Remove {
+        subscription: u64,
         #[arg(long)]
         json: bool,
     },
@@ -185,18 +246,32 @@ fn look_of(
     })
 }
 
+/// The looks of the user's bots, on every machine, but the one of id `but`: what a surprise is
+/// unlike.
+fn looks_of_others(client: &mut Client, but: &Value) -> Result<Vec<Value>> {
+    let listed = client.request("bot.list", json!({}))?;
+    let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
+    let others = bots.iter().filter(|bot| bot["id"] != *but);
+    Ok(others.map(|bot| bot["look"].clone()).collect())
+}
+
+/// The chance of a surprise: another at each call.
+fn chance() -> Result<u32> {
+    Ok(flottille_face::seed_of(&flottille_core::agent::new_id()?))
+}
+
 pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
     let client = || Client::connect_or_start(paths);
     match action {
         BotAction::List { hidden: true, json } => {
             let mut client = client()?;
             let hidden = client.request("bot.hidden", json!({}))?;
-            let listed = client.request("bot.list", json!({}))?;
+            let listed = client.whole("bot.list", json!({}))?;
             say(json, &hidden, || hidden_text(&hidden, &listed));
         }
         BotAction::Hide { bot, json } => {
             let mut client = client()?;
-            let listed = client.request("bot.list", json!({}))?;
+            let listed = client.whole("bot.list", json!({}))?;
             let Some((id, name)) = named(&listed, &bot, &[])? else {
                 return Err(format!("no bot named {bot}").into());
             };
@@ -205,7 +280,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         }
         BotAction::Unhide { bot, json } => {
             let mut client = client()?;
-            let listed = client.request("bot.list", json!({}))?;
+            let listed = client.whole("bot.list", json!({}))?;
             let hidden = ids_of(&client.request("bot.hidden", json!({}))?);
             // A bot that is gone is shown again by its id, as it was kept.
             let (id, name) =
@@ -216,7 +291,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             });
         }
         BotAction::List { json, .. } => {
-            let listed = client()?.request("bot.list", json!({}))?;
+            let listed = client()?.whole("bot.list", json!({}))?;
             say(json, &listed, || {
                 let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
                 if bots.is_empty() {
@@ -229,21 +304,40 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             let shown = client()?.request("bot.show", json!({"bot": bot}))?;
             say(json, &shown, || shown_text(&shown["bot"]));
         }
+        BotAction::Looks { json } => {
+            say(json, &crate::looks::families(), crate::looks::families_text);
+        }
         BotAction::Create {
             name,
             colour,
             icon,
             picture,
             look,
+            worn,
             role,
             model,
             effort,
             json,
         } => {
-            let (look, picture) = look_of(colour, icon, picture, look)?
-                .unwrap_or_else(|| (json!({"colour": "#6366f1"}), None));
-            let mut params = json!({"name": name, "look": look, "role": role.unwrap_or_default()});
-            if let Some(picture) = picture {
+            let role = role.unwrap_or_default();
+            let (mut look, picture) = look_of(colour, icon, picture, look)?.unzip();
+            if !worn.is_empty() || look.as_ref().is_some_and(|look| !look["face"].is_null()) {
+                let others = match worn.surprise {
+                    true => looks_of_others(&mut client()?, &Value::Null)?,
+                    false => Vec::new(),
+                };
+                look = Some(worn.look(
+                    look.as_ref(),
+                    &Value::Null,
+                    &Value::Null,
+                    &others,
+                    &role,
+                    chance()?,
+                )?);
+            }
+            let look = look.unwrap_or_else(|| json!({"colour": "#6366f1"}));
+            let mut params = json!({"name": name, "look": look, "role": role});
+            if let Some(picture) = picture.flatten() {
                 params["picture"] = picture.into();
             }
             if model.is_some() || effort.is_some() {
@@ -259,6 +353,11 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             say(json, &sent, || match sent["waits"].as_str() {
                 // Its machine is off: the message waits here, sent once that machine is back.
                 Some(why) => format!("Kept here until its machine is back: {why}."),
+                None if sent["waits_for"] == "memory" => format!(
+                    "Sent to {}. {}: follow its answer with `flottille watch`.",
+                    sent["bot"]["name"].as_str().unwrap_or_default(),
+                    flottille_protocol::words::READ_ONCE_TIDIED
+                ),
                 None => format!(
                     "Sent to {}: follow its answer with `flottille watch`.",
                     sent["bot"]["name"].as_str().unwrap_or_default()
@@ -273,6 +372,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             icon,
             picture,
             look,
+            worn,
             mode,
             model,
             effort,
@@ -293,11 +393,24 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     params.insert(key.into(), json!(value));
                 }
             }
-            if let Some((look, picture)) = look_of(colour, icon, picture, look)? {
+            let (mut look, picture) = look_of(colour, icon, picture, look)?.unzip();
+            if !worn.is_empty() || look.as_ref().is_some_and(|look| !look["face"].is_null()) {
+                let mut client = client()?;
+                let bot = client.request("bot.show", json!({"bot": bot}))?["bot"].take();
+                let others = match worn.surprise {
+                    true => looks_of_others(&mut client, &bot["id"])?,
+                    false => Vec::new(),
+                };
+                let role = params.get("role").unwrap_or(&bot["role"]);
+                let role = role.as_str().unwrap_or_default();
+                let (had, wore) = (&bot["look"], &bot["worn"]);
+                look = Some(worn.look(look.as_ref(), had, wore, &others, role, chance()?)?);
+            }
+            if let Some(look) = look {
                 params.insert("look".into(), look);
-                if let Some(picture) = picture {
-                    params.insert("picture".into(), json!(picture));
-                }
+            }
+            if let Some(picture) = picture.flatten() {
+                params.insert("picture".into(), json!(picture));
             }
             if [&model, &effort, &sessions_model, &helpers_model]
                 .iter()
@@ -337,24 +450,72 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         }
         BotAction::Face {
             bot,
+            look,
             size,
             expression,
             svg: _,
             png,
+            sheet,
+            scale,
+            json,
         } => {
-            // What the list knows of it draws it: its machine may be another, on or off.
-            let listed = client()?.request("bot.list", json!({}))?;
-            let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
-            // Of several of that name, the machine asked draws its own, as `bot show` shows it.
-            let own: Vec<String> = bots
-                .iter()
-                .filter(|bot| bot["machine"].is_null())
-                .filter_map(|bot| bot["id"].as_str().map(str::to_owned))
-                .collect();
-            let found = named(&listed, &bot, &own)?
-                .and_then(|(id, _)| bots.iter().find(|bot| bot["id"] == id.as_str()))
-                .ok_or_else(|| format!("there is no bot {bot}"))?;
-            let still = still_of(found, expression.as_deref(), size)?;
+            use flottille_window::face::{Sheet, Still};
+            let sailor = look.as_deref().and_then(flottille_face::Sailor::named);
+            let asked = expression.as_deref();
+            // No bot of anyone's: no daemon is asked.
+            let found = if sailor.is_some() {
+                Value::Null
+            } else {
+                let bot = bot.unwrap_or_default();
+                // What the list knows of it draws it: its machine may be another, on or off.
+                let listed = client()?.whole("bot.list", json!({}))?;
+                let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
+                // Of several of that name, the machine asked draws its own, as `bot show` shows it.
+                let own: Vec<String> = bots
+                    .iter()
+                    .filter(|bot| bot["machine"].is_null())
+                    .filter_map(|bot| bot["id"].as_str().map(str::to_owned))
+                    .collect();
+                named(&listed, &bot, &own)?
+                    .and_then(|(id, _)| bots.iter().find(|bot| bot["id"] == id.as_str()))
+                    .cloned()
+                    .ok_or_else(|| format!("there is no bot {bot}"))?
+            };
+            if let Some(file) = sheet {
+                let drawn = match sailor {
+                    Some(sailor) => {
+                        let expression = asked.unwrap_or("awake");
+                        Sheet::sailor(sailor, expression, [size, scale])?
+                    }
+                    None => {
+                        let face = face_of(&found, asked)?;
+                        let (head, colour) = (face.head, face.colour);
+                        let sizes = [size, scale];
+                        Sheet::named(head, colour, face.expression, sizes, face.mouth, face.style)?
+                    }
+                };
+                replace(&file, &drawn.png()?)
+                    .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
+                say(json, &played(&drawn), || {
+                    format!("Wrote {} pictures to {}.", drawn.frames(), file.display())
+                });
+                return Ok(());
+            }
+            let still = match sailor {
+                Some(sailor) => Still::sailor(sailor, asked.unwrap_or("awake"), size)?,
+                None => {
+                    let face = face_of(&found, asked)?;
+                    let (head, colour) = (face.head, face.colour);
+                    Still::named_dressed(
+                        head,
+                        colour,
+                        face.expression,
+                        size,
+                        face.mouth,
+                        face.style,
+                    )?
+                }
+            };
             let mut out = std::io::stdout().lock();
             if png {
                 std::io::Write::write_all(&mut out, &still.png()?)?;
@@ -362,6 +523,30 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                 std::io::Write::write_all(&mut out, still.svg().as_bytes())?;
             }
             std::io::Write::flush(&mut out)?;
+        }
+        BotAction::Listens { bot, json } => {
+            let mut client = client()?;
+            let listed = client.request("bot.listens", json!({"bot": bot}))?;
+            let bots = client.whole("bot.list", json!({}))?;
+            say(json, &listed, || listens_text(&listed, &bots));
+        }
+        BotAction::Listen { action } => {
+            let (method, done, id, json) = match action {
+                ListenAction::Pause { subscription, json } => {
+                    ("bot.listen_pause", "Paused", subscription, json)
+                }
+                ListenAction::Resume { subscription, json } => {
+                    ("bot.listen_resume", "Resumed", subscription, json)
+                }
+                ListenAction::Remove { subscription, json } => {
+                    ("bot.listen_remove", "Removed", subscription, json)
+                }
+            };
+            let answer = client()?.request(method, json!({"listen": id}))?;
+            say(json, &answer, || {
+                let title = answer["listen"]["title"].as_str().unwrap_or_default();
+                format!("{done} {id}, \"{title}\".")
+            });
         }
         BotAction::Remove { bot, json } => {
             let removed = client()?.request("bot.remove", json!({"bot": bot}))?;
@@ -371,13 +556,61 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
     Ok(())
 }
 
-/// The bot's face at rest, `side` px, showing `expression` or the bot's own now: drawn by the
-/// window's code, never a copy of it.
-fn still_of(
-    bot: &Value,
-    expression: Option<&str>,
-    side: u32,
-) -> Result<flottille_window::face::Still> {
+/// `file` holds `bytes`, whole at any moment: written beside it, then renamed over it. One that
+/// cannot be written leaves what was there.
+fn replace(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let folder = file
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let mut new = tempfile::Builder::new()
+        .prefix(".sheet.")
+        .suffix(".new")
+        // As any file the user makes: their umask takes its share.
+        .permissions(std::fs::Permissions::from_mode(0o666))
+        .tempfile_in(folder.unwrap_or(std::path::Path::new(".")))?;
+    new.write_all(bytes)?;
+    new.as_file().sync_all()?;
+    new.persist(file).map(drop).map_err(|failed| failed.error)
+}
+
+/// What a sheet is played by: the size of a picture, where each is in the grid, the scenes, each
+/// with which to show and for how long, and how to vary them.
+fn played(sheet: &flottille_window::face::Sheet) -> Value {
+    let scenes = sheet.scenes.iter().map(|scene| {
+        let play = scene.play.iter();
+        let play = play.map(|(image, ms)| json!({"image": image, "ms": ms}));
+        json!({
+            "name": scene.name,
+            "weight": scene.weight,
+            "play": play.collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "expression": sheet.expression,
+        "width": sheet.cell,
+        "height": sheet.cell,
+        "columns": sheet.columns,
+        "frames": sheet.frames(),
+        "loops": sheet.loops,
+        "pause": sheet.pause,
+        "tempo": flottille_face::TEMPO,
+        "scenes": scenes.collect::<Vec<_>>(),
+    })
+}
+
+/// A bot's face by the names its look keeps, for the window's code to draw.
+struct Face<'a> {
+    head: &'a str,
+    colour: &'a str,
+    expression: &'a str,
+    mouth: bool,
+    style: flottille_window::face::Style,
+}
+
+/// The face of `bot`, showing `expression` or the bot's own now.
+fn face_of<'a>(bot: &'a Value, expression: Option<&'a str>) -> Result<Face<'a>> {
     let name = bot["name"].as_str().unwrap_or_default();
     let Some(face) = bot["look"]["face"].as_object() else {
         let kind = bot["look"]
@@ -395,15 +628,15 @@ fn still_of(
     let state = bot["state"].as_str().unwrap_or_default();
     let expression = expression
         .or_else(|| bot["expression"].as_str())
-        .unwrap_or_else(|| flottille_core::bot::face_expression(state, false, false, false));
+        .unwrap_or_else(|| flottille_core::bot::face_expression(state, false));
     let mouth = face.get("mouth").and_then(Value::as_bool).unwrap_or(false);
-    Ok(flottille_window::face::Still::named(
-        text("head"),
-        text("colour"),
+    Ok(Face {
+        head: text("head"),
+        colour: text("colour"),
         expression,
-        side,
         mouth,
-    )?)
+        style: flottille_window::face::style_of(&bot["look"]["face"]),
+    })
 }
 
 /// The scope as `bot.set` takes it: `all`, or the list of the projects named.
@@ -500,6 +733,91 @@ fn say(json: bool, answer: &Value, text: impl FnOnce() -> String) {
     } else {
         println!("{}", text());
     }
+}
+
+/// The subscriptions `bot.listens` answered, each with its last events, under the name of its bot.
+fn listens_text(listed: &Value, bots: &Value) -> String {
+    let listens = listed["listens"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut lines: Vec<String> = Vec::new();
+    if listens.is_empty() {
+        lines.push("No bot listens to a program. Ask one to, in words.".into());
+    }
+    for listen in listens {
+        let text = |key: &str| listen[key].as_str().unwrap_or_default();
+        let bot = named(bots, text("bot"), &[]).ok().flatten();
+        let events = match listen["events"].as_array() {
+            Some(names) => names
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            None => "all its events".into(),
+        };
+        let condition = match listen["only_when"].as_str() {
+            Some(condition) => format!(", only when {condition}"),
+            None => String::new(),
+        };
+        let paused = match listen["paused"] == true {
+            true => " (paused)",
+            false => "",
+        };
+        lines.push(format!(
+            "{}  {}  {}: {} {events}{condition}{paused}",
+            listen["id"],
+            bot.map_or_else(|| text("bot").to_owned(), |(_, name)| name),
+            text("title"),
+            text("program"),
+        ));
+        if !text("note").is_empty() {
+            lines.push(format!("    Note: {}", text("note")));
+        }
+        if !listen["too_many"].is_null() {
+            lines.push(format!(
+                "    Too many: {} held back in an hour, {} wakes",
+                listen["too_many"]["held_back"], listen["too_many"]["woken"]
+            ));
+        }
+        if !listen["lost"].is_null() {
+            lines.push(format!(
+                "    {} announcements lost in an hour, too many at once or malformed",
+                listen["lost"]["count"]
+            ));
+        }
+        let last = listen["last"].as_array().map_or(&[][..], Vec::as_slice);
+        if last.is_empty() {
+            lines.push("    Nothing heard yet".into());
+        }
+        lines.extend(last.iter().map(|row| format!("    {}", heard_text(row))));
+    }
+    if let Some(why) = listed["deaf"].as_str() {
+        lines.push(format!(
+            "This machine hears nothing of its own: {why}. What your other machines hear still \
+             comes."
+        ));
+    }
+    lines.join("\n")
+}
+
+/// `2026-12-27T14:05:00Z  Finished {"score":78}, held back by its condition`.
+fn heard_text(row: &Value) -> String {
+    let text = |key: &str| row[key].as_str().unwrap_or_default();
+    let at = crate::session_read::shown_date(row["at"].as_u64().unwrap_or_default());
+    let mut line = format!("{at}  {} {}", text("name"), text("data"))
+        .trim_end()
+        .to_owned();
+    if let Some(machine) = row["machine"].as_str() {
+        line.push_str(&format!(", on {machine}"));
+    }
+    if row["count"].as_u64().unwrap_or(1) > 1 {
+        line.push_str(&format!(", {} times", row["count"]));
+    }
+    line.push_str(match row["held"].as_str() {
+        Some("condition") => ", held back by its condition",
+        Some("too_many") => ", held back: too many",
+        Some(_) => ", not told yet",
+        None => "",
+    });
+    line
 }
 
 /// What a bot's state is called.

@@ -1559,13 +1559,13 @@ fn the_release_attaches_the_face_fixture_the_window_checks_as_face_fixture_of_it
     let output = package("0.7.0-beta.1", &binary, out.path());
 
     assert!(output.status.success(), "{output:?}");
-    // The file `phone.rs` holds the window to, by the name it gives it.
-    let checked = std::fs::read_to_string(tool("crates/flottille-window/src/face/phone.rs"))
+    // The file `phone.rs` holds the model to, by the name it gives it.
+    let checked = std::fs::read_to_string(tool("crates/flottille-face/src/phone.rs"))
         .unwrap()
         .lines()
         .find_map(|line| line.strip_prefix("const FIXTURE: &str = \""))
         .and_then(|rest| rest.strip_suffix("\";"))
-        .map(|path| format!("crates/flottille-window/{path}"))
+        .map(|path| format!("crates/flottille-face/{path}"))
         .expect("phone.rs names its fixture");
     let script = std::fs::read_to_string(tool("tools/package.sh")).unwrap();
     assert!(
@@ -6126,44 +6126,21 @@ fn the_rust_suite_runs_when_anything_else_changed_too() {
 }
 
 #[test]
-fn a_change_of_either_face_runs_the_tie_of_the_other() {
-    // The window's face and the fixture both faces are held to (#2027): the Android job runs,
-    // whose `FaceFixtureTest` reads them.
-    for paths in [
-        &["crates/flottille-window/src/face/model.rs"][..],
-        &["crates/flottille-window/src/face/life.rs"],
-        &["crates/flottille-window/src/face/phone.txt"],
+fn a_change_of_the_faces_model_runs_the_phone_which_draws_from_it() {
+    for path in [
+        "crates/flottille-face/src/model.rs",
+        "crates/flottille-face/src/life.rs",
+        "crates/flottille-face/src/worn/sailor.rs",
     ] {
         assert_eq!(
-            decision("android", "pull_request", paths),
+            decision("android", "pull_request", &[path]),
             "android=true",
-            "{paths:?}"
+            "{path}"
         );
     }
-    assert_eq!(
-        decision(
-            "android",
-            "pull_request",
-            &["crates/flottille-window/src/shell.rs"]
-        ),
-        "android=false"
-    );
-    // The phone's face: the Rust suite runs, and the window's unit tests, whose `face::phone`
-    // holds the window to the same fixture the phone's face must follow.
-    let face = "apps/android/app/src/main/java/org/flottille/app/face/Life.kt";
-    assert_eq!(suite_needed("pull_request", &[face]), "rust=true");
-    assert_eq!(
-        suite_needed(
-            "pull_request",
-            &["apps/android/app/src/main/java/org/flottille/app/Bots.kt"]
-        ),
-        "rust=false",
-        "the rest of the app runs no Rust"
-    );
-    assert_eq!(
-        selected_tests(&["crates/flottille-window/src/lib.rs"], &[face], &[], ""),
-        "-p flottille-window --lib"
-    );
+    // The phone holds no model of its own (#2471): what paints it runs no Rust.
+    let face = "apps/android/app/src/main/java/org/flottille/app/face/Face.kt";
+    assert_eq!(suite_needed("pull_request", &[face]), "rust=false");
 }
 
 #[test]
@@ -6171,7 +6148,7 @@ fn a_pull_request_runs_android_only_when_the_phone_changes() {
     for path in [
         "apps/android/README.md",
         "crates/flottille-mobile/src/lib.rs",
-        "crates/flottille-window/src/face/model.rs",
+        "crates/flottille-face/src/model.rs",
         ".github/workflows/ci.yml",
     ] {
         assert_eq!(
@@ -7146,6 +7123,7 @@ fn a_changed_rs_file_selects_the_rules_that_read_the_sources() {
     let all = "--bin flottille --test group_daemon --test window_rules --test the_pointer \
 --test the_rule -E !binary(=group_daemon)|test(/^window_parity::/)\
 |test(=protocol::every_method_the_sources_name_is_catalogued)\
+|test(=protocol::no_source_prunes_the_worktrees)\
 |test(=protocol::every_method_has_a_class)\
 |test(=release::every_test_file_is_declared_by_exactly_one_group)\
 |test(=release::every_path_a_group_declares_is_a_file_that_exists)";

@@ -575,6 +575,43 @@ fn a_waiting_card_says_the_call_on_one_line_and_its_class_and_reason_on_the_next
     );
 }
 
+#[gpui_kit::test]
+fn a_task_s_request_of_a_version_that_kept_no_line_shows_it_once_asked_again(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (lead, mcp) = lead(&user);
+    let file = user.project_file("app");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("\n[commands.mark]\nline = \"touch made.txt\"\nask_before_running = true\n");
+    std::fs::write(&file, text).unwrap();
+    let known = held_number(mcp.call("run", json!({"task": "mark"})));
+    // As 0.7.3 wrote it: the name alone.
+    let path = user.path("state/flottille/flottille.db");
+    let mut store = flottille_core::store::Store::open(&path).unwrap();
+    let mut before = store.request(known).unwrap().unwrap();
+    before.call_key = None;
+    before.kind = flottille_core::approval::Kind::Call;
+    before.says = Vec::new();
+    before.does = Some(Vec::new());
+    before.digest = None;
+    let number = store.ask(&before).unwrap().0.number;
+    drop(store);
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    user.asked_again(number);
+
+    let (shell, cx) = open_session(&user, &lead, 1440., cx);
+    until(&shell, cx, "the card is in the rail", |cx| {
+        has(format!("allow-{number}"), cx)
+    });
+
+    let shown = label(format!("approval-says-{number}-0"), cx).unwrap();
+    assert!(shown.contains("`touch made.txt`"), "{shown}");
+    // In place of the call, which says the name alone.
+    assert!(!has(format!("approval-call-{number}"), cx));
+}
+
 // 1440 px is enough: the card has the rail's own width (`RAIL`), in the rail of a wide window
 // and in the drawer a narrow one opens, so the window's width does not decide where its text
 // breaks. The line the conversation keeps for the request is at the window's width: its test

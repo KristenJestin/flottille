@@ -1785,3 +1785,60 @@ fn a_repeated_call_of_the_small_model_with_the_same_instructions_reads_them_from
     // The instructions are the same text, before the call judged: all of them come from the cache.
     assert_eq!(judged[1], (Some(0), Some(written)), "{judged:?}");
 }
+
+/// `session` in the project folder, where a task is judged, its project having the task `api`.
+fn with_a_task(user: &User, line: &str) -> (Mcp, PathBuf) {
+    let (_, mcp, folder) = session(user, true);
+    user.call(
+        "task.add",
+        json!({"project": "app", "name": "api", "line": line}),
+    )
+    .unwrap();
+    (mcp, folder)
+}
+
+#[test]
+fn the_judge_reads_the_line_of_a_task() {
+    let user = User::with_fake_agent().with_allowing_judge();
+    let (mcp, folder) = with_a_task(&user, "touch made.txt");
+
+    done(mcp.call("run", json!({"task": "api"})));
+
+    assert!(folder.join("made.txt").exists());
+    let prompts = judge_prompts(&user);
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].contains("It runs the task api: `touch made.txt` (in the project folder)"),
+        "{}",
+        prompts[0]
+    );
+}
+
+#[test]
+fn a_task_edited_while_it_was_judged_is_not_run() {
+    let user = User::with_fake_agent().with_judge(json!([
+        {"wait": 3000},
+        {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
+    ]));
+    let (mcp, folder) = with_a_task(&user, "touch read.txt");
+
+    let answer = std::thread::scope(|scope| {
+        let call = scope.spawn(|| mcp.call("run", json!({"task": "api"})));
+        eventually("the judge asked", || !judge_prompts(&user).is_empty());
+        user.call(
+            "task.edit",
+            json!({"project": "app", "name": "api", "line": "touch other.txt"}),
+        )
+        .unwrap();
+        call.join().unwrap()
+    });
+
+    assert!(answer.error, "it ran: {}", answer.text);
+    assert!(
+        answer.text.contains("changed since the call was judged"),
+        "{}",
+        answer.text
+    );
+    assert!(!folder.join("read.txt").exists());
+    assert!(!folder.join("other.txt").exists());
+}

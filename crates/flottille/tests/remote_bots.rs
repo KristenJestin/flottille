@@ -233,6 +233,81 @@ fn a_message_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_onc
     );
 }
 
+/// A bot of the server's, which is off since pc listed it, and two messages two commands of pc's
+/// wrote to it: its id.
+fn written_twice(pc: &Machine, server: &Machine) -> String {
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(pc, &id).is_some());
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    pc.wait_for("server", "offline");
+    // Each command numbers its requests from 1.
+    for message in ["hello first", "hello second"] {
+        let sent = pc.on("server", &["bot", "send", &id, message]);
+        let said = String::from_utf8_lossy(&sent.stdout);
+        assert!(
+            sent.status.success() && said.starts_with("Kept here until its machine is back: "),
+            "{said}{}",
+            String::from_utf8_lossy(&sent.stderr)
+        );
+    }
+    id
+}
+
+/// Both messages of [`written_twice`] reach the bot once its machine is back, in order, each once.
+fn both_told(server: &Machine, id: &str) {
+    server.user.status();
+    let told = || {
+        let shown = server.user.call("agent.show", json!({"agent": id}));
+        shown.map(|shown| said_to(&shown)).unwrap_or_default()
+    };
+    eventually("the last message reaches the bot", || {
+        told().contains("hello second")
+    });
+    let told = told();
+    assert_eq!(told.matches("hello first").count(), 1, "{told}");
+    assert_eq!(told.matches("hello second").count(), 1, "{told}");
+    assert!(
+        told.find("hello first") < told.find("hello second"),
+        "{told}"
+    );
+}
+
+#[test]
+fn two_messages_of_two_commands_to_a_bot_of_a_machine_that_is_off_are_both_told() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    let id = written_twice(&pc, &server);
+    both_told(&server, &id);
+}
+
+#[test]
+fn a_message_an_earlier_version_kept_for_a_machine_that_is_off_is_still_sent() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    let id = written_twice(&pc, &server);
+    // The first as an earlier version named it: by its request's number.
+    assert!(pc.user.run(&["daemon", "stop"]).status.success());
+    let store = rusqlite::Connection::open(pc.user.path("state/flottille/flottille.db")).unwrap();
+    let renamed = store
+        .execute(
+            "UPDATE outbox SET id = 'write-' || substr(machine, 1, 16) || '-1' \
+             WHERE seq = (SELECT min(seq) FROM outbox WHERE id LIKE 'write-%')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(renamed, 1);
+    drop(store);
+    pc.user.status();
+    both_told(&server, &id);
+}
+
 /// What the user wrote to an agent, as the conversation `shown` gives it.
 fn said_to(shown: &Value) -> String {
     shown["events"]
@@ -433,7 +508,10 @@ fn a_face_look_is_the_same_on_another_machine() {
         ],
     ));
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
-    let face = |head: &str, colour: &str| json!({"face": {"head": head, "colour": colour}});
+    let face = |head: &str, colour: &str| {
+        json!({"face": {"head": head, "colour": colour, "eyes": "round", "top": "none",
+            "mark": "none", "temper": "calm"}})
+    };
     assert_eq!(listed(&server, &id).unwrap()["look"], face("egg", "orange"));
     eventually("the pc lists the server's bot with its face", || {
         listed(&pc, &id).is_some_and(|bot| bot["look"] == face("egg", "orange"))
@@ -498,22 +576,21 @@ fn a_bot_s_face_is_the_one_its_machine_says_on_another_machine() {
         .user
         .call("bot.send", json!({"bot": id, "message": "ponder"}))
         .unwrap();
-    eventually("thinking on the server and on the pc", || {
-        face_on(&server).as_deref() == Some("thinking")
-            && face_on(&pc).as_deref() == Some("thinking")
+    eventually("busy on the server and on the pc", || {
+        face_on(&server).as_deref() == Some("busy") && face_on(&pc).as_deref() == Some("busy")
     });
     std::fs::write(server.user.path("fake").join("thought"), "").unwrap();
-    eventually("busy on the pc once it acts", || {
-        face_on(&pc).as_deref() == Some("busy")
-    });
     std::fs::write(server.user.path("fake").join("release"), "").unwrap();
     eventually("awake on the pc after its turn", || {
+        // What it told is seen.
+        let read = json!({"session": id});
+        server.user.call("notifications.read", read).unwrap();
         face_on(&pc).as_deref() == Some("awake")
     });
 }
 
 #[test]
-fn a_machine_of_before_still_lists_the_bots_of_another_while_one_thinks() {
+fn a_machine_that_knows_no_face_still_lists_the_bots_of_another_while_one_works() {
     // The pc refuses the faces as a machine that does not know them does.
     let before = agent_user().with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "faces");
     let (_hub, pc, server) = pc_and_server_on(Machine::of(before), pondering_user());
@@ -525,10 +602,10 @@ fn a_machine_of_before_still_lists_the_bots_of_another_while_one_thinks() {
         .user
         .call("bot.send", json!({"bot": id, "message": "ponder"}))
         .unwrap();
-    eventually("thinking on the server", || {
-        listed(&server, &id).is_some_and(|bot| bot["expression"] == "thinking")
+    eventually("busy on the server", || {
+        listed(&server, &id).is_some_and(|bot| bot["expression"] == "busy")
     });
-    // Its list still comes while the bot thinks: its state; no face said, which a client gives by
+    // Its list still comes while the bot works: its state; no face said, which a client gives by
     // its state and what its bell counts.
     eventually("the pc lists it working", || {
         listed(&pc, &id).is_some_and(|bot| bot["state"] == "working" && bot["expression"].is_null())
@@ -550,6 +627,146 @@ fn a_machine_of_before_still_lists_the_bots_of_another_while_one_thinks() {
     eventually("the pc lists the new bot", || listed(&pc, &bea).is_some());
 }
 
+/// The bot of the server that tells the user something, nobody at its page: what the pc shows of it.
+fn told_there(pc: &Machine, server: &Machine) -> String {
+    let id = face_bot(pc, server);
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "status"}))
+        .unwrap();
+    eventually("unread on the server", || {
+        listed(server, &id).is_some_and(|bot| bot["expression"] == "unread")
+    });
+    id
+}
+
+/// A server whose bots tell the user where the export is.
+fn telling_user() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "status", "do": [
+        {"mcp": {"tool": "tell", "arguments": {"text": "The export is merged."}}},
+        {"say": "Told the user."}]}]}));
+    user
+}
+
+#[test]
+fn a_message_seen_on_any_machine_takes_the_unread_face_away() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), telling_user());
+    add_app(&server.user);
+    let id = told_there(&pc, &server);
+    eventually("unread on the pc, since the message came", || {
+        listed(&pc, &id).is_some_and(|bot| {
+            bot["expression"] == "unread"
+                && bot["unread_since"] == listed(&server, &id).unwrap()["unread_since"]
+        })
+    });
+
+    // Its page comes in front on the pc: seen for every machine.
+    let row = format!("{id}@server");
+    let _window = common::desktop::Window::open(&pc.user, true, Some(&row));
+    for machine in [&server, &pc] {
+        eventually("awake once it is seen", || {
+            listed(machine, &id).is_some_and(|bot| bot["expression"] == "awake")
+        });
+    }
+}
+
+#[test]
+fn a_machine_of_before_is_told_a_face_it_knows() {
+    // The pc says it is a 0.7.3.
+    let before = agent_user().with_env(
+        "FLOTTILLE_TEST_LINK_HELLO",
+        &json!({"flottille": "0.7.3", "protocols": [flottille_protocol::PROTOCOL]}).to_string(),
+    );
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(before), telling_user());
+    add_app(&server.user);
+    let id = told_there(&pc, &server);
+    eventually("the pc told it is at rest", || {
+        listed(&pc, &id).is_some_and(|bot| bot["expression"] == "awake")
+    });
+    assert_eq!(listed(&pc, &id).unwrap()["unread_since"], Value::Null);
+}
+
+#[test]
+fn a_client_of_before_served_over_a_link_is_told_a_face_it_knows() {
+    // The client's build is its link's: here the pc's command line, of 0.7.3, reads the server as a
+    // phone does.
+    let before = agent_user().with_env(
+        "FLOTTILLE_TEST_LINK_HELLO",
+        &json!({"flottille": "0.7.3", "protocols": [flottille_protocol::PROTOCOL]}).to_string(),
+    );
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(before), telling_user());
+    add_app(&server.user);
+    let id = told_there(&pc, &server);
+
+    // Each answer that says a bot.
+    let shown = json_of(pc.on("server", &["bot", "show", &id, "--json"]));
+    assert_eq!(shown["bot"]["expression"], "awake", "{shown}");
+    assert!(shown["bot"].get("unread_since").is_none(), "{shown}");
+    let bots = json_of(pc.on("server", &["bot", "list", "--json"]));
+    let ada = bots["bots"].as_array().unwrap().iter();
+    let ada = ada.clone().find(|bot| bot["id"] == id.as_str()).unwrap();
+    assert_eq!(ada["expression"], "awake", "{ada}");
+
+    // And its events, from the first.
+    let watch = pc.user.watch(&["--machine", "server", "--after", "0"]);
+    let worked = std::cell::Cell::new(false);
+    let said = watch.until(|event| {
+        let its = event["name"] == "bot.state" && event["data"]["bot"] == id.as_str();
+        worked.set(worked.get() || its && event["data"]["expression"] == "busy");
+        its && worked.get() && event["data"]["state"] == "at_rest"
+    });
+    for event in said.iter().filter(|event| event["name"] == "bot.state") {
+        assert_ne!(event["data"]["expression"], "unread", "{event}");
+        assert!(event["data"].get("unread_since").is_none(), "{event}");
+    }
+    // The server's own clients are told all of it.
+    assert_eq!(listed(&server, &id).unwrap()["expression"], "unread");
+}
+
+#[test]
+fn a_reaction_is_played_on_every_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&server.user);
+    let id = face_bot(&pc, &server);
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&server.user, opened);
+    eventually("at rest", || {
+        listed(&server, &id).is_some_and(|bot| bot["state"] == "at_rest")
+    });
+    let mcp = Mcp::initialize(&url, &authorization);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let done = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": task, "state": "done",
+            "proof": "https://forge.example/app/pull/7"}),
+    );
+    assert!(!done.error, "{}", done.text);
+    let watch = pc.user.watch(&["--after", "0"]);
+    let said = watch.until(|event| event["name"] == "bot.reaction");
+    let mut said = said.last().unwrap()["data"].clone();
+    said.as_object_mut()
+        .unwrap()
+        .retain(|key, _| key != "device");
+    assert_eq!(
+        said,
+        json!({"bot": id, "machine": "server", "reaction": "done"})
+    );
+}
+
 /// The bot `name` made on `machine` with `look`: its id.
 fn made_with(machine: &Machine, name: &str, look: Value) -> String {
     machine
@@ -569,11 +786,13 @@ fn a_bot_of_another_machine_has_its_appearance_in_the_list() {
     let looks = [
         (
             json!({"face": {"head": "dome", "colour": "teal", "mouth": true}}),
-            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true}),
+            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": true,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
         ),
         (
             json!({"face": {"head": "cloud", "colour": "#1a1a2e"}}),
-            json!({"kind": "face", "head": "cloud", "colour": "#1a1a2e", "mouth": false}),
+            json!({"kind": "face", "head": "cloud", "colour": "#1a1a2e", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
         ),
         (
             json!({"icon": {"name": "terminal", "colour": "blue"}}),
@@ -616,7 +835,8 @@ fn a_bot_of_a_machine_that_is_off_has_its_appearance() {
     let off = listed(&pc, &id).unwrap();
     assert_eq!(
         off["appearance"],
-        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false}),
+        json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null}),
         "{off}"
     );
     assert_eq!(off["expression"], "offline", "{off}");
@@ -653,6 +873,13 @@ fn bot_face_draws_a_bot_of_another_machine() {
     // By its name and by its id, with no `--machine`.
     assert_eq!(drawn(&pc, &["ada"]), still("dome", "teal", "awake"));
     assert_eq!(drawn(&pc, &[&id]), still("dome", "teal", "awake"));
+    // Alive too, from its look.
+    let file = pc.user.path("sheet.png");
+    let to = file.to_str().unwrap();
+    let said = drawn(&pc, &[&id, "--size", "32", "--sheet", to, "--json"]);
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((&said["width"], &said["loops"]), (&json!(32), &json!(true)));
+    assert!(std::fs::read(file).unwrap().starts_with(b"\x89PNG"));
 
     // A bot of the machine asked goes first by its name; the other one is drawn by its id.
     made_with(
@@ -750,4 +977,109 @@ fn the_messages_of_a_bot_of_another_machine() {
         page["messages"][1]["text"], "Hello from the **server**.",
         "{page}"
     );
+}
+
+/// #2436: what the user writes from another machine is taken at once too, while the bot files its
+/// memory: that turn is cut.
+#[test]
+fn a_message_from_another_machine_during_the_memory_turn_of_a_bot_is_taken_at_once() {
+    // Its daemon stopped as the test ends, the turn that hangs is cut at once.
+    let server = User::with_fake_agent().with_env("FLOTTILLE_STOP_COMPACTION_MS", "500");
+    server.fake_script(json!({"turns": [
+        {"when": "Before Flottille compacts your conversation", "do": [{"hang": true}]},
+        {"when": "FULL", "do": [{"say": "A long piece of work."},
+            {"usage": {"used": 145_000, "size": 200_000}}]},
+        {"when": "again", "do": [{"say": "Here again."}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server);
+    add_app(&server.user);
+    let made = json_of(pc.on(
+        "server",
+        &["bot", "create", "Ada", "--colour", "#4f8cf7", "--json"],
+    ));
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    pc.on("server", &["bot", "send", &id, "FULL"]);
+    let prompted = |words: &str| {
+        server
+            .user
+            .received_requests("session/prompt")
+            .iter()
+            .any(|prompt| prompt.to_string().contains(words))
+    };
+    eventually("its memory-first turn", || {
+        prompted("Before Flottille compacts your conversation")
+    });
+
+    pc.on("server", &["bot", "send", &id, "again"]);
+    eventually("its answer", || {
+        said(
+            &server
+                .user
+                .call("agent.show", json!({"agent": id}))
+                .unwrap(),
+        )
+        .contains("Here again.")
+    });
+    assert_eq!(server.user.received_requests("session/new").len(), 1);
+}
+
+/// The look of a face that wears something of each family.
+fn worn_look() -> Value {
+    json!({"face": {"head": "squircle", "colour": "#12ab34", "mouth": true, "eyes": "glossy",
+        "top": "scientist", "mark": "moustache", "temper": "dreamy"}})
+}
+
+#[test]
+fn a_look_keeps_its_eyes_its_hat_its_mark_and_its_temper() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&server.user);
+    let id = made_with(&server, "Ada", worn_look());
+    eventually("the pc lists it with all it wears", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == worn_look())
+    });
+    assert_eq!(
+        listed(&pc, &id).unwrap()["appearance"],
+        listed(&server, &id).unwrap()["appearance"]
+    );
+    assert_eq!(
+        drawn(&pc, &[&id, "--expression", "busy"]),
+        drawn(&server, &[&id, "--expression", "busy"])
+    );
+
+    // One of them changed from the pc, on its machine: the pc follows.
+    let set = pc.on("server", &["bot", "set", "Ada", "--top", "none"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let mut bare = worn_look();
+    bare["face"]["top"] = "none".into();
+    eventually("the hat taken off on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == bare)
+    });
+
+    // Its machine off, it is drawn as it was.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    eventually("the bot offline on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "offline")
+    });
+    assert_eq!(listed(&pc, &id).unwrap()["look"], bare);
+}
+
+#[test]
+fn a_machine_of_before_draws_the_head_and_the_colour_it_knows() {
+    // The pc refuses what the faces wear as a machine that does not know it does, and its list of
+    // bots has the bound of a look every released machine has.
+    let before = agent_user().with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "looks");
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(before), agent_user());
+    add_app(&server.user);
+    let id = made_with(&server, "Ada", worn_look());
+    let known = json!({"face": {"head": "squircle", "colour": "#12ab34", "mouth": true}});
+    eventually("the pc lists it by what it knows", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == known)
+    });
+    // And goes on: its list was never refused.
+    let bea = made_with(&server, "Bea", json!({"colour": "#4f8cf7"}));
+    eventually("the pc lists the next one", || listed(&pc, &bea).is_some());
 }

@@ -454,6 +454,11 @@ fn busy(daemon: &Daemon) -> Result<bool, Failure> {
     let agents = daemon
         .read(Store::agents)
         .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+    // One that waits for a disk may wait for days, and waits again after the restart.
+    let preparing = daemon.preparing.lock().unwrap().clone();
+    let preparing = preparing
+        .into_iter()
+        .any(|id| !crate::workspaces::waits(daemon, id));
     Ok(agents
         .iter()
         .any(|agent| matches!(agent.state, AgentState::Starting | AgentState::Working))
@@ -461,7 +466,7 @@ fn busy(daemon: &Daemon) -> Result<bool, Failure> {
         || crate::extensions::a_review_goes_on(daemon)
         || daemon.updates.holds.load(Ordering::SeqCst) > 0
         || !daemon.step_outputs.lock().unwrap().is_empty()
-        || !daemon.preparing.lock().unwrap().is_empty()
+        || preparing
         || daemon.updates.state.lock().unwrap().downloading.is_some())
 }
 

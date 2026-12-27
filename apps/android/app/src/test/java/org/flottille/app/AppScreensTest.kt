@@ -217,6 +217,23 @@ class AppScreensTest {
         rule.onNodeWithTag("hub").assertTextContains("unreachable since 22:20", substring = true)
     }
 
+    /** #2481: what a machine of a released version cannot give is said where the user is, once. */
+    @Test
+    fun what_a_machine_cannot_give_is_said_once_as_a_toast() {
+        val missing = "server: Some sessions are not shown: the Flottille of that machine is too old to give them all. Update it there to see them."
+        val phone = FakePhone(joined(machines = listOf(machine("server"))))
+        start(phone)
+        rule.onNodeWithText(missing).assertDoesNotExist()
+
+        phone.state.value = phone.state.value.copy(said = listOf(missing))
+        rule.onNodeWithText(missing).assertIsDisplayed()
+
+        // Another sentence comes alone: the first is not said again.
+        phone.state.value = phone.state.value.copy(said = listOf(missing, "server refused to send its events: busy"))
+        rule.onNodeWithText("server refused to send its events: busy").assertIsDisplayed()
+        rule.onNodeWithText(missing).assertDoesNotExist()
+    }
+
     @Test
     fun the_hub_dialled_again_says_reconnecting_with_the_last_reason_under_it() {
         val lost = "the session to the hub at hub.example.net:443 ended: software caused connection abort (os error 103)"
@@ -373,21 +390,19 @@ class AppScreensTest {
         rule.onNodeWithTag("open-settings").performClick()
 
         // This device's name and role, and the members; no way to add a device from a phone.
-        rule.onNodeWithTag("this-device").assertTextContains("pixel", substring = true)
-        rule.onNodeWithTag("this-device").assertTextContains("controller", substring = true)
+        rule.onNodeWithTag("member:pixel").assertTextContains("This phone").assertTextContains("Controller")
         rule.onNodeWithTag("member:server").assertIsDisplayed()
-        rule.onNodeWithTag("member:pixel").assertIsDisplayed()
         rule.onNodeWithText("Add a device").assertDoesNotExist()
 
         // Asked once: nothing is removed until the question is answered, and Cancel keeps it.
-        rule.onNodeWithText("Remove this device").performClick()
-        rule.onNodeWithText("Remove this device?").assertIsDisplayed()
+        rule.onNodeWithText("Remove this phone").performClick()
+        rule.onNodeWithText("Remove this phone?").assertIsDisplayed()
         assertEquals(0, phone.leaves)
         rule.onNodeWithText("Cancel").performClick()
-        rule.onNodeWithText("Remove this device?").assertDoesNotExist()
+        rule.onNodeWithText("Remove this phone?").assertDoesNotExist()
         assertEquals(0, phone.leaves)
 
-        rule.onNodeWithText("Remove this device").performClick()
+        rule.onNodeWithText("Remove this phone").performClick()
         rule.onNodeWithText("Remove").performClick()
         assertEquals(1, phone.leaves)
         // The phone is no member any more: it offers to join again, and says why.
@@ -408,6 +423,6 @@ class AppScreensTest {
         rule.onNodeWithTag("settings-back").assert(hasContentDescription("Back"))
         rule.onAllNodesWithText("Back").assertCountEquals(0)
         rule.onNodeWithTag("settings-back").performClick()
-        rule.onNodeWithTag("this-device").assertDoesNotExist()
+        rule.onNodeWithTag("settings").assertDoesNotExist()
     }
 }

@@ -28,13 +28,23 @@ fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    window_from(Path::new(env!("CARGO_BIN_EXE_flottille")), user, cx)
+}
+
+/// [`window`], run from `binary` as an installed one is from the daemon's: while the daemon starts
+/// again, a connection of the window's may start one first, from the window's own binary.
+fn window_from<'a>(
+    binary: &Path,
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let env = Environment {
         os_release: user.path("os-release"),
         state_home: user.path("state"),
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
-    let connect: flottille_window::link::Connect = Arc::new(user.connector());
+    let connect: flottille_window::link::Connect = Arc::new(user.connector_through(binary));
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(1280.), px(2400.)));
     (shell, cx)
@@ -379,7 +389,7 @@ fn restart_to_update_with_no_session_offers_restart_now(cx: &mut TestAppContext)
     staged_beside(&binary.path);
     let pid = user.status()["pid"].clone();
     let this = shown(&user)["version"].as_str().unwrap().to_owned();
-    let (shell, cx) = window(&user, cx);
+    let (shell, cx) = window_from(&binary.path, &user, cx);
     shell.update_in(cx, |shell, window, cx| {
         shell.open_settings_at(flottille_window::settings::Reveal::Version, window, cx)
     });
@@ -445,7 +455,7 @@ fn restart_from_the_popover_with_no_session_offers_restart_now(cx: &mut TestAppC
     start_through(&user, &binary.path);
     staged_beside(&binary.path);
     let pid = user.status()["pid"].clone();
-    let (shell, cx) = window(&user, cx);
+    let (shell, cx) = window_from(&binary.path, &user, cx);
     until(&shell, cx, "the top bar offers the restart", |cx| {
         label(cx, "update").as_deref() == Some("Ready: restart to update")
     });

@@ -1050,6 +1050,64 @@ fn agent_show_pages_from_either_end_and_says_when_more_remain() {
     assert_eq!(earlier, all[..all.len() - 1000]);
 }
 
+#[test]
+fn a_page_with_an_event_that_cannot_be_read_still_says_more_remain() {
+    let user = User::with_fake_agent();
+    let says: Vec<Value> = (0..1200).map(|n| json!({"say": format!("{n} ")})).collect();
+    user.fake_script(json!({"turns": [{"when": "talk", "do": says}]}));
+    project(&user);
+    let (id, after) = run(&user, json!({"message": "talk"}));
+    events_until(&user, &id, after, "agent.turn_ended");
+    let page = |params: Value| {
+        let mut params = params;
+        params["agent"] = id.clone().into();
+        let shown = user.call("agent.show", params).unwrap();
+        let seqs: Vec<u64> = shown["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_u64().unwrap())
+            .collect();
+        (seqs, shown["more"].clone())
+    };
+    let (first, _) = page(json!({}));
+    let (rest, _) = page(json!({"after": first.last()}));
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .busy_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let broken = |up_to: u64, from: u64| {
+        store
+            .execute(
+                "UPDATE events SET data = 'not json' WHERE seq IN \
+                 (SELECT seq FROM agent_events WHERE agent = ?1 AND seq BETWEEN ?2 AND ?3)",
+                rusqlite::params![id, from, up_to],
+            )
+            .unwrap();
+    };
+
+    // One of a full page, read from either end.
+    broken(first[500], first[500]);
+    let (read, more) = page(json!({}));
+    assert_eq!((read.len(), more), (999, json!(true)), "newer ones remain");
+    let (read, more) = page(json!({"before": u64::MAX}));
+    assert_eq!((read.len(), more), (999, json!(true)), "older ones remain");
+
+    // A whole page: the next one is read.
+    broken(first[999], first[0]);
+    let (read, more) = page(json!({}));
+    assert_eq!((read, more), (rest.clone(), json!(false)));
+    broken(*rest.last().unwrap(), first[1]);
+    store
+        .execute(
+            "UPDATE events SET data = '{}' WHERE seq = ?1",
+            rusqlite::params![first[0]],
+        )
+        .unwrap();
+    let (read, more) = page(json!({"before": u64::MAX}));
+    assert_eq!((read, more), (vec![first[0]], json!(false)));
+}
+
 // Ending and resuming a root (#109): a root the user stopped keeps its session, and `agent.resume`
 // opens it again, as a released agent's process does.
 

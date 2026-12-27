@@ -103,9 +103,11 @@ pub enum WorkspaceAction {
 pub fn run(paths: &Paths, action: WorkspaceAction) -> Result<ExitCode> {
     let mut client = Client::connect_or_start(paths)?;
     let mut ask = |method: &str, params: Value| {
-        client
-            .request(method, params)
-            .map_err(|error| Box::<dyn std::error::Error>::from(in_full(paths, &error.to_string())))
+        match method {
+            "workspace.list" => client.whole(method, params),
+            _ => client.request(method, params),
+        }
+        .map_err(|error| Box::<dyn std::error::Error>::from(in_full(paths, &error.to_string())))
     };
     let named =
         |project: String, name: String| serde_json::to_value(WorkspaceName { project, name });
@@ -147,7 +149,10 @@ pub fn run(paths: &Paths, action: WorkspaceAction) -> Result<ExitCode> {
         WorkspaceAction::List { project, json } => {
             let list = ask(
                 "workspace.list",
-                serde_json::to_value(WorkspaceList { project })?,
+                serde_json::to_value(WorkspaceList {
+                    project,
+                    cursor: None,
+                })?,
             )?;
             let text = list_text(&list);
             (list, (json, text))
@@ -221,10 +226,15 @@ pub fn run(paths: &Paths, action: WorkspaceAction) -> Result<ExitCode> {
                 steps,
             };
             let removed = ask("workspace.remove", serde_json::to_value(asked)?)?;
+            let left = crate::workspaces::left_said(&removed);
             let text = format!(
-                "Removed workspace {} of {}: its copies of the repositories and its folder.{}{}\n",
+                "Removed workspace {} of {}{}{}{}\n",
                 text(&removed, "removed"),
                 text(&removed, "project"),
+                left.as_deref().map_or(
+                    ": its copies of the repositories and its folder.".to_owned(),
+                    |left| format!(".{left}")
+                ),
                 crate::workspaces::branches_said(text(&removed, "branch"), &removed["branches"]),
                 crate::workspaces::teardown_said(&removed["teardown"])
             );

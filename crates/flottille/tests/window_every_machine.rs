@@ -1871,6 +1871,41 @@ fn a_session_started_on_the_server_is_listed_with_its_brief_before_the_server_li
 }
 
 #[gpui_kit::test]
+fn a_machine_removed_while_it_is_off_leaves_nothing_heard_of_it(cx: &mut TestAppContext) {
+    let (_hub, pc, server, _here, _there) = two_machines();
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    until(&shell, cx, "the server's bell is read", |cx| {
+        shell.read_with(cx, |s, _| s.bell_reached("server"))
+    });
+    assert!(shell.read_with(cx, |s, _| s.has_heard_of("server")));
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    pc.wait_for("server", "offline");
+    until(&shell, cx, "the window knows the server is offline", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machines()
+                .read(cx)
+                .machines()
+                .and_then(|read| read.machine("server"))
+                .is_some_and(|server| !server.online())
+        })
+    });
+    settle(&shell, cx);
+
+    let removed = pc.user.run(&["remote", "remove", "server"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+
+    // Installed again under the same name, it counts its events from the first.
+    until(&shell, cx, "what was heard of it is let go", |cx| {
+        !shell.read_with(cx, |s, _| s.has_heard_of("server"))
+    });
+}
+
+#[gpui_kit::test]
 fn a_connection_request_of_a_removed_machine_closes(cx: &mut TestAppContext) {
     let (_hub, pc, _server, _here, there) = two_machines();
     let relay = Relay::default();

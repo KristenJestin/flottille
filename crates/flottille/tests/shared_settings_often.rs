@@ -904,7 +904,7 @@ fn turning_remote_off_leaves_a_machine_its_own_settings() {
 
     assert_eq!(
         call(&server, "sessions.show", json!({})),
-        json!({"days": "off", "resume": false, "remind": 3})
+        json!({"days": "off", "resume": true, "remind": 3})
     );
     assert!(shared(&server)["all"].is_null(), "{}", shared(&server));
 }

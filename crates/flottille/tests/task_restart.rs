@@ -134,6 +134,11 @@ fn session_in(user: &User, workspace: Option<&str>) -> (String, Mcp) {
     let answer = user.call("agent.run", asked).unwrap();
     let id = answer["agent"]["id"].as_str().unwrap().to_owned();
     let (url, authorization) = server_of(user, opened);
+    // At rest: what it is told next comes as a prompt.
+    eventually("its first turn", || {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["state"] == "idle"
+    });
     (id, Mcp::initialize(&url, &authorization))
 }
 
@@ -188,6 +193,16 @@ fn prompted(user: &User, parts: &[&str]) -> String {
     found.unwrap()
 }
 
+/// What the agent was told holding every one of `parts`: with `answer`, the call's own, when it was
+/// in a turn then (a delivery goes beside the next result), else as a prompt.
+fn told(user: &User, answer: &str, parts: &[&str]) -> String {
+    let mut notes = answer.split("<flottille-note").skip(1);
+    match notes.find(|note| parts.iter().all(|part| note.contains(part))) {
+        Some(note) => note.to_owned(),
+        None => prompted(user, parts),
+    }
+}
+
 /// The user's run of a task, in a workspace or in `main`: its id.
 fn user_runs(user: &User, task: &str, workspace: Option<&str>) -> String {
     let mut asked = json!({"project": "app", "name": task});
@@ -213,10 +228,9 @@ fn a_task_that_exits_0_restarts_the_served_task_running_in_its_workspace() {
     let user = User::with_fake_agent();
     project(&user);
     let mcp = agent(&user);
-    let first = run_id(&done(
-        mcp.call("run", json!({"task": "api:dev", "notify": "ready"})),
-    ));
-    prompted(&user, &["[flottille:command-ready]", &first]);
+    let started = done(mcp.call("run", json!({"task": "api:dev", "notify": "ready"})));
+    let first = run_id(&started);
+    told(&user, &started, &["[flottille:command-ready]", &first]);
 
     let answer = done(mcp.call("run", json!({"task": "db-own"})));
 
@@ -235,10 +249,10 @@ fn a_task_that_exits_0_restarts_the_served_task_running_in_its_workspace() {
     assert_eq!(new["state"], "running", "{new}");
     assert_eq!(new["name"], "api:dev");
     // Its starter still hears when it is ready, and that the task restarted it.
-    prompted(&user, &["[flottille:command-ready]", &second]);
-    let told = prompted(&user, &[&format!("now runs as run {second}")]);
-    assert!(told.contains("as db-own asks"), "{told}");
-    assert!(!told.contains("by the user"), "{told}");
+    told(&user, &answer, &["[flottille:command-ready]", &second]);
+    let said = told(&user, &answer, &[&format!("now runs as run {second}")]);
+    assert!(said.contains("as db-own asks"), "{said}");
+    assert!(!said.contains("by the user"), "{said}");
 }
 
 #[test]
@@ -458,10 +472,9 @@ fn a_task_run_by_one_agent_restarts_a_server_another_agent_owns() {
     project(&user);
     ready(&user, "w");
     let (owner, server) = session_in(&user, Some("w"));
-    let first = run_id(&done(
-        server.call("run", json!({"task": "api:dev", "notify": "ready"})),
-    ));
-    prompted(&user, &["[flottille:command-ready]", &first]);
+    let started = done(server.call("run", json!({"task": "api:dev", "notify": "ready"})));
+    let first = run_id(&started);
+    told(&user, &started, &["[flottille:command-ready]", &first]);
     let (_, other) = session_in(&user, Some("w"));
 
     let answer = done(other.call("run", json!({"task": "db-own"})));
@@ -535,4 +548,55 @@ fn a_task_s_restart_written_by_an_agent_is_held_for_the_user() {
         before,
         "nothing written before the user allows it"
     );
+}
+
+#[test]
+fn a_task_edited_since_is_not_run_by_the_restart_of_another() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let mcp = agent(&user);
+    let first = run_id(&done(mcp.call("run", json!({"task": "api:dev"}))));
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "api:dev", "line": "tools/api edited"}),
+    )
+    .unwrap();
+
+    let answer = done(mcp.call("run", json!({"task": "db-own"})));
+
+    assert!(!answer.contains("Restarted"), "{answer}");
+    let said = format!("api:dev (run {first}) was not restarted: what the task api:dev runs");
+    assert!(answer.contains(&said), "{answer}");
+    let going = servers(&user);
+    assert_eq!(going.len(), 1, "{going:?}");
+    assert_eq!(going[0]["run"], first);
+    // Its agent is told which task changed, and how to run it as it is now.
+    let told = prompted(
+        &user,
+        &[
+            "[flottille:command-ended]",
+            "was not restarted, though db-own asks it",
+        ],
+    );
+    assert!(told.contains("what the task api:dev runs"), "{told}");
+    assert!(told.contains(r#"run {"task": "api:dev"}"#), "{told}");
+
+    // Once for each line it takes, not at every success.
+    let count = || {
+        user.received_requests("session/prompt")
+            .iter()
+            .filter(|p| p.to_string().contains("was not restarted, though db-own"))
+            .count()
+    };
+    done(mcp.call("run", json!({"task": "db-own"})));
+    done(mcp.call("run", json!({"task": "db-own"})));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(count(), 1);
+    user.call(
+        "task.edit",
+        json!({"project": "app", "name": "api:dev", "line": "tools/api again"}),
+    )
+    .unwrap();
+    done(mcp.call("run", json!({"task": "db-own"})));
+    eventually("told of the other line", || count() == 2);
 }

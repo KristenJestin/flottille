@@ -2,6 +2,7 @@
 //! settings are a row of `bots`; its agent process runs as every agent's does, on a record of its
 //! own in `agents` that shares its id and is in no project's tree.
 
+use flottille_face::{Eyes, Mark, Temper, Top};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::GateMode;
@@ -74,35 +75,105 @@ pub const FACE_COLOURS: [&str; 8] = [
     "grey", "red", "orange", "yellow", "green", "teal", "blue", "purple",
 ];
 
+/// Every family of a face's look with its names, by the key a look keeps it under: those of
+/// `flottille-face`, the one place that names them.
+pub fn face_families() -> [(&'static str, Vec<&'static str>); 6] {
+    fn names<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> Vec<&'static str> {
+        all.iter().map(|value| name(*value)).collect()
+    }
+    [
+        ("head", FACE_HEADS.to_vec()),
+        ("colour", FACE_COLOURS.to_vec()),
+        ("eyes", names(Eyes::ALL, Eyes::name)),
+        ("top", names(Top::ALL, Top::name)),
+        ("mark", names(Mark::ALL, Mark::name)),
+        ("temper", names(Temper::ALL, Temper::name)),
+    ]
+}
+
 /// The expressions a face shows, by the name the window and its clients give them.
-pub const FACE_EXPRESSIONS: [&str; 10] = [
-    "asleep", "thinking", "busy", "asking", "offline", "loading", "done", "error", "blocked",
-    "awake",
+pub const FACE_EXPRESSIONS: [&str; 11] = [
+    "awake", "asleep", "busy", "waiting", "unread", "asking", "error", "blocked", "loading",
+    "offline", "done",
 ];
 
-/// What a bot's face says, of [`FACE_EXPRESSIONS`], for its state ([`BotState::as_str`]), whether
-/// anything of its tree waits for the user (a question, a request held for them, a vault entry
-/// asked), whether its turn streams a thought and whether a session it launched works (its tree,
-/// on any machine): awake at rest (a bot is always on, its face lives), busy while it works, in
-/// its turn or through a session it launched, thinking while its turn streams a thought, asking
-/// while something waits for the user, offline; loading while its state is not read. Its
-/// compaction is not seen. No state of a bot says asleep. The daemon says it (`expression` of a
-/// bot, `bot.state`), the one answer every client shows; a window gives it by the state alone
-/// only for a bot of a machine of before, which says none.
-pub fn face_expression(
-    state: &str,
-    waiting: bool,
-    thinking: bool,
-    launched_working: bool,
-) -> &'static str {
-    match state {
-        "offline" => "offline",
-        _ if waiting => "asking",
-        "working" if thinking => "thinking",
-        "working" => "busy",
-        "at_rest" if launched_working => "busy",
-        "at_rest" => "awake",
-        _ => "loading",
+/// How long a bot is at rest, with nothing that changes, before its face dozes.
+pub const DOZES_AFTER_MS: u64 = 10 * 60_000;
+
+/// What is true of a bot now, which its face shows the first of ([`FaceMoment::expression`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FaceMoment {
+    /// Its machine is off, and nothing else: a bot whose process was released is at rest.
+    pub off: bool,
+    /// Its process starts, or it compacts its context.
+    pub starting: bool,
+    /// Something of its tree waits for the user: a question, a request held for them, a vault
+    /// entry asked.
+    pub asks: bool,
+    /// Its turn failed, its process died by itself, or its account is signed out, and it did not
+    /// work since.
+    pub failed: bool,
+    /// Its usage limit is reached.
+    pub limited: bool,
+    /// Its own turn runs.
+    pub works: bool,
+    /// The user has not seen a message of it.
+    pub unread: bool,
+    /// A session or an agent it launched works, on any machine.
+    pub launched: bool,
+    /// Nothing changed for [`DOZES_AFTER_MS`].
+    pub dozes: bool,
+}
+
+impl FaceMoment {
+    /// The expression of a bot's face, of [`FACE_EXPRESSIONS`]: the first that holds. The daemon
+    /// says it (`expression` of a bot, `bot.state`), the one answer every client shows. Done is
+    /// none: it is a reaction ([`FACE_REACTIONS`]).
+    pub fn expression(self) -> &'static str {
+        [
+            (self.off, "offline"),
+            (self.starting, "loading"),
+            (self.asks, "asking"),
+            (self.failed, "error"),
+            (self.limited, "blocked"),
+            (self.works, "busy"),
+            (self.unread, "unread"),
+            (self.launched, "waiting"),
+            (self.dozes, "asleep"),
+        ]
+        .into_iter()
+        .find(|(holds, _)| *holds)
+        .map_or("awake", |(_, expression)| expression)
+    }
+}
+
+/// What a bot's face plays once over its state (`bot.reaction`).
+pub const FACE_REACTIONS: [&str; 2] = ["done", "error"];
+
+/// How far apart the reactions of one bot are.
+pub const REACTIONS_APART_MS: u64 = 30_000;
+
+/// What the face of a bot of a machine of before shows, which says no expression: by its state
+/// ([`BotState::as_str`]) and whether the bell counts something of it that waits for the user;
+/// loading while its state is not read.
+pub fn face_expression(state: &str, waiting: bool) -> &'static str {
+    FaceMoment {
+        off: state == "offline",
+        starting: !["offline", "working", "at_rest"].contains(&state),
+        asks: waiting,
+        works: state == "working",
+        ..FaceMoment::default()
+    }
+    .expression()
+}
+
+/// `expression` as a machine or a client of before 0.7.4 knows it, which has a face for neither a
+/// bot that waits for its sessions nor a message not seen.
+pub fn face_expression_before(expression: &str) -> &str {
+    match expression {
+        "waiting" => "busy",
+        "unread" => "awake",
+        known => known,
     }
 }
 
@@ -125,7 +196,73 @@ pub enum Look {
         colour: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mouth: bool,
+        #[serde(flatten)]
+        style: FaceStyle,
     },
+}
+
+/// What tells a face from another beside its head, its colour and its mouth (`docs/bots.md`, "Its
+/// look"): each a name of [`face_families`], or one of a later version, which is kept and draws
+/// nothing. A face has the four of them, or none when its bot is one of before.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FaceStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eyes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temper: Option<String>,
+}
+
+impl FaceStyle {
+    /// It, with what it does not say as `had` says it. Once anything of it is said, all four are, a
+    /// plain face's for what is left: only a bot of before says none.
+    pub fn over(self, had: &FaceStyle) -> FaceStyle {
+        let style = FaceStyle {
+            eyes: self.eyes.or_else(|| had.eyes.clone()),
+            top: self.top.or_else(|| had.top.clone()),
+            mark: self.mark.or_else(|| had.mark.clone()),
+            temper: self.temper.or_else(|| had.temper.clone()),
+        };
+        if style == FaceStyle::default() {
+            return style;
+        }
+        let plain = FaceStyle::plain();
+        FaceStyle {
+            eyes: style.eyes.or(plain.eyes),
+            top: style.top.or(plain.top),
+            mark: style.mark.or(plain.mark),
+            temper: style.temper.or(plain.temper),
+        }
+    }
+
+    /// A plain face's, all said.
+    pub fn plain() -> FaceStyle {
+        FaceStyle {
+            eyes: Some(Eyes::default().name().to_owned()),
+            top: Some(Top::default().name().to_owned()),
+            mark: Some(Mark::default().name().to_owned()),
+            temper: Some(Temper::default().name().to_owned()),
+        }
+    }
+
+    /// What is wrong with a name of it that `had` does not hold already, when something is.
+    fn refusal(&self, had: &FaceStyle) -> Option<String> {
+        face_families().into_iter().find_map(|(family, names)| {
+            let (said, had) = match family {
+                "eyes" => (&self.eyes, &had.eyes),
+                "top" => (&self.top, &had.top),
+                "mark" => (&self.mark, &had.mark),
+                "temper" => (&self.temper, &had.temper),
+                _ => return None,
+            };
+            let said = said.as_deref()?;
+            (!names.contains(&said) && had.as_deref() != Some(said))
+                .then(|| format!("a face's {family}: one of {}, not {said}", names.join(", ")))
+        })
+    }
 }
 
 /// An icon look: the kit's icon by its name, on one of [`FACE_COLOURS`] or any `#rrggbb`. Said `{"name",
@@ -178,9 +315,10 @@ pub fn is_hex(colour: &str) -> bool {
 
 impl Look {
     /// The look as a client draws it, its kind first and nothing left to a default:
-    /// `{"kind": "face", "head", "colour", "mouth"}`, `{"kind": "icon", "icon", "colour"}` (no
-    /// colour for an icon kept before it had one), `{"kind": "colour", "colour"}`, or
-    /// `{"kind": "picture"}`.
+    /// `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`temper`
+    /// null for a face nobody gave one),
+    /// `{"kind": "icon", "icon", "colour"}` (no colour for an icon kept
+    /// before it had one), `{"kind": "colour", "colour"}`, or `{"kind": "picture"}`.
     pub fn appearance(&self) -> serde_json::Value {
         use serde_json::json;
         match self {
@@ -193,12 +331,54 @@ impl Look {
                 head,
                 colour,
                 mouth,
-            } => json!({"kind": "face", "head": head, "colour": colour, "mouth": mouth}),
+                style,
+            } => {
+                // No temper is said as such: that face draws as it did before there was any.
+                let temper = &style.temper;
+                let style = style.clone().over(&FaceStyle::plain());
+                json!({
+                    "kind": "face", "head": head, "colour": colour, "mouth": mouth,
+                    "eyes": style.eyes, "top": style.top, "mark": style.mark,
+                    "temper": temper,
+                })
+            }
+        }
+    }
+
+    /// What a face has beside its head, its colour and its mouth; nothing for another look.
+    pub fn style(&self) -> FaceStyle {
+        match self {
+            Look::Face { style, .. } => style.clone(),
+            _ => FaceStyle::default(),
+        }
+    }
+
+    /// The look with `style` in the place of what it has, when it is a face.
+    pub fn with_style(self, style: FaceStyle) -> Look {
+        match self {
+            Look::Face {
+                head,
+                colour,
+                mouth,
+                ..
+            } => Look::Face {
+                head,
+                colour,
+                mouth,
+                style,
+            },
+            look => look,
         }
     }
 
     /// What is wrong with the look, when something is.
     pub fn refusal(&self) -> Option<String> {
+        self.refusal_over(&FaceStyle::default())
+    }
+
+    /// What is wrong with the look given to a bot whose face has `had`, when something is: a name of
+    /// a later version it has already is no one's mistake.
+    pub fn refusal_over(&self, had: &FaceStyle) -> Option<String> {
         match self {
             Look::Colour(colour) => {
                 (!is_hex(colour)).then(|| format!("a colour is #rrggbb, not {colour}"))
@@ -221,7 +401,12 @@ impl Look {
                 }
             }
             Look::Picture(_) => None,
-            Look::Face { head, colour, .. } => {
+            Look::Face {
+                head,
+                colour,
+                style,
+                ..
+            } => {
                 if !FACE_HEADS.contains(&head.as_str()) {
                     Some(format!(
                         "a face's head is one of {}, not {head}",
@@ -233,7 +418,7 @@ impl Look {
                         FACE_COLOURS.join(", ")
                     ))
                 } else {
-                    None
+                    style.refusal(had)
                 }
             }
         }
@@ -259,6 +444,7 @@ impl Look {
                 head: head.trim().to_lowercase(),
                 colour: colour.trim().to_lowercase(),
                 mouth,
+                style: FaceStyle::default(),
             },
             _ => {
                 return Err(format!(
@@ -548,41 +734,57 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_working_bot_is_busy() {
-        assert_eq!(face_expression("working", false, false, false), "busy");
-        assert_eq!(face_expression("working", false, false, true), "busy");
-    }
-
-    #[test]
-    fn a_bot_that_streams_a_thought_in_its_turn_is_thinking() {
-        assert_eq!(face_expression("working", false, true, false), "thinking");
-        assert_eq!(face_expression("working", false, true, true), "thinking");
-        // A thought said of a turn that ended is no more.
-        assert_eq!(face_expression("at_rest", false, true, false), "awake");
-        assert_eq!(face_expression("at_rest", false, true, true), "busy");
-    }
-
-    #[test]
-    fn a_bot_at_rest_while_a_session_it_launched_works_is_busy() {
-        assert_eq!(face_expression("at_rest", false, false, true), "busy");
-    }
-
-    #[test]
-    fn a_bots_face_is_awake_at_rest_asking_while_it_waits_offline_and_loading_unread() {
-        assert_eq!(face_expression("at_rest", false, false, false), "awake");
-        assert_eq!(face_expression("at_rest", true, false, false), "asking");
-        assert_eq!(face_expression("working", true, true, true), "asking");
-        assert_eq!(face_expression("offline", false, false, false), "offline");
-        assert_eq!(face_expression("offline", true, true, true), "offline");
-        assert_eq!(face_expression("", false, false, false), "loading");
-        assert_eq!(face_expression("", false, true, true), "loading");
-        for state in ["working", "at_rest", "offline", ""] {
-            for inputs in 0..8 {
-                let [waiting, thinking, launched] = [1, 2, 4].map(|bit| inputs & bit != 0);
-                assert!(
-                    FACE_EXPRESSIONS.contains(&face_expression(state, waiting, thinking, launched))
-                );
+    fn the_expression_is_the_first_state_that_holds() {
+        type Hold = fn(&mut FaceMoment);
+        let lines: [(Hold, &str); 9] = [
+            (|now| now.off = true, "offline"),
+            (|now| now.starting = true, "loading"),
+            (|now| now.asks = true, "asking"),
+            (|now| now.failed = true, "error"),
+            (|now| now.limited = true, "blocked"),
+            (|now| now.works = true, "busy"),
+            (|now| now.unread = true, "unread"),
+            (|now| now.launched = true, "waiting"),
+            (|now| now.dozes = true, "asleep"),
+        ];
+        assert_eq!(FaceMoment::default().expression(), "awake");
+        for (at, (hold, expression)) in lines.iter().enumerate() {
+            let mut alone = FaceMoment::default();
+            hold(&mut alone);
+            assert_eq!(alone.expression(), *expression);
+            assert!(FACE_EXPRESSIONS.contains(expression));
+            // With its neighbour, and with all that come after it.
+            if let Some((next, _)) = lines.get(at + 1) {
+                let mut both = alone;
+                next(&mut both);
+                assert_eq!(both.expression(), *expression, "over its neighbour");
             }
+            let mut all = FaceMoment::default();
+            lines[at..].iter().for_each(|(hold, _)| hold(&mut all));
+            assert_eq!(all.expression(), *expression, "over all that follow");
+        }
+    }
+
+    #[test]
+    fn a_bot_of_a_machine_of_before_has_the_face_of_its_state() {
+        assert_eq!(face_expression("at_rest", false), "awake");
+        assert_eq!(face_expression("working", false), "busy");
+        assert_eq!(face_expression("working", true), "asking");
+        assert_eq!(face_expression("offline", true), "offline");
+        assert_eq!(face_expression("", true), "loading");
+    }
+
+    #[test]
+    fn a_client_of_before_shows_a_face_it_knows() {
+        // The expressions 0.7.3 knows.
+        let known = [
+            "asleep", "thinking", "busy", "asking", "offline", "loading", "done", "error",
+            "blocked", "awake",
+        ];
+        for expression in FACE_EXPRESSIONS {
+            let said = face_expression_before(expression);
+            assert!(known.contains(&said), "{expression}: {said}");
+            assert!(!known.contains(&expression) || said == expression);
         }
     }
 
@@ -592,10 +794,12 @@ mod tests {
             head: "dome".into(),
             colour: "teal".into(),
             mouth: false,
+            style: FaceStyle::default(),
         };
         assert_eq!(
             face.appearance(),
-            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false})
+            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false,
+                "eyes": "round", "top": "none", "mark": "none", "temper": null})
         );
         assert_eq!(Look::Picture(true).appearance(), json!({"kind": "picture"}));
         assert_eq!(
@@ -653,6 +857,7 @@ mod tests {
             head: "dome".into(),
             colour: "teal".into(),
             mouth: false,
+            style: FaceStyle::default(),
         };
         assert_eq!(
             serde_json::to_value(&face).unwrap(),
@@ -672,6 +877,7 @@ mod tests {
                     head: head.into(),
                     colour: colour.into(),
                     mouth: false,
+                    style: FaceStyle::default(),
                 };
                 assert!(look.refusal().is_none(), "{head} {colour}");
             }
@@ -682,6 +888,7 @@ mod tests {
                 head: head.into(),
                 colour: colour.into(),
                 mouth: false,
+                style: FaceStyle::default(),
             }
             .refusal()
         };
@@ -700,6 +907,7 @@ mod tests {
                 head: "egg".into(),
                 colour: "#12ab34".into(),
                 mouth: false,
+                style: FaceStyle::default(),
             }),
             "any #rrggbb, kept in lower case"
         );
@@ -731,6 +939,7 @@ mod tests {
                 head: "dome".into(),
                 colour: "teal".into(),
                 mouth: false,
+                style: FaceStyle::default(),
             },
             "a look kept before the mouth has none"
         );
@@ -746,12 +955,88 @@ mod tests {
         assert!(face.refusal().is_none());
     }
 
+    /// A look as 0.7.3 reads it, from the store, a request or another machine.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum LookOf073 {
+        Face {
+            head: String,
+            colour: String,
+            #[serde(default)]
+            mouth: bool,
+        },
+    }
+
+    fn worn(eyes: &str, top: &str, mark: &str, temper: Option<&str>) -> FaceStyle {
+        FaceStyle {
+            eyes: Some(eyes.into()),
+            top: Some(top.into()),
+            mark: Some(mark.into()),
+            temper: temper.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_machine_of_before_draws_the_head_and_the_colour_it_knows() {
+        let look = Look::face_of("face:dome:teal:mouth")
+            .unwrap()
+            .with_style(worn("iris", "wizard", "none", Some("shy")));
+        let said = serde_json::to_value(&look).unwrap();
+        assert_eq!(
+            said,
+            json!({"face": {"head": "dome", "colour": "teal", "mouth": true, "eyes": "iris",
+                "top": "wizard", "mark": "none", "temper": "shy"}})
+        );
+        assert_eq!(serde_json::from_value::<Look>(said.clone()).unwrap(), look);
+        assert_eq!(
+            serde_json::from_value::<LookOf073>(said).unwrap(),
+            LookOf073::Face {
+                head: "dome".into(),
+                colour: "teal".into(),
+                mouth: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_style_keeps_what_is_not_said_and_says_none() {
+        let had = worn("iris", "wizard", "freckles", Some("shy"));
+        // What a client of before says of it.
+        assert_eq!(FaceStyle::default().over(&had), had);
+        // Nothing chosen on either side: nothing is written.
+        assert_eq!(
+            FaceStyle::default().over(&FaceStyle::default()),
+            FaceStyle::default()
+        );
+        let bare = FaceStyle {
+            top: Some("none".into()),
+            ..FaceStyle::default()
+        };
+        assert_eq!(
+            bare.clone().over(&had),
+            worn("iris", "none", "freckles", Some("shy"))
+        );
+        assert_eq!(bare.over(&FaceStyle::default()), FaceStyle::plain());
+    }
+
+    #[test]
+    fn a_name_of_a_later_version_is_refused_unless_the_bot_has_it() {
+        let later = worn("round", "halo", "none", None);
+        let look = Look::face_of("face:dome:teal")
+            .unwrap()
+            .with_style(later.clone());
+        let why = look.refusal().unwrap();
+        assert!(why.contains("halo") && why.contains("wizard"), "{why}");
+        assert_eq!(look.refusal_over(&later), None);
+    }
+
     #[test]
     fn a_face_look_is_written_and_read_as_face_head_colour() {
         let face = Look::Face {
             head: "cloud".into(),
             colour: "purple".into(),
             mouth: false,
+            style: FaceStyle::default(),
         };
         assert_eq!(Look::face_of("face:cloud:purple"), Ok(face));
         assert!(Look::face_of("face:cloud").is_err());
@@ -761,6 +1046,7 @@ mod tests {
                 head: "cloud".into(),
                 colour: "purple".into(),
                 mouth: true,
+                style: FaceStyle::default(),
             }),
             "a face with a mouth"
         );

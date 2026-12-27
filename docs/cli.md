@@ -1,9 +1,15 @@
 # The command line
 
 `flottille` is a client of the daemon's socket (`docs/protocol.md`): every command asks the daemon
-what it needs, and starts it in the background when nobody listens. It waits 10 seconds for the
-daemon to listen, and as long as the daemon migrates its store first (the first start after an
-update, on a large store), up to 5 minutes: the daemon leaves `daemon.updating` with its pid in
+what it needs, and starts it in the background when nobody listens. It waits for the daemon to
+listen as long as that one is alive and holds its lock, however slow its disk is, 5 minutes at most
+(`FLOTTILLE_START_WAIT_MS`), and says "Flottille is starting…" once on the standard error after 3
+seconds; Ctrl+C ends the wait. A daemon that ends as it starts (a store it cannot open, a crash) is
+said at once, with why. One that waits for another daemon, which still holds the store, to stop
+leaves `daemon.held-up` with its pid and the other's in the runtime folder: the command says
+"Waiting for another Flottille to stop, which holds the store…" at once, and gives up after 10
+seconds, naming the other. A daemon that migrates its store first (the first start after an
+update, on a large store) is waited for up to 5 minutes too: the daemon leaves `daemon.updating` with its pid in
 the runtime folder meanwhile, and the command says "Updating the store…" once on the standard
 error. A daemon that stops and lets its bots compact before it goes (`docs/bots.md`, "Its
 compaction": 90 seconds in all) leaves `daemon.finishing` the same way: the command waits for it
@@ -159,6 +165,7 @@ missing an event, and never brings back a Flottille the user stopped:
 |---|---|
 | `bot.created`, `bot.updated` | Read `bot list` again: a bot was made, or its name, its look or another setting changed, or one of another machine was removed there. |
 | `bot.state` | The bot `bot` has this `state` and this `expression`, and its face changes (`flottille bot face`). |
+| `bot.reaction` | Something of the bot `bot` went well (`done`) or wrong (`error`): its face may play it once, over its expression. |
 | `bot.removed` | The bot `bot` is gone. |
 | `bot.hidden_changed` | The user hides these bots on this machine, `hidden`, and no other: each bot's `hidden` of the list. |
 | `remote.connected`, `remote.disconnected` | Read `bot list` again: another machine came or left, and its bots with it. |
@@ -1708,7 +1715,8 @@ Agent bd7ed8152969 is in ask mode now.
 
 ### `flottille agent list`
 
-The agents, in short, of every project or of `--project <name>`: id, role, place, provider and
+The agents, in short, of every project or of `--project <name>`: title (a session's as the window
+shows it, `docs/tools.md`, "The session's title"), id, role, place, provider and
 model, and state. Every
 agent, ended ones and children included, oldest first: a plain listing of the daemon's
 `agent.list`. (The pilot door's `agents_list` and `agent_status` page through the root agents,
@@ -1785,7 +1793,7 @@ Showing Ada again on this machine.
 Its line, then its mode, its scope (the projects it covers, or `all projects`), the model it runs
 on (with its effort), the models of what it launches, and its role (`(empty)` until written).
 
-### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--role <text>] [--model M] [--effort E]`
+### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--role <text>] [--model M] [--effort E]`
 
 Makes a bot. Its look is a colour (the default), an icon of the window's set, a picture, kept
 as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
@@ -1793,21 +1801,35 @@ the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `e
 `cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
 `purple`) or any colour, `#rrggbb`, as `face:dome:teal` or `face:egg:#12ab34`, with a mouth when
 `:mouth` ends it, `face:dome:teal:mouth` (`docs/bots.md`, "Its face"). Another head or colour is
-refused with the list. Its role starts empty, its scope all projects,
+refused with the list. `--eyes`, `--top` (what is on its head, a hat or something of its own),
+`--mark` and `--temper` say what else a face has (`docs/bots.md`, "Its look"), each by a name of
+`flottille bot looks`, refused with the list for another; `none` for no top or no mark.
+`--surprise` draws a whole face, unlike your other bots', in which the hat its role suggests may
+come: what `--look` and the other flags give is kept. Its role starts empty, its scope all projects,
 its mode the one new sessions start in: `bot set` changes them. `--model` is the model it runs on,
 one its provider offers, the provider's default when left out, and `--effort` that model's
 effort, the model's own when left out; once the provider's models are known, a model or an effort
 it does not offer is refused, naming what it offers. It runs in a folder of its own
 under Flottille's data, in no project (`docs/bots.md`, "Its process").
 
+### `flottille bot looks`
+
+Lists what a face takes, a line a family: `head`, `colour`, `eyes`, `top`, `mark` and `temper`, each
+with its names. `--json` gives them as `{"head": [...], "colour": [...], …}`. The window offers them in
+New bot and in a bot's settings (`docs/bots.md`, "Choosing a face").
+
 ### `flottille bot send <bot> <message>`
 
 Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
-its answer, which is its conversation.
+its answer, which is its conversation. When the bot reads it only once it has tidied its memory
+(`docs/bots.md`, "Its compaction"), the command says so.
 
-### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--model M] [--effort E] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--default | --not-default]`
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--mode ask|auto|full] [--model M] [--effort E] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--default | --not-default]`
 
-Changes what is given and nothing else. `--default` marks the bot the window opens at start and
+Changes what is given and nothing else: another head keeps the eyes, the hat, the mark and the
+temper, and `--top none` takes the hat off alone. `--surprise` gives its face another look, but for
+what `--keep` names (`head`, `colour`, `eyes`, `top`, `mark`, `temper`, comma-separated) and what the
+other flags give. `--default` marks the bot the window opens at start and
 unmarks the one that was. A new role is taken by its next process, on its same
 conversation, and so is a new `--model` or `--effort`, the model it runs on and its effort (the
 other models stay), checked as `bot create` checks them. `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
@@ -1819,24 +1841,88 @@ past which it compacts at rest whatever its window, 20000 at least, 120000 until
 (`docs/bots.md`, "Its compaction"). `--apart on` sets it apart from your other bots: it writes to
 none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots between them").
 
+### `flottille bot listens [<bot>]`
+
+What the bot listens to of what your other programs announce, every bot's when it is left out
+(`docs/bots.md`, "What it listens to"): each subscription by its number, its bot, its title, the
+program, its events, its condition, its note and its last three events, each held back or not; and
+whether this machine hears programs at all. The bot makes them itself: ask it, in words.
+
+```
+$ flottille bot listens Ada
+3  Ada  Practice under 60: app.timer Finished, only when score < 60
+    Note: Score is out of 100.
+    2026-12-27T14:05:00Z  Finished {"score":51}
+    2026-12-26T18:30:00Z  Finished {"score":78}, held back by its condition
+```
+
+### `flottille bot listen pause <subscription>`
+
+Pauses one, by its number: it wakes its bot no more, and what is announced meanwhile is not told
+later.
+
+### `flottille bot listen resume <subscription>`
+
+Resumes one that was paused.
+
+### `flottille bot listen remove <subscription>`
+
+Removes one: it is over.
+
 ### `flottille bot remove <bot>`
 
 Removes the bot, its conversation and its settings.
 
-### `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
+### `flottille bot face (<bot> | --look deckhand|sea-dog|dandy) [--size <px>] [--expression <e>] [--svg | --png | --sheet <file.png> [--scale <n>] [--json]]`
 
 Writes the bot's face at rest on the standard output, as an SVG (the default) or a PNG,
 `--size` pixels square (128 unless given, 8 to 1024), transparent around it: its head, its eyes
-and their glints, and its mouth when its look has one, in the expression it shows now
-(`expression` of `bot show --json`) or the one `--expression` names (`asleep`, `thinking`, `busy`,
-`asking`, `offline`, `loading`, `done`, `error`, `blocked`, `awake`). It is the frame the window
+and their glints, its mouth when its look has one, and what it wears, in the expression it shows now
+(`expression` of `bot show --json`) or the one `--expression` names (`awake`, `asleep`, `busy`,
+`waiting`, `unread`, `asking`, `error`, `blocked`, `loading`, `offline`, `done`; `thinking`, of
+before 0.7.4, is `busy`). It is the frame the window
 draws with reduced motion, by the window's own code, tuned for its size as the window's (one
 glint an eye from 22 px, a second from 40 px): a tile, a launcher's icon or a notification of
 another program shows the face with no port of it (`docs/reference/face.md`). A bot whose look is
 not a face is refused, and so is an expression it does not know, with the list. `<bot>` is any
 bot of `flottille bot list`, another machine's too, on or off (`offline` then); of several of one
-name, this machine's own is drawn, else its id is asked for. For scripts: the window draws the face
+name, this machine's own is drawn, else its id is asked for. `--look` draws one of the three sailors
+(`docs/bots.md`, "Its face") in place of a bot, `awake` unless `--expression` says another: no
+daemon is asked, and no bot can have that look. For scripts: the window draws the face
 live where the bot is.
+
+`--sheet <file.png>` writes the face **alive** instead, for a program that only plays it: one PNG,
+its pictures in a grid, transparent around the face, everything the bot wears included. `--json`
+says what to play:
+
+```
+$ flottille bot face Ada --expression asking --size 76 --sheet ada-asking.png --json
+{"columns": 9, "expression": "asking", "frames": 67, "height": 76, "loops": true,
+ "pause": [1800, 5200], "scenes": [
+  {"name": "asks", "play": [{"image": 0, "ms": 37}, {"image": 1, "ms": 37}, …], "weight": 3},
+  {"name": "looks aside", "play": [{"image": 0, "ms": 37}, …], "weight": 2}, …],
+ "tempo": [0.9, 1.15], "width": 76}
+```
+
+`width` and `height` are a picture's, in pixels of the PNG: `--size` times `--scale` (1 to 4, 1
+unless given; a picture is 512 px at most). `columns` pictures a row, `frames` in all, `image`
+counting from 0 at the top left, along the row then down. Each of `scenes` is a short thing the face
+does: `play` is what to show, in order, and for how many milliseconds, from picture 0, the face at
+rest, back to it. The first is the one to play as the expression comes; then, for as long as `loops`
+is true, one of the others by chance, `weight` its share of the chances (0: it is only the first),
+after a pause of `pause[0]` to `pause[1]` milliseconds on picture 0, its times multiplied by a
+number drawn from `tempo[0]` to `tempo[1]`. `loops` false (`done`) plays the first once. `name` is
+for a person. The whole player is in `docs/reference/face.md`, "Alive, with no port".
+
+Every expression has its sheet, and `expression` is the one drawn. `offline` is quite still, as in
+the window: one picture, which its one scene shows, once, so that a program plays it as any other.
+On one machine, one version of Flottille writes the same bytes for the same look, expression, size
+and scale (`docs/reference/face.md`, "Alive, with no port").
+
+**An existing file is replaced**, whole: the sheet is written beside it (`.sheet.….new`) and renamed
+over it, so that a program reading it has the old one or the new one, never a part, and a disk that
+is full leaves the old one. The folder must be there. A symbolic link is replaced itself by the
+sheet: the file it led to is left as it was.
 
 ## Routines
 
@@ -2219,11 +2305,12 @@ Stop one with `flottille runs stop <run>`.
 Stops the command and everything it started, and tells the agent that started it, if one did,
 that you did (`run.stop`).
 
-### `flottille runs restart <run>`
+### `flottille runs restart <run> [--read <digest>]`
 
 Stops the command if it runs and starts the same line again in the same place, as a new run that
 stays the agent's, if an agent started it; the agent is told (`run.restart`). A command of an agent
-that ended restarts as yours, which the command says.
+that ended restarts as yours, which the command says. A task that changed since is not run: the
+command says what it runs now, and the `--read` that runs it so.
 
 ### `flottille service list`
 
@@ -2351,12 +2438,14 @@ work happens (`main`, the project folder, and its workspaces), the sessions in e
 bell counting what waits for you. It starts the daemon like any command when nobody listens, and
 when the daemon goes away it connects again and catches up with the events it missed. While the
 daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
-while it finishes before it goes (its bots compacting), "Restarting in a moment…".
+while it finishes before it goes (its bots compacting), or is slow to start (3 seconds and more, 5
+minutes at most), "Restarting in a moment…".
 
 The window writes its own log, `$XDG_STATE_HOME/flottille/window.log` (moved to `window.log.1`
 past half a megabyte, the one before dropped), masked as every log is: its connections to the
 daemon (made, lost, which subscription resumed after which event), the errors of its event
-streams, and each page's follow starting, catching up, stopping and starting again.
+streams, each page's follow starting, catching up, stopping and starting again, and the first
+request of each kind the daemon refuses, by its method and why, without its arguments.
 `--log-level debug` adds every request of a page and its answer (`info` by default).
 
 A page follows its session on a connection of its own. When that follow breaks in any way (the
@@ -2484,7 +2573,19 @@ The door serves these tools, always in this order. Agents are named by `agent_id
 under Claude Code's two minutes after which a call moves to the background) and nothing new, the
 call waits and returns **as soon as one event arrives**; it answers empty (`No event after <n>
 yet…`) at the end of the wait. A result holds at most 100 events and stays under 40,000
-characters, every long text of an event cut; it ends with the number to ask next.
+characters, every long text of an event cut; it ends with the number to ask next. The texts of an
+agent's events (what it was sent, said, thought and called, its title, why it failed) are left out,
+as they may hold a secret of its project (#2541): the event, its agent, its number and its kind stay,
+and its line names the tools that show the rest masked, `agent_read` and `agent_status`. What an agent
+reports or asks is there, masked as it was made.
+
+What an agent did and said is shown to the outside agent **masked of the secrets of that agent's
+place** too (its `.env` files, #2541), where this command line and the window show the user what it
+said. The door waits a second at most for a place to answer; of an agent
+whose place cannot be read, it shows the state alone and says that the rest `cannot be shown yet`
+(`docs/tools.md`, "Words said from a place that does not answer"), or, once its workspace was removed,
+that it `can no longer be shown`. A daemon that runs on since
+before an update, too old to mask them, has its agents' states shown alone too.
 
 What the door **never** does: give the outside agent Flottille's file or command tools, or answer
 an approval. A request the gate holds stays the user's, whatever asks: `approvals_list` shows what

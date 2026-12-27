@@ -239,9 +239,10 @@ pub async fn asked_here(
     let said = named
         .and_then(|project| said_of(daemon, grant, &project))
         .ok_or_else(|| "refused: this call names no project".to_owned())?;
+    let masks = crate::mcp::Masks::read(&placed.place).await?;
     let (verdict, _) = crate::mcp::judged_off(daemon, &placed, tool, &args).await;
     Ok(json!({
-        "rules": {"text": crate::mcp::masked(&said.text, &placed.place), "digest": said.digest},
+        "rules": {"text": masks.text(&said.text), "digest": said.digest},
         "writes": writes(tool, &args, &verdict),
     }))
 }

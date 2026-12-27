@@ -39,6 +39,8 @@ pub const LOOK: Icon = Icon::Lucide("palette");
 pub const BOT: Icon = Icon::Lucide("bot");
 /// A bot's routines, in its menu (#2042).
 pub const ROUTINES: Icon = Icon::Lucide("calendar-clock");
+/// What a bot listens to: an ear, as the prototype draws it.
+pub const LISTENS: Icon = Icon::Asset(LISTENS_PATH);
 /// A device's icon, by its word in the member list (`desktop`, `laptop`, `server`, `phone`,
 /// `tablet`): a desktop that is none of them is the monitor.
 pub fn device(word: &str) -> Icon {
@@ -55,8 +57,21 @@ pub fn device(word: &str) -> Icon {
 /// muddy ring when it is drawn at 14 px.
 pub const STOP: Icon = Icon::Filled(STOP_PATH);
 
+/// Nothing: a button whose glyph moves draws it itself, over it.
+pub const BLANK: Icon = Icon::Asset(BLANK_PATH);
+
+const BLANK_PATH: &str = "icons/flottille-blank.svg";
+const BLANK_SVG: &[u8] = include_bytes!("../assets/icons/blank.svg");
 const STOP_PATH: &str = "icons/flottille-stop.svg";
 const STOP_SVG: &[u8] = include_bytes!("../assets/icons/stop.svg");
+
+const LISTENS_PATH: &str = "icons/flottille-listens.svg";
+const LISTENS_SVG: &[u8] = include_bytes!("../assets/icons/listens.svg");
+
+/// The mark of what runs, still: a ring open on one quarter, with a unit of room around it, so that
+/// no edge is cut as it turns. `state.rs` turns it.
+pub(crate) const SPINNER: &str = "icons/flottille-spinner.svg";
+const SPINNER_SVG: &[u8] = include_bytes!("../assets/icons/spinner.svg");
 
 gpui_kit::assets::icon_assets!(
     Lucide,
@@ -103,6 +118,15 @@ impl AssetSource for Assets {
         if path == STOP_PATH {
             return Ok(Some(Cow::Borrowed(STOP_SVG)));
         }
+        if path == SPINNER {
+            return Ok(Some(Cow::Borrowed(SPINNER_SVG)));
+        }
+        if path == BLANK_PATH {
+            return Ok(Some(Cow::Borrowed(BLANK_SVG)));
+        }
+        if path == LISTENS_PATH {
+            return Ok(Some(Cow::Borrowed(LISTENS_SVG)));
+        }
         match Lucide.load(path)? {
             Some(found) => Ok(Some(found)),
             None => Icons.load(path),
@@ -112,8 +136,10 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = Icons.list(path)?;
         paths.extend(Lucide.list(path)?);
-        if STOP_PATH.starts_with(path) {
-            paths.push(STOP_PATH.into());
+        for own in [STOP_PATH, BLANK_PATH, SPINNER, LISTENS_PATH] {
+            if own.starts_with(path) {
+                paths.push(own.into());
+            }
         }
         Ok(paths)
     }
@@ -141,6 +167,7 @@ mod tests {
             PIN,
             BOT,
             ROUTINES,
+            LISTENS,
             STOP,
             Icon::Lucide("power"),
             Icon::Lucide("log-in"),

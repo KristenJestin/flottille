@@ -15,21 +15,22 @@ use std::time::{Duration, Instant};
 
 use flottille_window::Shell;
 use flottille_window::link::Connect;
+use futures::FutureExt as _;
 use futures::channel::oneshot;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::accesskit::{Action as Asked, ActionData, ActionRequest, Node, NodeId, TreeId};
 use gpui_kit::accesskit::{Role, TreeUpdate};
 use gpui_kit::{
     A11yCallbacks, Action, ActivityGuard, AnyWindowHandle, App, AppContext as _, Application,
-    ApplicationHandle, AtlasKey, AtlasTile, BackgroundExecutor, Bounds, Capslock, ClipboardItem,
-    CursorStyle, DevicePixels, DispatchEventResult, DummyKeyboardMapper, Entity,
+    ApplicationHandle, AtlasKey, AtlasTextureId, AtlasTile, BackgroundExecutor, Bounds, Capslock,
+    ClipboardItem, CursorStyle, DevicePixels, DispatchEventResult, DummyKeyboardMapper, Entity,
     ForegroundExecutor, GpuSpecs, Keymap, Menu, MenuItem, Modifiers, NoopTextSystem,
-    PathPromptOptions, Pixels, Platform, PlatformAtlas, PlatformDisplay, PlatformInput,
-    PlatformInputHandler, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Result, Scene, Size,
-    Task, TestDispatcher, ThermalState, Window, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowOptions, WindowParams, WindowVisibility, point, px,
-    size,
+    OperatingSystem, PathPromptOptions, Pixels, Platform, PlatformAtlas, PlatformDisplay,
+    PlatformInfo, PlatformInput, PlatformInputHandler, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, PlatformWindow, Point,
+    PromptButton, PromptLevel, RequestFrameOptions, Result, Scene, Size, Task, TestDispatcher,
+    ThermalState, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowOptions, WindowParams, WindowVisibility, point, px, size,
 };
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle};
 
@@ -83,9 +84,10 @@ impl Client {
     pub fn attached(user: &User) -> Self {
         let wire = Rc::<Wire>::default();
         let clock = TestDispatcher::new(0);
+        let foreground = ForegroundExecutor::new(Arc::new(clock.clone()));
         let platform = Quiet {
-            background: BackgroundExecutor::new(Arc::new(clock.clone())),
-            foreground: ForegroundExecutor::new(Arc::new(clock.clone())),
+            background: foreground.background_executor(),
+            foreground,
             wire: wire.clone(),
         };
         let env = Environment {
@@ -94,18 +96,21 @@ impl Client {
         };
         let connect: Connect = Arc::new(user.connector());
         let app = Application::with_platform(Rc::new(platform)).run_embedded(|_| {});
-        let (window, shell) = app.update(|cx| {
+        let shell = Rc::new(RefCell::new(None));
+        let made = shell.clone();
+        let opening = app.update(|cx| {
             flottille_window::init_with(env, cx);
-            let mut shell = None;
-            let window = cx
-                .open_window(WindowOptions::default(), |window, cx| {
-                    let made = cx.new(|cx| Shell::new_polled(connect, window, cx));
-                    shell = Some(made.clone());
-                    made
-                })
-                .expect("a window");
-            (window.into(), shell.expect("the window's shell"))
+            cx.open_window(WindowOptions::default(), move |window, cx| {
+                let shell = cx.new(|cx| Shell::new_polled(connect, window, cx));
+                *made.borrow_mut() = Some(shell.clone());
+                shell
+            })
         });
+        // A window opens in a task of the app's thread.
+        clock.run_until_parked();
+        let window = opening.now_or_never().expect("opened").expect("a window");
+        let window = window.into();
+        let shell = shell.take().expect("the window's shell");
         let client = Self {
             app,
             window,
@@ -331,6 +336,12 @@ impl Platform for Quiet {
     fn foreground_executor(&self) -> ForegroundExecutor {
         self.foreground.clone()
     }
+    fn platform_info(&self) -> PlatformInfo {
+        PlatformInfo {
+            os: OperatingSystem::Linux,
+            target: PlatformTarget::Native,
+        }
+    }
     fn text_system(&self) -> Arc<dyn PlatformTextSystem> {
         Arc::new(NoopTextSystem::new())
     }
@@ -452,6 +463,13 @@ impl PlatformAtlas for NoAtlas {
         Ok(None)
     }
     fn remove(&self, _: &AtlasKey) {}
+    fn remove_where(&self, _: &mut dyn FnMut(&AtlasKey) -> bool) {}
+    fn texture_bytes(&self, _: AtlasTextureId) -> usize {
+        0
+    }
+    fn take_glyphs_invalidated(&self) -> bool {
+        false
+    }
 }
 
 /// The window: 1440 by 900, active, its frames asked for by the client's clock.

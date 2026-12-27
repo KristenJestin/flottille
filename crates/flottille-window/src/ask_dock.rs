@@ -330,6 +330,7 @@ impl AskDock {
 impl Render for AskDock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         let now = cx.background_executor().now();
         if self.open.is_running(now) {
             window.request_animation_frame();
@@ -389,8 +390,6 @@ pub struct Says {
     pub conversation: Entity<ConversationView>,
     /// A session that starts shows over the conversation.
     pub starting: Option<Entity<SessionStarting>>,
-    /// Where Quote is offered.
-    pub quote_at: Option<gpui_kit::Point<Pixels>>,
     /// Why what is shown is behind, when it is.
     pub behind: Option<SharedString>,
     /// What of it could not be read.
@@ -511,7 +510,6 @@ impl Render for Talk {
                 .relative()
                 .child(self.says.conversation.clone()),
             self.says.starting.clone(),
-            self.says.quote_at,
         );
         let lines = div()
             .w_full()

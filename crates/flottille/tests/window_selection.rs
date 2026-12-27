@@ -17,7 +17,7 @@ use gpui_design_system::omarchy::Environment;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext,
+    AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
     VisualTestContext, point, px, size,
 };
 use serde_json::{Value, json};
@@ -302,6 +302,81 @@ fn selecting_text_in_a_user_message_keeps_its_highlight_drawn(cx: &mut TestAppCo
     let (mine, reply) = regions(&page, cx);
     let seen = drag(&mine, &reply, cx);
     assert_held_in_its_message(&seen);
+}
+
+/// Presses at `from`, drags to `to` in small steps and lets go.
+fn drag_between(
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    held: Modifiers,
+    cx: &mut VisualTestContext,
+) {
+    cx.simulate_mouse_move(from, None, held);
+    settle(cx);
+    cx.simulate_mouse_down(from, MouseButton::Left, held);
+    frame(cx);
+    for step in 1..=20 {
+        cx.simulate_mouse_move(
+            from + (to - from) * (step as f32 / 20.),
+            MouseButton::Left,
+            held,
+        );
+        frame(cx);
+    }
+    cx.simulate_mouse_up(to, MouseButton::Left, held);
+    frame(cx);
+}
+
+#[gpui_kit::test]
+fn a_drag_begun_beside_the_messages_selects_none_of_them(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (page, cx) = open_session(&user, &lead, cx);
+    let (mine, reply) = regions(&page, cx);
+    let (mine_at, reply_at) = (bounds(&mine, cx), bounds(&reply, cx));
+    // In the margin on the left of both, from above the first to below the last.
+    let left = mine_at.left().min(reply_at.left()) - px(12.);
+    let top = mine_at.top().min(reply_at.top()) - px(4.);
+    let end = point(
+        reply_at.left() + px(200.),
+        mine_at.bottom().max(reply_at.bottom()) + px(4.),
+    );
+    drag_between(point(left, top), end, Modifiers::default(), cx);
+    assert_eq!(
+        (highlighted(&mine, cx), highlighted(&reply, cx)),
+        (0.0, 0.0),
+        "(the user's message, the reply)"
+    );
+}
+
+#[gpui_kit::test]
+fn a_shift_click_in_another_message_long_after_a_click_selects_nothing_between(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let lead = lead(&user);
+    let (page, cx) = open_session(&user, &lead, cx);
+    let (mine, reply) = regions(&page, cx);
+    let inside = |region: &str, cx: &mut VisualTestContext| {
+        bounds(region, cx).origin + point(px(60.), px(8.))
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    for wait in [Duration::from_secs(2), Duration::from_secs(30)] {
+        let first = inside(&mine, cx);
+        drag_between(first, first, Modifiers::default(), cx);
+        cx.executor().advance_clock(wait);
+        settle(cx);
+        let second = inside(&reply, cx);
+        drag_between(second, second, shift, cx);
+        assert_eq!(
+            (highlighted(&mine, cx), highlighted(&reply, cx)),
+            (0.0, 0.0),
+            "after {wait:?}: (the user's message, the reply)"
+        );
+    }
 }
 
 #[gpui_kit::test]

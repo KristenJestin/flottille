@@ -5,7 +5,7 @@
 //! temporary HOME and XDG folders and fake agents.
 
 use crate::remote_asks::offline;
-use crate::remote_deliveries::{off, script};
+use crate::remote_deliveries::{off, on, prompts_with, script, stored_or_prompted};
 use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pc_and_server,
     pc_and_server_with, prompted, runner_user, server_user, sign_in, titled,
@@ -73,7 +73,7 @@ fn launched_by_bot_with(pc: &Machine, server: &Machine, brief: &str) -> (String,
     let task = task_for(&mcp, "Finish the export");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task, "title": "Finish the export",
             "brief": brief}),
     );
     let session = id_in(done(&answer));
@@ -292,7 +292,7 @@ fn a_session_a_bot_launches_on_another_machine_is_attached_to_its_task_with_its_
 }
 
 #[test]
-fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_busy() {
+fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_waiting() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     script(
         &server,
@@ -302,12 +302,16 @@ fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_busy() {
 
     let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
 
-    // Its session works on the server, the bot rests on the pc: busy, as its machine says it.
-    let shown =
-        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
-    eventually("the bot busy while its session works there", || {
+    // Its session works on the server, the bot rests on the pc: waiting, as its machine says it.
+    // What it told is seen, which its face would say first.
+    let shown = |pc: &Machine| {
+        let read = json!({"session": bot});
+        pc.user.call("notifications.read", read).unwrap();
+        pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone()
+    };
+    eventually("the bot waiting while its session works there", || {
         let shown = shown(&pc);
-        shown["state"] == "at_rest" && shown["expression"] == "busy"
+        shown["state"] == "at_rest" && shown["expression"] == "waiting"
     });
     std::fs::write(server.user.path("fake").join("release"), "").unwrap();
     eventually("its session at rest there", || {
@@ -319,7 +323,7 @@ fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_busy() {
 }
 
 #[test]
-fn a_bot_whose_session_on_another_machine_rests_while_its_sub_agent_works_shows_busy() {
+fn a_bot_whose_session_on_another_machine_rests_while_its_sub_agent_works_shows_waiting() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     script(
         &server,
@@ -335,12 +339,16 @@ fn a_bot_whose_session_on_another_machine_rests_while_its_sub_agent_works_shows_
 
     let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
 
-    // The session rests on the server, its sub-agent works: its tree works, the bot is busy.
-    let shown =
-        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
+    // The session rests on the server, its sub-agent works: its tree works, the bot waits.
+    // What it told is seen, which its face would say first.
+    let shown = |pc: &Machine| {
+        let read = json!({"session": bot});
+        pc.user.call("notifications.read", read).unwrap();
+        pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone()
+    };
     eventually(
-        "the session at rest there, the bot busy for its sub-agent",
-        || server.agent(&session)["state"] == "idle" && shown(&pc)["expression"] == "busy",
+        "the session at rest there, the bot waiting for its sub-agent",
+        || server.agent(&session)["state"] == "idle" && shown(&pc)["expression"] == "waiting",
     );
     assert_eq!(shown(&pc)["state"], "at_rest");
     std::fs::write(server.user.path("fake").join("release"), "").unwrap();
@@ -359,22 +367,26 @@ fn a_bot_whose_session_s_machine_goes_off_shows_its_face_again() {
     );
 
     let (bot, _session) = launched_by_bot(&pc, &server, "Finish the export.");
-    let shown =
-        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
-    eventually("the bot busy while its session works there", || {
-        shown(&pc)["expression"] == "busy"
+    // What it told is seen, which its face would say first.
+    let shown = |pc: &Machine| {
+        let read = json!({"session": bot});
+        pc.user.call("notifications.read", read).unwrap();
+        pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone()
+    };
+    eventually("the bot waiting while its session works there", || {
+        shown(&pc)["expression"] == "waiting"
     });
 
     // The server goes off: what it said of its sessions says nothing any more, the face is said
     // again once its link is cleared, as a `bot.state` every client follows.
     assert!(server.user.run(&["daemon", "stop"]).status.success());
-    let busy = std::cell::Cell::new(false);
+    let waited = std::cell::Cell::new(false);
     pc.user.watch(&["--after", "0"]).until(|event| {
         let its = event["name"] == "bot.state" && event["data"]["bot"] == bot.as_str();
-        if its && event["data"]["expression"] == "busy" {
-            busy.set(true);
+        if its && event["data"]["expression"] == "waiting" {
+            waited.set(true);
         }
-        its && busy.get() && event["data"]["expression"] == "awake"
+        its && waited.get() && event["data"]["expression"] == "awake"
     });
     assert_eq!(shown(&pc)["expression"], "awake");
 }
@@ -580,7 +592,7 @@ fn a_session_a_bot_of_another_machine_launched_works_for_the_bot_and_is_not_told
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task, "title": "Finish the export",
             "brief": "Finish the export."}),
     );
 
@@ -619,7 +631,7 @@ fn a_bot_s_launch_sent_again_on_the_link_kept_still_comes_after_its_bots() {
     std::thread::spawn(move || {
         let answer = launched(
             &mcp,
-            json!({"kind": "led", "machine": "server", "task": task,
+            json!({"kind": "led", "base": "as it is", "machine": "server", "task": task,
                 "title": "Finish the export", "brief": "Finish the export."}),
         );
         let _ = answered.send(answer);
@@ -740,7 +752,7 @@ fn led_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64) {
     assert!(!moved.error, "{}", moved.text);
     let answer = launched(
         mcp,
-        json!({"kind": "led", "machine": "server", "task": task,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task,
             "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -913,6 +925,145 @@ fn a_session_on_another_machine_its_bot_stops_writes_a_handoff_kept_on_the_task(
     eventually("the session's end there", || {
         server.agent(&session)["state"] == "ended"
     });
+}
+
+const SECRET: &str = "hunter2-hunter2";
+const MASKED: &str = "Done: the CSV, signed with [masked].";
+
+/// A session of the server its bot stopped, whose handoff waits for the `.env` of its place, a link
+/// to itself, until [`readable`].
+struct Waiting {
+    _hub: TestHub,
+    pc: Machine,
+    server: Machine,
+    bot: String,
+    mcp: Mcp,
+    secrets: std::path::PathBuf,
+}
+
+impl Waiting {
+    fn new() -> Waiting {
+        let server = server_user(allowing()).with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+        let (_hub, pc, server) = pc_and_server(server, Some(""));
+        script(
+            &server,
+            json!([
+                {"when": "Write your handoff", "do": [
+                    {"mcp": {"tool": "report", "arguments": {
+                        "text": format!("Done: the CSV, signed with {SECRET}.")}}}
+                ]}
+            ]),
+        );
+        let (bot, first, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+        eventually("its first turn there", || {
+            server.agent(&first)["state"] == "idle"
+        });
+        let folder = server.agent(&first)["folder"].as_str().unwrap().to_owned();
+        let secrets = std::path::Path::new(&folder).join(".env");
+        std::os::unix::fs::symlink(".env", &secrets).unwrap();
+        done(&mcp.call("agent_stop", json!({"agent_id": first})));
+        let waiting = Waiting {
+            _hub,
+            pc,
+            server,
+            bot,
+            mcp,
+            secrets,
+        };
+        eventually("the handoff said to wait here", || {
+            waiting.kept()["text"]
+                .to_string()
+                .contains("cannot be shown yet")
+        });
+        waiting
+    }
+
+    /// What the task keeps of the handoff.
+    fn kept(&self) -> Value {
+        the_task(&self.pc, &self.bot)["handoff"].clone()
+    }
+
+    /// The next session the bot launches there for the task.
+    fn next(&self) -> String {
+        let task = the_task(&self.pc, &self.bot)["id"].clone();
+        let next = json!({"kind": "led", "base": "as it is", "machine": "server", "task": task,
+            "title": "Finish it", "brief": "Take the export up again."});
+        id_in(done(&launched(&self.mcp, next)))
+    }
+
+    fn attached(&self, session: &str) -> bool {
+        let sessions = &the_task(&self.pc, &self.bot)["sessions"];
+        sessions.to_string().contains(session)
+    }
+
+    fn readable(&self) {
+        // In one step: never seen missing.
+        let written = self.secrets.with_file_name("written");
+        std::fs::write(&written, format!("WHERE={SECRET}\n")).unwrap();
+        std::fs::rename(written, &self.secrets).unwrap();
+    }
+
+    fn nothing_in_clear(&self) {
+        for machine in [&self.pc, &self.server] {
+            assert_eq!(stored_or_prompted(machine, SECRET), 0, "shown in clear");
+        }
+    }
+}
+
+#[test]
+fn a_handoff_written_in_a_silent_place_there_reaches_the_task_and_its_next_session_masked() {
+    let waiting = Waiting::new();
+    let next = waiting.next();
+    prompted(&waiting.server, "Take the export up again.");
+    eventually("the next one on the task", || waiting.attached(&next));
+
+    waiting.readable();
+
+    prompted(&waiting.server, MASKED);
+    assert_eq!(waiting.kept()["text"], MASKED);
+    waiting.nothing_in_clear();
+}
+
+#[test]
+fn the_words_of_a_handoff_that_come_during_a_launch_are_given_once_to_its_session() {
+    let waiting = Waiting::new();
+    // What the server answers of the launch is slow to be recorded here.
+    let slow = waiting.pc.user.path("slow-call");
+    std::fs::write(&slow, "").unwrap();
+    let next = std::thread::scope(|scope| {
+        let launching = scope.spawn(|| waiting.next());
+        prompted(&waiting.server, "Take the export up again.");
+        waiting.readable();
+        eventually("the words kept", || waiting.kept()["text"] == MASKED);
+        assert_eq!(prompts_with(&waiting.server, MASKED), 0);
+        std::fs::remove_file(&slow).unwrap();
+        launching.join().unwrap()
+    });
+
+    prompted(&waiting.server, MASKED);
+    assert!(waiting.attached(&next));
+    a_while();
+    assert_eq!(prompts_with(&waiting.server, MASKED), 1);
+    waiting.nothing_in_clear();
+}
+
+#[test]
+fn a_handoff_whose_words_a_stop_of_flottille_there_lost_is_said_lost_to_the_bot_s_machine() {
+    let waiting = Waiting::new();
+    let next = waiting.next();
+    prompted(&waiting.server, "Take the export up again.");
+    eventually("the next one on the task", || waiting.attached(&next));
+
+    off(&waiting.server);
+    on(&waiting.server);
+
+    eventually("the handoff said lost here", || {
+        waiting.kept()["state"] == "none"
+    });
+    let why = waiting.kept()["why"].to_string();
+    assert!(why.contains("Flottille stopped before"), "{why}");
+    prompted(&waiting.server, "does not come: Flottille stopped before");
+    waiting.nothing_in_clear();
 }
 
 #[test]
@@ -1187,7 +1338,7 @@ fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_o
     let opened = pc.user.received_requests("session/new").len();
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "project": "app", "new_workspace": "export", "task": task,
+        json!({"kind": "led", "project": "app", "base": "base branch", "new_workspace": "export", "task": task,
             "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -1204,7 +1355,7 @@ fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_o
     // The bot takes the task up with a new session on the server.
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task, "title": "Finish the export",
             "brief": "Take the export up."}),
     );
     let next = id_in(done(&answer));
@@ -1329,6 +1480,38 @@ fn an_agent_of_a_machine_that_is_off_wakes_nobody_and_a_compaction_says_it_is_of
     let told = prompt_of(&pc, "Your agents that run");
     assert!(told.contains(&agent), "{told}");
     assert!(told.contains("on server, which is off"), "{told}");
+}
+
+#[test]
+fn a_compaction_says_the_state_of_a_task_s_session_on_a_machine_that_is_off() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    script(
+        &pc,
+        json!([{"when": "FULL", "times": 1, "do": [
+            {"say": "A long piece of work."},
+            {"usage": {"used": 150_000, "size": 200_000}}]}]),
+    );
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+    eventually("its session at rest there", || {
+        let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+        listed["open"][0]["sessions"][0]["state"] == "idle"
+    });
+    off(&server);
+    offline(&pc, "server");
+
+    pc.user
+        .call("bot.send", json!({"bot": bot, "message": "FULL"}))
+        .unwrap();
+
+    let told = prompt_of(&pc, "Before Flottille compacts your conversation");
+    // The prompt is read as JSON, its quotes escaped.
+    let line =
+        format!("session {session} \\\"Finish the export\\\": idle, on server, which is off");
+    assert!(told.contains(&line), "{line}: {told}");
 }
 
 // A session that waits for something is not idle, wherever it runs (#2231).
@@ -1579,5 +1762,75 @@ fn the_notice_of_a_session_resumed_is_no_wait() {
         resumed.get("goes_on_until"),
         Some(&Value::Null),
         "{resumed:#}"
+    );
+}
+
+#[test]
+fn a_bot_reads_the_sessions_it_launched_in_a_project_named_otherwise_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    // The user has pc's `app` on the server as `ledger`, which is not in the bot's scope.
+    let ledger = server.user.path("elsewhere/ledger");
+    let whole = pc.folder();
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            whole.to_str().unwrap(),
+            ledger.to_str().unwrap(),
+        ],
+    );
+    server
+        .user
+        .call("project.add", json!({"folder": ledger, "name": "ledger"}))
+        .unwrap();
+    let theirs = server
+        .user
+        .call(
+            "agent.run",
+            json!({"project": "ledger", "message": "hello"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, mcp) = crate::remote_bot_scope::bot(&pc, "full", json!(["app"]));
+    eventually("server's agents", || {
+        pc.seen("server")["offers"]["agents"]
+            .as_array()
+            .is_some_and(|agents| agents.iter().any(|agent| agent == "claude"))
+    });
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&server, "Finish the export.");
+    assert_eq!(server.agent(&session)["project"], "ledger");
+
+    // Listed, as of the project it named too.
+    for args in [json!({}), json!({"project": "app"})] {
+        eventually("its session listed", || {
+            let listed = mcp.call("sessions", args.clone());
+            listed.text.contains(&session) && !listed.text.contains(&theirs)
+        });
+    }
+    // Read and written to, with nothing asked.
+    let read = mcp.call("session_read", json!({"session": session}));
+    assert!(done(&read).contains("Finish the export"), "{}", read.text);
+    done(&mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Keep the old columns."}),
+    ));
+    prompted(&server, "Keep the old columns.");
+    assert!(server.requests().is_empty(), "{:#?}", server.requests());
+    // The user's own session of that project stays out of its scope.
+    let read = mcp.call("session_read", json!({"session": theirs}));
+    assert!(
+        read.text.contains("ledger is not in this bot's scope"),
+        "{}",
+        read.text
     );
 }

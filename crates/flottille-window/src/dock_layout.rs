@@ -111,14 +111,6 @@ impl Stage {
     }
 }
 
-impl IntoElement for Stage {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Stage {
     type RequestLayoutState = ();
     type PrepaintState = AnyElement;
@@ -220,14 +212,6 @@ pub struct Docked {
     steps: Pixels,
     top: Pixels,
     seen: Pixels,
-}
-
-impl IntoElement for Dock {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Dock {
@@ -518,14 +502,6 @@ struct Focused {
     caret: (Pixels, Pixels),
 }
 
-impl IntoElement for Kept {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Kept {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -607,14 +583,6 @@ pub struct Laid {
     questions: Option<AnyElement>,
     /// Nothing of the footer is in sight otherwise.
     footer: Option<Pixels>,
-}
-
-impl IntoElement for Sheet {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Sheet {

@@ -347,6 +347,19 @@ fn a_shown_project_says_the_branch_each_repository_is_on() {
             .is_none(),
         "a listing runs no git"
     );
+
+    // Moved by hand since, to a branch then to none, and back.
+    let branch = |at: usize| {
+        let shown = user.call("project.show", json!({"name": "app"})).unwrap();
+        shown["repositories"][at]["branch"].clone()
+    };
+    let lib = app.join("lib");
+    user.git(&lib, &["checkout", "--quiet", "-b", "feature/y"]);
+    assert_eq!(branch(1), "feature/y");
+    user.git(&lib, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(branch(1), Value::Null);
+    user.git(&lib, &["checkout", "--quiet", "feature/x"]);
+    assert_eq!((branch(1), branch(0)), (json!("feature/x"), json!("main")));
 }
 
 #[test]
@@ -2207,6 +2220,30 @@ mod removal {
             release.display()
         );
         (wrapping_removals(user, &on_remove), held, release)
+    }
+
+    #[test]
+    fn no_project_is_added_under_the_name_of_one_being_removed() {
+        let (user, held, release) = holding_removals();
+        project(&user, "app");
+        workspace(&user, "app", "w");
+        let other = user.path("work/elsewhere");
+        user.git_init(&other);
+        let again = json!({"folder": other, "name": "app"});
+        let mut refused = None;
+        std::thread::scope(|scope| {
+            let removing = scope.spawn(|| user.call("project.remove", json!({"name": "app"})));
+            eventually("the removal holds", || held.exists());
+            // Its file is gone by hand: nothing but the removal holds the name.
+            std::fs::remove_file(user.project_file("app")).unwrap();
+            refused = Some(user.call("project.add", again.clone()));
+            std::fs::write(&release, "").unwrap();
+            let _ = removing.join().unwrap();
+        });
+
+        let (_, why) = refused.unwrap().unwrap_err();
+        assert!(why.contains("is being removed"), "{why}");
+        assert!(!user.project_file("app").exists());
     }
 
     #[test]

@@ -31,7 +31,9 @@ pub fn machine_session_mark_id(id: &str) -> ElementId {
     ElementId::Name(format!("machine-session-mark-{id}").into())
 }
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
@@ -52,6 +54,7 @@ use crate::actions::{Command, Details, RepositoryStatus};
 use crate::composer::Composer;
 use crate::items::{Kind, ProjectItems};
 use crate::model::{Place, Preparation};
+use crate::opening::{For, Opened, forget_edit};
 use crate::progress::ProgressPage;
 use crate::project_settings::Reveal;
 use crate::repositories::ProjectRepositories;
@@ -96,6 +99,8 @@ pub struct PlaceData {
     pub sessions: Vec<SessionLine>,
     /// Its teardown steps, which its removal's confirmation offers; none for `main`.
     pub teardown: Vec<crate::teardown::TeardownBox>,
+    /// Its removal waits for its disk, which is not mounted.
+    pub waits_for_disk: bool,
 }
 
 /// What the page shows of its project, as the shell's read gives it: the places in the order
@@ -173,6 +178,8 @@ pub struct ProjectPage {
     repositories: Vec<String>,
     branches: Vec<(String, Option<String>)>,
     blocks: Vec<Entity<PlaceBlock>>,
+    /// Where each block was last drawn, and whether it asks something: kept here as `places` is.
+    sights: Vec<(crate::sight::Placed, Rc<Cell<bool>>)>,
     /// The place of each block, kept here: reading a block while drawing the page would draw the
     /// page again each time the block changes.
     places: Vec<Place>,
@@ -277,6 +284,7 @@ impl ProjectPage {
             repositories: Vec::new(),
             branches: Vec::new(),
             blocks: Vec::new(),
+            sights: Vec::new(),
             places: Vec::new(),
             place_rows: gpui_design_system::Listing::default(),
             machine_blocks: HashMap::new(),
@@ -456,6 +464,7 @@ impl ProjectPage {
             return;
         }
         self.tab = tab;
+        forget_edit(cx);
         // An item asked from elsewhere opens in its list alone: another tab leaves it.
         self.items.update(cx, |items, _| items.forget_wanted());
         self.progress = match tab {
@@ -575,6 +584,9 @@ impl ProjectPage {
             }
             blocks.push(block);
         }
+        self.sights = (blocks.iter())
+            .map(|block| (block.read(cx).placed(), block.read(cx).asks()))
+            .collect();
         self.blocks = blocks;
         let machines: Vec<String> = data.machines.iter().map(|m| m.machine.clone()).collect();
         changed |= self.machines != machines;
@@ -720,6 +732,7 @@ impl ProjectPage {
 impl Render for ProjectPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        crate::timings::built::<Self>(cx);
         // A "leads" link moves the page to a place over `PANEL`.
         if let Some(motion) = self.scrolling {
             let now = cx.background_executor().now();
@@ -881,7 +894,7 @@ impl Render for ProjectPage {
                     .rows()
                     .filter_map(|row| {
                         let at = self.places.iter().position(|p| p == row.value)?;
-                        Some((row.key.to_owned(), self.blocks[at].clone(), row.placement))
+                        Some((row.key.to_owned(), at, row.placement))
                     })
                     .collect();
                 div()
@@ -889,7 +902,17 @@ impl Render for ProjectPage {
                     .flex()
                     .flex_col()
                     .gap(space::SM)
-                    .children(blocks.into_iter().map(|(key, block, placement)| {
+                    // Those out of sight are not built: a project may have a hundred workspaces.
+                    .children(blocks.into_iter().map(|(key, at, placement)| {
+                        let (placed, asks) = self.sights[at].clone();
+                        let again = self.blocks[at].downgrade();
+                        let id = ElementId::Name(format!("place-sight-{key}").into());
+                        let block = crate::sight::in_sight(id, self.blocks[at].clone())
+                            .placed(placed)
+                            .asks(asks)
+                            .returns(move |cx| {
+                                again.update(cx, |block, _| block.returns()).ok();
+                            });
                         gpui_design_system::Item::new(
                             ElementId::Name(format!("place-item-{key}").into()),
                             placement,
@@ -974,11 +997,25 @@ impl Render for ProjectPage {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     // The memory's next page is read as its list's end comes into sight.
-                    .on_scroll_wheel(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
+                    .on_scroll(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
                     .child(column),
             )
             // The detail of a run slides in over the page, which keeps its scroll beneath it.
             .child(self.tasks.read(cx).drawer().clone())
+    }
+}
+
+/// What a workspace's removal does, for its confirmation: with `left`, its folder, the removal waits
+/// for a disk that is not mounted, and asked again forgets it without that disk.
+pub(crate) fn removal_sentence(left: Option<&str>) -> String {
+    match left {
+        Some(left) => format!(
+            "Its removal waits for its disk, which is not mounted. Flottille forgets it without the \
+             disk: its files stay in {left} if the disk comes back, and its branches are kept."
+        ),
+        None => "Its folder goes, and each repository's branch that holds no commit of its own. \
+                 Flottille removes it only once all its work is committed and pushed."
+            .to_owned(),
     }
 }
 
@@ -1055,7 +1092,7 @@ const PREVIEW_AFTER: std::time::Duration = std::time::Duration::from_millis(300)
 pub struct NewWorkspace {
     shell: crate::commands::ShellOf,
     project: String,
-    open: bool,
+    form: Opened,
     name: Entity<InputState>,
     has_name: bool,
     /// The ticket it is linked to, if one is typed: `#123` or a Jira key.
@@ -1083,8 +1120,6 @@ pub struct NewWorkspace {
     creating: Option<String>,
     /// Opened from the composer's picker: the workspace made becomes the composer's place.
     for_composer: bool,
-    /// `for_composer` as it was when the name was asked for.
-    creating_for_composer: bool,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -1140,7 +1175,7 @@ impl NewWorkspace {
         Self {
             shell,
             project,
-            open: false,
+            form: Opened::default(),
             name,
             has_name: false,
             ticket,
@@ -1156,7 +1191,6 @@ impl NewWorkspace {
             branch,
             creating: None,
             for_composer: false,
-            creating_for_composer: false,
             error: None,
             _subscriptions: subscriptions,
         }
@@ -1337,7 +1371,7 @@ impl NewWorkspace {
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.form.is_open()
     }
 
     pub fn creating(&self) -> Option<&str> {
@@ -1361,7 +1395,7 @@ impl NewWorkspace {
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = true;
+        self.form.open(());
         self.error = None;
         let focus = self.name.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -1370,7 +1404,7 @@ impl NewWorkspace {
 
     /// Closes its modal: Escape, Cancel or a click outside. A name being made is still made.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
+        self.form.close();
         self.error = None;
         cx.notify();
     }
@@ -1381,7 +1415,6 @@ impl NewWorkspace {
         }
         let name = self.name.read(cx).value().trim().to_owned();
         self.creating = Some(name.clone());
-        self.creating_for_composer = self.for_composer;
         self.error = None;
         let ticket = self.ticket.read(cx).value().trim().to_owned();
         let branch = self.branch.read(cx).value().trim().to_owned();
@@ -1410,49 +1443,57 @@ impl NewWorkspace {
             // The steps left checked, named: the defaults when the project has none.
             steps: (!self.steps.is_empty())
                 .then(|| crate::teardown::chosen(&self.steps, &self.steps_checked)),
+            asked: self.form.ask(self.for_composer),
         };
         self.shell.perform(command, cx);
         cx.notify();
     }
 
-    /// What the daemon answered: made, and the dialog closes; or refused, and it says why. `true`
+    /// What the daemon answered of the workspace `name`: made, and the dialog it was asked from
+    /// closes; or refused, and it says why. Opened again since, what is typed in it stays. `true`
     /// when the workspace made is to become the composer's place.
     pub fn answered(
         &mut self,
-        refused: Option<&str>,
+        asked: For<bool>,
+        name: &str,
+        refused: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         self.creating = None;
-        let for_composer = refused.is_none() && self.creating_for_composer;
+        let its = self.form.answered(&asked, refused.is_none());
+        let for_composer = refused.is_none() && asked.what;
         match refused {
             None => {
-                let name = self.name.read(cx).value().trim().to_owned();
                 toast(
                     Toast::success(format!("Workspace {name} is being prepared"))
                         .detail("Its place on the project page lists the steps of its setup."),
                     cx,
                 );
-                self.open = false;
-                self.error = None;
-                self.name
-                    .update(cx, |name, cx| name.set_value("", window, cx));
-                self.has_name = false;
-                self.ticket
-                    .update(cx, |ticket, cx| ticket.set_value("", window, cx));
-                self.branch
-                    .update(cx, |branch, cx| branch.set_value("", window, cx));
-                for (field, _) in self.bases.values() {
-                    field.update(cx, |field, cx| field.set_value("", window, cx));
+                if !self.form.is_open() {
+                    self.name
+                        .update(cx, |name, cx| name.set_value("", window, cx));
+                    self.has_name = false;
+                    self.ticket
+                        .update(cx, |ticket, cx| ticket.set_value("", window, cx));
+                    self.branch
+                        .update(cx, |branch, cx| branch.set_value("", window, cx));
+                    for (field, _) in self.bases.values() {
+                        field.update(cx, |field, cx| field.set_value("", window, cx));
+                    }
+                    self.preview = None;
+                    self.chosen = self
+                        .default_set
+                        .clone()
+                        .unwrap_or_else(|| self.repositories.clone());
+                    self.steps_checked = self.steps.iter().map(|step| step.checked).collect();
                 }
-                self.preview = None;
-                self.chosen = self
-                    .default_set
-                    .clone()
-                    .unwrap_or_else(|| self.repositories.clone());
-                self.steps_checked = self.steps.iter().map(|step| step.checked).collect();
             }
-            Some(why) => self.error = Some(SharedString::from(why.to_owned())),
+            Some(why) if its => self.error = Some(why.into()),
+            Some(why) => toast(
+                Toast::failure(format!("The workspace {name} was not created")).detail(why),
+                cx,
+            ),
         }
         cx.notify();
         for_composer
@@ -1587,7 +1628,8 @@ impl Render for NewWorkspace {
                 .children(rows)
         };
         let preview = self.preview_line(cx).map(IntoElement::into_any_element);
-        let modal = crate::dialogs::modal("new-workspace-modal", "New workspace", self.open, cx)
+        let open = self.form.is_open();
+        let modal = crate::dialogs::modal("new-workspace-modal", "New workspace", open, cx)
             .sentence("A branch of its own in each repository it takes.")
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| this.close(cx)).ok();

@@ -23,7 +23,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
 /// The variable that plays the account's home (what `ssh` reads `~` as), read by a test build
 /// only: the tests' daemon is given its own, never the machine's `~/.ssh`.
@@ -175,6 +175,10 @@ static FOUND: RwLock<Option<Arc<Found>>> = RwLock::new(None);
 static ACCOUNT: OnceLock<PathBuf> = OnceLock::new();
 
 /// Held while what is found is worked out, so that `FOUND` is locked for no read of a folder.
+///
+/// **Taken before the projects' lock (`Daemon::projects`), never while it is held**: a removal
+/// reads the folders still used (`WORK`, which takes that lock) in the same step as its change.
+/// What needs both, as an addition does, takes this one first ([`finding`]).
 static FINDING: Mutex<()> = Mutex::new(());
 
 /// Says the folders runs work in, as the daemon would find them if it started now.
@@ -207,7 +211,7 @@ const RESTART: &str = "restart the daemon, or work in Full (`flottille daemon st
 /// folder of the daemon's runtime folder, out of every run's reach, where what the user's git
 /// settings hold is copied (`take`): the daemon's, not `flottille doctor`'s.
 pub fn find(make: bool, work: &[PathBuf], copies: Option<&Path>) {
-    let _finding = FINDING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _finding = finding();
     if found().is_none() {
         let now = find_now(make, work, copies);
         *FOUND.write().unwrap_or_else(PoisonError::into_inner) = now;
@@ -317,7 +321,22 @@ fn pinned_for(read_only: &[(PathBuf, (u64, u64))]) -> Vec<PathBuf> {
 /// the commands started from now on. Only for what the user asked of the daemon, with the folders
 /// they named: never for a file that changed by itself, which a run may have written.
 pub fn work_changed(added: &[PathBuf], removed: &[PathBuf]) {
-    let _finding = FINDING.lock().unwrap_or_else(PoisonError::into_inner);
+    // Followed once before the lock is taken: a folder that never answers holds this change alone.
+    for folder in added.iter().chain(removed) {
+        crate::test_time::may_hang(folder);
+        let _ = folder.canonicalize();
+    }
+    work_changed_in(&finding(), added, removed);
+}
+
+/// `FINDING`, for a change made with the projects' lock held: taken before that lock.
+pub fn finding() -> MutexGuard<'static, ()> {
+    FINDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`work_changed`], where [`finding`] is held already. With the projects' lock held too, only to
+/// add: what is `removed` is looked for in the projects.
+pub fn work_changed_in(_finding: &MutexGuard<'static, ()>, added: &[PathBuf], removed: &[PathBuf]) {
     // Not what another project still has: two may have their workspaces in one folder.
     let still = match (removed.is_empty(), WORK.get()) {
         (false, Some(work)) => work(),
@@ -1479,6 +1498,17 @@ fn aliased(path: &Path) -> Option<String> {
     })
 }
 
+/// The mount points at `path`, a path with no link, and below it.
+pub(crate) fn mounted_in(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+        .map_err(|error| format!("the mounts cannot be read: {error}"))?;
+    Ok(mounts
+        .lines()
+        .filter_map(|line| line.split(' ').nth(4).map(unescape))
+        .filter(|point| point.starts_with(path))
+        .collect())
+}
+
 /// A mount point strictly below `path`.
 fn below(path: &Path, mountinfo: &str) -> Option<PathBuf> {
     mountinfo
@@ -1515,7 +1545,7 @@ fn alias(path: &Path, mountinfo: &str) -> Option<PathBuf> {
 }
 
 /// A path of `mountinfo`, its octal escapes (`\040` for a space) undone.
-fn unescape(field: &str) -> PathBuf {
+pub(crate) fn unescape(field: &str) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
     let bytes = field.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

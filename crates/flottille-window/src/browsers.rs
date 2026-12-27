@@ -772,7 +772,9 @@ impl BrowserList {
         };
         let (dx, dy) = match delta {
             ScrollDelta::Pixels(delta) => wheeled(f32::from(delta.x), f32::from(delta.y), false),
-            ScrollDelta::Lines(delta) => wheeled(delta.x, delta.y, true),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => {
+                wheeled(delta.x, delta.y, true)
+            }
         };
         self.send(json!({"kind": "wheel", "x": at.0, "y": at.1, "dx": dx, "dy": dy}));
     }
@@ -1532,7 +1534,7 @@ impl BrowserList {
                     })
                     .ok();
             })
-            .on_scroll_wheel(move |event: &gpui_kit::ScrollWheelEvent, _, cx| {
+            .on_scroll(move |event: &gpui_kit::ScrollEvent, _, cx| {
                 cx.stop_propagation();
                 wheeled
                     .update(cx, |list, _| list.wheel(event.position, event.delta))
@@ -1583,7 +1585,7 @@ impl BrowserList {
                     .id("browser-view-dialog")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     .gap(space::SM)

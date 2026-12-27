@@ -791,7 +791,7 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
 /// on when it is another one, which its own memory is asked of (`docs/memory.md`, "A bot's
 /// memory").
 fn bot_of(client: &mut Client, named: &str) -> Result<(String, Option<String>)> {
-    let listed = client.request("bot.list", json!({}))?;
+    let listed = client.whole("bot.list", json!({}))?;
     let bot = listed["bots"]
         .as_array()
         .into_iter()

@@ -15,6 +15,8 @@ mod cut_writes;
 mod doctor;
 #[path = "../doctor_forges.rs"]
 mod doctor_forges;
+#[path = "../edit_fields.rs"]
+mod edit_fields;
 #[path = "../forge_ci.rs"]
 mod forge_ci;
 #[path = "../forge_follow.rs"]

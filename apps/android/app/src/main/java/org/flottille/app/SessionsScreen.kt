@@ -510,7 +510,7 @@ private fun botMark(bot: org.flottille.core.Bot): BotMark =
     when {
         bot.state == "offline" -> BotMark.Off
         bot.waiting > 0 -> BotMark.Needs
-        bot.state == "working" && bot.faceHead.isEmpty() -> BotMark.Running
+        bot.state == "working" && bot.face == null -> BotMark.Running
         else -> BotMark.None
     }
 

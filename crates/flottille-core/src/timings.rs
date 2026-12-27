@@ -221,6 +221,27 @@ pub fn summary(lines: &[Value], since: Option<u64>) -> Value {
             map
         })
         .collect();
+    // What the window draws while nobody asks anything of it: the last line says it.
+    let drawn = of("frames").next_back().map(|line| {
+        let seconds = f(line, "over_ms") / 1000.0;
+        let mut map = Map::new();
+        map.insert(
+            "a_second".into(),
+            tenth(f(line, "frames") / seconds.max(0.001)).into(),
+        );
+        for part in [
+            "draw_ms",
+            "layout_ms",
+            "prepaint_ms",
+            "paint_ms",
+            "present_ms",
+        ] {
+            map.insert(part.into(), line[part].clone());
+        }
+        map.insert("built".into(), line["built"].clone());
+        map.insert("ticks".into(), line["ticks"].clone());
+        map
+    });
     let waits: Vec<f64> = of("event_wait").map(|line| f(line, "ms")).collect();
 
     // A request carried to another machine is all machine time here; that machine's own lines,
@@ -241,6 +262,7 @@ pub fn summary(lines: &[Value], since: Option<u64>) -> Value {
         "store_ms": sum(&requests, "store_ms"),
         "store_accesses": requests.iter().map(|l| l["store_accesses"].as_u64().unwrap_or(0)).sum::<u64>(),
         "slow_frames": frames,
+        "frames": drawn,
         "event_waits": (!waits.is_empty()).then(|| Value::Object(spread(waits))),
         "carried": {"count": carried.len(), "machine_ms": sum(&carried, "machine_ms")},
     })
@@ -394,6 +416,35 @@ pub fn said(summary: &Value) -> Vec<String> {
             row["view"].as_str().unwrap_or_default(),
             spread(&row)
         ));
+    }
+    let drawn = &summary["frames"];
+    if drawn.is_object() {
+        lines.push(format!(
+            "The window last drew {} frames a second, {} ms each (layout {}, prepaint {}, paint \
+             {}), and {} ms to present.",
+            drawn["a_second"],
+            drawn["draw_ms"],
+            drawn["layout_ms"],
+            drawn["prepaint_ms"],
+            drawn["paint_ms"],
+            drawn["present_ms"]
+        ));
+        let ticks: Vec<String> = (drawn["ticks"].as_array().into_iter().flatten())
+            .map(|row| {
+                let who = row["who"].as_str().unwrap_or_default();
+                format!("{who} × {}", row["count"])
+            })
+            .collect();
+        if !ticks.is_empty() {
+            lines.push(format!("  its clock drew for {}", ticks.join(", ")));
+        }
+        for row in drawn["built"].as_array().into_iter().flatten() {
+            lines.push(format!(
+                "  built {} × {}",
+                row["count"],
+                row["view"].as_str().unwrap_or_default()
+            ));
+        }
     }
     if summary["event_waits"].is_object() {
         lines.push(format!(

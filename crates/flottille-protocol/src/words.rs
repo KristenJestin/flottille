@@ -4,6 +4,12 @@
 //! text for every client of a machine, so that two never say different things of the same request
 //! or the same task.
 
+/// What a bot's composer says while the bot files its memory and starts its new session.
+pub const TIDIES_MEMORY: &str = "Tidying its memory…";
+
+/// What a message to a bot says when it waits for that, in place of `Sending…`.
+pub const READ_ONCE_TIDIED: &str = "Tidying its memory, reads this right after";
+
 /// Why a base card comes back whatever the mode, said on it.
 pub const BASE_SAYS: &str = "Flottille always asks you for this, in Ask and in Auto: it may lose \
                              work or reach what must stay private, so no judge decides it.";
@@ -526,6 +532,28 @@ pub fn woken_by(body: &str) -> String {
         true => format!("news of {pull}"),
         false => said.join("; "),
     }
+}
+
+/// What announced the events that woke a bot, from the wake's text (`docs/bots.md`, "What it
+/// listens to"): `app.timer, Finished`, each event's name once. Only the program and the names are
+/// read: the data of an event is on its name's line.
+pub fn announced_by(body: &str) -> Option<String> {
+    let (program, _) = body
+        .lines()
+        .next()?
+        .split_once(" announced something, which you listen to: ")?;
+    let (_, told) = body.split_once("\n<announced>\n")?;
+    let mut said = vec![program];
+    for line in told.lines().take_while(|line| *line != "</announced>") {
+        // `Finished, 2026-12-27T14:05:00Z, on server: {"score":51}`, after what was not told:
+        // `(9 more before these, not told here)`.
+        if let Some((name, _)) = line.split_once(", ").filter(|_| !line.starts_with('('))
+            && !said.contains(&name)
+        {
+            said.push(name);
+        }
+    }
+    Some(said.join(", "))
 }
 
 /// A bot's task state as its line and its card say it (`docs/bots.md`, "Its tasks").

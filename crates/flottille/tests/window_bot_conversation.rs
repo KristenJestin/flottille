@@ -232,6 +232,49 @@ fn read(shell: &Entity<Shell>, page: &Entity<SessionPage>, cx: &mut VisualTestCo
     settle(shell, cx);
 }
 
+/// #2450: a bot reads the user's message before what else waits for it, in one prompt.
+#[gpui_kit::test]
+fn a_picture_s_marker_is_a_chip_in_a_message_to_a_bot(cx: &mut TestAppContext) {
+    let user = user();
+    bot(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    read(&shell, &page, cx);
+    let before = blocks(&page, cx).len();
+
+    let prompted = flottille_core::protocol::Event {
+        seq: 900_000,
+        at: 900_000,
+        name: "agent.prompted".into(),
+        data: json!({
+            "text": "[flottille:user]\nlook at [Image 1: image.png] here\n\n\
+                [flottille:child-failed]\nYour helper \"Read the export\" (agent 0123456789ab) \
+                failed: the agent stopped.",
+            "deliveries": ["user-1", "failed-1"],
+            "images": ["7-0.png"],
+        }),
+    };
+    page.update(cx, |p, cx| {
+        let token = p.token().unwrap();
+        p.apply(token, SessionUpdate::Live(prompted), cx)
+    });
+    settle(&shell, cx);
+
+    let blocks = blocks(&page, cx);
+    let pictured: Vec<usize> = (before..blocks.len())
+        .filter(|at| matches!(&blocks[*at], Block::Message { images, .. } if !images.is_empty()))
+        .collect();
+    assert_eq!(pictured, [before], "its message, and no bubble after it");
+    let chip =
+        gpui_kit::ElementId::NamedInteger(format!("row-{before}-message-tokens-token").into(), 0);
+    assert_eq!(
+        cx.update(|window, _| window
+            .try_find(chip)
+            .and_then(|chip| chip.label().map(str::to_owned))),
+        Some("Image 1".into())
+    );
+}
+
 #[gpui_kit::test]
 fn what_woke_the_bot_reads_as_words_not_as_a_raw_kind(cx: &mut TestAppContext) {
     let user = user();

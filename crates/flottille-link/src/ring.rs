@@ -26,10 +26,11 @@ pub enum Ring {
     /// It rings on the receiver, where the user is. Answered `{"taken": bool}`: false when nothing
     /// there could tell the user.
     Show(Box<RingSays>),
-    /// These were answered or read: the receiver shows them no more. Answered `{}`.
+    /// These were answered or read: the receiver shows them no more. Answered `{"now"}`, the
+    /// receiver's clock, which a sender that names none asks.
     Over(Vec<u64>),
     /// How long ago the user last gave a window of the sender an input: told when a link is made,
-    /// once one is known, and at each input. Answered `{}`.
+    /// once one is known, and at each input. Answered `{"now"}`, the receiver's clock.
     Here(RingHere),
     /// The user answered this one from the sender's desktop. Answered `{}`, or refused with why.
     Act(RingAct),
@@ -85,6 +86,9 @@ pub struct RingSays {
     /// An incident's page, which a click opens.
     #[serde(default)]
     pub link: Option<String>,
+    /// When the usage limit its title tells resets, ms: said in the zone of where it rings.
+    #[serde(default)]
+    pub resets_at: Option<u64>,
     /// The expression of the bot's face then, for a bot's.
     #[serde(default)]
     pub expression: Option<String>,
@@ -112,6 +116,10 @@ pub struct RingHere {
     /// Whether one of them is focused.
     #[serde(default)]
     pub focused: bool,
+    /// When that was on the receiver's clock, once the sender was told it: a word long on its way
+    /// is not dated by when it comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
 }
 
 /// What the user did with a notification of the receiver's.

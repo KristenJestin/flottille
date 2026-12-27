@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use flottille_face::PALETTE;
 use flottille_link::DeviceKey;
 use flottille_protocol::Request;
 use futures::channel::mpsc::UnboundedSender;
@@ -28,6 +29,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use crate::a11y::Told as _;
 use crate::device::Device;
 use crate::link::{Conn, Connect, Update};
+use crate::opening::For;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -67,17 +69,17 @@ pub const ICONS: [(&str, &str); 5] = [
 ];
 
 /// The colours a device is drawn in (`docs/remote.md`, "A device's card"): the word the list
-/// signs, its name, and its shade, one for every theme: the marks they colour are small and have
+/// signs, its name, and its shade, the bots' palette's, one for every theme: the marks they colour are small and have
 /// no ink to match.
 pub const COLOURS: [(&str, &str, u32); 8] = [
-    ("grey", "Grey", 0x8b8f98),
-    ("red", "Red", 0xe5534b),
-    ("orange", "Orange", 0xf0883e),
-    ("yellow", "Yellow", 0xe3b341),
-    ("green", "Green", 0x57ab5a),
-    ("teal", "Teal", 0x39c5bb),
-    ("blue", "Blue", 0x4f8cf7),
-    ("purple", "Purple", 0xa371f7),
+    ("grey", "Grey", PALETTE[0].1),
+    ("red", "Red", PALETTE[1].1),
+    ("orange", "Orange", PALETTE[2].1),
+    ("yellow", "Yellow", PALETTE[3].1),
+    ("green", "Green", PALETTE[4].1),
+    ("teal", "Teal", PALETTE[5].1),
+    ("blue", "Blue", PALETTE[6].1),
+    ("purple", "Purple", PALETTE[7].1),
 ];
 
 /// The shade of a colour's word; grey for one it does not know.
@@ -327,7 +329,11 @@ impl Listed {
     fn of(value: &Value) -> Listed {
         Listed {
             id: text(&value["id"]),
-            title: text(&value["title"]),
+            // As its machine titles it (`shown_title`, once this one holds its ghost).
+            title: match value["shown_title"].as_str() {
+                Some(shown) => shown.to_owned(),
+                None => text(&value["title"]),
+            },
             project: text(&value["project"]),
             state: text(&value["state"]),
             exchanged_at: value["exchanged_at"].as_u64().unwrap_or_default(),
@@ -597,6 +603,8 @@ pub enum Ask {
         role: String,
         /// This machine is a member already: the old membership is replaced (`--replace`).
         replace: bool,
+        /// The opening of the dialog it is asked from.
+        asked: For,
     },
     Rename {
         name: String,
@@ -625,7 +633,7 @@ pub enum Ask {
 impl Ask {
     fn kind(&self) -> Asked {
         match self {
-            Ask::Pair { .. } => Asked::Pair,
+            Ask::Pair { asked, .. } => Asked::Pair(asked.clone()),
             Ask::Rename { new_name, .. } => Asked::Rename(new_name.clone()),
             Ask::Remove { name } => Asked::Remove(name.clone()),
             Ask::Configure { on } => Asked::Configure { on: *on },
@@ -638,7 +646,7 @@ impl Ask {
 /// What was asked, as its answer says it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
-    Pair,
+    Pair(For),
     Rename(String),
     Remove(String),
     Configure { on: bool },
@@ -910,6 +918,7 @@ impl Remote {
                 icon,
                 role,
                 replace,
+                asked: _,
             } => {
                 let device = self
                     .device

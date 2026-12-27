@@ -124,7 +124,8 @@ Removing a project cleans up what Flottille made for it and never loses the user
    `project.removed` is emitted.
 
 The project is marked from the start: meanwhile no agent, workspace or command run starts in it
-and its file is not edited, each refused with "project <name> is being removed". The folder and the checkouts of its
+and its file is not edited, and no project is added under its name until all of it is forgotten, each refused with "project <name>
+is being removed". The folder and the checkouts of its
 repositories are never touched: only the worktrees and the branches Flottille made.
 
 **A project whose file is gone.** Its file may disappear while Flottille still holds what it made
@@ -792,7 +793,10 @@ workspace, or `main`), whoever started it, is restarted as the user's `run.resta
 started again with its own line, values, environment and owner, its `notify` kept, so that its
 starter is told when it is ready again, and told it was restarted as `db-own` asks; the run
 stopped says it was stopped to be restarted (`stopped_by` `restart`). A restarted run is not
-judged again: its line and its values were judged when it first ran. Since a restart stops runs
+judged again: its line and its values were judged when it first ran. A task edited since (its
+line, or what "What a call names" of `docs/tools.md` compares) is not restarted: its run goes on as
+it was started, the output of the task that asked says it (`flottille: api:dev (run <id>) was not
+restarted: …`), and the agent whose run it is is told which task changed. Since a restart stops runs
 that are not the writer's own (the user's, another session's), an agent's `tasks` write that sets
 a `restart` is the user's word, held for the user, as `params` is. A run whose process already
 ended is not running: two tasks that restart each other and end at once never wait on each other. A run that fails,
@@ -820,7 +824,9 @@ restart_after_stop = true
 At its next start, once, the daemon starts again each run of such a task that the previous one
 interrupted (never one that had ended before), as the user's `run.restart` does: in the same
 place, for the same owner, with the same values and `notify`, not judged again (it was judged when
-it first ran). The agent whose run it was is told at once, `command-ended`, urgent: `run <id>:
+it first ran), unless what the task runs changed since: it is then told, and not started. A run
+started by a version that did not keep what it was allowed is compared by its line alone. A run of
+the user's that could not start again says why at the end of its output. The agent whose run it was is told at once, `command-ended`, urgent: `run <id>:
 api:dev was stopped when Flottille stopped (updated to 0.5.0), at 14:02. It was started again as
 run <new id>…`. A run of a task without the key is not started again, and its agent is told how to
 start it: `… (stopped), at 14:02. Start it again: run {"task": "api:dev", "params": {"mode":
@@ -951,11 +957,17 @@ has no workspace, so its templates fill only `{url}`, in `ready`'s `url` and `li
   them in its folder, as is the `ready` and `url` of a service an agent wrote and starts itself.
   One seen running outside Flottille is judged too: it is started if it no longer answers. A
   service the user wrote is not judged again: the user decided what it runs. The request of a
-  held call says the services it starts first, their lines and folders. The call then starts
+  held call says the services it starts first, their lines and folders, and one of them edited
+  before the Allow makes the request ask again (`docs/tools.md`, "What a call names"). The call then starts
   only the services it was judged on: one that Flottille ran when it was judged and that has
   stopped since refuses it (`the service S stopped since the call was judged: call again`).
   What the user starts ("Run a task here", Run again, `service start`, a setup step of a
   workspace the user creates) is never judged.
+- **What starts one later starts it as it was read.** A setup step keeps a digest of the services
+  its task needs, taken when the workspace is made or prepared again (`docs/workspaces.md`), and a
+  run of a task one of what it was allowed to run (`run.restart`, `docs/protocol.md`): a service
+  edited or added since is not started there. One that is up is not started, and compares nothing;
+  one edited while it is up counts by the line it was started with.
 - **Its folder** is the home when left out: as for any place, the run's output is masked with the
   `.env` files of its folder, those of the home then.
 

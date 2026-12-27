@@ -35,7 +35,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Focusable as _,
     FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Role, ScrollWheelEvent, SharedString, Stateful,
+    ParentElement, Pixels, Role, ScrollEvent, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Subscription, Task, TestSupportExt as _,
     Transformation, WeakEntity, Window, div, px, radians,
 };
@@ -1095,7 +1095,7 @@ impl QuestionCard {
             .id(id("question-text"))
             .relative()
             .track_focus(&self.focus)
-            .on_scroll_wheel(cx.listener(Self::wheel))
+            .on_scroll(cx.listener(Self::wheel))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
                 this.pressed |= event.button == MouseButton::Left;
             }))
@@ -1112,7 +1112,7 @@ impl QuestionCard {
                 if this.is_typing(window, cx) {
                     return;
                 }
-                if keys.key == "enter" && keys.modifiers.secondary() {
+                if keys.key == "enter" && keys.modifiers.secondary(cx) {
                     cx.stop_propagation();
                     this.advance_from_here(window, cx);
                 }
@@ -1155,7 +1155,7 @@ impl QuestionCard {
 
     /// The wheel over the card scrolls its questions, from its header and its footer too, and the
     /// conversation behind only once they cannot go that way.
-    fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let by = event.delta.pixel_delta(window.line_height()).y;
         // A selection that reaches an edge turns the wheel by itself: that is no wish to see what
         // is behind.

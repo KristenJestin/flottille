@@ -156,9 +156,13 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             }
             let project = Project::new(&plan.name, plan.folder, plan.repositories, &projects.data);
             // Looked at again, the lock kept until the project is known: one added meanwhile is
-            // there, and no other request sees this one's file before it is said.
+            // there, and no other request sees this one's file before it is said. `FINDING` first,
+            // as everywhere (`pushed::FINDING`).
+            let finding = crate::pushed::finding();
             let mut held = daemon.projects.lock().unwrap();
             announce_edits(daemon, &mut held)?;
+            // Until the removal of one of its name is over, what that one had is being forgotten.
+            refuse_removing(daemon, &project.name)?;
             if let Some(there) = held
                 .known
                 .values()
@@ -176,7 +180,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             let project = load(projects, &project.name)?;
             held.known.insert(project.name.clone(), project.clone());
             // Before anything runs in it: the folder the user named is one runs write.
-            crate::pushed::work_changed(std::slice::from_ref(&project.folder), &[]);
+            let added = std::slice::from_ref(&project.folder);
+            crate::pushed::work_changed_in(&finding, added, &[]);
             emit(
                 daemon,
                 "project.added",
@@ -359,13 +364,17 @@ pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<
         let (state, losses) = found.unwrap_or_else(|failure| ("unknown", vec![failure.message]));
         // A state not read matches none: the workspace is kept.
         let digest = digest.unwrap_or_default();
-        workspaces.push(json!({
+        let mut said = json!({
             "name": workspace.name,
             "branch": workspace.branch,
             "state": state,
             "losses": losses,
             "digest": digest,
-        }));
+        });
+        if workspaces::waits(&daemon, workspace.id) {
+            said["left"] = json!(workspace.folder);
+        }
+        workspaces.push(said);
     }
     Ok(json!({
         "name": name,
@@ -392,11 +401,24 @@ pub async fn remove(daemon: Arc<Daemon>, params: Value) -> std::result::Result<V
             "project {name} is being removed already"
         )));
     }
-    let removed = remove_marked(&daemon, &name, discard.as_deref(), filed).await;
-    daemon.removing_projects.lock().unwrap().remove(&name);
-    // Its tracker's key goes with it (`docs/vault.md`, "Feature keys").
-    if removed.is_ok() {
+    let mut gone = None;
+    let removed = remove_marked(&daemon, &name, discard.as_deref(), filed, &mut gone).await;
+    // Its tracker's key goes with it (`docs/vault.md`, "Feature keys"), while it is marked: never
+    // the key of one added again under its name, nor of one whose file came back.
+    if removed
+        .as_ref()
+        .is_ok_and(|removed| !removed["removed"].is_null())
+    {
         crate::feature_keys::forget_project(&daemon, &name).await;
+    }
+    daemon.removing_projects.lock().unwrap().remove(&name);
+    // All of it is forgotten, and its name is free. What is left reads its folders, off the
+    // runtime's thread: done at once where they answer, by itself once they do where their disk is
+    // gone, which holds no answer. What another project has by then is kept.
+    if let Some(gone) = gone {
+        let changing =
+            crate::timings::spawn_blocking(move || crate::pushed::work_changed(&[], &gone));
+        let _ = tokio::time::timeout(Duration::from_secs(1), changing).await;
     }
     removed
 }
@@ -451,6 +473,7 @@ async fn remove_marked(
     name: &str,
     discard: Option<&[ShownWorkspace]>,
     filed: bool,
+    gone: &mut Option<Vec<PathBuf>>,
 ) -> std::result::Result<Value, Failure> {
     let mut done = Done::default();
     // Read before the agents stop, whose runs end with them: all are said stopped. None starts
@@ -565,11 +588,17 @@ async fn remove_marked(
         }
         let approved = (!losses.is_empty()).then_some((losses.as_slice(), digest.as_str()));
         match workspaces::remove_with_project(daemon.clone(), &workspace, approved).await {
-            Ok(removed) => done.removed.push(json!({
-                "name": workspace.name,
-                "branch": workspace.branch,
-                "branches": removed["branches"],
-            })),
+            Ok(removed) => {
+                let mut said = json!({
+                    "name": workspace.name,
+                    "branch": workspace.branch,
+                    "branches": removed["branches"],
+                });
+                if !removed["left"].is_null() {
+                    said["left"] = removed["left"].clone();
+                }
+                done.removed.push(said);
+            }
             Err(failure) => failed.push(failure.message),
         }
     }
@@ -577,39 +606,37 @@ async fn remove_marked(
         return Err(done.partway(name, &failed.join("; ")));
     }
 
-    let mut projects = daemon.projects.lock().unwrap();
-    if filed {
-        if !projects.registry.remove(name)? {
-            return Err(done.partway(name, "its file is gone already"));
+    let known = {
+        let mut projects = daemon.projects.lock().unwrap();
+        if filed {
+            if !projects.registry.remove(name)? {
+                return Err(done.partway(name, "its file is gone already"));
+            }
+        } else if projects.registry.file(name).exists() {
+            // A project whose file was gone at the start has no file to delete. One that came back
+            // during the wait (a `project add`, a file put back) is the user's new project: what was
+            // asked is done, the project and its file stay.
+            drop(projects);
+            return Ok(json!({
+                "removed": null,
+                "project_kept": format!(
+                    "its file came back during the removal, so the project {name} and its file stay"
+                ),
+                "stopped": {"agents": done.agents, "runs": done.runs},
+                "workspaces": {"removed": done.removed, "kept": done.kept},
+            }));
         }
-    } else if projects.registry.file(name).exists() {
-        // A project whose file was gone at the start has no file to delete. One that came back
-        // during the wait (a `project add`, a file put back) is the user's new project: what was
-        // asked is done, the project and its file stay.
-        drop(projects);
-        return Ok(json!({
-            "removed": null,
-            "project_kept": format!(
-                "its file came back during the removal, so the project {name} and its file stay"
-            ),
-            "stopped": {"agents": done.agents, "runs": done.runs},
-            "workspaces": {"removed": done.removed, "kept": done.kept},
-        }));
-    }
-    let known = projects.known.remove(name);
-    drop(projects);
-    // Not where a workspace of it stays: runs' work is still there.
-    if let Some(known) = known.filter(|_| done.kept.is_empty()) {
-        let gone: Vec<PathBuf> = [known.folder, known.workspaces_root]
-            .into_iter()
-            .chain(gone_workspaces)
-            .collect();
-        crate::pushed::work_changed(&[], &gone);
-    }
+        projects.known.remove(name)
+    };
     let sessions: Vec<String> = all.iter().map(|agent| agent.id.clone()).collect();
     crate::drafts::forget_project(daemon, name, &sessions);
     crate::notification_settings::forget_project(daemon, name);
     emit(daemon, "project.removed", json!({"name": name}))?;
+    // Not where a workspace of it stays: runs' work is still there.
+    if let Some(known) = known.filter(|_| done.kept.is_empty()) {
+        let folders = [known.folder, known.workspaces_root].into_iter();
+        *gone = Some(folders.chain(gone_workspaces).collect());
+    }
     Ok(json!({
         "removed": name,
         "stopped": {"agents": done.agents, "runs": done.runs},
@@ -618,7 +645,7 @@ async fn remove_marked(
 }
 
 /// `project.show`: the project, and the branch each repository's checkout in the project folder
-/// is on (`null` when it is on none), read by git outside the projects' lock.
+/// is on (`null` when it is on none), read by git outside the projects' lock, once until it moves.
 pub async fn show(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
     let mut project = call(&daemon, "project.show", params)?;
     // A project that follows a default which cannot be followed gets the data folder: it says so.
@@ -638,18 +665,77 @@ pub async fn show(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Val
             repository["branch"] = Value::Null;
             continue;
         }
-        let head = git::run(
+        // Looked at before git is asked: a move meanwhile has it asked again.
+        let head = Head::of(&checkout);
+        if let Some(branch) = BRANCHES.known(&checkout, head) {
+            repository["branch"] = branch.into();
+            continue;
+        }
+        let said = git::run(
             &checkout,
             &["symbolic-ref", "--quiet", "--short", "HEAD"],
             Class::Read,
         )
         .await;
-        repository["branch"] = match head {
-            Ok(head) if head.success => head.stdout.trim().into(),
+        repository["branch"] = match said {
+            Ok(said) if said.success => {
+                let branch = said.stdout.trim();
+                BRANCHES.keep(&checkout, head, branch);
+                branch.into()
+            }
             _ => Value::Null,
         };
     }
     Ok(project)
+}
+
+/// The branch each checkout was last on, as git said it: a session's page asks for its project's
+/// after every turn (#2512).
+static BRANCHES: Branches = Branches(std::sync::Mutex::new(BTreeMap::new()));
+
+/// Each branch git said, by its checkout, with the `HEAD` it was said of.
+struct Branches(std::sync::Mutex<BTreeMap<PathBuf, (Head, String)>>);
+
+/// The `HEAD` file of a checkout as it is now: git writes another in its place at each move, so
+/// one that is the same file, written at the same time, says the same branch.
+#[derive(Clone, Copy, PartialEq)]
+struct Head {
+    file: (u64, u64),
+    written: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Head {
+    /// None for a checkout whose `HEAD` is elsewhere (`.git` is a file), or says no branch by
+    /// itself (the `reftable` format keeps it in its tables): git is asked each time.
+    fn of(checkout: &Path) -> Option<Head> {
+        use std::os::unix::fs::MetadataExt;
+        let head = checkout.join(".git/HEAD");
+        let at = std::fs::symlink_metadata(&head)
+            .ok()
+            .filter(|at| at.is_file())?;
+        let said = std::fs::read_to_string(&head).ok()?;
+        (said.trim_end() != "ref: refs/heads/.invalid").then(|| Head {
+            file: (at.dev(), at.ino()),
+            written: (at.mtime(), at.mtime_nsec()),
+            changed: (at.ctime(), at.ctime_nsec()),
+        })
+    }
+}
+
+impl Branches {
+    fn known(&self, checkout: &Path, head: Option<Head>) -> Option<String> {
+        let kept = self.0.lock().unwrap();
+        let (of, branch) = kept.get(checkout)?;
+        (Some(*of) == head).then(|| branch.clone())
+    }
+
+    fn keep(&self, checkout: &Path, head: Option<Head>, branch: &str) {
+        if let Some(head) = head {
+            let kept = (head, branch.to_owned());
+            self.0.lock().unwrap().insert(checkout.to_owned(), kept);
+        }
+    }
 }
 
 /// The folder of a repository of the project; none when it is not its own repository: git would
@@ -1817,6 +1903,8 @@ pub fn make_travelled(
     from: &str,
 ) -> std::result::Result<Project, Failure> {
     let mut projects = daemon.projects.lock().unwrap();
+    // Until the removal of one of its name is over, what that one had is being forgotten.
+    refuse_removing(daemon, name)?;
     let projects = &mut *projects;
     let mut project = Project::new(name, folder.to_owned(), paths.to_vec(), &projects.data);
     project.from_machine = Some(from.to_owned());
@@ -1886,6 +1974,7 @@ pub fn take_travelled(
     settings: &Value,
     from: &str,
     classed: Option<&str>,
+    led: &git::held::Led,
 ) -> std::result::Result<Project, Failure> {
     let came = came(name, settings, from)?;
     // Read before the file is: `rewrite` holds the projects.
@@ -1921,7 +2010,7 @@ pub fn take_travelled(
             .filter_map(|table| table.get("path").and_then(toml_edit::Item::as_str))
             .filter(|path| !project.repositories.iter().any(|r| r.path == *path));
         for path in added {
-            if let Some(why) = refused_repository(&others, project, path) {
+            if let Some(why) = refused_repository(&others, led, project, path) {
                 return Err(Failure::refused(why));
             }
         }
@@ -1932,8 +2021,14 @@ pub fn take_travelled(
 /// Why a repository a launch adds at `path` to `project` is refused, as one the user adds is
 /// (`add_repository`): a path out of its folder, a link leading out of it, or a repository of
 /// another project of `others`. Nothing there yet is not refused, unless a folder on its way
-/// leads out (`stays_inside`): its code comes from the launch's machine.
-pub fn refused_repository(others: &[Project], project: &Project, path: &str) -> Option<String> {
+/// leads out (`stays_inside`): its code comes from the launch's machine. `led` is where the others'
+/// repositories are ([`led`]): none of them is read here.
+pub fn refused_repository(
+    others: &[Project],
+    led: &git::held::Led,
+    project: &Project,
+    path: &str,
+) -> Option<String> {
     if repository_path(path).as_deref() != Some(path) {
         return Some(format!("{path} is not a folder of {}", project.name));
     }
@@ -1954,7 +2049,7 @@ pub fn refused_repository(others: &[Project], project: &Project, path: &str) -> 
                 .filter(move |r| other.name != project.name || r.path != path)
                 .map(move |r| (other, checkout_folder(other, &r.path)))
         })
-        .find(|(_, folder)| std::fs::canonicalize(folder).ok().as_ref() == Some(&inside));
+        .find(|(_, folder)| led.at(folder) == inside);
     elsewhere.map(|(other, _)| {
         format!(
             "{path} is a repository of the project {} already",
@@ -1990,6 +2085,16 @@ pub fn leads_inside(folder: &Path, path: &str) -> std::result::Result<PathBuf, (
         true => Ok(inside),
         false => Err(()),
     }
+}
+
+/// Where the repositories of every project really are, read off the runtime's thread.
+pub async fn led(daemon: &Daemon) -> git::held::Led {
+    let folders = all(daemon).into_iter().flat_map(|project| {
+        let paths = project.repositories.iter();
+        let folders: Vec<PathBuf> = paths.map(|r| checkout_folder(&project, &r.path)).collect();
+        folders
+    });
+    git::held::Led::of(folders).await
 }
 
 fn checkout_folder(project: &Project, path: &str) -> PathBuf {
@@ -2380,6 +2485,35 @@ mod tests {
 
     use super::*;
 
+    /// #2512: git is asked for a checkout's branch once, then once more after each move.
+    #[test]
+    fn the_branch_of_a_checkout_is_kept_until_its_head_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path();
+        std::fs::create_dir(checkout.join(".git")).unwrap();
+        // As git writes it: beside, then in its place.
+        let write = |said: &str| {
+            std::fs::write(checkout.join(".git/HEAD.lock"), said).unwrap();
+            std::fs::rename(checkout.join(".git/HEAD.lock"), checkout.join(".git/HEAD")).unwrap();
+        };
+        let branches = Branches(Default::default());
+        write("ref: refs/heads/main\n");
+        let head = Head::of(checkout);
+        assert_eq!(branches.known(checkout, head), None);
+        branches.keep(checkout, head, "main");
+        assert_eq!(
+            branches.known(checkout, Head::of(checkout)).as_deref(),
+            Some("main")
+        );
+        write("ref: refs/heads/next\n");
+        assert_eq!(branches.known(checkout, Head::of(checkout)), None);
+        // A `HEAD` that does not say its branch is never trusted.
+        write("ref: refs/heads/.invalid\n");
+        assert!(Head::of(checkout).is_none());
+        branches.keep(checkout, None, "next");
+        assert_eq!(branches.known(checkout, None), None);
+    }
+
     /// Another change of the file comes between its reading and its writing: the edit is played
     /// once more on what it is now, and refused when that happens again.
     #[tokio::test]
@@ -2424,6 +2558,83 @@ mod tests {
         assert_eq!(played, 2);
         assert!(refused.unwrap_err().message.contains("changed meanwhile"));
         assert!(!std::fs::read_to_string(&file).unwrap().contains("late"));
+    }
+
+    /// The removal is held between its two locks, by what says the folders still used, while a
+    /// project is added: both are answered, and so is what reads the projects after them.
+    #[test]
+    fn a_project_added_while_another_is_removed_stops_nothing() {
+        use std::sync::mpsc;
+        const LIMIT: Duration = Duration::from_secs(20);
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = dir.path().canonicalize().unwrap().join(name);
+            std::fs::create_dir_all(folder.join(".git")).unwrap();
+            folder
+        };
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let add = |name: &str| json!({"name": name, "folder": folder(name)});
+        let said = |answer: std::result::Result<Value, Failure>| answer.map_err(|why| why.message);
+        said(call(&daemon, "project.add", add("former"))).unwrap();
+
+        // As the daemon says them (`serve`), once the addition had the time to take what it can.
+        let (between, reached) = mpsc::channel();
+        let (go_on, held) = mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let working = Arc::downgrade(&daemon);
+        crate::pushed::work_is(Box::new(move || {
+            let Some(daemon) = working.upgrade() else {
+                return Vec::new();
+            };
+            let _ = between.send(());
+            let _ = held.lock().unwrap().recv_timeout(LIMIT);
+            let projects = daemon.projects.lock().unwrap().clone();
+            daemon
+                .read(|store| Ok(crate::daemon::work_folders(&projects, Some(store))))
+                .unwrap()
+        }));
+
+        let (answers, answered) = mpsc::channel();
+        let asked = |method: &'static str, params: Value| {
+            let (daemon, answers) = (daemon.clone(), answers.clone());
+            std::thread::spawn(move || {
+                let answer = match method {
+                    "project.remove" => tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(remove(daemon, params)),
+                    "project.list" => list(&daemon, params),
+                    method => call(&daemon, method, params),
+                };
+                let _ = answers.send((method, answer.map_err(|why| why.message)));
+            });
+        };
+        asked("project.remove", json!({"name": "former"}));
+        reached
+            .recv_timeout(LIMIT)
+            .expect("the removal reads the folders still used");
+        asked("project.add", add("later"));
+        std::thread::sleep(Duration::from_secs(1));
+        go_on.send(()).unwrap();
+
+        for _ in 0..2 {
+            let (method, answer) = answered
+                .recv_timeout(LIMIT)
+                .expect("the addition and the removal wait for each other");
+            answer.unwrap_or_else(|why| panic!("{method}: {why}"));
+        }
+        asked("project.list", json!({}));
+        let (_, listed) = answered.recv_timeout(LIMIT).expect("project.list answers");
+        let listed = listed.unwrap();
+        let names: Vec<&Value> = listed["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|project| &project["name"])
+            .collect();
+        assert_eq!(names, ["later"]);
     }
 
     const FORMER: &str =

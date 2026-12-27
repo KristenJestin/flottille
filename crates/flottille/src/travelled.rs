@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::daemon::Daemon;
 use crate::git::{self, Class};
 use crate::projects;
+use crate::workspaces::{Disk, Presence, presence};
 
 /// The most root commits a repository's identity may name.
 const MOST_ROOTS: usize = 16;
@@ -26,15 +27,15 @@ pub(crate) const LONGEST_SETTINGS: usize = 256 * 1024;
 
 // The caller's machine.
 
-/// What each repository of `place` is: the root commits of its branch, and the URL of the
-/// project's remote of it without its credentials, when it has one.
+/// What each repository of `place` is: the root commits of its branch (none for a shallow clone),
+/// and the URL of the project's remote of it without its credentials, when it has one.
 pub(crate) async fn identities(
     project: &Project,
     place: &[(String, PathBuf)],
 ) -> Vec<RepositoryIdentity> {
     let mut identities = Vec::new();
     for (path, folder) in place {
-        let mut roots = roots(folder, "HEAD").await;
+        let mut roots = roots(folder, "HEAD").await.unwrap_or_default();
         roots.truncate(MOST_ROOTS);
         let remote = project
             .repositories
@@ -59,16 +60,20 @@ pub(crate) async fn identities(
     identities
 }
 
-/// The commits with no parent reachable from `from` in the repository at `folder`.
-async fn roots(folder: &Path, from: &str) -> Vec<String> {
-    git::output(
+/// The commits with no parent reachable from `from` in the repository at `folder`; `None` for a
+/// shallow clone: the commits it stops at have parents, which it lacks.
+async fn roots(folder: &Path, from: &str) -> Option<Vec<String>> {
+    if git::bundle::shallow(folder).await {
+        return None;
+    }
+    let listed = git::output(
         folder,
         &["rev-list", "--max-parents=0", from, "--"],
         Class::Read,
     )
     .await
-    .map(|listed| listed.lines().map(str::to_owned).collect())
-    .unwrap_or_default()
+    .unwrap_or_default();
+    Some(listed.lines().map(str::to_owned).collect())
 }
 
 // The machine it runs on.
@@ -292,12 +297,16 @@ pub(crate) async fn lay(
     }
     let project =
         projects::load_project(daemon, &launch.project).map_err(|failure| failure.message)?;
-    let root = std::fs::canonicalize(&project.folder)
-        .map_err(|error| format!("{}: {error}", project.folder.display()))?;
+    let of = project.folder.clone();
+    let root =
+        move || std::fs::canonicalize(&of).map_err(|error| format!("{}: {error}", of.display()));
+    let root = git::held::read_in(&project.folder, Class::Read, root).await??;
     let mut lacking = Vec::new();
     let mut laid: BTreeMap<String, Mark> = BTreeMap::new();
     for need in needs {
-        if !fit_path(&need.path) || std::fs::symlink_metadata(root.join(&need.path)).is_ok() {
+        let at = root.join(&need.path);
+        let there = move || std::fs::symlink_metadata(at).is_ok();
+        if !fit_path(&need.path) || git::held::read_in(&project.folder, Class::Read, there).await? {
             continue;
         }
         let Some(secret) = crate::vault::of_file(daemon, &need.entry, &need.bound, from).await
@@ -306,7 +315,11 @@ pub(crate) async fn lay(
             continue;
         };
         crate::vault::mask_lines(&secret, Some(&need.bound));
-        let mark = write_new(&root, &need.path, &secret)
+        let (of, path) = (root.clone(), need.path.clone());
+        let write = move || write_new(&of, &path, &secret);
+        let mark = git::held::read_in(&project.folder, Class::Read, write)
+            .await
+            .and_then(|mark| mark)
             .map_err(|why| format!("{} cannot be made: {why}", need.path))?;
         laid.insert(need.path.clone(), mark);
         launch.asked["laid"] = serde_json::json!(laid);
@@ -374,10 +387,12 @@ fn mark(meta: &std::fs::Metadata) -> Mark {
 }
 
 /// The project of this machine `asked` runs in: the one whose repositories are the launch's, by
-/// their root commits and their remotes' URLs, whatever its name or folder (one of the launch's
-/// name first); else one to make, under the launch's project name or the first of `-2`, `-3`…
-/// that is free, in this machine's folder for projects from other machines. A launch of a
-/// sender that gives no identities is taken by its project's name alone, as before.
+/// their root commits and their remotes' addresses, whatever its name or folder (one of the
+/// launch's name first); else the one of the launch's name, by their root commits alone, their
+/// addresses written otherwise (an alias of SSH's configuration); else one to make, under the
+/// launch's project name or the first of `-2`, `-3`… that is free, in this machine's folder for
+/// projects from other machines. A launch of a sender that gives no identities is taken by its
+/// project's name alone, as before.
 pub(crate) async fn recognise(
     daemon: &Daemon,
     asked: &LaunchAsk,
@@ -403,11 +418,45 @@ pub(crate) async fn recognise(
     let mut candidates = projects::all(daemon);
     // The launch's own name first: when two projects hold the same repositories, it is that one.
     candidates.sort_by_key(|project| project.name != asked.project);
-    for project in candidates {
-        if is_the_launch_s(&project, asked).await {
-            return Ok(Found::Here(Box::new(project)));
+    if let Some(named) = candidates.first().filter(|p| p.name == asked.project)
+        && is_the_launch_s(named, asked, true).await?
+    {
+        whole(asked, Some(named), here).await?;
+        return Ok(Found::Here(Box::new(named.clone())));
+    }
+    // The others together first, so that several disks that are gone are waited for at once.
+    let others = candidates.iter().filter(|p| p.name != asked.project);
+    let mut silent = silent(others.clone(), asked).await;
+    for project in others {
+        if silent.iter().any(|(name, _)| *name == project.name) {
+            continue;
+        }
+        // One that stops answering meanwhile is as those that did not, and fails no launch that is
+        // another's.
+        let Ok(is) = is_the_launch_s(project, asked, true).await else {
+            silent.push((project.name.clone(), project.folder.clone()));
+            continue;
+        };
+        if is {
+            whole(asked, Some(project), here).await?;
+            return Ok(Found::Here(Box::new(project.clone())));
         }
     }
+    if let Some(named) = candidates.first().filter(|p| p.name == asked.project)
+        && is_the_launch_s(named, asked, false).await?
+    {
+        whole(asked, Some(named), here).await?;
+        return Ok(Found::Here(Box::new(named.clone())));
+    }
+    // One of them may be the launch's: no second copy of it is made.
+    if let Some((name, folder)) = silent.first() {
+        return Err(format!(
+            "the project {name} of {here} may be the one of this launch, and its folder {} does not \
+             answer: launch it again once it does",
+            folder.display()
+        ));
+    }
+    whole(asked, None, here).await?;
     if !valid_name(&asked.project) {
         return Err(format!(
             "{:?} is not a project's name",
@@ -424,7 +473,7 @@ pub(crate) async fn recognise(
             break;
         }
         let folder = root.join(&name);
-        if !projects::exists(daemon, &name) && free(&folder) {
+        if !projects::exists(daemon, &name) && free(&folder).await? {
             return Ok(Found::Made { name, folder });
         }
     }
@@ -434,26 +483,89 @@ pub(crate) async fn recognise(
     ))
 }
 
+/// Those of `projects` that have all the repositories of the launch by their paths, and whose folder
+/// does not answer: asked together, so that they are waited for once.
+async fn silent<'a>(
+    projects: impl Iterator<Item = &'a Project>,
+    asked: &LaunchAsk,
+) -> Vec<(String, PathBuf)> {
+    let holds = |project: &&Project| {
+        let mut paths = asked.repositories.iter();
+        paths.all(|path| project.repositories.iter().any(|r| &r.path == path))
+    };
+    let looks = projects.filter(holds).map(|project| {
+        let (name, folder) = (project.name.clone(), project.folder.clone());
+        async move {
+            let silent = git::held::answers(&folder).await.is_err();
+            silent.then_some((name, folder))
+        }
+    });
+    let found = futures::future::join_all(looks).await;
+    found.into_iter().flatten().collect()
+}
+
+/// Refused when a repository of the launch is a shallow clone, which gives no root, that `project`
+/// (none: one to make) has yet to receive: nothing here has the history it lacks.
+async fn whole(asked: &LaunchAsk, project: Option<&Project>, here: &str) -> Result<(), String> {
+    let received = match project {
+        Some(project) => {
+            let (folder, paths) = (project.folder.clone(), asked.identities.clone());
+            let there = move || {
+                let paths = paths.into_iter().map(|identity| identity.path);
+                paths
+                    .filter(|path| folder.join(path).join(".git").exists())
+                    .collect()
+            };
+            git::held::read_in(&project.folder, Class::Read, there).await?
+        }
+        None => Vec::new(),
+    };
+    let Some(shallow) = asked
+        .identities
+        .iter()
+        .find(|identity| identity.roots.is_empty() && !received.contains(&identity.path))
+    else {
+        return Ok(());
+    };
+    let what = match shallow.path.as_str() {
+        "." => format!("the repository of {}", asked.project),
+        path => format!("the repository {path} of {}", asked.project),
+    };
+    Err(format!(
+        "{} ({here} does not have the repository)",
+        git::bundle::unshallow(&what)
+    ))
+}
+
 /// Where this machine makes the projects that come from other machines.
 pub(crate) fn folder_for_others(daemon: &Daemon) -> PathBuf {
     crate::travelled_folder::folder(daemon)
 }
 
 /// Whether nothing is at `folder`, or an empty folder.
-fn free(folder: &Path) -> bool {
-    match std::fs::read_dir(folder) {
+async fn free(folder: &Path) -> Result<bool, String> {
+    let at = folder.to_owned();
+    let parent = folder.parent().unwrap_or(folder);
+    git::held::read_in(parent, Class::Read, move || match std::fs::read_dir(at) {
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         Ok(mut entries) => entries.next().is_none(),
-    }
+    })
+    .await
 }
 
 /// Whether `project` holds each repository of the launch at its path, the same repository: a
-/// root commit in common and, when both have a remote, the same URL. A repository that is not
-/// there yet is the launch's only in a project of the launch's name: it is received there.
-async fn is_the_launch_s(project: &Project, asked: &LaunchAsk) -> bool {
+/// root commit in common and, when both have a remote and unless not `addressed`, the same
+/// address. A shallow clone, there or here, says no root: the same address is then enough, and
+/// needed. A repository that is not there yet is the launch's only in a project of the launch's
+/// name: it is received there. An error when its folder does not answer.
+async fn is_the_launch_s(
+    project: &Project,
+    asked: &LaunchAsk,
+    addressed: bool,
+) -> Result<bool, String> {
     for path in &asked.repositories {
         if !project.repositories.iter().any(|r| &r.path == path) {
-            return false;
+            return Ok(false);
         }
         let folder = match path.as_str() {
             "." => project.folder.clone(),
@@ -461,24 +573,37 @@ async fn is_the_launch_s(project: &Project, asked: &LaunchAsk) -> bool {
         };
         // A link in a project Flottille made, which came with a launch's code, leads nowhere
         // else: never to one of the user's own repositories.
-        if project.from_machine.is_some()
-            && std::fs::symlink_metadata(&folder).is_ok()
-            && projects::leads_inside(&project.folder, path).is_err()
-        {
-            return false;
+        let (of, at, named) = (project.folder.clone(), folder.clone(), path.clone());
+        let look = move || {
+            let out = std::fs::symlink_metadata(&at).is_ok()
+                && projects::leads_inside(&of, &named).is_err();
+            (out, at.join(".git").exists())
+        };
+        let (out, there) = git::held::read_in(&project.folder, Class::Read, look).await?;
+        if project.from_machine.is_some() && out {
+            return Ok(false);
         }
-        if !folder.join(".git").exists() {
+        if !there {
             if project.name != asked.project {
-                return false;
+                return Ok(false);
             }
             continue;
         }
         let Some(identity) = asked.identities.iter().find(|i| &i.path == path) else {
-            return false;
+            return Ok(false);
         };
-        let here = roots(&folder, "--all").await;
-        if !identity.roots.iter().any(|root| here.contains(root)) {
-            return false;
+        // Known on both sides, or on neither: a shallow clone says none.
+        let here = roots(&folder, "--all")
+            .await
+            .filter(|_| !identity.roots.is_empty());
+        if let Some(here) = &here
+            && !identity.roots.iter().any(|root| here.contains(root))
+        {
+            return Ok(false);
+        }
+        let shared = here.is_some();
+        if shared && !addressed {
+            continue;
         }
         let remote = project
             .repositories
@@ -492,42 +617,30 @@ async fn is_the_launch_s(project: &Project, asked: &LaunchAsk) -> bool {
         )
         .await
         .ok();
-        if let (Some(theirs), Some(ours)) = (&identity.url, url)
-            && same_place(theirs) != same_place(ours.trim())
-        {
-            return false;
+        let same = match (&identity.url, url) {
+            (Some(theirs), Some(ours)) => same_place(theirs) == same_place(ours.trim()),
+            _ => shared,
+        };
+        if !same {
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
-/// A remote's URL as the place it leads to, whatever the way it is written: its host, lower
-/// case, and its path, with no scheme, user, port, `.git` or final slash.
+/// A remote's URL as the place it leads to, whatever the way it is written: its host and its path,
+/// with no case, scheme, user, port, `.git` or final slash, as a forge reads it; a folder of the
+/// machine keeps its case.
 fn same_place(url: &str) -> String {
-    let url = flottille_core::declared::without_credentials(url);
-    let (host, path) = match url.split_once("://") {
-        Some((_, rest)) => {
-            let rest = rest.rsplit_once('@').map_or(rest, |(_, rest)| rest);
-            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-            (
-                host.split(':').next().unwrap_or(host).to_owned(),
-                path.to_owned(),
-            )
-        }
-        // `git@host:path`, scp-like; or a folder.
-        None => match url.split_once(':') {
-            Some((host, path)) if !host.contains('/') => (
-                host.rsplit_once('@')
-                    .map_or(host, |(_, host)| host)
-                    .to_owned(),
-                path.to_owned(),
-            ),
-            _ => (String::new(), url.clone()),
+    use flottille_core::remote_key::normalised;
+    normalised(url).map_or_else(
+        || {
+            let path = url.strip_prefix("file://").unwrap_or(url);
+            let path = path.trim_end_matches('/');
+            path.strip_suffix(".git").unwrap_or(path).to_owned()
         },
-    };
-    let path = path.trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path).trim_matches('/');
-    format!("{}/{path}", host.to_lowercase())
+        |place| place.to_lowercase(),
+    )
 }
 
 /// What laying a launch's settings would change in its project here, each line and key classed
@@ -544,6 +657,8 @@ pub(crate) struct Classed {
     /// The project's file they were classed against, as it is written: they are laid only on it
     /// (`projects::take_travelled`). None when nothing is laid.
     pub text: Option<String>,
+    /// The project as it is once they are laid. None when nothing is laid.
+    pub after: Option<Project>,
 }
 
 /// Whether the settings of a launch of the machine `machine` (its key) are laid on `project`:
@@ -555,13 +670,14 @@ pub(crate) fn takes(project: &Project, machine: &str) -> bool {
 
 /// Classes what laying the settings of `asked`, from `from` (its machine's key `machine`), would
 /// change in the project `found` names (nothing for a project they are not laid on), as the gate
-/// classes the same writes of an agent here. Refused when the gate refuses one of them.
+/// classes the same writes of an agent here. Refused when the gate refuses one of them. `led` is where
+/// the projects' repositories are (`projects::led`).
 pub(crate) fn classed(
     daemon: &Daemon,
     found: &Found,
     asked: &LaunchAsk,
-    from: &str,
-    machine: &str,
+    (from, machine): (&str, &str),
+    led: &git::held::Led,
 ) -> Result<Classed, String> {
     let Some(settings) = &asked.settings else {
         return Ok(Classed::default());
@@ -591,13 +707,7 @@ pub(crate) fn classed(
     let others = projects::all(daemon);
     let mut classing = Classing {
         daemon,
-        grant: crate::mcp::Grant {
-            agent: format!("launch-{}", asked.launch),
-            epoch: 0,
-            tools: Vec::new(),
-            place: launch_place(&after, &asked.branch),
-            launched: false,
-        },
+        grant: launch_grant(asked, &after),
         after: &after,
         from,
         classed: Classed {
@@ -610,9 +720,24 @@ pub(crate) fn classed(
     classing.never(&before);
     classing.rules(&before)?;
     classing.checks(&before);
-    classing.repositories(&before, &others)?;
+    classing.repositories(&before, &others, led)?;
     classing.conventions(&before);
-    Ok(classing.classed)
+    let classed = classing.classed;
+    Ok(Classed {
+        after: Some(after),
+        ..classed
+    })
+}
+
+/// The agent of the launch `asked` in `project`, as the gate reads the one that calls.
+pub(crate) fn launch_grant(asked: &LaunchAsk, project: &Project) -> crate::mcp::Grant {
+    crate::mcp::Grant {
+        agent: format!("launch-{}", asked.launch),
+        epoch: 0,
+        tools: Vec::new(),
+        place: launch_place(project, &asked.branch),
+        launched: false,
+    }
 }
 
 /// Where the launch's agent will work, which a write of the settings is classed in, as a local
@@ -759,11 +884,25 @@ impl Classing<'_> {
             let step = serde_json::to_value(step).map_err(|error| error.to_string())?;
             let what = format!("setup step {}", at + 1);
             self.say(format!("Its {what}: {step}"));
+            let said = self.classed.reasons.len();
             self.class(
                 "setup",
                 serde_json::json!({"action": "add", "step": step}),
                 &what,
             )?;
+            // A step the launch plays gives its reasons as one that is played
+            // (`mcp::steps_judged`), but for those of a write alone: each is said once.
+            if after.setup[at].checked {
+                let written = [
+                    crate::actions::asked("setup"),
+                    crate::gate::STEP_VALUES.to_owned(),
+                ];
+                let mut at = 0;
+                self.classed.reasons.retain(|reason| {
+                    at += 1;
+                    at <= said || written.iter().any(|written| reason.ends_with(written))
+                });
+            }
         }
         if after.setup.len() < before.setup.len() {
             self.say(format!(
@@ -895,7 +1034,12 @@ impl Classing<'_> {
     /// Each repository's base branches and dependencies, classed as `project set_settings` is;
     /// a repository the project lacks, which no agent's tool adds, is the user's word, and checked
     /// as one the user adds (`projects::refused_repository`).
-    fn repositories(&mut self, before: &Project, others: &[Project]) -> Result<(), String> {
+    fn repositories(
+        &mut self,
+        before: &Project,
+        others: &[Project],
+        led: &git::held::Led,
+    ) -> Result<(), String> {
         let after = self.after;
         for repository in &after.repositories {
             let was = before
@@ -904,7 +1048,7 @@ impl Classing<'_> {
                 .find(|r| r.path == repository.path);
             let path = &repository.path;
             if was.is_none() {
-                if let Some(why) = projects::refused_repository(others, before, path) {
+                if let Some(why) = projects::refused_repository(others, led, before, path) {
                     return Err(format!("the repository {path} from {}: {why}", self.from));
                 }
                 self.say(format!("It adds the repository {path} to the project"));
@@ -1056,6 +1200,17 @@ pub(crate) async fn again<'a>(
     asked: &LaunchAsk,
     here: &str,
 ) -> Result<(Found, tokio::sync::MutexGuard<'a, ()>), String> {
+    // Every launch needs that lock: what does not answer is waited for before it, and refused at once
+    // under it.
+    let all = projects::all(daemon);
+    let _ = silent(all.iter(), asked).await;
+    match &found {
+        // Its settings are laid with no wait after this.
+        Found::Here(project) => git::held::answers(&project.folder).await?,
+        Found::Made { folder, .. } => {
+            free(folder).await?;
+        }
+    }
     let making = daemon.making_projects.lock().await;
     let name = match &found {
         Found::Here(project) if projects::exists(daemon, &project.name) => {
@@ -1088,6 +1243,11 @@ pub(crate) fn made(
     match found {
         Found::Here(_) => Ok(()),
         Found::Made { name, folder } => {
+            // There from now on: once it is not, its disk is not mounted (`taken_away`).
+            if let Some(parent) = folder.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot make {}: {error}", parent.display()))?;
+            }
             projects::make_travelled(daemon, name, folder, &asked.repositories, machine)
                 .map(|_| ())
                 .map_err(|failure| failure.message)
@@ -1106,6 +1266,7 @@ pub(crate) fn take_settings(
     asked: &Value,
     machine: &str,
     classed: Option<&str>,
+    led: &git::held::Led,
 ) -> Result<(), String> {
     let Some(settings) = asked.get("settings").filter(|settings| !settings.is_null()) else {
         return Ok(());
@@ -1114,7 +1275,7 @@ pub(crate) fn take_settings(
     if !takes(&here, machine) {
         return Ok(());
     }
-    projects::take_travelled(daemon, project, settings, machine, classed)
+    projects::take_travelled(daemon, project, settings, machine, classed, led)
         .map(|_| ())
         .map_err(|failure| failure.message)
 }
@@ -1133,25 +1294,74 @@ struct Made {
     /// What the launch brought: its repositories, by their paths, and the files the vault laid.
     repositories: Vec<String>,
     laid: BTreeMap<String, Mark>,
-    /// When its folder, renamed, was found to hold nothing but that, by the clock the files are
-    /// dated with; none until then.
+    /// What its folder, renamed, was found to hold when it held nothing but that; none until then.
     #[serde(default)]
-    looked: Option<u64>,
+    looked: Option<Looked>,
+    /// The disk its folder is on.
+    #[serde(default)]
+    disk: Option<Disk>,
+    /// The user was told that it waits: once.
+    #[serde(default)]
+    told: bool,
+    /// How many looks failed, and when the next one is.
+    #[serde(default)]
+    failed: u32,
+    #[serde(default)]
+    again: u64,
+}
+
+/// A folder renamed as it was looked at.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Looked {
+    /// By the clock the files are dated with.
+    at: u64,
+    /// All that was in it, by its place there, but what its repositories' objects hold.
+    names: BTreeSet<String>,
 }
 
 /// Removes the project made for the launch `launch`, which did not start, once nothing uses it:
 /// its agent ended, its workspace removed. Its folder goes with it only when it holds nothing but
 /// what the launch sent and what the vault laid for it: the user may have put their own files there
 /// meanwhile, and is told when it is kept.
+///
+/// A launch that came to a project made for one before it, whose code never came either, takes it
+/// back too: nothing was ever received in it.
 pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launch) {
-    if launch.asked["made"] != true {
-        return;
+    let (daemon, launch) = (daemon.clone(), launch.clone());
+    tokio::spawn(async move {
+        if let Some(made) = made_for(&daemon, &launch).await {
+            unmade(&daemon, made).await;
+        }
+    });
+}
+
+/// The project to remove with `launch` ([`unmake`]), if any: read off the runtime's thread.
+async fn made_for(daemon: &Daemon, launch: &flottille_core::store::Launch) -> Option<Made> {
+    let never_received = match launch.asked["made"] == true {
+        true => None,
+        false => {
+            let project = projects::load_project(daemon, &launch.project).ok()?;
+            if project.from_machine.as_ref() != Some(&launch.machine) {
+                return None;
+            }
+            let of = project.clone();
+            let received = move || {
+                let mut repositories = of.repositories.iter();
+                repositories.any(|r| of.folder.join(&r.path).join(".git").exists())
+            };
+            // One that does not answer may have received something: it is kept.
+            let received = git::held::read_in(&project.folder, Class::Read, received).await;
+            (received == Ok(false)).then_some(project)
+        }
+    };
+    if launch.asked["made"] != true && never_received.is_none() {
+        return None;
     }
-    let made = Made {
+    Some(Made {
         project: launch.project.clone(),
-        folder: launch.asked["folder"]
-            .as_str()
-            .map(PathBuf::from)
+        folder: never_received
+            .map(|project| project.folder)
+            .or_else(|| launch.asked["folder"].as_str().map(PathBuf::from))
             .unwrap_or_else(|| folder_for_others(daemon).join(&launch.project)),
         machine: launch.machine.clone(),
         launch: launch.launch.clone(),
@@ -1160,14 +1370,18 @@ pub(crate) fn unmake(daemon: &Arc<Daemon>, launch: &flottille_core::store::Launc
             .unwrap_or_default(),
         laid: serde_json::from_value(launch.asked["laid"].clone()).unwrap_or_default(),
         looked: None,
-    };
-    let daemon = daemon.clone();
-    tokio::spawn(async move { unmade(&daemon, made).await });
+        disk: None,
+        told: false,
+        failed: 0,
+        again: 0,
+    })
 }
 
 /// [`unmake`], of the project `made`.
-async fn unmade(daemon: &Daemon, made: Made) {
+async fn unmade(daemon: &Arc<Daemon>, made: Made) {
     let (name, this) = (&made.project, &made.launch);
+    // Tried before its disk was back.
+    let mut workspace = made.workspace.filter(|_| made.told);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
     loop {
         // A launch being recorded in it finds it gone, or is seen here (`again`).
@@ -1188,6 +1402,24 @@ async fn unmade(daemon: &Daemon, made: Made) {
                 && matches!(other.state.as_str(), "held" | "accepted" | "started")
         }) {
             return;
+        }
+        // The folder it was made in is not there: its disk is not mounted. Its workspace, whose
+        // repositories are on it, is not removed either.
+        let at = made.folder.clone();
+        let disk = git::held::read_in(&made.folder, Class::Read, move || Disk::of(&at)).await;
+        if let (Ok(Ok(None)), Ok(id)) = (disk, flottille_core::agent::new_id()) {
+            // A name its folder does not have yet: `go_on` finds none, and does all again.
+            let left = made.folder.with_file_name(format!("{LEFT}{id}"));
+            wait_for_disk(daemon, &left, &made);
+            return;
+        }
+        // No other launch may start in the project: the workspace is this one's.
+        if let Some(id) = workspace.take()
+            && daemon
+                .read(|store| store.workspace_by_id(id))
+                .is_ok_and(|workspace| workspace.project == *name)
+        {
+            crate::launches::remove_workspace(daemon, id, None);
         }
         // Its workspace is forgotten before its branches are deleted: that ends first.
         let being_removed = || {
@@ -1242,9 +1474,19 @@ async fn taken_away(
     daemon: &Daemon,
     made: &Made,
 ) -> Result<Option<(Taken, Made)>, projects::Failure> {
+    let at = made.folder.clone();
+    let disk = git::held::read_in(&made.folder, Class::Read, move || Disk::of(&at)).await;
+    let made = &Made {
+        // One that cannot be read fails the look too, which says it.
+        disk: disk.ok().and_then(Result::ok).flatten(),
+        ..made.clone()
+    };
     let aside = set_aside(daemon, made)
         .await
         .map_err(|why| projects::Failure::new("unavailable", why))?;
+    if let Aside::Waits = aside {
+        return Ok(None);
+    }
     if let Err(failure) =
         projects::unmake_travelled(daemon, &made.project, &made.folder, &made.machine)
     {
@@ -1256,7 +1498,7 @@ async fn taken_away(
         return Err(failure);
     }
     match aside {
-        Aside::Gone => Ok(None),
+        Aside::Gone | Aside::Waits => Ok(None),
         // Said once the project is forgotten: until then it is tried again.
         Aside::Kept(at, found) => {
             say_kept(daemon, &made.project, &at, &found);
@@ -1271,7 +1513,7 @@ async fn taken_away(
 
 /// Keeps that `left`, the folder of `made`, held nothing but what came when it was `looked` at:
 /// only its deletion is left to do, after a restart too. `made`, so looked at.
-fn looked_at(daemon: &Daemon, left: &Taken, made: &Made, looked: u64) -> Made {
+fn looked_at(daemon: &Daemon, left: &Taken, made: &Made, looked: Looked) -> Made {
     let made = Made {
         looked: Some(looked),
         ..made.clone()
@@ -1295,6 +1537,55 @@ fn say_kept(daemon: &Daemon, name: &str, at: &Path, found: &str) {
         "project.folder_kept",
         serde_json::json!({"project": name, "folder": at, "found": found}),
     );
+}
+
+/// How long after a look that failed the next one is, doubled by each, up to [`LAST_LOOK_MS`].
+const NEXT_LOOK_MS: u64 = 10 * 1000;
+const LAST_LOOK_MS: u64 = 10 * 60 * 1000;
+
+/// Keeps `left`, the record of `made`, whose folder cannot be looked at, for `why`: looked at again
+/// later, each time later. The user is told once.
+fn look_later(daemon: &Daemon, left: &Path, made: &Made, why: &str) {
+    let wait = NEXT_LOOK_MS << made.failed.min(16);
+    let made = Made {
+        failed: made.failed + 1,
+        again: flottille_core::store::now_ms() + wait.min(LAST_LOOK_MS),
+        ..made.clone()
+    };
+    eprintln!(
+        "flottille daemon: the folder of the project {} cannot be looked at yet: {why}",
+        made.project
+    );
+    let why = format!("it could not be looked at, which is tried again: {why}");
+    keep_waiting(daemon, left, made, &why);
+}
+
+/// Keeps `left`, the record of `made`, until the disk of its folder is back. The user is told once.
+fn wait_for_disk(daemon: &Daemon, left: &Path, made: &Made) {
+    let why = format!(
+        "it is on a disk that is not mounted: it is deleted once the disk is back ({})",
+        made.folder.parent().unwrap_or(&made.folder).display()
+    );
+    if !made.told {
+        eprintln!("flottille daemon: {why}");
+    }
+    keep_waiting(daemon, left, made.clone(), &why);
+}
+
+fn keep_waiting(daemon: &Daemon, left: &Path, mut made: Made, why: &str) {
+    let told = std::mem::replace(&mut made.told, true);
+    if let Err(error) = keep_left(daemon, left, &made) {
+        eprintln!(
+            "flottille daemon: that {} waits is not kept: {error}",
+            left.display()
+        );
+    }
+    if !told {
+        let _ = daemon.emit(
+            "project.folder_kept",
+            serde_json::json!({"project": made.project, "folder": left, "why": why}),
+        );
+    }
 }
 
 fn keep_left(daemon: &Daemon, left: &Path, made: &Made) -> Result<(), String> {
@@ -1322,10 +1613,26 @@ type Came<'a> = (&'a [String], &'a BTreeMap<String, Mark>);
 enum Aside {
     /// There was none.
     Gone,
-    /// Renamed, and when it was looked at since.
-    Renamed(Taken, u64),
+    /// Renamed, and as it was looked at since.
+    Renamed(Taken, Looked),
     /// It is there, for what was found in it.
     Kept(PathBuf, String),
+    /// It could not be looked at, and is again later ([`look_later`]).
+    Waits,
+}
+
+/// Why a folder is not deleted: something else than what came was found in it, or it could not be
+/// looked at, which says nothing of what it holds.
+#[derive(Debug, PartialEq)]
+enum Doubt {
+    Found(String),
+    Failed(String),
+}
+
+impl From<String> for Doubt {
+    fn from(why: String) -> Doubt {
+        Doubt::Failed(why)
+    }
 }
 
 /// Renames the folder of `made` when it holds nothing but what came, once the store keeps that it
@@ -1334,13 +1641,20 @@ enum Aside {
 async fn set_aside(daemon: &Daemon, made: &Made) -> Result<Aside, String> {
     let folder = &made.folder;
     let came = (&made.repositories[..], &made.laid);
-    if let Err(found) = only_what_came(folder, came).await {
-        return Ok(Aside::Kept(folder.clone(), inside(folder, &found)));
-    }
     let failed = |error: std::io::Error| format!("{}: {error}", folder.display());
     let id = flottille_core::agent::new_id().map_err(failed)?;
     let left = Taken::new(folder.with_file_name(format!("{LEFT}{id}")))
         .ok_or_else(|| format!("{} is being removed", folder.display()))?;
+    match only_what_came(folder, came).await {
+        Ok(()) => {}
+        Err(Doubt::Found(found)) => {
+            return Ok(Aside::Kept(folder.clone(), inside(folder, &found)));
+        }
+        Err(Doubt::Failed(why)) => {
+            look_later(daemon, &left.0, made, &why);
+            return Ok(Aside::Waits);
+        }
+    }
     keep_left(daemon, &left.0, made)?;
     if let Err(error) = std::fs::rename(folder, &left.0) {
         forget_left(daemon, &left.0);
@@ -1353,7 +1667,13 @@ async fn set_aside(daemon: &Daemon, made: &Made) -> Result<Aside, String> {
     crate::test_time::may_hang(&folder.with_extension("renamed"));
     match look_at(&left.0, came).await {
         Ok(looked) => Ok(Aside::Renamed(left, looked)),
-        Err(found) => {
+        Err(Doubt::Failed(why)) => {
+            // No launch finds the project without its folder meanwhile; else `go_on` gives it back.
+            let _ = std::fs::rename(&left.0, folder);
+            look_later(daemon, &left.0, made, &why);
+            Ok(Aside::Waits)
+        }
+        Err(Doubt::Found(found)) => {
             let found = inside(&left.0, &found);
             let at = match std::fs::rename(&left.0, folder) {
                 Ok(()) => folder,
@@ -1365,12 +1685,81 @@ async fn set_aside(daemon: &Daemon, made: &Made) -> Result<Aside, String> {
     }
 }
 
-/// When `left`, a folder just renamed, was seen to hold nothing but what `came`; else what was found.
-async fn look_at(left: &Path, came: Came<'_>) -> Result<u64, String> {
+/// `left`, a folder just renamed, as it was seen to hold nothing but what `came`.
+async fn look_at(left: &Path, came: Came<'_>) -> Result<Looked, Doubt> {
     // The clock that dates files moves by steps of a few milliseconds: the rename is of before.
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let looked = crate::workspaces::file_time();
-    only_what_came(left, came).await.map(|()| looked)
+    let at = crate::workspaces::file_time();
+    // Named before they are looked at: each is then one that came.
+    let (of, objects) = (left.to_owned(), objects_of(left, came.0));
+    let names = git::held::read_in(left, Class::Read, move || {
+        let mut names = BTreeSet::new();
+        names_in(&of, &of, &objects, &mut names).map(|()| names)
+    })
+    .await??;
+    only_what_came(left, came).await?;
+    Ok(Looked { at, names })
+}
+
+/// Where the objects of the `repositories` in `folder` are.
+fn objects_of(folder: &Path, repositories: &[String]) -> Vec<PathBuf> {
+    repositories
+        .iter()
+        .map(|path| match path.as_str() {
+            "." => folder.join(".git/objects"),
+            path => folder.join(path).join(".git/objects"),
+        })
+        .collect()
+}
+
+/// Adds to `names` all that is in the folder `at` of `root`, by its place in it, never through a
+/// link; the folders `objects` are named, not what they hold.
+fn names_in(
+    at: &Path,
+    root: &Path,
+    objects: &[PathBuf],
+    names: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    for (_, path, kind) in entries(at)? {
+        let name = path.strip_prefix(root).unwrap_or(&path);
+        names.insert(name.to_string_lossy().into_owned());
+        if kind.is_dir() && !objects.contains(&path) {
+            names_in(&path, root, objects, names)?;
+        }
+    }
+    Ok(())
+}
+
+/// The first entry of `objects`, the objects of a repository, that git does not name so.
+fn no_object(objects: &Path) -> Result<Option<PathBuf>, String> {
+    let hex = |name: &str| name.bytes().all(|byte| byte.is_ascii_hexdigit());
+    for (name, path, kind) in entries(objects)? {
+        let folder = name.to_string_lossy();
+        if kind.is_dir() && folder.starts_with("tmp_objdir") {
+            continue;
+        }
+        let loose = folder.len() == 2 && hex(&folder);
+        if !kind.is_dir() || !(loose || folder == "pack" || folder == "info") {
+            return Ok(Some(path));
+        }
+        for (name, path, kind) in entries(&path)? {
+            let name = name.to_string_lossy();
+            let git_s = match &*folder {
+                "pack" => ["pack-", "tmp_", ".tmp-", "multi-pack-index", "loose-"]
+                    .iter()
+                    .any(|start| name.starts_with(start)),
+                "info" => {
+                    ["packs", "alternates", "commit-graph", "commit-graphs"].contains(&&*name)
+                }
+                _ => hex(&name) || name.starts_with("tmp_obj_"),
+            };
+            // The one folder git makes there.
+            if !git_s || (kind.is_dir() && name != "commit-graphs") {
+                return Ok(Some(path));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// What was `found` in `folder`, by its place in it.
@@ -1381,12 +1770,12 @@ fn inside(folder: &Path, found: &str) -> String {
 /// Refused, naming it, when `folder` holds anything but what `came`: the repositories a launch
 /// brought and the files laid for it, as they came: no file beside them, checked out or not, no branch, no commit, no setting. In doubt,
 /// it is refused.
-async fn only_what_came(folder: &Path, (repositories, laid): Came<'_>) -> Result<(), String> {
+async fn only_what_came(folder: &Path, (repositories, laid): Came<'_>) -> Result<(), Doubt> {
     let (of, paths, laid) = (folder.to_owned(), repositories.to_vec(), laid.clone());
     let received = git::held::read_in(folder, Class::Read, move || {
         let mut received = Vec::new();
         if std::fs::symlink_metadata(&of).is_ok_and(|meta| meta.is_symlink()) {
-            return Err("a link".to_owned());
+            return Err(Doubt::Found("a link".to_owned()));
         }
         repositories_in(&of, Path::new(""), (&paths, &laid), &mut received)?;
         Ok(received)
@@ -1399,7 +1788,8 @@ async fn only_what_came(folder: &Path, (repositories, laid): Came<'_>) -> Result
             .lines()
             .find(|name| !name.starts_with("refs/flottille/incoming/"))
         {
-            return Err(repository.join(".git").join(other).display().to_string());
+            let other = repository.join(".git").join(other);
+            return Err(Doubt::Found(other.display().to_string()));
         }
         // What git makes of a new repository here, the user's template with it.
         let new = tempfile::tempdir().map_err(|error| format!("cannot make a folder: {error}"))?;
@@ -1420,7 +1810,7 @@ fn repositories_in(
     at: &Path,
     came: Came<'_>,
     received: &mut Vec<PathBuf>,
-) -> Result<(), String> {
+) -> Result<(), Doubt> {
     let folder = match at.as_os_str().is_empty() {
         true => root.to_owned(),
         false => root.join(at),
@@ -1444,20 +1834,28 @@ fn repositories_in(
             repositories_in(root, &inside, came, received)?;
         } else {
             let as_laid = inside.to_str().and_then(|path| laid.get(path));
-            let now = std::fs::symlink_metadata(&path)
-                .map(|meta| mark(&meta))
-                .ok();
-            if as_laid.is_none() || as_laid != now.as_ref() {
-                return Err(path.display().to_string());
+            let is_laid = match as_laid {
+                Some(laid) => {
+                    let now = std::fs::symlink_metadata(&path);
+                    *laid == mark(&now.map_err(|error| unread(&path, error))?)
+                }
+                None => false,
+            };
+            if !is_laid {
+                return Err(Doubt::Found(path.display().to_string()));
             }
         }
     }
     Ok(())
 }
 
+fn unread(path: &Path, error: std::io::Error) -> String {
+    format!("cannot read {}: {error}", path.display())
+}
+
 /// The entries of `folder`, none when it is not there.
 fn entries(folder: &Path) -> Result<Vec<(std::ffi::OsString, PathBuf, std::fs::FileType)>, String> {
-    let failed = |error: std::io::Error| format!("cannot read {}: {error}", folder.display());
+    let failed = |error: std::io::Error| unread(folder, error);
     match std::fs::read_dir(folder) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         read => read
@@ -1474,9 +1872,10 @@ fn entries(folder: &Path) -> Result<Vec<(std::ffi::OsString, PathBuf, std::fs::F
 /// Refused when `folder`, of a repository's `.git` (that folder itself when `top`), holds a file
 /// `new`, the same of a repository just made, does not: a hook, a setting, a `HEAD` moved, an
 /// index. The objects, the refs (read by git) and their logs are what came.
-fn as_new(folder: &Path, new: &Path, top: bool) -> Result<(), String> {
+fn as_new(folder: &Path, new: &Path, top: bool) -> Result<(), Doubt> {
     for (name, path, kind) in entries(folder)? {
         let twin = new.join(&name);
+        let failed = |error: std::io::Error| unread(&path, error);
         let same = match name.to_str() {
             Some("objects" | "refs" | "packed-refs" | "logs") if top => true,
             // Another worktree of it stands elsewhere.
@@ -1486,17 +1885,17 @@ fn as_new(folder: &Path, new: &Path, top: bool) -> Result<(), String> {
                 true
             }
             _ if kind.is_symlink() => {
-                let to = std::fs::read_link(&path).ok();
-                to.is_some() && to == std::fs::read_link(&twin).ok()
+                let to = std::fs::read_link(&path).map_err(failed)?;
+                Some(to) == std::fs::read_link(&twin).ok()
             }
             _ if kind.is_file() => {
-                let text = std::fs::read(&path).ok();
-                text.is_some() && text == std::fs::read(&twin).ok()
+                let text = std::fs::read(&path).map_err(failed)?;
+                Some(text) == std::fs::read(&twin).ok()
             }
             _ => false,
         };
         if !same {
-            return Err(path.display().to_string());
+            return Err(Doubt::Found(path.display().to_string()));
         }
     }
     Ok(())
@@ -1529,11 +1928,16 @@ pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
         .read(|store| store.left_folders())
         .unwrap_or_default()
     {
+        let made = made.and_then(|made| serde_json::from_value::<Made>(made).ok());
+        if let Some(made) = &made
+            && made.again > flottille_core::store::now_ms()
+        {
+            continue;
+        }
         let Some(left) = Taken::new(left) else {
             continue;
         };
         let daemon = daemon.clone();
-        let made = made.and_then(|made| serde_json::from_value::<Made>(made).ok());
         tokio::spawn(async move {
             match made {
                 Some(made) if made.looked.is_none() => go_on(&daemon, left, made).await,
@@ -1547,11 +1951,33 @@ pub(crate) fn remove_left(daemon: &Arc<Daemon>) {
 /// Goes on with the removal of `made`, which a stop cut between the record of `left`, the name its
 /// folder was to take, and the look at it once renamed. The folder takes its name back, and all is
 /// done again; when the project was forgotten already, only the folder is left to do.
-async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
+async fn go_on(daemon: &Arc<Daemon>, left: Taken, made: Made) -> Result<(), String> {
     // No launch finds the project without its folder meanwhile.
     let making = daemon.making_projects.lock().await;
-    let there = is_there(&left).await?;
-    let listed = projects::exists(daemon, &made.project);
+    let look_later = |why: &str| {
+        look_later(daemon, &left.0, &made, why);
+        Ok(())
+    };
+    let there = match stands(&left, made.disk.as_ref()).await {
+        Ok(Presence::Away) if made.told => return Ok(()),
+        Ok(Presence::Away) => {
+            wait_for_disk(daemon, &left.0, &made);
+            return Ok(());
+        }
+        Ok(presence) => presence == Presence::There,
+        Err(why) => return look_later(&why),
+    };
+    // Another project may have taken its name since, not its folder; one the user made theirs
+    // meanwhile is given its folder back, and `unmade` leaves it.
+    let listed = match projects::registry(daemon).load(&made.project) {
+        Ok(project) => project.is_some_and(|project| {
+            project.folder == made.folder
+                && project
+                    .from_machine
+                    .is_none_or(|machine| machine == made.machine)
+        }),
+        Err(error) => return look_later(&error.to_string()),
+    };
     if !there || (listed && std::fs::rename(&left.0, &made.folder).is_ok()) {
         forget_left(daemon, &left.0);
         drop((making, left));
@@ -1566,7 +1992,8 @@ async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
             let made = looked_at(daemon, &left, &made, looked);
             delete_left(daemon, left, made).await
         }
-        Err(found) => {
+        Err(Doubt::Failed(why)) => look_later(&why),
+        Err(Doubt::Found(found)) => {
             forget_left(daemon, &left.0);
             say_kept(daemon, &made.project, &left.0, &inside(&left.0, &found));
             Ok(())
@@ -1574,20 +2001,30 @@ async fn go_on(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
     }
 }
 
-async fn is_there(left: &Taken) -> Result<bool, String> {
-    let at = left.0.clone();
-    git::held::read_in(&left.0, Class::Read, move || {
-        std::fs::symlink_metadata(at).is_ok()
-    })
-    .await
+/// Whether `left` is there: its name is its own, so that one that is there is it, whatever its
+/// disk says.
+async fn stands(left: &Taken, disk: Option<&Disk>) -> Result<Presence, String> {
+    let (at, disk) = (left.0.clone(), disk.cloned());
+    git::held::read_in(
+        &left.0,
+        Class::Read,
+        move || match std::fs::symlink_metadata(&at) {
+            Ok(_) => Ok(Presence::There),
+            Err(_) => presence(&at, disk.as_ref()),
+        },
+    )
+    .await?
 }
 
 /// A folder left by a version that kept no more than its path: what was put in it since cannot be
-/// told from what came, so it stays, which the user is told.
+/// told from what came, so it stays, which the user is told once it is seen there.
 async fn left_before(daemon: &Daemon, left: Taken) -> Result<(), String> {
-    let there = is_there(&left).await?;
+    let presence = stands(&left, None).await?;
+    if presence == Presence::Away {
+        return Ok(());
+    }
     forget_left(daemon, &left.0);
-    if there {
+    if presence == Presence::There {
         let name = left.0.file_name().unwrap_or_default().to_string_lossy();
         let found = "what was put in it since it was removed is not known: all of it";
         say_kept(daemon, &name, &left.0, found);
@@ -1595,21 +2032,37 @@ async fn left_before(daemon: &Daemon, left: Taken) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes `left`, the folder of `made`: kept for the next sweep when it cannot. Looked at before
-/// each try: what was put there since it was `looked` at is the user's, and it stays. The objects of
-/// the repositories that came are not looked at, as before (`as_new`): git may still write some.
+/// Deletes `left`, the folder of `made`: kept for the next sweep when it cannot, or while its disk
+/// is not mounted. Looked at before each try: what was put there since it was `looked` at, by its
+/// date or its name, is the user's, and it stays. The dates of the objects of the repositories that
+/// came are not looked at, only their names: git may still write some.
 async fn delete_left(daemon: &Daemon, left: Taken, made: Made) -> Result<(), String> {
+    if stands(&left, made.disk.as_ref()).await? == Presence::Away {
+        if !made.told {
+            wait_for_disk(daemon, &left.0, &made);
+        }
+        return Ok(());
+    }
     let of = left.0.clone();
     let root = left.0.parent().unwrap_or(&left.0);
-    let looked = made.looked.unwrap_or_default();
-    let objects: Vec<PathBuf> = made
-        .repositories
-        .iter()
-        .map(|path| of.join(path).join(".git/objects"))
-        .collect();
+    let looked = made.looked.ok_or("it was not looked at")?;
+    let objects = objects_of(&of, &made.repositories);
     let put = git::held::read_in(root, Class::Work, move || {
-        if let Some(put) = crate::workspaces::written_since(&of, looked, &objects)? {
+        if let Some(mounted) = crate::workspaces::mounted(&of)? {
+            return Ok(Some(mounted));
+        }
+        if let Some(put) = crate::workspaces::written_since(&of, looked.at, &objects)? {
             return Ok(Some(put));
+        }
+        let mut names = BTreeSet::new();
+        names_in(&of, &of, &objects, &mut names)?;
+        if let Some(put) = names.difference(&looked.names).next() {
+            return Ok(Some(of.join(put)));
+        }
+        for objects in &objects {
+            if let Some(put) = no_object(objects)? {
+                return Ok(Some(put));
+            }
         }
         match std::fs::remove_dir_all(&of) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -1639,9 +2092,11 @@ mod tests {
             "https://user:token@GitHub.com/acme/ledgerly/",
             "git@github.com:acme/ledgerly.git",
             "ssh://git@github.com:22/acme/ledgerly",
+            "https://github.com/Acme/Ledgerly.git",
         ] {
             assert_eq!(same_place(url), place, "{url}");
         }
+        assert_ne!(same_place("/srv/Acme/app"), same_place("/srv/acme/app"));
         assert_ne!(same_place("git@github.com:acme/other.git"), place);
     }
 
@@ -1690,6 +2145,36 @@ mod tests {
         std::fs::write(root.join("conf/.env"), "A=2\n").unwrap();
 
         let theirs = root.join("conf/.env").display().to_string();
-        assert_eq!(look(), Err(theirs));
+        assert_eq!(look(), Err(Doubt::Found(theirs)));
+    }
+
+    #[test]
+    fn what_git_does_not_name_as_an_object_is_no_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let ran = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+        };
+        git(&["init", "--quiet"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
+        git(&["repack", "--quiet", "-a", "-d"]);
+        git(&["update-server-info"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "two"]);
+        let objects = dir.path().join(".git/objects");
+        assert_eq!(no_object(&objects), Ok(None));
+
+        std::fs::create_dir(objects.join("tmp_objdir-incoming-1")).unwrap();
+        assert_eq!(no_object(&objects), Ok(None));
+        for theirs in ["notes.txt", "tmp_notes", "pack/notes.txt", "info/notes.txt"] {
+            let theirs = objects.join(theirs);
+            std::fs::write(&theirs, "").unwrap();
+            assert_eq!(no_object(&objects), Ok(Some(theirs.clone())));
+            std::fs::remove_file(theirs).unwrap();
+        }
     }
 }

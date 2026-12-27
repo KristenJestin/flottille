@@ -1022,3 +1022,68 @@ fn an_agent_s_removal_card_checks_each_teardown_step_and_the_answer_runs_those_l
         "the step unchecked on the card did not run"
     );
 }
+
+/// The removal of `login` was cut, and the disk its folder is on is not mounted: the dialog says
+/// that its files stay there, and removing it again forgets it.
+#[gpui_kit::test]
+fn removing_a_workspace_again_from_the_window_ends_the_wait_for_its_disk(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, _) = lead(&user);
+    user.call("agent.stop", json!({"agent": lead})).unwrap();
+    eventually("the session's process gone", || {
+        user.call("agent.show", json!({"agent": lead})).unwrap()["agent"]["state"] == "ended"
+    });
+    let folder = std::path::PathBuf::from(
+        user.call("workspace.show", json!({"project": "app", "name": "login"}))
+            .unwrap()["folder"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let kept = rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE workspaces SET removal = ?1",
+            [json!({"since": 1, "agent": null, "moves": false, "teardown": []}).to_string()],
+        )
+        .unwrap();
+    assert_eq!(kept, 1);
+    let disk = folder.parent().unwrap();
+    std::fs::rename(disk, disk.with_extension("unmounted")).unwrap();
+    user.status();
+    eventually("the user told", || {
+        user.call("notifications.list", json!({})).unwrap()["notifications"]
+            .to_string()
+            .contains("disk that is not mounted")
+    });
+    // Ended, the session is folded away in the sidebar.
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is read", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().session(&lead).is_some())
+    });
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Session(lead.clone()), window, cx)
+    });
+    until(&shell, cx, "the rail's facts", |cx| {
+        present(cx, "rail-workspace-read")
+    });
+    settle(cx);
+
+    cx.update(|window, cx| window.click("workspace-menu", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("remove-workspace", cx));
+    settle(cx);
+    let said = labelled(cx, "rail-workspace-removal-sentence").unwrap_or_default();
+    assert!(said.contains("files stay in"), "{said}");
+    assert!(said.contains(folder.to_str().unwrap()), "{said}");
+    assert!(labelled(cx, "rail-workspace-removal-refused").is_none());
+    cx.update(|window, cx| window.click("rail-workspace-removal-action", cx));
+
+    until(&shell, cx, "a toast says its files stay", |cx| {
+        toast_lines(cx)
+            .iter()
+            .any(|line| line.contains("files stay in"))
+    });
+    assert_eq!(workspaces_of_app(&user), 0);
+    assert!(disk.with_extension("unmounted").join("login").exists());
+}

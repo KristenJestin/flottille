@@ -736,3 +736,95 @@ fn the_map_of_a_project_of_several_repositories_names_each_one_s_folder() {
         assert!(instructions.contains(&said), "{said:?}: {instructions}");
     }
 }
+
+/// The file a process left open wrote its pid in: that process is ended with the test.
+struct LeftOpen(PathBuf);
+
+impl Drop for LeftOpen {
+    fn drop(&mut self) {
+        if let Ok(pid) = std::fs::read_to_string(&self.0) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
+/// A command of an agent in Full that ended by itself and left a process open, the daemon being
+/// then stopped and started again: that process runs what `asks` holds once `go` is there. The
+/// agent's folder.
+fn left_open_across_a_restart(user: &User, asks: &str) -> (PathBuf, LeftOpen) {
+    let (agent, mcp) = session(user);
+    set_mode(user, &agent, "full");
+    let folder = user.path("work/app");
+    let left = LeftOpen(folder.join("left.pid"));
+    // `left.sh` is in a session of its own: the end of its run leaves it.
+    std::fs::write(folder.join("open.sh"), "setsid -f sh left.sh\n").unwrap();
+    std::fs::write(
+        folder.join("left.sh"),
+        format!(
+            "echo $$ > left.pid\nwhile [ ! -e go ]; do sleep 0.05; done\n{asks}\nexec sleep 60\n"
+        ),
+    )
+    .unwrap();
+    let ran = done(mcp.call("run", json!({"line": "sh open.sh"})));
+    assert!(ran.contains("exited with code 0"), "{ran}");
+    eventually("what it left", || left.0.exists());
+    let before = user.status()["pid"].as_u64().unwrap();
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert_ne!(user.status()["pid"].as_u64(), Some(before), "another one");
+
+    let pid = std::fs::read_to_string(&left.0).unwrap();
+    let there = Path::new("/proc").join(pid.trim());
+    assert!(there.exists(), "it did not outlive the daemon");
+    (folder, left)
+}
+
+#[test]
+fn a_process_an_agent_left_open_is_still_an_agent_s_after_the_daemon_restarts() {
+    let user = full_user();
+    let flottille = env!("CARGO_BIN_EXE_flottille");
+    // As it is, then with nothing left in its environment of what the run gave it.
+    let asks = format!(
+        "'{flottille}' daemon stop > said 2>&1\n\
+         env -u FLOTTILLE_RUN -u FLOTTILLE_RUN_OF '{flottille}' daemon stop > shed 2>&1\n\
+         touch asked"
+    );
+    let (folder, _left) = left_open_across_a_restart(&user, &asks);
+    let daemon = user.status()["pid"].as_u64();
+
+    std::fs::write(folder.join("go"), "").unwrap();
+    eventually("its two clients", || folder.join("asked").exists());
+
+    for file in ["said", "shed"] {
+        let said = std::fs::read_to_string(folder.join(file)).unwrap();
+        assert!(
+            said.contains("refused: this client was started by an agent"),
+            "{file}: {said}"
+        );
+    }
+    assert_eq!(user.status()["pid"].as_u64(), daemon, "it was stopped");
+}
+
+#[test]
+fn a_command_the_user_starts_after_a_restart_is_the_user_s() {
+    let user = full_user();
+    let (_folder, left) = left_open_across_a_restart(&user, "");
+
+    // From a terminal of theirs, and from one in a run of another Flottille's (its own tests').
+    let plain = user.command(&["project", "list"]).output().unwrap();
+    let elsewhere = user
+        .command(&["project", "list"])
+        .env("FLOTTILLE_RUN", "r1")
+        .env("FLOTTILLE_RUN_OF", "/elsewhere/flottille")
+        .output()
+        .unwrap();
+
+    for output in [plain, elsewhere] {
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{said}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("app"));
+    }
+    // Nothing of what was left open was ended for it.
+    let pid = std::fs::read_to_string(&left.0).unwrap();
+    assert!(Path::new("/proc").join(pid.trim()).exists());
+}

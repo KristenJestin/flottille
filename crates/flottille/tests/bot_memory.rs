@@ -950,6 +950,28 @@ fn a_bots_digest_holds_all_of_its_own_memory_what_it_noted_itself_included() {
     assert!(digest.contains(WIKI), "{digest}");
 }
 
+/// #2442: the checkpoint no longer repeats what the bot noted, and its digest holds only what was
+/// filed.
+#[test]
+fn a_new_session_starts_with_the_notes_the_memory_writer_has_not_filed_yet() {
+    let user = user(json!([
+        {"when": BATCH, "do": [], "error": "the model is overloaded"},
+        {"when": "NOTE-WIKI", "do": [
+            memory(json!({"action": "note", "text": WIKI})),
+            {"say": "Noted the wiki."}]}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "NOTE-WIKI", "Noted the wiki.");
+
+    let first = after_compaction(&user, &ada);
+    let state = first
+        .split_once("<flottille_state>")
+        .and_then(|(_, rest)| rest.split_once("</flottille_state>"))
+        .map(|(state, _)| state)
+        .unwrap_or_else(|| panic!("no state in {first}"));
+    assert!(state.contains(WIKI), "{first}");
+}
+
 #[test]
 fn a_bots_note_is_judged_against_its_own_memory_only() {
     let project = "The wiki repository lives in work/wiki of app";
@@ -980,4 +1002,33 @@ fn a_bots_note_is_judged_against_its_own_memory_only() {
     assert_eq!(own[0]["title"], WIKI, "{}", own[0]);
     let app = listed(&user, json!({"project": "app", "scope": "project"}));
     assert_eq!(app.len(), 1, "{app:#?}");
+}
+
+#[test]
+fn a_note_of_a_bot_removed_since_is_filed_without_its_messages() {
+    let user = user(json!([
+        {"when": "N-1 ·", "do": [memory(json!({"action": "drop", "notes": ["N-1"],
+            "why": "a test's note"}))]}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "hello", "Hello from the bot.");
+    user.call("bot.remove", json!({"bot": ada})).unwrap();
+    // A note its removal left, as one whose filing failed before is.
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let by = json!({"agent": ada, "session": ada, "place": "main", "bot": "Ada"}).to_string();
+    store
+        .execute(
+            "INSERT INTO memory_notes (project, agent, noted_by, at, text, batch) \
+             VALUES ('', ?1, ?2, 1000, 'Three lines at most', 1)",
+            [&ada, &by],
+        )
+        .unwrap();
+
+    user.call("memory.file_now", json!({})).unwrap();
+
+    no_note_waiting(&user);
+    let given = writer_prompts(&user).concat();
+    assert!(given.contains("Three lines at most"), "{given}");
+    assert!(given.contains("(none)"), "{given}");
 }

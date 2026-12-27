@@ -648,6 +648,8 @@ fn session(store: &Store, event: &Event) -> Option<Recorded> {
                 masked(&format!("{} {place}", day(event.at))),
             );
         }
+        // Words that waited while it reported again are not its last report.
+        "agent.reported" if crate::late_words::overtaken(store, event) => {}
         "agent.reported" => {
             let text = event.data["text"].as_str().unwrap_or_default();
             let text = cut(&masked(text), REPORT_CHARS).replace('\n', " ");

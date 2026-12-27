@@ -257,14 +257,20 @@ fn a_request_cannot_be_turned_off() {
     // Only its ringing can be lowered: it stays in the centre, silent.
     set(&desk.user, json!({"kinds": {"request": "centre"}}));
     let number = held(&desk.mcp);
+    // The daemon follows the centre in order, by the settings it finds then: the report ringing says
+    // that the request was seen, and left alone, before they change.
+    report(&desk.mcp);
+    let told = desk.server.wait_for(1);
+    assert_eq!(told[0].hint("x-flottille-kind"), Some("report"), "{told:?}");
     set(&desk.user, json!({"kinds": {"request": "default"}}));
     let second = held(&desk.mcp);
 
-    let told = desk.server.wait_for(1);
-    assert_eq!(told[0].summary, format!("Request #{second} waits for you"));
-    assert_eq!(desk.server.notified().len(), 1);
+    let told = desk.server.wait_for(2);
+    assert_eq!(told[1].summary, format!("Request #{second} waits for you"));
+    assert_eq!(desk.server.notified().len(), 2);
     let titles: Vec<String> = rows(&desk.user)
         .iter()
+        .filter(|row| row["kind"] == "request")
         .map(|row| row["title"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(

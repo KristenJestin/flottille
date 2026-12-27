@@ -5,14 +5,14 @@
 //! parent is told everything that matters as deliveries (`deliveries`). Stopping an agent stops
 //! its tree, deepest first.
 
-use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use flottille_core::agent::{Agent, AgentState, GateMode};
 use flottille_core::approval::{self, Decision, Request, Seen};
-use flottille_core::protocol::AgentTrees;
+use flottille_core::protocol::{AgentTrees, Event};
 use flottille_core::question;
 use flottille_core::secrets;
 use flottille_core::store::{AgentChange, Store, now_ms};
@@ -27,6 +27,7 @@ use crate::daemon::Daemon;
 use crate::deliveries;
 use crate::git::{self, Class};
 use crate::mcp::{Grant, Outcome, arguments};
+use crate::place::Place;
 use crate::projects::{self, Failure};
 use crate::providers;
 use crate::roles;
@@ -63,7 +64,14 @@ pub(crate) const REPORT_CHARS: usize = 10_000;
 /// A reported child still in its turn this long after is stopped.
 const REPORT_GRACE_MS: u64 = 2 * 60 * 1000;
 
-pub async fn call(daemon: &Arc<Daemon>, grant: &Arc<Grant>, tool: &str, args: Value) -> Outcome {
+/// `pinned`, what the call's card held it to (`actions::Card::pin`).
+pub async fn call(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: Value,
+    pinned: &[String],
+) -> Outcome {
     let caller = match daemon.read(|store| store.agent(&grant.agent)) {
         Ok(Some(caller)) => caller,
         Ok(None) => return Outcome::Failed(format!("there is no agent {}", grant.agent)),
@@ -74,16 +82,16 @@ pub async fn call(daemon: &Arc<Daemon>, grant: &Arc<Grant>, tool: &str, args: Va
         return outcome;
     }
     let done = match tool {
-        "agent_launch" => launch(daemon, &caller, args).await,
-        "agent_send" => send(daemon, &caller, args),
-        "agent_status" => status(daemon, &caller, args),
+        "agent_launch" => launch(daemon, &caller, args, pinned).await,
+        "agent_send" => send(daemon, &caller, args).await,
+        "agent_status" => status(daemon, grant, &caller, args).await,
         "agent_stop" => stop(daemon, &caller, args),
         "report" => report(daemon, grant, &caller, args).await,
         // The two names `ask` replaced stay answered for one release, routed as `ask` is.
-        "ask" | "ask_user" | "ask_parent" => ask(daemon, &caller, tool, args),
+        "ask" | "ask_user" | "ask_parent" => ask(daemon, grant, &caller, tool, args),
         "approval_answer" => answer(daemon, &caller, args),
         "session_send" => session_send(daemon, &caller, args),
-        "session_read" => Ok(crate::session_read::read(daemon, grant, args)),
+        "session_read" => Ok(crate::session_read::read(daemon, grant, args).await),
         other => Err(Outcome::Failed(format!("{other} is not served"))),
     };
     done.unwrap_or_else(|outcome| outcome)
@@ -199,8 +207,8 @@ struct Launch {
     /// With `new_workspace`: its branch, `<branch prefix>/<name>` when left out; an existing one
     /// is resumed, as `workspace create` does.
     branch: Option<String>,
-    /// With `new_workspace`: the base branch of a repository, by path, or one for every
-    /// repository taken, in place of the rule.
+    /// With `new_workspace` or `machine`: where the session starts, one for every repository of
+    /// its workspace or each by its path, never left out (`starts::chosen`).
     base: Option<workspaces::BaseChoice>,
     /// With `new_workspace`: the labels of the setup steps it runs, those checked by default when
     /// left out, as `workspace create` takes them.
@@ -266,7 +274,6 @@ enum WorkspaceChoice {
         name: String,
         repositories: Option<Vec<String>>,
         branch: Option<String>,
-        base: Option<workspaces::BaseChoice>,
         steps: Option<Vec<String>>,
     },
 }
@@ -276,7 +283,7 @@ enum WorkspaceChoice {
 pub const CHILD_PLACES: &str = "refused: a child works where you work: workspace and \
     new_workspace are for a session for the user, which works there on its own, \
     agent_launch {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \
-    \"workspace\": \"login\"} (or \"new_workspace\": \"login\"), judged; leave them out for a child in your own \
+    \"workspace\": \"login\"} (or \"new_workspace\": \"login\", \"base\": \"base branch\"), judged; leave them out for a child in your own \
     place";
 
 /// Whether `name`, given as the workspace of a session for the user, is the project folder:
@@ -407,8 +414,8 @@ impl Launch {
         }
     }
 
-    /// On another machine, the agent works in a copy of the caller's place there: no other place
-    /// is taken with `machine`.
+    /// On another machine, the agent works in a new workspace there: a child in a copy of its
+    /// parent's place, a session from where `base` says. No other place is taken with `machine`.
     fn machine_refusal(&self) -> Result<(), Outcome> {
         if self.machine.is_none() {
             return Ok(());
@@ -417,16 +424,19 @@ impl Launch {
             ("workspace", self.workspace.is_some()),
             ("new_workspace", self.new_workspace.is_some()),
             ("repositories", self.repositories.is_some()),
-            ("branch", self.branch.is_some()),
-            ("base", self.base.is_some()),
+            ("branch", self.branch.is_some() && !self.session()),
+            ("base", self.base.is_some() && !self.session()),
             ("steps", self.steps.is_some()),
             ("project", self.project.is_some()),
         ];
+        let from = match self.session() {
+            true => "whose start base says, and whose branch branch names",
+            false => "a copy of your place (your branch and your uncommitted changes)",
+        };
         match given.iter().find(|(_, given)| *given) {
             Some((field, _)) => Err(refused(format!(
                 "refused: {field} is not taken with machine: the agent works there in a new \
-                 workspace, a copy of your place (your branch and your uncommitted changes): \
-                 drop {field}"
+                 workspace, {from}: drop {field}"
             ))),
             None => Ok(()),
         }
@@ -453,6 +463,7 @@ impl Launch {
 
     fn workspace_choice(&self) -> Result<WorkspaceChoice, Outcome> {
         if self.new_workspace.is_none()
+            && self.machine.is_none()
             && let Some(field) = [
                 ("branch", self.branch.is_some()),
                 ("base", self.base.is_some()),
@@ -485,7 +496,6 @@ impl Launch {
                 name: name.clone(),
                 repositories: repositories.clone(),
                 branch: self.branch.clone(),
-                base: self.base.clone(),
                 steps: self.steps.clone(),
             }),
             (None, None, None) => Ok(WorkspaceChoice::Own),
@@ -493,8 +503,8 @@ impl Launch {
     }
 }
 
-async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
-    let asked = Launch::of(args)?;
+async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[String]) -> Done {
+    let asked = Launch::of(args.clone())?;
     let session = asked.session();
     // Checked again here, as the request was: only a root starts a root. A child an agent of
     // another machine launched has no parent here, and is a child: its depth says it.
@@ -582,6 +592,8 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         _ => None,
     };
     asked.machine_refusal()?;
+    let own = (caller.project.as_str(), caller.workspace.as_deref());
+    let starts = crate::starts::chosen(daemon, &caller.id, own, &args).await?;
     if let Some(machine) = &asked.machine {
         let remote = crate::launches::Asked {
             kind: asked.kind(),
@@ -592,6 +604,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             effort: asked.effort.clone(),
             role: role.name.to_owned(),
             task,
+            starts,
         };
         let project = copied.as_deref().unwrap_or(&caller.project);
         return crate::launches::launch(daemon, caller, project, machine, remote).await;
@@ -620,6 +633,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         if names_main(daemon, &project.name, name));
     // In another project, the caller's own place is none of that project's: its folder is meant.
     let in_main = in_main || (elsewhere.is_some() && matches!(choice, WorkspaceChoice::Own));
+    let mut began = String::new();
     let (workspace, preparing) = match choice {
         WorkspaceChoice::Own if elsewhere.is_some() => (None, false),
         WorkspaceChoice::Own => (caller.workspace.clone(), false),
@@ -629,36 +643,62 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             name,
             repositories,
             branch,
-            base,
             steps,
         } => {
-            let bases = match base {
-                Some(base) => base
-                    .by_path(&project, repositories.as_deref())
-                    .map_err(|f| refused(format!("refused: {}", f.message)))?,
-                None => BTreeMap::new(),
-            };
-            let created = workspaces::call(
+            let unmade =
+                |why: String| refused(format!("refused: the workspace cannot be made: {why}"));
+            let starts = starts.ok_or_else(|| failed("where it starts could not be read"))?;
+            let taken = starts.taken().await.map_err(unmade)?;
+            let brought = taken
+                .iter()
+                .map(|(path, (snapshot, _))| (path.clone(), snapshot.clone()))
+                .collect();
+            let created = workspaces::create_started(
                 daemon.clone(),
-                "workspace.create",
                 json!({"project": project.name, "name": name,
                     "repositories": repositories, "branch": branch,
-                    "bases": bases, "steps": steps}),
+                    "bases": starts.bases(), "steps": steps}),
+                brought,
+                pinned,
             )
-            .await
-            .map_err(|f| {
-                refused(format!(
-                    "refused: the workspace cannot be made: {}",
-                    f.message
-                ))
-            })?;
+            .await;
+            let created = match created {
+                Ok(created) => created,
+                Err(failure) => {
+                    starts.let_go(&taken).await;
+                    return Err(unmade(failure.message));
+                }
+            };
+            began = format!(
+                " It starts from {}.",
+                crate::starts::said(&starts.began(&created, &taken).await)
+            );
             let name = created["name"].as_str().unwrap_or(&name).to_owned();
             (Some(name), true)
         }
     };
+    // A workspace made for it is one it can be launched in again.
+    let stays = |why: String| match workspace.as_deref().filter(|_| preparing) {
+        Some(made) => refused(format!(
+            "refused: {why}. The workspace {made} was made and stays: launch in it with \
+             workspace, or remove it"
+        )),
+        None => refused(format!("refused: {why}")),
+    };
+    let ready = agents::ready(daemon, &project.name, workspace.as_deref(), preparing)
+        .await
+        .map_err(|f| stays(f.message))?;
+    // Decided and written from here with no wait: the caller's mode is the one it has now, and a
+    // bot, of this machine or another, still has the project in its scope.
+    if by_bot && !crate::bots::covers(daemon, &caller.id, &project.name) {
+        return Err(stays(format!(
+            "the project {} left your scope meanwhile",
+            project.name
+        )));
+    }
     let child = agents::create(
         daemon,
-        &project,
+        ready,
         New {
             id: None,
             workspace: workspace.clone(),
@@ -684,7 +724,14 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             account: None,
         },
     )
-    .map_err(|f| refused(format!("refused: {}", f.message)))?;
+    .map_err(|f| stays(f.message))?;
+    // Its request keeps its brief too, masked again with it once its workspace is ready.
+    if let Some(number) = crate::approvals::performing().filter(|_| preparing)
+        && let Err(error) =
+            daemon.write(|store| Ok((store.request_started(number, &child.id)?, None)))
+    {
+        eprintln!("flottille daemon: request #{number}: what it started: {error}");
+    }
     // The child is a live child now: held on, it would count twice while its session opens.
     drop(_slot);
     // Before its first message, so that whatever it says goes to its bot's machine.
@@ -771,7 +818,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
              does not end with you. A delivery [flottille:session-turn-ended] wakes you when it \
              reports, asks you a question, ends or fails, or goes idle without reporting; not at \
              each end of its turns. Answer with session_send, relay to the user with ask, or do \
-             nothing.",
+             nothing.{began}",
             named(&child)
         )));
     }
@@ -782,7 +829,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
              it. It asks you its questions: a delivery [flottille:session-turn-ended] wakes you \
              at each end of its turns, with its last message. Answer with session_send, \
              relay to the user with ask, or do nothing; forge unsubscribe with its session stops \
-             the wakes.{leave}",
+             the wakes.{leave}{began}",
             named(&child)
         )));
     }
@@ -791,7 +838,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             "Started a session for the user, {}, on {runs}, in {place}, handed over. It is the \
              user's, not your child: the user follows it in the window and the agent_* tools do not reach \
              it. You hear nothing more of it unless it writes to you; you can write to it with \
-             session_send.{leave}",
+             session_send.{leave}{began}",
             named(&child)
         )));
     }
@@ -823,6 +870,10 @@ async fn opened(daemon: &Daemon, id: &str) -> Option<Agent> {
             let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
             if agent.native_id.is_some() || agent.state.is_final() {
                 return Some(agent);
+            }
+            // It opens once its account's usage limit is over.
+            if crate::quota::waits(daemon, id) {
+                return None;
             }
             loop {
                 match live.recv().await {
@@ -985,6 +1036,7 @@ pub fn launch_for_extension(
             }),
             account: None,
         },
+        Vec::new(),
     )?;
     before(&child).map_err(Failure::refused)?;
     agents::write_new(daemon, &child)?;
@@ -1066,10 +1118,9 @@ pub const LAUNCHED: &str = " started this session for the user with this message
 pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
     let brief = agent.brief.clone().unwrap_or_default();
     // Detached, it is still that agent's words.
-    // Started for an agent of another machine: that agent's words, never the user's, and masked
-    // of the secrets of the place it is given, as every text from afar is.
+    // Started for an agent of another machine: that agent's words, never the user's. What is kept
+    // of it was masked of the secrets of its place once that was ready (`brief_once_ready`).
     if let Some((caller, machine, kind)) = crate::launches::launched_from(daemon, &agent.id) {
-        let brief = crate::across::masked_for(daemon, agent, &brief, false);
         if kind == "child" {
             return ("brief", brief);
         }
@@ -1146,16 +1197,33 @@ fn where_questions_go(starter: &str, bot: Option<&str>, led: bool) -> String {
     )
 }
 
+/// In a test build, while the file it names exists, a brief whose workspace is ready waits.
+const HELD_BRIEF: &str = "FLOTTILLE_TEST_HELD_BRIEF_FILE";
+
 /// The brief of a child whose new workspace is being prepared, once it is ready; a workspace
-/// that fails fails the child.
+/// that fails fails the child. What was kept of the brief is masked first of the secrets of that
+/// workspace, known only now: never given nor kept unmasked, a place whose secrets cannot be read
+/// fails the child too.
 pub async fn brief_once_ready(daemon: Arc<Daemon>, child: Agent) {
     let name = child.workspace.clone().unwrap_or_default();
     loop {
         let workspace = daemon.read(|store| store.workspace(&child.project, &name));
         match workspace.ok().flatten().map(|w| w.state()) {
-            Some(flottille_core::workspace::State::Ready) => return brief(&daemon, &child),
+            Some(flottille_core::workspace::State::Ready) => {
+                crate::across::held_while(HELD_BRIEF).await;
+                return match crate::across::brief_masked(&daemon, &child).await {
+                    Ok(child) => brief(&daemon, &child),
+                    Err(why) => fail_tree(
+                        &daemon,
+                        &child.id,
+                        &format!("the secrets of its workspace {name} cannot be read: {why}"),
+                    ),
+                };
+            }
             Some(flottille_core::workspace::State::Preparing) => {}
             _ => {
+                // Its setup may have written them before it failed. It fails either way.
+                let _ = crate::across::brief_masked(&daemon, &child).await;
                 return fail_tree(
                     &daemon,
                     &child.id,
@@ -1186,16 +1254,20 @@ struct Send {
     effort: Option<String>,
 }
 
-fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
+async fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let asked: Send = arguments("agent_send", args)?;
-    let child = child_of(daemon, caller, &asked.agent_id)?;
-    if child.state.is_final() {
-        return Err(refused(format!(
-            "refused: {} has {}: launch a new child whose brief names what it left",
-            named(&child),
-            child.state.as_str()
-        )));
-    }
+    let to = || -> Result<Agent, Outcome> {
+        let child = child_of(daemon, caller, &asked.agent_id)?;
+        if child.state.is_final() {
+            return Err(refused(format!(
+                "refused: {} has {}: launch a new child whose brief names what it left",
+                named(&child),
+                child.state.as_str()
+            )));
+        }
+        Ok(child)
+    };
+    let child = to()?;
     if asked.message.trim().is_empty() {
         return Err(refused("refused: the message is empty"));
     }
@@ -1206,7 +1278,10 @@ fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         child.workspace.as_deref(),
         &asked.message,
     )
+    .await
     .map_err(|failure| refused(format!("refused: {}", failure.message)))?;
+    // It may have ended while the command's file was read.
+    let child = to()?;
     // Checked before anything is sent: a refused change sends no message.
     let changed = asked.model.is_some() || asked.effort.is_some();
     let mut dropped = String::new();
@@ -1337,7 +1412,8 @@ pub fn session_of(
     // Across projects, even a session the caller started is written to with the user's leave,
     // once per pair (`docs/tools.md`, "Sessions that talk to each other").
     let elsewhere = session.project != caller.project;
-    let relation = if crate::bots::covers(daemon, &caller.id, &session.project) {
+    let relation = if crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
+    {
         Relation::Scope
     } else if session.launched_by.as_deref() == Some(caller.id.as_str()) {
         match !elsewhere || leave()? {
@@ -1568,7 +1644,7 @@ struct Status {
 }
 
 /// `agent_status`: how the children do, or the conversation of one of them.
-fn status(daemon: &Daemon, caller: &Agent, args: Value) -> Done {
+async fn status(daemon: &Daemon, grant: &Grant, caller: &Agent, args: Value) -> Done {
     let asked: Status = arguments("agent_status", args)?;
     match asked.action.as_deref().unwrap_or("status") {
         "status" => {
@@ -1590,7 +1666,7 @@ fn status(daemon: &Daemon, caller: &Agent, args: Value) -> Done {
                     )));
                 }
             };
-            states(daemon, caller, asked.agent_id, full)
+            states(daemon, grant, caller, asked.agent_id, full).await
         }
         "conversation" => {
             if asked.detail.is_some() {
@@ -1604,7 +1680,7 @@ fn status(daemon: &Daemon, caller: &Agent, args: Value) -> Done {
                      to read: agent_status without it lists your children",
                 ));
             };
-            read(daemon, caller, &id, asked.after)
+            read(daemon, grant, caller, &id, asked.after).await
         }
         other => Err(refused(format!(
             "refused: agent_status has no action {other:?}: its actions are status (the default) \
@@ -1613,8 +1689,97 @@ fn status(daemon: &Daemon, caller: &Agent, args: Value) -> Done {
     }
 }
 
+/// What masks the words of children for `agent_status`, which waits for no folder: the secrets of
+/// each place, read once, or why its words are not shown now. That of the caller, where most work,
+/// was looked at as its call arrived.
+#[derive(Default)]
+pub(crate) struct Shown(HashMap<PathBuf, Result<Vec<String>, String>>);
+
+impl Shown {
+    fn new(grant: &Grant) -> Shown {
+        let silent = crate::mcp::secrets_of(&grant.place).err();
+        let own = silent.map(|why| (grant.place.root.clone(), Err(why)));
+        Shown(own.into_iter().collect())
+    }
+
+    async fn of(&mut self, daemon: &Daemon, child: &Agent) -> Result<Vec<String>, String> {
+        let place = crate::mcp::grant_of(daemon, child)
+            .map_err(|why| format!("cannot be shown: {why}"))?
+            .place;
+        let known = match self.0.get(&place.root) {
+            Some(known) => known.clone(),
+            None => {
+                let read = |place: Place| async move { place.secrets_there().await };
+                let known = place.at_once(read).await;
+                self.0.insert(place.root, known.clone());
+                known
+            }
+        };
+        known.map_err(|why| format!("{NOT_YET} ({why}); call agent_status again later"))
+    }
+
+    /// Those of the places of `agents`, read side by side: nothing waits between the words it masks
+    /// ([`Shown::values`]).
+    pub(crate) async fn read(daemon: &Daemon, agents: &[Agent]) -> Shown {
+        let places: HashMap<&PathBuf, &Agent> =
+            agents.iter().map(|agent| (&agent.folder, agent)).collect();
+        let read = places.into_values().map(|agent| async move {
+            let read = |place: Place| async move { place.secrets_there().await };
+            let known = match crate::mcp::grant_of(daemon, agent) {
+                Ok(grant) => grant.place.at_once(read).await,
+                Err(why) => Err(why),
+            };
+            let known = match known {
+                Ok(values) => Ok(values),
+                Err(why) => Err(match place_is_gone(daemon, agent).await {
+                    true => NO_LONGER.to_owned(),
+                    false => format!("{NOT_YET} ({why})"),
+                }),
+            };
+            (agent.folder.clone(), known)
+        });
+        Shown(futures::future::join_all(read).await.into_iter().collect())
+    }
+
+    /// The secrets of the place of `agent`, or why its words are not shown now. An agent's folder is
+    /// the root of its place.
+    pub(crate) fn values(&self, agent: &Agent) -> Result<&Vec<String>, String> {
+        match self.0.get(&agent.folder) {
+            Some(known) => known.as_ref().map_err(Clone::clone),
+            None => Err(format!("{NOT_YET} ({})", crate::subscriptions::NOT_READ)),
+        }
+    }
+}
+
+/// Whether the place of `agent` is no more: its workspace was removed, or the copy of the pull request
+/// it reviewed, which goes with the review.
+pub(crate) async fn place_is_gone(daemon: &Daemon, agent: &Agent) -> bool {
+    match &agent.workspace {
+        Some(name) => daemon
+            .read(|store| store.workspace(&agent.project, name))
+            .is_ok_and(|found| found.is_none()),
+        None => {
+            agent.folder.starts_with(daemon.paths.reviews())
+                && !tokio::fs::try_exists(&agent.folder).await.unwrap_or(true)
+        }
+    }
+}
+
+/// What is said of an agent's words while its place does not answer.
+const NOT_YET: &str = "cannot be shown yet, as the secrets of its place cannot be read";
+
+/// What is said of them once its place is no more ([`place_is_gone`]).
+const NO_LONGER: &str = "can no longer be shown: its place was removed, and the secrets to mask in \
+                         it with it";
+
 /// How one child, or each of them, does: a line each, with the child's last messages when `full`.
-fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Done {
+async fn states(
+    daemon: &Daemon,
+    grant: &Grant,
+    caller: &Agent,
+    id: Option<String>,
+    full: bool,
+) -> Done {
     let one = id.is_some();
     let children = match id {
         Some(id) => vec![child_of(daemon, caller, &id)?],
@@ -1625,6 +1790,18 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
             .filter(|child| !crate::extensions::hidden(daemon, &caller.id, &child.id))
             .collect(),
     };
+    // Nothing masks this answer then: it holds no words, a command's or a title's either.
+    if let Err(why) = crate::mcp::secrets_of(&grant.place) {
+        let lines: Vec<String> = children
+            .iter()
+            .map(|child| format!("- agent {}: {}\n", child.id, child.state.as_str()))
+            .collect();
+        return Ok(Outcome::Done(format!(
+            "{}What they do and say, and the sessions you lead, cannot be shown yet, as the \
+             secrets of your place cannot be read ({why}); call agent_status again later.",
+            lines.concat()
+        )));
+    }
     // One of another machine named by its id never comes here: that machine answers for it.
     let (elsewhere, leading) = match one {
         true => (Vec::new(), String::new()),
@@ -1639,19 +1816,23 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
     if children.is_empty() && elsewhere.is_empty() {
         return Ok(Outcome::Done(format!("You have no children.{leading}")));
     }
-    let blocks: Vec<String> = children
-        .iter()
-        .map(|child| {
-            let mut block = format!("- {}", line(daemon, child));
-            if full {
-                for message in last_messages(daemon, &child.id) {
-                    block.push_str(&format!("\n  > {}", cut(&message, MESSAGE_CHARS)));
+    let mut shown = Shown::new(grant);
+    let mut blocks = Vec::new();
+    for child in &children {
+        let mut block = format!("- {}", line(daemon, child));
+        if full && !last_messages(daemon, &child.id).is_empty() {
+            match shown.of(daemon, child).await {
+                Ok(values) => {
+                    let until = readable_to(daemon, &child.id, &values).map_err(failed)?;
+                    let messages = last_messages_between(daemon, &child.id, 0, until, &values);
+                    block.push_str(&quoted(&messages, &values, "\n  > "));
                 }
+                Err(why) => block.push_str(&format!("\n  Its last messages {why}")),
             }
-            block
-        })
-        .chain(elsewhere)
-        .collect();
+        }
+        blocks.push(block);
+    }
+    blocks.extend(elsewhere);
     let mut text = blocks.join("\n");
     if !full {
         text.push_str(
@@ -1843,6 +2024,9 @@ pub fn doing(daemon: &Daemon, agent: &Agent) -> String {
             "waiting for its lead's answer".into()
         }
         _ if agent.waiting_on_answer => "waiting for the user's answer".into(),
+        _ if crate::quota::waits(daemon, &agent.id) => {
+            "waiting for its account's usage limit to be over".into()
+        }
         _ => match crate::subscriptions::waiting_for(daemon, &agent.id) {
             Some(waiting) => waiting,
             None => format!("idle for {}", ago(now.saturating_sub(agent.updated_at))),
@@ -1876,14 +2060,153 @@ fn message_id(data: &Value) -> Option<&str> {
     data["message_id"].as_str()
 }
 
-/// Whether the daemon records the event itself, beside the agent's recorder (a tool it serves, a
-/// delivery, an approval): it may come between two pieces of a message the agent is still saying.
-fn beside_the_recorder(name: &str) -> bool {
-    matches!(
-        name,
-        "agent.tool_served" | "agent.asked" | "agent.reported" | "agent.stuck"
-    ) || name.starts_with("delivery.")
-        || name.starts_with("approval.")
+/// Whether the event starts or ends a turn: no message goes on across it. Any other may be one the
+/// daemon records itself between two pieces of a message the agent is still saying (a tool it
+/// serves, a delivery, a link shown, a title).
+pub(crate) fn bounds_a_turn(name: &str) -> bool {
+    matches!(name, "agent.prompted" | "agent.turn_ended")
+}
+
+/// The text of a piece of a message.
+fn piece_of(event: &Event) -> &str {
+    event.data["text"].as_str().unwrap_or_default()
+}
+
+/// `messages` as another agent is told them, each after `mark`: masked of `values`, the secrets of
+/// the place they were said from, then cut.
+fn quoted(messages: &[String], values: &[String], mark: &str) -> String {
+    messages
+        .iter()
+        .map(|message| crate::late_words::mask_with(message, values))
+        .map(|message| format!("{mark}{}", cut(&message, MESSAGE_CHARS)))
+        .collect()
+}
+
+/// The pieces, oldest first, of the message the agent was saying at the event `at`, up to it; none
+/// when it was saying none. With an id, the message goes on across every event of its turn but
+/// another message; without one, across those where one of `values` may lie over the two pieces.
+fn saying(
+    daemon: &Daemon,
+    agent: &str,
+    at: u64,
+    values: &[String],
+) -> flottille_core::Result<Vec<Event>> {
+    let mut pieces: Vec<Event> = Vec::new();
+    let mut before = at.saturating_add(1);
+    let mut parted = false;
+    // Most are found at once; the outputs of the tools are never read.
+    let mut limit = 20;
+    'reading: loop {
+        let events = daemon.read(|store| store.conversation_events_before(agent, before, limit))?;
+        if events.is_empty() {
+            break;
+        }
+        for event in events.into_iter().rev() {
+            before = event.seq;
+            if event.name != "agent.message" {
+                if bounds_a_turn(&event.name) {
+                    break 'reading;
+                }
+                parted = true;
+                continue;
+            }
+            let id = message_id(&event.data);
+            let same = pieces
+                .last()
+                .is_none_or(|next| message_id(&next.data) == id);
+            if !same || (id.is_none() && parted && !secrets::goes_on(piece_of(&event), values)) {
+                break 'reading;
+            }
+            parted = false;
+            pieces.push(event);
+        }
+        limit = 200;
+    }
+    pieces.reverse();
+    Ok(pieces)
+}
+
+/// The number of the last event of the agent that a reader who must not see `values`, the secrets
+/// of its place, is shown now. The recorder knows nothing of these: the last pieces of a message
+/// still being written, from the one where a value may have started, wait for what follows them.
+/// An agent in no turn writes none.
+pub(crate) fn readable_to(
+    daemon: &Daemon,
+    agent: &str,
+    values: &[String],
+) -> flottille_core::Result<u64> {
+    if values.is_empty() {
+        return Ok(u64::MAX);
+    }
+    // Both at once: a turn that starts meanwhile is after `until`.
+    let (mut until, writes) = daemon.read(|store| {
+        let last = store.agent_page_before(agent, u64::MAX, 1)?.end;
+        let writes = store
+            .agent(agent)?
+            .is_some_and(|agent| matches!(agent.state, AgentState::Starting | AgentState::Working));
+        Ok((last.unwrap_or(0), writes))
+    })?;
+    if !writes {
+        return Ok(until);
+    }
+    let mut pieces = saying(daemon, agent, until, values)?;
+    let mut text: String = pieces.iter().map(piece_of).collect();
+    // What is left may end inside a value of its own: looked at again.
+    while let Some(at) = secrets::begun(&text, values) {
+        while text.len() > at
+            && let Some(held) = pieces.pop()
+        {
+            until = held.seq - 1;
+            text.truncate(text.len() - piece_of(&held).len());
+        }
+    }
+    Ok(until)
+}
+
+/// `pieces` of a message of the agent, each with its event's number, as a reader who must not see
+/// `values` is shown them: masked with those a value may lie across to, before and after them.
+pub(crate) fn masked_there(
+    daemon: &Daemon,
+    agent: &str,
+    pieces: &[(u64, String)],
+    known: &secrets::Secrets,
+    values: &[String],
+) -> flottille_core::Result<String> {
+    let (Some((first, _)), Some((last, end))) = (pieces.first(), pieces.last()) else {
+        return Ok(String::new());
+    };
+    let mut before = saying(daemon, agent, *first, values)?;
+    let id = before
+        .last()
+        .and_then(|piece| message_id(&piece.data).map(str::to_owned));
+    before.retain(|piece| piece.seq < *first);
+    let mut after: Vec<Event> = Vec::new();
+    let mut read = *last;
+    let mut goes_on = secrets::goes_on(end, values);
+    while goes_on {
+        let events = daemon.read(|store| store.agent_events(agent, read, 20))?;
+        goes_on = !events.is_empty();
+        for event in events {
+            read = event.seq;
+            if event.name == "agent.message" && message_id(&event.data) == id.as_deref() {
+                goes_on = secrets::goes_on(piece_of(&event), values);
+                after.push(event);
+            } else if event.name == "agent.message" || bounds_a_turn(&event.name) {
+                goes_on = false;
+            }
+            if !goes_on {
+                break;
+            }
+        }
+    }
+    let texts: Vec<&str> = before
+        .iter()
+        .map(piece_of)
+        .chain(pieces.iter().map(|(_, text)| text.as_str()))
+        .chain(after.iter().map(piece_of))
+        .collect();
+    let masked = known.mask_pieces(&texts);
+    Ok(masked[before.len()..before.len() + pieces.len()].concat())
 }
 
 /// The agent's last messages, each whole (its pieces joined) and masked, the oldest first.
@@ -1894,6 +2217,18 @@ pub fn last_messages(daemon: &Daemon, agent: &str) -> Vec<String> {
 /// [`last_messages`], of those after the event `after` only. The last one is whole, whatever the
 /// number of pieces it was streamed in.
 pub fn last_messages_after(daemon: &Daemon, agent: &str, after: u64) -> Vec<String> {
+    last_messages_between(daemon, agent, after, u64::MAX, &[])
+}
+
+/// [`last_messages_after`], of those up to the event `until` only. For a reader who must not see
+/// `values`, two messages one of them may lie across are one, to be masked whole.
+fn last_messages_between(
+    daemon: &Daemon,
+    agent: &str,
+    after: u64,
+    until: u64,
+    values: &[String],
+) -> Vec<String> {
     // Pieces of one message share its id: an event the daemon recorded between them does not
     // split it. Without an id, the pieces of one follow each other among the agent's own events:
     // another of its events between them starts another message. The numbers of the store are
@@ -1904,12 +2239,18 @@ pub fn last_messages_after(daemon: &Daemon, agent: &str, after: u64) -> Vec<Stri
             .read(|store| store.agent_events(agent, last, 1))
             .is_ok_and(|next| next.first().is_some_and(|next| next.seq == seq))
     };
+    let across = |last: u64, message: &str, seq: u64| {
+        secrets::goes_on(message, values)
+            && saying(daemon, agent, seq, values)
+                .is_ok_and(|pieces| pieces.iter().any(|piece| piece.seq == last))
+    };
     let mut limit = 200;
     let messages = loop {
         let mut events = daemon
             .read(|store| store.last_agent_events(agent, "agent.message", limit))
             .unwrap_or_default();
         let all = events.len() < limit;
+        events.retain(|event| event.seq <= until);
         let read = events.len();
         events.retain(|event| event.seq > after);
         let mut messages: Vec<(u64, Option<String>, String)> = Vec::new();
@@ -1921,7 +2262,8 @@ pub fn last_messages_after(daemon: &Daemon, agent: &str, after: u64) -> Vec<Stri
                     if id == current.as_deref()
                         && (id.is_some()
                             || event.seq == *last + 1
-                            || follows(*last, event.seq)) =>
+                            || follows(*last, event.seq)
+                            || across(*last, message, event.seq)) =>
                 {
                     message.push_str(text);
                     *last = event.seq;
@@ -1956,11 +2298,19 @@ pub struct Page {
 }
 
 /// The agent's conversation after the event `after`, at most `READ_PAGE` characters of it. A
-/// message streamed in pieces is one line, led by the number of its first piece, and masked once
-/// joined; a long one goes on, whole, on the next lines, each of `LINE_CHARS` at most. A piece
-/// that carries another message id starts another line; one that carries the same id joins it
-/// across the events the daemon recorded meanwhile, whose lines follow it.
-pub fn conversation(daemon: &Daemon, agent: &Agent, after: u64) -> flottille_core::Result<Page> {
+/// message streamed in pieces is one line, led by the number of its first piece; a long one goes
+/// on, whole, on the next lines, each of `LINE_CHARS` at most. A piece that carries another message
+/// id starts another line; one that carries the same id joins it across the events recorded
+/// meanwhile, whose lines follow it. Without an id, an event between two pieces parts their lines.
+/// A message is masked whole, of `values` too, the
+/// secrets of its place when another agent reads it, before it is cut in lines and pages: a page
+/// ends between two of its pieces, and the next one masks it whole again from its first.
+pub fn conversation(
+    daemon: &Daemon,
+    agent: &Agent,
+    after: u64,
+    values: &[String],
+) -> flottille_core::Result<Page> {
     let mut page = Page {
         lines: Vec::new(),
         after,
@@ -1968,7 +2318,7 @@ pub fn conversation(daemon: &Daemon, agent: &Agent, after: u64) -> flottille_cor
     };
     let mut size = 0;
     // Lines that go together, unless the page is full: they end after the event `last`.
-    let mut add = |page: &mut Page, lines: Vec<(u64, String)>, last: u64| {
+    let mut add = |page: &mut Page, (lines, last): Lines| {
         let lines: Vec<String> = lines
             .into_iter()
             .map(|(first, line)| format!("#{first} {line}"))
@@ -1983,62 +2333,60 @@ pub fn conversation(daemon: &Daemon, agent: &Agent, after: u64) -> flottille_cor
         page.after = last;
         true
     };
-    let mut said: Option<Said> = None;
-    let mut between = Between::default();
     // A reply is stored masked whole (`agents::Recorder`); masked again for one stored before.
-    let env = std::env::vars_os().collect();
+    let known = secrets::Secrets::new(&std::env::vars_os().collect(), values);
+    let until = readable_to(daemon, &agent.id, values)?;
+    let begun = saying(daemon, &agent.id, after, values)?;
+    let id = begun
+        .first()
+        .and_then(|piece| message_id(&piece.data).map(str::to_owned));
+    let mut said = (!begun.is_empty()).then_some(Said {
+        id,
+        pieces: begun,
+        between: Vec::new(),
+    });
     let mut read = after;
     'pages: loop {
-        let events = daemon.read(|store| store.agent_events(&agent.id, read, 200))?;
+        let mut events = daemon.read(|store| store.agent_events(&agent.id, read, 200))?;
+        events.retain(|event| event.seq <= until);
         if events.is_empty() {
             break;
         }
         for event in events {
             read = event.seq;
-            if event.name == "agent.message" {
-                let piece = event.data["text"].as_str().unwrap_or_default();
+            if let Some(said) = &mut said {
                 let id = message_id(&event.data);
-                match &mut said {
-                    Some((_, last, current, text))
-                        if current.as_deref() == id
-                            && text.chars().count() + piece.chars().count() <= LINE_CHARS =>
-                    {
-                        *last = event.seq;
-                        text.push_str(piece);
+                if event.name == "agent.message" {
+                    if said.id.as_deref() == id {
+                        said.pieces.push(event);
                         continue;
                     }
-                    _ => {}
+                } else if !bounds_a_turn(&event.name) && said.goes_on(values) {
+                    let line = conversation_line(&event.name, &event.data, &known);
+                    said.between.push((event.seq, line));
+                    continue;
                 }
-                if let Some((lines, last)) = joined(&mut said, &mut between, &env)
-                    && !add(&mut page, lines, last)
-                {
+            }
+            for lines in said
+                .take()
+                .into_iter()
+                .flat_map(|said| said.lines(after, &known))
+            {
+                if !add(&mut page, lines) {
                     break 'pages;
                 }
-                said = Some((
-                    event.seq,
-                    event.seq,
-                    id.map(str::to_owned),
-                    piece.to_owned(),
-                ));
+            }
+            if event.name == "agent.message" {
+                said = Some(Said {
+                    id: message_id(&event.data).map(str::to_owned),
+                    pieces: vec![event],
+                    between: Vec::new(),
+                });
                 continue;
             }
-            if said.as_ref().is_some_and(|said| said.2.is_some())
-                && beside_the_recorder(&event.name)
-            {
-                between.0 = event.seq;
-                between
-                    .1
-                    .extend(conversation_line(&event.name, &event.data).map(|l| (event.seq, l)));
-                continue;
-            }
-            if let Some((lines, last)) = joined(&mut said, &mut between, &env)
-                && !add(&mut page, lines, last)
-            {
-                break 'pages;
-            }
-            match conversation_line(&event.name, &event.data) {
+            match conversation_line(&event.name, &event.data, &known) {
                 Some(line) => {
-                    if !add(&mut page, vec![(event.seq, line)], event.seq) {
+                    if !add(&mut page, (vec![(event.seq, line)], event.seq)) {
                         break 'pages;
                     }
                 }
@@ -2046,42 +2394,259 @@ pub fn conversation(daemon: &Daemon, agent: &Agent, after: u64) -> flottille_cor
             }
         }
     }
-    if !page.more
-        && let Some((lines, last)) = joined(&mut said, &mut between, &env)
-    {
-        add(&mut page, lines, last);
+    if !page.more {
+        for lines in said.into_iter().flat_map(|said| said.lines(after, &known)) {
+            if !add(&mut page, lines) {
+                break;
+            }
+        }
     }
     Ok(page)
 }
 
-/// The message being joined: the numbers of its first and last pieces, its id and its text.
-type Said = (u64, u64, Option<String>, String);
+/// Lines a page holds together, each led by the number of its event, and the number of the last
+/// event they cover.
+type Lines = (Vec<(u64, String)>, u64);
 
-/// The events the daemon recorded between the pieces of a message: the last one's number, and
-/// their lines, each led by its number.
-#[derive(Default)]
-struct Between(u64, Vec<(u64, String)>);
-
-/// The line of the message joined so far, masked, and the lines that came between its pieces:
-/// they go together, after the last event they hold.
-fn joined(
-    said: &mut Option<Said>,
-    between: &mut Between,
-    env: &BTreeMap<OsString, OsString>,
-) -> Option<(Vec<(u64, String)>, u64)> {
-    let (first, last, _, text) = said.take()?;
-    let Between(crossed, lines) = std::mem::take(between);
-    let line = conversation_line("agent.message", &json!({"text": secrets::mask(&text, env)}));
-    let lines = std::iter::once((first, line.unwrap_or_default()))
-        .chain(lines)
-        .collect();
-    Some((lines, last.max(crossed)))
+/// A message being joined, or several with no id that a secret may lie across: its id, its pieces,
+/// and the events recorded between them and after, each with its number and its line when it has
+/// one.
+struct Said {
+    id: Option<String>,
+    pieces: Vec<Event>,
+    between: Vec<(u64, Option<String>)>,
 }
 
-fn read(daemon: &Daemon, caller: &Agent, id: &str, after: Option<u64>) -> Done {
+/// An event of [`Said`] by itself: its line, when it has one.
+fn alone((seq, line): &(u64, Option<String>)) -> Lines {
+    (line.iter().map(|line| (*seq, line.clone())).collect(), *seq)
+}
+
+impl Said {
+    /// Whether a piece that comes after another event is masked with these.
+    fn goes_on(&self, values: &[String]) -> bool {
+        self.id.is_some()
+            || self
+                .pieces
+                .last()
+                .is_some_and(|piece| secrets::goes_on(piece_of(piece), values))
+    }
+
+    /// What of the message, masked whole, comes after the event `after`: each line, and those of
+    /// the events that came before the next one.
+    fn lines(self, after: u64, known: &secrets::Secrets) -> Vec<Lines> {
+        let texts: Vec<&str> = self.pieces.iter().map(piece_of).collect();
+        let mut pieces = self
+            .pieces
+            .iter()
+            .map(|piece| piece.seq)
+            .zip(known.mask_pieces(&texts))
+            .filter(|(seq, _)| *seq > after)
+            .peekable();
+        let mut between = self.between.as_slice();
+        let mut all: Vec<Lines> = Vec::new();
+        while let Some((first, mut text)) = pieces.next() {
+            // What came before it goes by itself.
+            let (now, later) = between.split_at(between.partition_point(|(at, _)| *at < first));
+            all.extend(now.iter().map(alone));
+            between = later;
+            let (mut last, mut crossed) = (first, 0);
+            while let Some((seq, piece)) = pieces.peek() {
+                let ahead = between.partition_point(|(at, _)| at < seq);
+                let said: usize = between[..ahead]
+                    .iter()
+                    .flat_map(|(_, line)| line)
+                    .map(String::len)
+                    .sum();
+                // The lines a line of the message crosses go with it: they are kept few.
+                if text.chars().count() + piece.chars().count() > LINE_CHARS
+                    || said > LINE_CHARS
+                    || (self.id.is_none() && ahead > crossed)
+                {
+                    break;
+                }
+                crossed = ahead;
+                last = *seq;
+                text.push_str(piece);
+                pieces.next();
+            }
+            // A mask may be longer than what it hides.
+            let mut lines: Vec<(u64, String)> = secrets::pieces(&text, LINE_CHARS)
+                .into_iter()
+                .map(|line| (first, format!("said: {line}")))
+                .collect();
+            let (with, later) = between.split_at(crossed);
+            lines.extend(with.iter().flat_map(|event| alone(event).0));
+            between = later;
+            all.push((lines, last));
+        }
+        all.extend(between.iter().map(alone));
+        all
+    }
+}
+
+/// `text` masked of `known`, a part of it cut already: a secret a cut left the start of shows none
+/// of it. A cut is said by `‹+12 chars›` ([`cut`]) or `…`.
+fn mask_cut(text: &str, known: &secrets::Secrets) -> String {
+    const CUTS: [char; 2] = ['‹', '…'];
+    let masked = known.mask(text);
+    masked
+        .split_inclusive(CUTS)
+        .map(|piece| match piece.strip_suffix(CUTS) {
+            Some(before) => known.mask_cut_end(before) + &piece[before.len()..],
+            None => piece.to_owned(),
+        })
+        .collect()
+}
+
+/// The page of the conversation of `agent` after the event `after`, and its name, as an agent outside
+/// Flottille reads them (`flottille mcp`): masked of the secrets of its place, or why they cannot be
+/// shown yet, a second later at most.
+pub(crate) async fn read_by_an_agent(
+    daemon: &Daemon,
+    agent: &Agent,
+    after: u64,
+) -> Result<(String, Page), Failure> {
+    let shown = Shown::read(daemon, std::slice::from_ref(agent)).await;
+    match shown.values(agent) {
+        Ok(values) => Ok((
+            crate::late_words::mask_with(&named(agent), values),
+            conversation(daemon, agent, after, values)?,
+        )),
+        Err(why) => Ok((
+            format!("agent {}", agent.id),
+            Page {
+                lines: vec![format!("What it was told and said {why}.")],
+                after,
+                more: false,
+            },
+        )),
+    }
+}
+
+/// The parts of `answer`, of `agent.status`, `agent.tree` or `agent.trees`, that each tell of one
+/// agent, its `agent`.
+fn told_of<'a>(answer: &'a mut Value, found: &mut Vec<&'a mut Value>) {
+    if answer["agent"].is_object() {
+        found.push(answer);
+        return;
+    }
+    match answer {
+        Value::Array(held) => {
+            for value in held {
+                told_of(value, found);
+            }
+        }
+        Value::Object(held) => {
+            for value in held.values_mut() {
+                told_of(value, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `answer`, of `agent.status`, `agent.tree` or `agent.trees`, as an agent outside Flottille reads
+/// it (`flottille mcp`), where the user's own clients read it as it is: masked of the secrets of the
+/// places its agents work in, each waited for a second at most. Of an agent whose place cannot be
+/// read, its state alone.
+pub(crate) async fn told_to_an_agent(daemon: &Daemon, mut answer: Value) -> Result<Value, Failure> {
+    let mut parts = Vec::new();
+    told_of(&mut answer, &mut parts);
+    let ids: Vec<&str> = parts
+        .iter()
+        .map(|part| part["agent"]["id"].as_str().unwrap_or_default())
+        .collect();
+    let agents: Vec<Option<Agent>> =
+        daemon.read(|store| ids.iter().map(|id| store.agent(id)).collect())?;
+    let found: Vec<Agent> = agents.iter().flatten().cloned().collect();
+    let shown = Shown::read(daemon, &found).await;
+    // All of them mask each part: an agent may be told of by the words of another.
+    let values: Vec<String> = shown.0.values().flatten().flatten().cloned().collect();
+    let known = secrets::Secrets::new(&std::env::vars_os().collect(), &values);
+    for (part, agent) in parts.into_iter().zip(&agents) {
+        let place = match agent {
+            Some(agent) => shown.values(agent).map(drop),
+            None => Err("cannot be shown: it is gone".to_owned()),
+        };
+        match place {
+            Ok(()) => mask_texts(part, &known),
+            Err(why) => state_alone(part, &why),
+        }
+    }
+    Ok(answer)
+}
+
+/// What names an agent and its place, which a caller gives back: never masked, never words of an
+/// agent.
+const NAMES: [&str; 6] = ["id", "role", "project", "workspace", "parent", "state"];
+
+/// Masks each text `value` holds, but the [`NAMES`].
+fn mask_texts(value: &mut Value, known: &secrets::Secrets) {
+    match value {
+        Value::String(text) => *text = mask_cut(text, known),
+        Value::Array(held) => held.iter_mut().for_each(|value| mask_texts(value, known)),
+        Value::Object(held) => held
+            .iter_mut()
+            .filter(|(name, value)| !(value.is_string() && NAMES.contains(&name.as_str())))
+            .for_each(|(_, value)| mask_texts(value, known)),
+        _ => {}
+    }
+}
+
+/// `part`, which tells of one agent, without its words, for `why`: a title and the line of a command
+/// are some.
+fn state_alone(part: &mut Value, why: &str) {
+    let of = |name: &str| part["agent"][name].clone();
+    let mut agent: serde_json::Map<String, Value> = NAMES
+        .map(|name| (name.to_owned(), of(name)))
+        .into_iter()
+        .collect();
+    agent.insert("depth".to_owned(), of("depth"));
+    let name = format!("agent {}", agent["id"].as_str().unwrap_or_default());
+    let doing = format!(
+        "{}; what it does and says {why}",
+        agent["state"].as_str().unwrap_or_default()
+    );
+    *part = json!({
+        "agent": agent,
+        "name": name,
+        "line": format!("{name}, {doing}"),
+        "doing": doing,
+        "waiting_on": part["waiting_on"],
+        "needs_user": part["needs_user"],
+        "messages": [],
+    });
+}
+
+/// [`state_alone`] of each agent `answer` tells of.
+pub(crate) fn states_alone(answer: &mut Value, why: &str) {
+    let mut parts = Vec::new();
+    told_of(answer, &mut parts);
+    for part in parts {
+        state_alone(part, why);
+    }
+}
+
+async fn read(
+    daemon: &Daemon,
+    grant: &Grant,
+    caller: &Agent,
+    id: &str,
+    after: Option<u64>,
+) -> Done {
     let child = child_of(daemon, caller, id)?;
+    let values = match Shown::new(grant).of(daemon, &child).await {
+        Ok(values) => values,
+        Err(why) => {
+            return Ok(Outcome::Done(format!(
+                "The conversation of agent {} {why}.",
+                child.id
+            )));
+        }
+    };
     let Page { lines, after, more } =
-        conversation(daemon, &child, after.unwrap_or(0)).map_err(failed)?;
+        conversation(daemon, &child, after.unwrap_or(0), &values).map_err(failed)?;
     let mut text = format!("The conversation of {}:\n", named(&child));
     if lines.is_empty() {
         text.push_str("(nothing after this point)");
@@ -2102,9 +2667,12 @@ fn read(daemon: &Daemon, caller: &Agent, id: &str, after: Option<u64>) -> Done {
     Ok(Outcome::Done(text))
 }
 
-/// A line of a conversation, for an event that is one.
-fn conversation_line(name: &str, data: &Value) -> Option<String> {
-    let text = |field: &str| cut(data[field].as_str().unwrap_or_default(), LINE_CHARS);
+/// A line of a conversation, for an event that is one and no message, masked before it is cut.
+fn conversation_line(name: &str, data: &Value, known: &secrets::Secrets) -> Option<String> {
+    let text = |field: &str| {
+        let whole = known.mask(data[field].as_str().unwrap_or_default());
+        cut(&whole, LINE_CHARS)
+    };
     Some(match name {
         "agent.prompted" => {
             // What a compaction sends the new session again was not said to it by anyone.
@@ -2112,9 +2680,8 @@ fn conversation_line(name: &str, data: &Value) -> Option<String> {
             if sent.is_empty() {
                 return None;
             }
-            format!("sent: {}", cut(&sent, LINE_CHARS))
+            format!("sent: {}", cut(&known.mask(&sent), LINE_CHARS))
         }
-        "agent.message" => format!("said: {}", text("text")),
         "agent.tool_call" if data["update"] != true => {
             format!("tool call: {}", text("title"))
         }
@@ -2292,7 +2859,8 @@ pub fn ends_in_scope(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
     };
     match stopped(daemon, &caller, &asked.agent_id) {
         Ok(Stopped::Session(session)) => {
-            !leads(&caller, &session) && crate::bots::covers(daemon, &caller.id, &session.project)
+            !leads(&caller, &session)
+                && crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
         }
         _ => false,
     }
@@ -2365,12 +2933,14 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
                 return Ok(Outcome::Done(said));
             }
             // A bot of this machine by its name; one of another, as its stand-in is named.
-            let bot = crate::bots::covers(daemon, &caller.id, &session.project).then(|| {
-                crate::bots::of_record(daemon, &caller.id)
-                    .map(|bot| bot.name)
-                    .or_else(|| crate::across::stand_in_name(caller))
-                    .unwrap_or_else(|| named(caller))
-            });
+            let bot =
+                crate::bots::covers_session(daemon, &caller.id, &session.id, &session.project)
+                    .then(|| {
+                        crate::bots::of_record(daemon, &caller.id)
+                            .map(|bot| bot.name)
+                            .or_else(|| crate::across::stand_in_name(caller))
+                            .unwrap_or_else(|| named(caller))
+                    });
             let reason = match (leads(caller, &session), bot) {
                 (true, _) => format!("ended by the session that led it, {}", named(caller)),
                 (false, Some(bot)) => format!("ended by the bot {bot}"),
@@ -2431,8 +3001,8 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
         return Err(refused("refused: the report is empty"));
     }
     // The handoff its bot asked for as it stops it (#2077): kept on the task, cut to its bound.
-    if let Some(said) = crate::bot_handoff::reported(daemon, caller, &asked.text) {
-        return Ok(Outcome::Done(said));
+    if let Some(said) = crate::bot_handoff::reported(daemon, grant, caller, &asked.text) {
+        return Ok(said);
     }
     let length = asked.text.chars().count();
     if length > REPORT_CHARS {
@@ -2467,11 +3037,24 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
         }
     }
     let env = std::env::vars_os().collect();
-    let text = secrets::mask(&asked.text, &env);
-    let mut said = json!({"agent": caller.id, "text": text});
-    if let Some(act) = waits_for {
-        said["waits_for"] = secrets::mask(act, &env).into();
-    }
+    let (said, late) = match crate::late_words::known(grant) {
+        Ok(values) => {
+            let mask = |text: &str| crate::late_words::mask_with(text, &values);
+            let mut said = json!({"agent": caller.id, "text": mask(&asked.text)});
+            if let Some(act) = waits_for {
+                said["waits_for"] = mask(act).into();
+            }
+            (said, None)
+        }
+        // Its place does not answer: its words wait, and what is told now says so.
+        Err(why) => {
+            let words = (asked.text.as_str(), waits_for);
+            let late = crate::late_words::report(daemon, caller, words, &why);
+            late.map(|(said, late)| (said, Some(late)))
+                .map_err(failed)?
+        }
+    };
+    let text = said["text"].as_str().unwrap_or_default().to_owned();
     daemon
         .write(|store| {
             let (_, event) = store.change_agent(
@@ -2492,7 +3075,13 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
                 " What you wait for is said with it: end your turn, you are woken after.",
             );
         }
-        return Ok(Outcome::Done(went));
+        return Ok(comes_later(
+            daemon,
+            grant,
+            caller,
+            late,
+            Outcome::Done(went),
+        ));
     }
     // Its words are data: only the daemon names a ref its commits came back into.
     let mut body = format!(
@@ -2509,7 +3098,9 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
                 grant.place.branch
             ))
     ));
-    for (path, folder) in &grant.place.repositories {
+    // Nothing of a place that does not answer is read.
+    let read = late.is_none().then_some(&grant.place.repositories);
+    for (path, folder) in read.into_iter().flatten() {
         if let Ok(commit) = git::output(
             folder,
             &["log", "-1", "--format=%h %s", "--end-of-options", "HEAD"],
@@ -2524,9 +3115,30 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
         }
     }
     tell_parent(daemon, caller, "child-report", &body, approval::URGENT);
-    Ok(Outcome::Done(
-        "Your report went to your parent. Your session ends with this turn: end it now.".into(),
+    let went = "Your report went to your parent. Your session ends with this turn: end it now.";
+    Ok(comes_later(
+        daemon,
+        grant,
+        caller,
+        late,
+        Outcome::Done(went.into()),
     ))
+}
+
+/// `went`, the answer of a report; that of one whose words wait (`late`) says so, and
+/// they are told once the place of `caller` answers.
+fn comes_later(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    caller: &Agent,
+    late: Option<crate::late_words::Late>,
+    went: Outcome,
+) -> Outcome {
+    let Some(late) = late else {
+        return went;
+    };
+    crate::late_words::report_comes(daemon, caller, &grant.place, late);
+    crate::late_words::said_later(went)
 }
 
 /// What a root is answered of where its report went: to the agent that leads it and still follows
@@ -2627,7 +3239,7 @@ fn said_answered(daemon: &Arc<Daemon>, caller: &Agent, seq: u64) -> Done {
     Ok(Outcome::Done(format!("Question #{seq} is closed.")))
 }
 
-fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
+fn ask(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, tool: &str, args: Value) -> Done {
     let asked: Asking = arguments(tool, args)?;
     if let Some(seq) = asked.answered {
         if asked.question.is_some() || asked.questions.is_some() {
@@ -2660,22 +3272,25 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
     if let Some(why) = question::refusal(&questions) {
         return Err(refused(&why));
     }
-    let env = std::env::vars_os().collect();
-    let questions: Vec<question::Question> = questions
-        .into_iter()
-        .map(|q| question::Question {
-            question: secrets::mask(&q.question, &env),
-            options: q
-                .options
-                .into_iter()
-                .map(|o| question::Choice {
-                    label: secrets::mask(o.label.trim(), &env),
-                    description: o.description.map(|d| secrets::mask(&d, &env)),
-                })
-                .collect(),
-            multiple: q.multiple,
-        })
-        .collect();
+    match crate::late_words::known(grant) {
+        Ok(values) => {
+            let questions = crate::late_words::questions_masked(questions, &values);
+            put_question(daemon, caller, questions, ("", ""), &[])
+        }
+        Err(why) => crate::late_words::ask(daemon, caller, &grant.place, questions, &why),
+    }
+}
+
+/// Puts `questions`, masked, to whom `caller` asks. `mark` is a field of its event and its value,
+/// for words that wait or that waited (`late_words`; none when it is empty), and `closed` the asks
+/// this one stands for, which wait no more.
+pub(crate) fn put_question(
+    daemon: &Arc<Daemon>,
+    caller: &Agent,
+    questions: Vec<question::Question>,
+    mark: (&str, &str),
+    closed: &[u64],
+) -> Done {
     let question = question::text(&questions);
     let pilot = pilot_of(daemon, caller);
     // The machine of the agent of another machine that started it, while it is off: the question
@@ -2696,8 +3311,12 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
     if let Some(machine) = &offline {
         asked["offline"] = json!(machine);
     }
+    if !mark.0.is_empty() {
+        asked[mark.0] = mark.1.into();
+    }
     daemon
-        .write(|store| {
+        .write_all(|store| {
+            let mut events = Vec::new();
             let (_, event) = store.change_agent(
                 &caller.id,
                 AgentChange {
@@ -2706,7 +3325,11 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
                 },
                 Some(("agent.asked", asked.clone())),
             )?;
-            Ok(((), event))
+            events.extend(event);
+            for seq in closed {
+                events.extend(self::closed(store, &caller.id, *seq, "shown")?);
+            }
+            Ok(((), events))
         })
         .map_err(failed)?;
     // The pilot's machine may have gone off between the check and the write, its questions moved
@@ -2745,15 +3368,20 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
                 .into(),
         ));
     }
-    tell_parent(
-        daemon,
-        caller,
-        "child-question",
-        &format!(
+    // One whose words wait is not to be answered yet.
+    let body = match mark.0 == crate::late_words::UNREAD {
+        true => format!("asks:\n\n{question}"),
+        false => format!(
             "asks:\n\n{question}\n\nAnswer with agent_send {{\"agent_id\": \"{}\", \"message\": \
              \"…\"}}.",
             caller.id
         ),
+    };
+    tell_parent(
+        daemon,
+        caller,
+        "child-question",
+        &body,
         approval::BETWEEN_TURNS,
     );
     Ok(Outcome::Done(
@@ -2911,6 +3539,7 @@ pub fn questions_to_user(
     for question in &open {
         let mut asked = json!({"agent": session.id, "question": question["question"],
             "questions": question["questions"], "to": "user", "pilot": null, "moved_from": pilot});
+        moved_mark(daemon, question, &mut asked);
         if let Some(machine) = offline {
             asked["offline"] = json!(machine);
         }
@@ -2926,6 +3555,28 @@ pub fn questions_to_user(
     open.len()
 }
 
+/// The ask `seq` of the agent `id` waits no more, though nobody answered it: `why` as
+/// [`Store::asks_closed`] reads it.
+pub(crate) fn closed(
+    store: &mut Store,
+    id: &str,
+    seq: u64,
+    why: &str,
+) -> flottille_core::Result<Option<flottille_core::protocol::Event>> {
+    let said = json!({"agent": id, "asked": seq, "why": why});
+    let said = Some(("agent.answered", said));
+    Ok(store.change_agent(id, AgentChange::default(), said)?.1)
+}
+
+/// `asked`, made of the open `question` for someone else, is told the words of that one too when they
+/// still wait (`late_words`).
+fn moved_mark(daemon: &Daemon, question: &Value, asked: &mut Value) {
+    let mark = crate::late_words::mark_of(daemon, &question["seq"]);
+    if mark.is_string() {
+        asked[crate::late_words::UNREAD] = mark;
+    }
+}
+
 /// The bot `from` that led `session` gave it back to `to`, the pilot that leads it again
 /// (#2127): its questions still open to the bot are asked again of `to` (`agent.asked` to the
 /// pilot, `moved_from` the bot), which closes the bot's, and `to` is woken by them as by any ask
@@ -2936,8 +3587,9 @@ pub fn questions_to_pilot(daemon: &Arc<Daemon>, session: &Agent, from: &str, to:
     }
     let open = unanswered_to(daemon, &session.id, "pilot").unwrap_or_default();
     for question in &open {
-        let asked = json!({"agent": session.id, "question": question["question"],
+        let mut asked = json!({"agent": session.id, "question": question["question"],
             "questions": question["questions"], "to": "pilot", "pilot": to, "moved_from": from});
+        moved_mark(daemon, question, &mut asked);
         let _ = daemon.write(|store| {
             let (_, event) = store.change_agent(
                 &session.id,
@@ -3360,7 +4012,8 @@ pub fn stop_tree(daemon: &Arc<Daemon>, id: &str, reason: &str) {
     end(daemon, id, AgentState::Ended, reason);
 }
 
-/// The agent fails: its tree ends, and its parent is told, with its last messages.
+/// The agent fails: its tree ends, and its parent is told, with its last messages, masked of the
+/// secrets of its place, read before (`subscriptions::telling`).
 pub fn fail_tree(daemon: &Arc<Daemon>, id: &str, reason: &str) {
     let mut tree = descendants(daemon, id);
     tree.sort_by_key(|agent| std::cmp::Reverse(agent.depth));
@@ -3375,11 +4028,24 @@ pub fn fail_tree(daemon: &Arc<Daemon>, id: &str, reason: &str) {
         return;
     };
     let mut text = format!("failed: {reason}.");
-    let messages = last_messages(daemon, id);
-    if !messages.is_empty() {
-        text.push_str("\nIts last messages:");
-        for message in messages {
-            text.push_str(&format!("\n> {}", cut(&message, MESSAGE_CHARS)));
+    let known = crate::mcp::grant_of(daemon, &agent)
+        .and_then(|grant| crate::mcp::secrets_read(&grant.place));
+    let values = known.as_deref().unwrap_or_default();
+    let messages = last_messages_between(daemon, id, 0, u64::MAX, values);
+    match known {
+        _ if messages.is_empty() => {}
+        Ok(values) => {
+            text.push_str("\nIts last messages:");
+            text.push_str(&quoted(&messages, &values, "\n> "));
+        }
+        Err(why) => {
+            let reader = match crate::bots::is_bot_child(daemon, &agent) {
+                true => format!("session_read {{\"session\": \"{id}\"}}"),
+                false => format!("agent_status {{\"agent_id\": \"{id}\"}}"),
+            };
+            text.push_str(&format!(
+                "\nIts last messages {NOT_YET} ({why}): {reader} shows them once they can."
+            ));
         }
     }
     // Its launch is waiting for its session and answers with the failure: told once.
@@ -3698,6 +4364,19 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if stop_reason != "end_turn" {
         return;
     }
+    // Its usage limit stopped it: it goes on by itself, and its parent is told, unless the limit
+    // is its own too.
+    if crate::quota::waits(daemon, id) {
+        let parent = agent
+            .parent_here()
+            .and_then(|parent| daemon.read(|store| store.agent(parent)).ok().flatten());
+        if !parent.is_some_and(|parent| crate::quota::limited(daemon, &parent))
+            && let Some(told) = crate::quota::told(daemon, &agent)
+        {
+            tell_parent(daemon, &agent, "child-idle", &told, approval::BETWEEN_TURNS);
+        }
+        return;
+    }
     let queued = daemon
         .read(|store| store.deliveries(id, "queued"))
         .unwrap_or_default();
@@ -3765,7 +4444,10 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
             quiet(2);
             let last = last_messages(daemon, id)
                 .pop()
-                .map(|m| format!(" Its last message:\n\n{}", cut(&m, MESSAGE_CHARS)))
+                .map(|m| {
+                    let m = crate::subscriptions::masked_of(daemon, &agent)(&m);
+                    format!(" Its last message:\n\n{}", cut(&m, MESSAGE_CHARS))
+                })
                 .unwrap_or_default();
             tell_parent(
                 daemon,
@@ -3792,8 +4474,6 @@ pub fn compacted(daemon: &Arc<Daemon>, id: &str) {
         return;
     }
     if let Some(brief) = &agent.brief {
-        // Given again as at its start: a brief from another machine is masked with this place.
-        let brief = crate::across::masked_for(daemon, &agent, brief, false);
         deliveries::deliver(
             daemon,
             id,
@@ -3919,6 +4599,8 @@ pub(crate) struct Known {
     quota: HashMap<String, flottille_core::store::QuotaWait>,
     /// The models each provider of the agents listed last.
     models: HashMap<String, Vec<Value>>,
+    /// The title each that is a session is shown with (`titles::shown`).
+    titles: HashMap<String, String>,
     /// For a tree: the requests of each that wait, its last usage, the extensions' facts.
     requests: HashMap<String, Vec<Request>>,
     usage: HashMap<String, flottille_core::protocol::Event>,
@@ -3957,6 +4639,7 @@ impl Known {
         }
         Ok(Known {
             models,
+            titles: crate::titles::shown(daemon, agents)?,
             agents: agents
                 .iter()
                 .map(|agent| (agent.id.clone(), agent.clone()))
@@ -4030,7 +4713,7 @@ pub(crate) fn summary_known(
     let hushed = agent.role == crate::roles::BOT.name
         && crate::compaction::bot::at_rest_meanwhile(daemon, &agent.id);
     let bot = crate::bot_sessions::bot_of(daemon, agent);
-    json!({
+    let mut said = json!({
         "id": agent.id,
         "provider": agent.provider,
         // The Claude account its tree runs on, by its name (`docs/agents.md`, "Accounts").
@@ -4117,7 +4800,20 @@ pub(crate) fn summary_known(
             }
             Some(_) => 0,
         },
-    })
+    });
+    // The title every client shows its session with, `""` while nothing says its work: a session's
+    // alone, a child's is its `title`.
+    if let Some(title) = known.titles.get(&agent.id) {
+        said["shown_title"] = title.as_str().into();
+    }
+    // A bot that tidies its memory, which its composer says, and whether what the user writes
+    // waits for it (`docs/bots.md`, "Its compaction"): only then, every other row goes without.
+    if let Some(holds) = crate::compaction::bot::tidying(daemon, &agent.id)
+        && !agent.state.is_final()
+    {
+        said["tidying"] = json!({"holds": holds});
+    }
+    said
 }
 
 /// What `agent.status` gives of one agent: what it is and does, what it waits on, its last
@@ -4257,6 +4953,75 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
     // The first that fit in one answer (`fits`): the next page starts after the last given.
     let more = crate::fits::fit(&mut trees, 0, crate::fits::Keep::First) || more;
     Ok(json!({"trees": trees, "more": more, "hidden": hidden}))
+}
+
+/// The sessions of the live trees that need the user, the oldest first, by their ids alone: those
+/// [`trees`] marks `needs_user`, in one read of the store and no tree built (#2485). An agent that
+/// asks the user marks its session, and each session whose agents lead that one.
+pub fn needing_the_user(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
+    if asked.ended || asked.before.is_some() {
+        return Err(Failure::new(
+            "invalid-params",
+            "`needs_user` gives every session that needs the user at once, and one that ended \
+             needs nothing: leave `ended` and `before` out",
+        ));
+    }
+    let (all, asking) = daemon.read(|store| {
+        let all = store.live_tree_agents()?;
+        let requests: HashSet<String> = store
+            .pending_requests(approval::USER)?
+            .into_iter()
+            .map(|request| request.agent)
+            .collect();
+        let asking: Vec<usize> = (0..all.len())
+            .filter(|at| {
+                let agent = &all[*at];
+                !agent.state.is_final()
+                    && (requests.contains(&agent.id) || asks_the_user_in(store, agent))
+            })
+            .collect();
+        Ok((all, asking))
+    })?;
+    let by_id: HashMap<&str, &Agent> = all.iter().map(|a| (a.id.as_str(), a)).collect();
+    // The agent it sits under in a tree, as `tree` places it: its parent, else what leads it.
+    let above = |agent: &Agent| {
+        let held = |id: &str| by_id.get(id).copied();
+        let launcher = agent.launched_by.as_deref();
+        agent.parent.as_deref().and_then(held).or_else(|| {
+            launcher
+                .filter(|launcher| launched_lasting(agent, launcher))
+                .and_then(held)
+        })
+    };
+    // A live session of what is asked: the trees `trees` lists are those under one.
+    let listed = |agent: &Agent| {
+        agent.parent_here().is_none()
+            && !agent.state.is_final()
+            && !agent.id.contains('@')
+            && asked.project.as_ref().is_none_or(|p| &agent.project == p)
+    };
+    let mut needing: HashSet<&str> = HashSet::new();
+    for at in asking {
+        let mut path = vec![&all[at]];
+        while let Some(up) = above(path[path.len() - 1])
+            && path.iter().all(|below| below.id != up.id)
+        {
+            path.push(up);
+        }
+        let held = path.iter().rposition(|agent| listed(agent));
+        needing.extend(
+            path[..held.map_or(0, |top| top + 1)]
+                .iter()
+                .filter(|agent| agent.parent_here().is_none())
+                .map(|agent| agent.id.as_str()),
+        );
+    }
+    let sessions: Vec<&str> = all
+        .iter()
+        .map(|agent| agent.id.as_str())
+        .filter(|id| needing.contains(id))
+        .collect();
+    Ok(json!({"sessions": sessions}))
 }
 
 /// A root whose question waits for the user's answer, whatever it asked its pilot since; a root
@@ -4449,6 +5214,9 @@ fn unanswered_in(
         .map(|event| event.seq)
         .max()
         .unwrap_or(0);
+    // One whose words waited is closed once another says them, or they are lost.
+    let closed = store.asks_closed(id)?;
+    asked.retain(|event| !closed.contains(&event.seq));
     Ok(asked
         .into_iter()
         .filter(|event| event.seq > limit && event.data["to"] == to)
@@ -4759,6 +5527,7 @@ pub(crate) mod tests {
                 &daemon,
                 &child,
                 json!({"kind": kind, "title": "Another", "brief": "Do more."}),
+                &[],
             )
             .await;
             assert!(
@@ -4824,6 +5593,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_secret_a_cut_left_the_start_of_shows_none_of_it() {
+        let known = secrets::Secrets::new(&Default::default(), &["hunter2-hunter2".to_owned()]);
+        let said = "ran `login hunter2-hunter‹+12 chars›` in api, then hunter2-hunter2…";
+
+        let masked = mask_cut(said, &known);
+
+        assert_eq!(
+            masked,
+            "ran `login [masked]‹+12 chars›` in api, then [masked]…"
+        );
+    }
+
+    #[test]
     fn a_message_whose_pieces_the_daemon_s_own_events_part_is_one_message() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
@@ -4858,6 +5640,206 @@ pub(crate) mod tests {
         assert_eq!(last_messages_after(&daemon, "c1", 0), ["First.", "Second."]);
     }
 
+    /// What the agent `c1` said, from the page after `after`, read page by page to the end by a
+    /// reader who knows `values`: what each line says, and where each page stopped.
+    fn read_to_the_end(
+        daemon: &Daemon,
+        mut after: u64,
+        values: &[String],
+    ) -> (Vec<String>, Vec<u64>) {
+        let agent = daemon.read(|store| store.agent("c1")).unwrap().unwrap();
+        let (mut said, mut stops) = (Vec::new(), Vec::new());
+        loop {
+            let page = conversation(daemon, &agent, after, values).unwrap();
+            said.extend(
+                page.lines
+                    .iter()
+                    .filter_map(|line| Some(line.split_once(" said: ")?.1.to_owned())),
+            );
+            assert!(!page.more || page.after > after, "a page that never ends");
+            after = page.after;
+            stops.push(after);
+            if !page.more {
+                return (said, stops);
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_longer_than_a_page_is_read_whole_with_no_part_twice_nor_missing() {
+        const SECRET: &str = "hunter2-hunter2";
+        for id in [None, Some("m1")] {
+            let dir = tempfile::tempdir().unwrap();
+            let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+            // A secret across every cut, each part told from the others.
+            let whole: String = (0..40)
+                .map(|n| {
+                    format!(
+                        "{n:04}{}{SECRET}",
+                        "x".repeat(LINE_CHARS - 4 - SECRET.len())
+                    )
+                })
+                .collect();
+            let whole = format!("ten chars {whole}");
+            let pieces = secrets::pieces(&whole, LINE_CHARS);
+            assert!(pieces[..40].iter().all(|piece| !piece.ends_with(SECRET)));
+            let pieces: Vec<_> = pieces.into_iter().map(|piece| (piece, id)).collect();
+            said_with_the_daemon_recording(&daemon, &pieces, 0);
+
+            let (said, stops) = read_to_the_end(&daemon, 0, &[SECRET.to_owned()]);
+
+            assert!(stops.len() > 2, "{stops:?}");
+            assert!(said.iter().all(|line| line.chars().count() <= LINE_CHARS));
+            let masked = whole.replace(SECRET, "[masked]");
+            assert!(said.concat() == masked, "{id:?}: {stops:?}");
+            // From any number, a page of before included: what follows it, no half of a secret.
+            let events = daemon
+                .read(|store| store.agent_events("c1", 0, 100))
+                .unwrap();
+            for event in events {
+                let (rest, _) = read_to_the_end(&daemon, event.seq, &[SECRET.to_owned()]);
+                let rest = rest.concat();
+                assert!(masked.ends_with(&rest), "{id:?} after {}", event.seq);
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_still_being_written_holds_back_what_may_start_a_secret() {
+        let secret = "open sesame now".to_owned();
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+        let values = [secret];
+        let said = |text| said_with_the_daemon_recording(&daemon, &[(text, Some("m1"))], 0);
+        said("The words are ");
+        said("then open ");
+
+        let (first, stops) = read_to_the_end(&daemon, 0, &values);
+        assert_eq!(first, ["The words are "]);
+        let until = readable_to(&daemon, "c1", &values).unwrap();
+        assert_eq!(
+            last_messages_between(&daemon, "c1", 0, until, &values),
+            ["The words are "]
+        );
+        said("sesame ");
+        let (second, again) = read_to_the_end(&daemon, stops[0], &values);
+        assert!(second.is_empty(), "{second:?}");
+        assert_eq!(again, stops);
+        said("now, and it opens.");
+        let (third, _) = read_to_the_end(&daemon, again[0], &values);
+
+        assert_eq!(third, ["then [masked], and it opens."]);
+    }
+
+    #[test]
+    fn a_secret_across_another_event_of_the_agent_is_masked() {
+        let values = ["open sesame now".to_owned()];
+        for (name, id) in [
+            ("agent.link_shown", None),
+            ("agent.link_shown", Some("m1")),
+            ("agent.tool_call", Some("m1")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+            let between = || {
+                daemon
+                    .write(|store| {
+                        let event = store.append_agent_event("c1", name, json!({}), true)?;
+                        Ok(((), Some(event)))
+                    })
+                    .unwrap();
+            };
+            said_with_the_daemon_recording(&daemon, &[("They say open ", id)], 0);
+            between();
+            let (said, _) = read_to_the_end(&daemon, 0, &values);
+            assert!(said.is_empty(), "{name} {id:?}: {said:?}");
+            // A piece of the value alone, then its end.
+            said_with_the_daemon_recording(&daemon, &[("sesame ", id)], 0);
+            between();
+            said_with_the_daemon_recording(&daemon, &[("now, and wait", id)], 0);
+
+            let (said, _) = read_to_the_end(&daemon, 0, &values);
+            match id {
+                Some(_) => assert_eq!(said, ["They say [masked], and wait"], "{name}"),
+                None => assert_eq!(said, ["They say [masked]", ", and wait"], "{name}"),
+            }
+            let last = last_messages_between(&daemon, "c1", 0, u64::MAX, &values);
+            let last = quoted(&last, &values, "");
+            assert_eq!(last, "They say [masked], and wait", "{name} {id:?}");
+            let events = daemon.read(|store| store.agent_events("c1", 0, 100));
+            let events = events.unwrap();
+            let known = secrets::Secrets::new(&Default::default(), &values);
+            for event in &events {
+                let (rest, _) = read_to_the_end(&daemon, event.seq, &values);
+                let rest = rest.concat();
+                assert!("They say [masked], and wait".ends_with(&rest), "{rest}");
+            }
+            // As `session_read` shows them, each piece a message of its own.
+            let apart: Vec<String> = events
+                .iter()
+                .filter(|event| event.name == "agent.message")
+                .map(|event| {
+                    let piece = [(event.seq, piece_of(event).to_owned())];
+                    masked_there(&daemon, "c1", &piece, &known, &values).unwrap()
+                })
+                .collect();
+            assert_eq!(apart, ["They say [masked]", "", ", and wait"], "{name}");
+        }
+    }
+
+    #[test]
+    fn an_agent_in_no_turn_holds_nothing_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let idle = Agent {
+            state: AgentState::Idle,
+            ..crate::daemon::tests::an_agent("c1")
+        };
+        let daemon = a_daemon_with(dir.path(), &idle);
+        said_with_the_daemon_recording(&daemon, &[("It is open", Some("m1"))], 0);
+
+        let (said, _) = read_to_the_end(&daemon, 0, &["open sesame now".to_owned()]);
+
+        assert_eq!(said, ["It is open"]);
+    }
+
+    #[test]
+    fn a_message_that_ended_holds_nothing_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+        said_with_the_daemon_recording(&daemon, &[("It is open", None)], 0);
+        daemon
+            .write(|store| {
+                let event = store.append_agent_event("c1", "agent.turn_ended", json!({}), true)?;
+                Ok(((), Some(event)))
+            })
+            .unwrap();
+
+        let (said, _) = read_to_the_end(&daemon, 0, &["open sesame now".to_owned()]);
+
+        assert_eq!(said, ["It is open"]);
+    }
+
+    #[test]
+    fn a_secret_across_the_cut_of_what_an_agent_was_sent_is_masked() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon_with(dir.path(), &crate::daemon::tests::an_agent("c1"));
+        let text = format!("{}hunter2-hunter2", "x".repeat(LINE_CHARS - 7));
+        daemon
+            .write(|store| {
+                let data = json!({"text": text});
+                let event = store.append_agent_event("c1", "agent.prompted", data, true)?;
+                Ok(((), Some(event)))
+            })
+            .unwrap();
+        let agent = daemon.read(|store| store.agent("c1")).unwrap().unwrap();
+
+        let page = conversation(&daemon, &agent, 0, &["hunter2-hunter2".to_owned()]).unwrap();
+
+        let line = page.lines.concat();
+        assert!(line.contains(" sent: xxx"), "{line}");
+        assert!(!line.contains("hunter2"), "{line}");
+    }
+
     #[test]
     fn a_duration_is_said_in_its_unit() {
         assert_eq!(ago(40_000), "40 s");
@@ -4867,22 +5849,22 @@ pub(crate) mod tests {
 
     #[test]
     fn a_conversation_line_keeps_what_a_parent_reads() {
+        let known = secrets::Secrets::new(&Default::default(), &[]);
+        let line = |name: &str, data: Value| conversation_line(name, &data, &known);
         assert_eq!(
-            conversation_line("agent.message", &json!({"text": "done"})).as_deref(),
-            Some("said: done")
+            line("agent.reported", json!({"text": "done"})).as_deref(),
+            Some("reported: done")
         );
         assert_eq!(
-            conversation_line(
+            line(
                 "agent.tool_served",
-                &json!({"tool": "fs_read", "outcome": "ok"})
+                json!({"tool": "fs_read", "outcome": "ok"})
             )
             .as_deref(),
             Some("fs_read (ok)")
         );
-        assert!(conversation_line("agent.thought", &json!({"text": "hm"})).is_none());
-        assert!(
-            conversation_line("agent.tool_call", &json!({"update": true, "title": "x"})).is_none()
-        );
+        assert!(line("agent.thought", json!({"text": "hm"})).is_none());
+        assert!(line("agent.tool_call", json!({"update": true, "title": "x"})).is_none());
     }
 
     /// The store accesses `serve` makes, measured as a request's are.
@@ -4891,6 +5873,39 @@ pub(crate) mod tests {
         let request = crate::timings::Request::begin("test", "test", None);
         let served = crate::timings::Request::sync_scope(Some(&request), serve);
         (served, request.store_accesses())
+    }
+
+    /// #2485: who needs the user is known in one access to the store, whatever the number of live
+    /// sessions, an open window asking it at each event.
+    #[test]
+    fn who_needs_the_user_is_read_in_one_store_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let waiting = |id: &str, waiting_on_answer: bool| Agent {
+            state: AgentState::Idle,
+            waiting_on_answer,
+            ..crate::daemon::tests::an_agent(id)
+        };
+        let daemon = a_daemon_with(dir.path(), &waiting("r0", true));
+        for n in 1..100 {
+            let agent = waiting(&format!("r{n}"), false);
+            daemon
+                .write(|store| {
+                    store
+                        .create_agent(&agent, ("agent.created", json!({})))
+                        .map(|event| ((), event))
+                })
+                .unwrap();
+        }
+        let asked = AgentTrees {
+            needs_user: true,
+            ..AgentTrees::default()
+        };
+
+        let (needing, accesses) =
+            store_accesses(&daemon, || needing_the_user(&daemon, &asked).ok().unwrap());
+
+        assert_eq!(needing, json!({"sessions": ["r0"]}));
+        assert_eq!(accesses, 1);
     }
 
     /// `agent.trees` (#1744): a live root whose tree holds 1,000 ended agents is listed in a

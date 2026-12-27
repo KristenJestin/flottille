@@ -206,7 +206,7 @@ fn scroll_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
         if visible(cx, id) {
             return;
         }
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: gpui_kit::point(over.x, px(1200.)),
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.))),
             ..Default::default()

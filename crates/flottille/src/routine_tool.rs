@@ -246,6 +246,11 @@ pub fn says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>,
             ]
         }
         "edit" => {
+            if call.date.is_some() {
+                return Err(Outcome::Refused(
+                    "refused: routine edit takes no date: date is for result".into(),
+                ));
+            }
             let mode = mode_after(&call, routine.as_ref());
             if let Some(why) = above_its_author(daemon, grant, &mode) {
                 return Err(Outcome::Refused(why));
@@ -317,7 +322,7 @@ fn answered(answer: Result<Value, Failure>) -> Outcome {
 }
 
 /// Performs a call of the tool, allowed by the gate.
-pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
+pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let call: Call = match arguments(TOOL, args.clone()) {
         Ok(call) => call,
         Err(refused) => return refused,
@@ -365,7 +370,8 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                     params["routine"] = json!(routine.id);
                     answered(routines::edit(daemon, params, Some(&grant.agent)))
                 }
-                "pause" | "resume" | "run" | "remove" => {
+                "run" => answered(routines::run(daemon, named).await),
+                "pause" | "resume" | "remove" => {
                     answered(routines::call(daemon, &format!("routine.{action}"), named))
                 }
                 other => unknown(other),

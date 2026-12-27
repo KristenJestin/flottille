@@ -699,6 +699,7 @@ impl SettingsPage {
         let entry = entry.min(SECTIONS.len() - 1);
         if self.tab != entry {
             self.tab = entry;
+            crate::opening::forget_edit(cx);
             cx.notify();
         }
     }
@@ -712,6 +713,7 @@ impl SettingsPage {
     pub fn set_feature(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if self.feature != key {
             self.feature = key;
+            crate::opening::forget_edit(cx);
             cx.notify();
         }
     }
@@ -3965,7 +3967,7 @@ impl Render for SettingsPage {
             .id("settings-page")
             .track_scroll(&self.scroll)
             // The memory's global entries read their next page as their end comes into sight.
-            .on_scroll_wheel(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
+            .on_scroll(cx.listener(|page, _, _, cx| page.near_the_end(cx)))
             .w_full()
             .flex_1()
             .min_h_0()

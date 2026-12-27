@@ -2795,14 +2795,20 @@ pub(super) async fn seen(forge: &Forge, number: u64) -> Result<Option<Seen>, Str
         branch: pull.branch,
         base: pull.base,
         own: pull.own,
+        body: None,
     }))
 }
 
 /// The state of the pull request `number` from its own page, not from the list's newest: `open`,
-/// `merged`, `declined` or `superseded`. None when it cannot be read (no context, no such page, a
-/// state not known), which `forge edit` takes for a pull request it may write to.
-pub(super) async fn state_now(forge: &Forge, number: u64) -> Option<&'static str> {
-    page_now(forge, number).await.ok().map(|(state, _)| state)
+/// `merged`, `declined` or `superseded`, and its description. None when it cannot be read (no
+/// context, no such page, a state not known), which `forge edit` takes for a pull request it may
+/// write to.
+pub(super) async fn state_now(
+    forge: &Forge,
+    number: u64,
+) -> Option<(&'static str, Option<String>)> {
+    let (state, page) = page_read(forge, number).await.ok()?;
+    Some((state, page["description"].as_str().map(str::to_owned)))
 }
 
 /// The path of the page of the pull request `number` in the API.
@@ -2824,6 +2830,19 @@ pub(super) async fn page_now(
     forge: &Forge,
     number: u64,
 ) -> Result<(&'static str, Option<String>), String> {
+    let (state, page) = page_read(forge, number).await?;
+    let head = [
+        &page["source"]["commit"]["hash"],
+        &page["fromRef"]["latestCommit"],
+    ]
+    .into_iter()
+    .find_map(|hash| hash.as_str().filter(|hash| !hash.is_empty()))
+    .map(str::to_owned);
+    Ok((state, head))
+}
+
+/// The page of the pull request `number`, and the state it says.
+async fn page_read(forge: &Forge, number: u64) -> Result<(&'static str, Value), String> {
     let context = Contexts::default().of(forge).await?;
     let page = json(&["api", &page_of(forge, number), "--context", &context]).await?;
     let state = match page["state"].as_str() {
@@ -2838,14 +2857,7 @@ pub(super) async fn page_now(
             ));
         }
     };
-    let head = [
-        &page["source"]["commit"]["hash"],
-        &page["fromRef"]["latestCommit"],
-    ]
-    .into_iter()
-    .find_map(|hash| hash.as_str().filter(|hash| !hash.is_empty()))
-    .map(str::to_owned);
-    Ok((state, head))
+    Ok((state, page))
 }
 
 /// `forge close` of a Bitbucket pull request: `bkt pr decline <id> [--comment T]

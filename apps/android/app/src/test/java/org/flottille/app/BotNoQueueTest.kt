@@ -16,10 +16,12 @@ import org.flottille.app.face.FaceExpressionKey
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.FaceLook
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,7 +41,7 @@ class BotNoQueueTest {
 
     private val now = Instant.parse("2026-12-21T10:00:00Z").toEpochMilli()
 
-    private val ada = Bot("server", "b1", "Ada", state = "at_rest", faceHead = "dome", faceColour = "teal", default = true)
+    private val ada = Bot("server", "b1", "Ada", state = "at_rest", face = FaceLook("dome", "teal"), default = true)
 
     private fun page(entries: List<Entry>, working: Boolean) = Conversation(
         "server", "b1", "Ada", "ask", working, child = false, ended = false, more = false,
@@ -100,12 +102,57 @@ class BotNoQueueTest {
     }
 
     @Test
-    fun the_bot_s_face_listens_as_soon_as_a_message_is_taken() {
+    fun messages_sent_stay_in_the_order_they_were_sent() {
+        val phone = start(ada.copy(state = "working"), working = true)
+        send("And the tests")
+        send("And the docs")
+        val top = { tag: String -> rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.top }
+        assertTrue(top("sending:0") < top("sending:1"))
+
+        // The first is read: the second stays, being sent.
+        val before = listOf(Entry(1, "user", "Ship the export"), Entry(2, "agent", "On it."), Entry(3, "user", "And the tests"))
+        phone.state.value = phone.state.value.copy(conversation = page(before, working = true))
+        rule.waitForIdle()
+        rule.onNodeWithTag("sending:0").assertDoesNotExist()
+        rule.onNodeWithTag("sending:1").assertIsDisplayed()
+
+        phone.state.value = phone.state.value.copy(conversation = page(before + Entry(4, "user", "And the docs"), working = true))
+        rule.waitForIdle()
+        rule.onNodeWithTag("sending:1").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_composer_says_that_the_bot_tidies_its_memory_while_it_does() {
         val phone = start(ada, working = false)
-        assertEquals("Awake", face())
+        val resting = page(listOf(Entry(1, "user", "Ship the export"), Entry(2, "agent", "On it.")), working = false)
+        val status = hasAnyAncestor(hasTestTag("composer-status"))
+        rule.onNodeWithTag("composer-status").assertDoesNotExist()
+
+        phone.state.value = phone.state.value.copy(
+            conversation = resting.copy(tidying = "Tidying its memory…", waits = "Tidying its memory, reads this right after"),
+        )
+        rule.waitForIdle()
+        rule.onNode(hasText("Tidying its memory…") and status).assertIsDisplayed()
+        rule.onNodeWithTag("stop").assertDoesNotExist()
+        assertEquals("awake", face())
 
         send("Status?")
-        assertEquals("Busy", face())
+        rule.onNode(hasText("Tidying its memory, reads this right after") and hasAnyAncestor(hasTestTag("sending:0"))).assertIsDisplayed()
+        rule.onNodeWithText("Sending…").assertDoesNotExist()
+
+        phone.state.value = phone.state.value.copy(conversation = resting)
+        rule.waitForIdle()
+        rule.onNodeWithTag("composer-status").assertDoesNotExist()
+        rule.onNode(hasText("Sending…") and hasAnyAncestor(hasTestTag("sending:0"))).assertIsDisplayed()
+    }
+
+    @Test
+    fun the_bot_s_face_listens_as_soon_as_a_message_is_taken() {
+        val phone = start(ada, working = false)
+        assertEquals("awake", face())
+
+        send("Status?")
+        assertEquals("busy", face())
 
         // Read and answered, the bot at rest again: awake.
         phone.state.value = phone.state.value.copy(
@@ -115,6 +162,6 @@ class BotNoQueueTest {
             ),
         )
         rule.waitForIdle()
-        assertEquals("Awake", face())
+        assertEquals("awake", face())
     }
 }

@@ -73,12 +73,9 @@ pub struct Where<'a> {
 /// A bot's line runs from its own folder (`from`), its checks where it commits (`at`); any other's
 /// runs where its checks do.
 pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<(), String> {
-    let gits = committing(at.place, from, words);
-    if gits.is_empty() {
-        return Ok(());
-    }
-    let checks = declared(at.daemon, at.place, Checked::Commit)?;
-    if checks.is_empty() {
+    let checks = declared(at.daemon, at.place, Checked::Commit);
+    // Nothing is read of the disk for a project with no check.
+    if checks.as_ref().is_ok_and(Vec::is_empty) {
         return Ok(());
     }
     let unknown = |why: String| {
@@ -88,12 +85,18 @@ pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<()
             Checked::Commit.nothing()
         )
     };
+    let gits = committing(at.place, from, words).await.map_err(unknown)?;
+    if gits.is_empty() {
+        return Ok(());
+    }
+    let checks = checks?;
     let env = crate::runs::environment(at.daemon, at.place, at.repository).map_err(unknown)?;
     for git in gits {
         let words = unaliased(git.words, &git.folder, &env)
             .await
             .map_err(unknown)?;
-        if let Some(message) = message_of(&words, &git.folder).map_err(unknown)? {
+        let message = in_folder(&git.folder, move |at| message_of(&words, at)).await;
+        if let Some(message) = message.map_err(unknown)? {
             run_all(at, &checks, Checked::Commit, &message).await?;
         }
     }
@@ -170,10 +173,36 @@ pub(crate) async fn commits_after_all(git: &gate::Git, env: &Env) -> bool {
 }
 
 /// Each git command the line `words`, run in `from`, runs that may make a commit.
-pub(crate) fn committing(place: &Place, from: &Path, words: &[String]) -> Vec<gate::Git> {
-    let mut gits = gate::gits(place, from, words);
+pub(crate) async fn committing(
+    place: &Place,
+    from: &Path,
+    words: &[String],
+) -> Result<Vec<gate::Git>, String> {
+    let mut gits = gits(place, from, words).await?;
     gits.retain(|git| !makes_no_commit(git));
-    gits
+    Ok(gits)
+}
+
+/// The git commands of the line `words`, run in `from` (`gate::gits`): the folders it names are
+/// looked at off the runtime's thread, as the gate looks at them.
+pub(crate) async fn gits(
+    place: &Place,
+    from: &Path,
+    words: &[String],
+) -> Result<Vec<gate::Git>, String> {
+    let line = serde_json::json!({"line": words.join(" ")});
+    let (of, from, words) = (place.clone(), from.to_owned(), words.to_vec());
+    let look = move || gate::gits(&of, &from, &words);
+    crate::mcp::looked_at(place, "run", &line, look).await
+}
+
+/// `read`, of a file a git command names from its folder `folder`, off the runtime's thread.
+pub(crate) async fn in_folder<T: Send + 'static>(
+    folder: &Path,
+    read: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let at = folder.to_owned();
+    crate::git::held::read_in(folder, crate::git::Class::Read, move || read(&at)).await?
 }
 
 /// Aliases followed at most, as git stops a loop of them.
@@ -287,8 +316,11 @@ pub async fn push(
         true => "the project's branch format reads each branch a push makes",
         false => "the project's message checks read each commit a push sends",
     };
+    let values = at.place.secrets().await;
+    let values =
+        values.map_err(|why| format!("refused: {reader} before it goes, and {why}; {nothing}"))?;
     let unknown = |why: String| {
-        let why = secrets::mask_also(&why, env, &at.place.secret_values());
+        let why = secrets::mask_also(&why, env, &values);
         format!("refused: {reader} before it goes, and {why}; {nothing}")
     };
     let at_push = gate::git_globals(&words[1..]).0 + 1;
@@ -345,7 +377,8 @@ pub async fn push(
             .await
             .map_err(unknown)?;
         let message = object.split_once("\n\n").map_or("", |(_, message)| message);
-        let subject = crate::mcp::masked(message.lines().next().unwrap_or_default(), at.place);
+        let subject = message.lines().next().unwrap_or_default();
+        let subject = secrets::mask_also(subject, &std::env::vars_os().collect(), &values);
         let short = &sha[..12.min(sha.len())];
         run_all(at, &checks, Checked::Pushed, message)
             .await
@@ -817,7 +850,7 @@ pub(crate) async fn run_check(at: &Where<'_>, line: &str, check: &Check<'_>) -> 
         fill,
         limit,
     } = check;
-    let shown = crate::mcp::masked(line, at.place);
+    let shown = crate::mcp::masked_aside(line, at.place).await;
     let not_run = |why: String| {
         format!(
             "refused: {named} `{shown}`{of} could not run ({why}); a check that does not run \
@@ -837,6 +870,9 @@ pub(crate) async fn run_check(at: &Where<'_>, line: &str, check: &Check<'_>) -> 
         true => at.folder.join(&words[0]),
         false => PathBuf::from(&words[0]),
     };
+    // The spawn waits for the child to enter its folder: it is seen to answer first.
+    let answers = crate::git::held::answers(at.folder).await;
+    answers.map_err(not_run)?;
     let mut command = tokio::process::Command::new(&program);
     command
         .args(&words[1..])
@@ -876,7 +912,13 @@ pub(crate) async fn run_check(at: &Where<'_>, line: &str, check: &Check<'_>) -> 
     };
     let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
     said.push_str(&String::from_utf8_lossy(&output.stderr));
-    let said = secrets::mask_also(&ansi::strip(&said), &env, &at.place.secret_values());
+    let values = at.place.secrets().await;
+    let values = values.map_err(|why| {
+        format!(
+            "refused: {named} `{shown}`{of} refused {what} ({ended}); {nothing}: {again}. {why}"
+        )
+    })?;
+    let said = secrets::mask_also(&ansi::strip(&said), &env, &values);
     Err(format!(
         "refused: {named} `{shown}`{of} refused {what} ({ended}); {nothing}: {again}. Its \
          output:\n{}",

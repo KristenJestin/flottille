@@ -8,32 +8,39 @@
 //! - the control session to the hub (presence), a link to each runner, requests signed with the
 //!   device key, and each runner's events resumed after the last one seen;
 //! - a view state computed here (`ViewState`), handed with each batch of events (`Listener`);
+//! - the bots' faces, as the outlines their one model gives (`FaceLife`);
 //! - a panic hook that keeps the message for the app's next start (`keep_panics`).
 
 uniffi::setup_scaffolding!();
 
 mod bot;
+mod face;
+mod face_choice;
 mod join;
 mod keys;
 mod link;
+mod listens;
 mod mobile;
 mod panic;
 mod start;
 mod tunnel;
 mod view;
 
-pub use bot::{BotChanges, BotSettings, MemoryEntry};
+pub use bot::{BotChanges, BotSettings, FaceChange, MemoryEntry};
+pub use face::{FaceLife, FaceLook};
+pub use face_choice::{FaceFamily, FaceOption, FaceSurprise};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
+pub use listens::{ListenHeard, ListenSaid, ListenView, NoteWords, listen_said};
 pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};
 pub use panic::{PANIC_FILE, keep_panics, last_panic};
 pub use start::{StartAgent, StartChoices, StartLimit, StartPlace, StartRepository};
 pub use tunnel::{Opened, TunnelEnd, TunnelView};
 pub use view::{
-    ArgumentView, AskOption, AskQuestion, AskView, BotView, ChildView, ConversationView,
-    DismissedView, Entry, FileLink, GivenLine, ListedProjectView, LossView, MachineView,
-    MemberView, NoticeView, ProjectView, RequestView, RunView, SessionView, SubjectView,
-    TaskSessionView, TaskView, ViewState, WorkspaceView,
+    ArgumentView, AskOption, AskQuestion, AskView, BotReactionView, BotView, ChildView,
+    ConversationView, DismissedView, Entry, FileLink, GivenLine, ListedProjectView, LossView,
+    MachineView, MemberView, NoticeView, Part, ProjectView, RequestView, RunView, SessionView,
+    SubjectView, TaskSessionView, TaskView, ViewState, WorkspaceView,
 };
 
 /// Why the core could not do what it was asked: a sentence for the user.
@@ -102,13 +109,24 @@ pub struct Moment {
     pub offset: i32,
 }
 
-/// The time that stands over a message of a bot's page said at `at`, the one before it said at
-/// `before`, read at `now`: `None` when they are close. The window's rule and its words.
+impl From<Moment> for flottille_protocol::message_times::Moment {
+    fn from(moment: Moment) -> Self {
+        Self {
+            ms: moment.ms,
+            offset: moment.offset.into(),
+        }
+    }
+}
+
+/// The time that stands over a message of the user's on a bot's page, said at `at`, the one before
+/// it said at `before`, read at `now`: `None` when they are close. The window's rule and its words.
 #[uniffi::export]
 pub fn time_between(before: Moment, at: Moment, now: Moment, twelve: bool) -> Option<String> {
-    let moment = |moment: Moment| flottille_protocol::message_times::Moment {
-        ms: moment.ms,
-        offset: moment.offset.into(),
-    };
-    flottille_protocol::message_times::between(moment(before), moment(at), moment(now), twelve)
+    flottille_protocol::message_times::between(before.into(), at.into(), now.into(), twelve)
+}
+
+/// The time over a message a bot told, said at `at`, read at `now`: the window's words.
+#[uniffi::export]
+pub fn time_said(at: Moment, now: Moment, twelve: bool) -> String {
+    flottille_protocol::message_times::said(at.into(), now.into(), twelve)
 }

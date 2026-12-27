@@ -70,6 +70,7 @@ mod forge_scopes;
 mod gate;
 mod ghost;
 mod git;
+mod given;
 mod going_on;
 mod hub_session;
 mod import_command;
@@ -80,10 +81,13 @@ mod incidents;
 mod items;
 mod judge;
 mod landlock;
+mod late_words;
 mod launches;
 mod leaves;
 mod link;
+mod listens;
 mod locks;
+mod looks;
 mod mcp;
 mod memory;
 mod memory_clean;
@@ -119,6 +123,7 @@ mod providers;
 mod push_folder;
 mod pushed;
 mod quota;
+mod reactions;
 mod read_commands;
 mod reads;
 mod ready;
@@ -149,6 +154,7 @@ mod skills;
 mod sounds;
 mod ssh_agent;
 mod ssh_owned;
+mod starts;
 mod subject;
 mod subscriptions;
 mod sweep;
@@ -1084,28 +1090,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let log_folder = paths.state.clone();
             let paths = paths.clone();
             flottille_window::run(
-                // A daemon that migrates its store is not waited for here: the window says it,
-                // and tries again.
-                // Nor one that finishes before it goes: the window says it is restarting.
-                std::sync::Arc::new(move || {
-                    use flottille_window::link::{Finishing, StoreUpdating};
-                    Client::connect_or_start_while(&paths, |waiting| {
-                        Err(match waiting {
-                            client::Waiting::Store => StoreUpdating.into(),
-                            client::Waiting::Finishing => Finishing.into(),
-                        })
-                    })
-                    .map(Client::into_stream)
-                    .map_err(|error| {
-                        match error.downcast::<StoreUpdating>() {
-                            Ok(updating) => std::io::Error::other(*updating),
-                            Err(error) => match error.downcast::<Finishing>() {
-                                Ok(finishing) => std::io::Error::other(*finishing),
-                                Err(error) => std::io::Error::other(error.to_string()),
-                            },
-                        }
-                    })
-                }),
+                client::for_the_window(paths),
                 Some(device),
                 instance,
                 flottille_window::Build {

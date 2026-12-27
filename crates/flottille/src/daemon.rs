@@ -63,6 +63,14 @@ const SOCKET_CHECK: Duration = Duration::from_secs(2);
 /// What a client an agent started is answered, whatever it asks.
 const REFUSED_CLIENT: &str =
     "refused: this client was started by an agent; agents act only through their tools";
+/// What a client of a program a run left open is told, which may be the user's: a terminal, an
+/// editor.
+const REFUSED_LEFT: &str = "refused: this client was started by an agent; agents act only through \
+     their tools. It comes from a program a command of Flottille's opened: if you started it \
+     yourself, do it from a terminal that you opened";
+/// How long the processes a client descends from may take to be read: one stuck in the kernel may
+/// hold a read of it, and is taken for the user's.
+const READING: Duration = Duration::from_secs(2);
 /// How long the start waits for the vault's values to be read (`vault::load`).
 const VAULT_LOAD: Duration = Duration::from_secs(5);
 /// How long a client may take nothing of what is written to it before it is let go: below the
@@ -214,6 +222,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     children::say_sessions_in(paths.sessions())?;
     let _store_lock = hold_store(paths)?;
     extensions::check_tools(extensions::ALL)?;
+    playing_slow_disk();
     // A store a former build wrote may take a while to migrate: the clients waiting for the
     // daemon to listen are told, and wait.
     let opened = Store::open_saying(&paths.database(), || {
@@ -265,6 +274,8 @@ pub fn run(paths: &Paths) -> Result<()> {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
     .map_err(Into::into);
+    // Nothing the daemon or its bridges started stays behind it.
+    crate::codex_catalogue::end_asking(paths);
     // What the user's git settings held, which may say a token (`http.extraHeader`): nothing a
     // daemon that no longer runs needs, the next one copies them again.
     let _ = std::fs::remove_dir_all(paths.runtime.join("git-settings"));
@@ -284,6 +295,18 @@ fn playing_slow_migration() {
             .is_some_and(|file| std::path::Path::new(&file).exists())
     {
         std::thread::sleep(std::time::Duration::from_secs(12));
+    }
+}
+
+/// Plays a disk that stalls as the store is opened: in a test build, for as long as the file
+/// `FLOTTILLE_TEST_SLOW_DISK_FILE` names exists.
+fn playing_slow_disk() {
+    if cfg!(debug_assertions)
+        && let Some(file) = std::env::var_os("FLOTTILLE_TEST_SLOW_DISK_FILE")
+    {
+        while std::path::Path::new(&file).exists() {
+            std::thread::sleep(crate::client::POLL);
+        }
     }
 }
 
@@ -334,10 +357,7 @@ fn start_again(paths: &Paths, binary: &std::path::Path) -> Box<dyn std::error::E
 /// daemon: one that starts or stops holds it, and so does an update while it replaces the binary
 /// (`keep_from_starting`). It is waited for, as long as a store's migration may take.
 fn wait_for_lock(paths: &Paths) -> Result<Option<File>> {
-    let wait = std::env::var("FLOTTILLE_START_WAIT_MS")
-        .ok()
-        .and_then(|ms| ms.parse().ok())
-        .map_or(crate::client::UPDATE_WAIT, std::time::Duration::from_millis);
+    let wait = crate::client::start_wait();
     let deadline = Instant::now() + wait;
     let mut said = false;
     loop {
@@ -424,7 +444,14 @@ fn hold_store(paths: &Paths) -> Result<File> {
                 "flottille daemon: waiting for the daemon {} to stop, which still holds the store",
                 pid.trim()
             );
-            lock.lock()?;
+            // The clients waiting for this one to listen are told why it does not.
+            let mark = format!("{} {}\n", std::process::id(), pid.trim());
+            if let Err(error) = std::fs::write(paths.held_up(), mark) {
+                eprintln!("flottille daemon: cannot say it waits for another one: {error}");
+            }
+            let locked = lock.lock();
+            let _ = std::fs::remove_file(paths.held_up());
+            locked?;
         }
         Err(TryLockError::Error(error)) => return Err(error.into()),
     }
@@ -447,6 +474,9 @@ pub struct Daemon {
     /// Those of `preparing` held by a removal: nothing starts in them until they are gone, and a
     /// refusal says they are being removed.
     pub removing_workspaces: Lock<HashSet<i64>>,
+    /// Those of `removing_workspaces` whose removal waits for a disk that is not mounted: a removal
+    /// asked again takes one from here, and ends the wait.
+    pub waiting_removals: Lock<HashMap<i64, workspaces::Waiting>>,
     /// When it started, in milliseconds since the Unix epoch: a removal asked before it may be
     /// said in the words of an older Flottille.
     pub started_at: u64,
@@ -472,6 +502,8 @@ pub struct Daemon {
     pub agents: Live,
     /// What the daemon keeps of its bots between their events (`bots`).
     pub bots: crate::bots::Bots,
+    /// What the faces of its bots last played.
+    pub reactions: crate::reactions::Reactions,
     /// The agents' MCP server: its tokens, and what its tools keep (reads, runs).
     pub mcp: mcp::Server,
     /// The services of the machine: their runs, and one start of each at a time.
@@ -524,6 +556,10 @@ pub struct Daemon {
     pub timings: crate::timings::Timings,
     /// When the inactive sessions were last looked for (`inactive::check`); 0 before the first.
     pub inactive_checked: AtomicU64,
+    /// When agents last went on after a usage limit, and when an account's limits were last read
+    /// again for one (`quota::check`).
+    pub quota_resumed: AtomicU64,
+    pub quota_read: AtomicU64,
     /// When the memory was last cut (`memory_corrections::cut`); 0 before the first.
     pub memory_cut: AtomicU64,
     /// When the next run of a routine is due, as the store last said (`routines::check`): the
@@ -694,6 +730,7 @@ impl Daemon {
             projects: Lock::named("projects", projects),
             preparing: Lock::named("preparing", HashSet::new()),
             removing_workspaces: Lock::named("removing_workspaces", HashSet::new()),
+            waiting_removals: Lock::named("waiting_removals", HashMap::new()),
             started_at: flottille_core::store::now_ms(),
             landing: tokio::sync::Mutex::new(()),
             making_projects: tokio::sync::Mutex::new(()),
@@ -703,6 +740,7 @@ impl Daemon {
             step_outputs: Lock::named("step_outputs", HashMap::new()),
             agents: Live::default(),
             bots: Default::default(),
+            reactions: Default::default(),
             mcp: mcp::Server::new(port),
             services: crate::services::Live::default(),
             notes: deliveries::Notes::default(),
@@ -725,6 +763,8 @@ impl Daemon {
             developer: developer::Log::open(paths),
             timings: crate::timings::Timings::new(paths, developer::timings(paths)),
             inactive_checked: AtomicU64::new(0),
+            quota_resumed: AtomicU64::new(0),
+            quota_read: AtomicU64::new(0),
             memory_cut: AtomicU64::new(0),
             routine_due: AtomicU64::new(0),
             unanswered: Default::default(),
@@ -1117,8 +1157,10 @@ async fn serve(
     agents::settle_at_start(&daemon);
     // Before a bot's process starts: a bot of before ran in a project's checkout.
     crate::bots::settle(&daemon);
+    crate::bots::give_own_faces(&daemon);
     tree::brief_at_start(&daemon);
     crate::subscriptions::resume_at_start(&daemon);
+    crate::bot_handoff::settle_at_start(&daemon);
     approvals::settle_at_start(&daemon);
     approvals::reword_at_start(&daemon);
     projects::migrate_files(&daemon);
@@ -1170,6 +1212,7 @@ async fn serve(
     crate::quota::check(&daemon);
     crate::routines::check(&daemon);
     crate::unanswered::check(&daemon);
+    crate::listens::refresh(&daemon);
 
     let mut connections = JoinSet::new();
     let reason = loop {
@@ -1180,10 +1223,10 @@ async fn serve(
                         eprintln!(
                             "flottille daemon: refused a client started by an agent (pid {pid})"
                         );
-                        connections.spawn(refuse(stream));
+                        connections.spawn(refuse(stream, REFUSED_CLIENT));
                     }
                     None => {
-                        connections.spawn(connection(daemon.clone(), stream));
+                        connections.spawn(welcome(daemon.clone(), stream));
                     }
                 },
                 Err(error) => eprintln!("flottille daemon: accept: {error}"),
@@ -1220,6 +1263,8 @@ async fn serve(
     // Nothing more is taken: the connections, the sweep, the routines and the hub's session end,
     // and the MCP server serves those bots alone.
     daemon.stopping.send_replace(true);
+    crate::listens::stopping().await;
+    workspaces::stop_waiting(&daemon);
     agents::stop_all_but(&daemon, &bots).await;
     runs::stop_all(&daemon).await;
     extensions::stop_all(&daemon).await;
@@ -1268,18 +1313,36 @@ async fn wind_down(daemon: &Arc<Daemon>, connections: &mut JoinSet<()>) -> Resul
 /// `--version`), and none of them is a client of the daemon: such a client was started by an
 /// agent. A client whose ancestry cannot be read is refused too.
 fn started_by_an_agent(stream: &UnixStream, daemon_pid: u32) -> Option<u32> {
-    let pid = stream
+    let pid = client_of(stream);
+    children::descends_from(pid, daemon_pid).then_some(pid)
+}
+
+/// The pid of the client of `stream`, 0 when it is not known.
+fn client_of(stream: &UnixStream) -> u32 {
+    stream
         .peer_cred()
         .ok()
         .and_then(|credentials| credentials.pid())
         .and_then(|pid| u32::try_from(pid).ok())
-        .unwrap_or(0);
-    children::descends_from(pid, daemon_pid).then_some(pid)
+        .unwrap_or(0)
 }
 
-/// Answers each request of a refused client with the refusal, until it leaves or `REFUSED_FOR`
+/// Serves a client that does not descend from this daemon, unless it comes from what a run of a
+/// daemon before it left open (`children::left_by_a_run`), read off the runtime's thread.
+async fn welcome(daemon: Arc<Daemon>, stream: UnixStream) {
+    let pid = client_of(&stream);
+    let state = daemon.paths.state.clone();
+    let reading = crate::timings::spawn_blocking(move || children::left_by_a_run(pid, &state));
+    if let Ok(Ok(true)) = tokio::time::timeout(READING, reading).await {
+        eprintln!("flottille daemon: refused a client of what a run left open (pid {pid})");
+        return refuse(stream, REFUSED_LEFT).await;
+    }
+    connection(daemon, stream).await;
+}
+
+/// Answers each request of a refused client with the refusal `why`, until it leaves or `REFUSED_FOR`
 /// ends: nothing it sends is done, and it reads why rather than a closed connection.
-async fn refuse(stream: UnixStream) {
+async fn refuse(stream: UnixStream, why: &str) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let _ = tokio::time::timeout(REFUSED_FOR, async {
@@ -1287,7 +1350,7 @@ async fn refuse(stream: UnixStream) {
             let id = serde_json::from_str::<Value>(&line)
                 .ok()
                 .and_then(|request| request.get("id")?.as_str().map(str::to_owned));
-            let answer = Message::error(id, "refused", REFUSED_CLIENT);
+            let answer = Message::error(id, "refused", why);
             let mut line = serde_json::to_vec(&answer).expect("a message is always JSON");
             line.push(b'\n');
             if write.write_all(&line).await.is_err() {
@@ -1553,6 +1616,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                 "project.set_commit_checks",
                 "project.progress",
                 "task.run",
+                "routine.run",
                 "developer.report_issues",
                 // They read from git whether each entry is stale.
                 "memory.list",
@@ -1632,6 +1696,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         tickets::progress::call(daemon, request.params).await
                     } else if request.method == "task.run" {
                         tasks::run(&daemon, request.params).await
+                    } else if request.method == "routine.run" {
+                        crate::routines::run(&daemon, request.params).await
                     } else if request.method == "developer.report_issues" {
                         crate::finding_issues::call(daemon, request.params).await
                     } else if request.method.starts_with("memory.") {
@@ -1746,7 +1812,6 @@ fn on_the_runtime(method: &str) -> bool {
             | "notifications.status"
             | "routine.add"
             | "routine.edit"
-            | "routine.run"
             | "routine.pause"
             | "routine.resume"
             | "routine.remove"
@@ -1908,6 +1973,29 @@ async fn aside(daemon: &Arc<Daemon>, request: Request, asked_by: Option<Arc<Aske
             )
         }
     }
+}
+
+/// `serve`, a change or a read an agent's tool makes as the request `method` does, answered as that
+/// request is: off the runtime's thread, in its turn when it changes something.
+pub(crate) async fn aside_as(
+    daemon: &Arc<Daemon>,
+    method: &str,
+    serve: impl FnOnce(&Arc<Daemon>) -> std::result::Result<Value, projects::Failure> + Send + 'static,
+) -> std::result::Result<Value, projects::Failure> {
+    let wait = crate::test_time::tuned("FLOTTILLE_TEST_SYSTEM_WAIT_MS", SYSTEM_WAIT);
+    let (served, asked_by) = (daemon.clone(), ASKED_BY.try_with(Arc::clone).ok());
+    let serve = move || match asked_by {
+        Some(asked) => ASKED_BY.sync_scope(asked, || serve(&served)),
+        None => serve(&served),
+    };
+    let answer = off_the_runtime(daemon, method, wait, !only_reads(method), serve).await;
+    answer.unwrap_or_else(|why| {
+        let panicked = || format!("Flottille failed while answering {method}");
+        Err(projects::Failure::new(
+            "unavailable",
+            why.unwrap_or_else(panicked),
+        ))
+    })
 }
 
 /// `serving`, which reads files and runs programs, played whole off the runtime's thread, which
@@ -2319,7 +2407,7 @@ pub(crate) mod tests {
             Some(std::process::id())
         );
 
-        let refusing = tokio::spawn(refuse(served));
+        let refusing = tokio::spawn(refuse(served, REFUSED_CLIENT));
         let (read, mut write) = client.into_split();
         write
             .write_all(b"{\"id\":\"1\",\"method\":\"project.list\"}\n")

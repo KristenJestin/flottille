@@ -96,6 +96,8 @@ struct SetupCall {
     teardown: bool,
 }
 
+const TO_IS_MOVE_S: &str = "refused: setup edit takes no to: to is for move";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommandsCall {
@@ -375,6 +377,11 @@ pub struct Card {
     /// the call are frozen with its request, so what only says them again is not in it, nor a
     /// name (a session's title), nor how two sessions stand to each other, which the gate judges.
     pub does: Vec<String>,
+    /// The digests of what the call runs that it names rather than writes (a task, a service, the
+    /// tasks of a setup, with the services they need: `services::pin`), taken with its words and
+    /// kept as its request's `digest` (a list, as `gate::Ask::pin`): the user's answer, or the
+    /// judge's, holds to it.
+    pub pin: Option<String>,
 }
 
 impl Card {
@@ -384,18 +391,18 @@ impl Card {
         Card {
             says,
             does: Vec::new(),
+            pin: None,
         }
     }
 
-    pub fn masked(self, place: &Place) -> Card {
+    pub fn masked_with(self, masks: &crate::mcp::Masks) -> Card {
         let masked = |said: Vec<String>| -> Vec<String> {
-            said.iter()
-                .map(|said| crate::mcp::masked(said, place))
-                .collect()
+            said.iter().map(|said| masks.text(said)).collect()
         };
         Card {
             says: masked(self.says),
             does: masked(self.does),
+            pin: self.pin,
         }
     }
 }
@@ -409,6 +416,7 @@ impl From<Vec<String>> for Card {
                 .map(std::borrow::Cow::into_owned)
                 .collect(),
             says,
+            pin: None,
         }
     }
 }
@@ -431,10 +439,42 @@ pub async fn prepared(
         "agent_stop" => crate::tree::stop_says(daemon, grant, args).await,
         "session_read" => crate::session_read::says(daemon, grant, args).map(Card::of_arguments),
         "workspace" => workspace_card(daemon, grant, args).await,
-        _ => written_says(daemon, grant, tool, args)
-            .await
-            .map(Card::from),
+        _ => {
+            // Taken before the words: one changed in between is asked again, never run.
+            let named = crate::services::named(daemon, &grant.place, tool, args)
+                .await
+                .map_err(Outcome::Failed)?;
+            let says = written_says(daemon, grant, tool, args).await?;
+            Ok(match named {
+                Some((said, pin)) => Card {
+                    says: std::iter::once(said).chain(says).collect(),
+                    does: Vec::new(),
+                    pin: Some(json!(pin).to_string()),
+                },
+                None => Card::from(says),
+            })
+        }
     }
+}
+
+/// Whether a call names what it runs (`Card::pin`), `now` as it is now, and that is no longer what
+/// was `read`.
+pub fn renamed(read: Option<&str>, now: Option<&str>) -> bool {
+    now.is_some() && !crate::services::same(&crate::gate::pinned(read), &crate::gate::pinned(now))
+}
+
+/// What a call whose card has a `pin` names, in words, for who is told that it changed.
+pub fn names(tool: &str, args: &Value) -> String {
+    let name = |key: &str| args[key].as_str();
+    let what = match tool {
+        "run" => format!(
+            "the task {}",
+            name("task").or(name("command")).unwrap_or_default()
+        ),
+        "services" => format!("the service {}", name("name").unwrap_or_default()),
+        _ => "a task of its setup".to_owned(),
+    };
+    format!("what {what} runs (its line, its folder, its variables or what it needs)")
 }
 
 /// Adds to the `card` of a `forge` call, and to the gate's `ask`, what is read on the forge before
@@ -538,7 +578,9 @@ async fn written_says(
     if tool == "forge" {
         // What no forge could do is refused at once: the user is not asked for it.
         if let Ok(call) = serde_json::from_value::<crate::forge::ForgeCall>(args.clone())
-            && let Some(why) = call.malformed()
+            && let Some(why) = call
+                .malformed()
+                .or_else(|| crate::given::empty("forge", args))
         {
             return Err(Outcome::Refused(why));
         }
@@ -656,7 +698,18 @@ async fn written_says(
             tasks_says(&project, &call)
         }
         "setup" => setup_says(&project, &arguments(tool, args.clone())?),
-        "skills" => skills_says(daemon, &project, &arguments(tool, args.clone())?),
+        "skills" => {
+            let call: SkillsCall = arguments(tool, args.clone())?;
+            if call.path.is_none() {
+                return skills_says(daemon, &project, &call);
+            }
+            // Its path is looked at in the project's folder.
+            let (of, folder) = (daemon.clone(), project.folder.clone());
+            let says = move || skills_says(&of, &project, &call);
+            crate::git::held::read_in(&folder, crate::git::Class::Read, says)
+                .await
+                .map_err(Outcome::Failed)?
+        }
         "commands" => commands_says(&project, &arguments(tool, args.clone())?),
         _ => {
             let call: ProjectCall = arguments(tool, args.clone())?;
@@ -708,6 +761,8 @@ async fn rename_says(
 /// agent's own, the lines of its tree's commands running in it, which are stopped first.
 struct Removal {
     name: String,
+    /// Where its files stay, when it is forgotten without its disk.
+    left: Option<std::path::PathBuf>,
     losses: Vec<String>,
     own: Option<Vec<String>>,
     /// Its teardown steps, each with its line and the values it runs with, and whether it runs
@@ -731,9 +786,12 @@ async fn removal_losses(
         .ok_or_else(|| Outcome::Failed(format!("no workspace {name}")))?;
     let chosen =
         crate::workspaces::chosen_teardown(&workspace, call.steps.as_deref()).map_err(refusal)?;
+    let waits = crate::workspaces::waits(daemon, workspace.id);
     let teardown = workspace
         .teardown
         .iter()
+        // They ran before it waited.
+        .filter(|_| !waits)
         .map(|step| {
             let runs = chosen.iter().any(|chosen| chosen.label == step.label);
             let line = flottille_core::params::shown(&step.line, &step.args);
@@ -751,6 +809,7 @@ async fn removal_losses(
     };
     Ok(Removal {
         name,
+        left: waits.then_some(workspace.folder),
         losses,
         own,
         teardown,
@@ -830,14 +889,22 @@ pub fn removal_loses(says: &[String]) -> bool {
 fn removal_words(removal: Removal) -> Vec<String> {
     let Removal {
         name,
+        left,
         losses,
         own,
         teardown,
     } = removal;
-    let mut says = vec![format!(
-        "Remove the workspace {name}: its copies of the repositories and its folder, and its branch in each \
-         repository where it holds no commit of its own"
-    )];
+    let mut says = vec![match left {
+        Some(left) => format!(
+            "Remove the workspace {name}: its removal waits for its disk, which is not mounted. It is \
+             forgotten without it: its files stay in {} if the disk comes back, and its branch is kept",
+            left.display()
+        ),
+        None => format!(
+            "Remove the workspace {name}: its copies of the repositories and its folder, and its branch in each \
+             repository where it holds no commit of its own"
+        ),
+    }];
     if let Some(lines) = &own
         && !lines.is_empty()
     {
@@ -892,13 +959,14 @@ pub async fn approved_losses(
     grant: &Grant,
     args: &Value,
     card: &[String],
+    masks: &crate::mcp::Masks,
 ) -> Result<Vec<String>, Outcome> {
     let call: WorkspaceCall = arguments("workspace", args.clone())?;
     let removal = removal_losses(daemon, grant, &call).await?;
     let losses = removal.losses.clone();
     let says: Vec<String> = removal_words(removal)
         .iter()
-        .map(|said| crate::mcp::masked(said, &grant.place))
+        .map(|said| masks.text(said))
         .collect();
     match compared(&says) == compared(card) {
         true => Ok(losses),
@@ -931,6 +999,14 @@ fn posted_says(args: &Value) -> Vec<String> {
     ) {
         return Vec::new();
     }
+    // An edit's empty text is what it does, not a text to read.
+    let edits = matches!(args["action"].as_str(), Some("edit" | "milestone_edit"));
+    let emptied = |key: &str, text: &str| {
+        edits
+            && ["body", "description"].contains(&key)
+            && args["section"].is_null()
+            && text.trim().is_empty()
+    };
     let mut says: Vec<String> = [
         ("title", "Its title"),
         ("body", "Its body"),
@@ -938,7 +1014,13 @@ fn posted_says(args: &Value) -> Vec<String> {
         ("message", "Its message"),
     ]
     .into_iter()
-    .filter_map(|(key, said)| Some(format!("{said}: {}", args[key].as_str()?)))
+    .filter_map(|(key, said)| {
+        let text = args[key].as_str()?;
+        Some(match emptied(key, text) {
+            true => "It empties its description".to_owned(),
+            false => format!("{said}: {text}"),
+        })
+    })
     .collect();
     // Whom a ticket goes to, where it goes, in words: `me` is the user reading the card.
     if let Some(who) = args["assignee"].as_str() {
@@ -1421,6 +1503,9 @@ fn setup_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Outcom
             )])
         }
         "edit" => {
+            if call.to.is_some() {
+                return Err(Outcome::Refused(TO_IS_MOVE_S.into()));
+            }
             let (number, was) = step_at(call.number)?;
             let step = checked(number)?;
             if &step == was {
@@ -1559,6 +1644,9 @@ fn teardown_says(project: &Project, call: &SetupCall) -> Result<Vec<String>, Out
             )])
         }
         "edit" => {
+            if call.to.is_some() {
+                return Err(Outcome::Refused(TO_IS_MOVE_S.into()));
+            }
             let (number, was) = step_at(call.number)?;
             let step = checked(number, Some(number))?;
             if &step == was {
@@ -1790,6 +1878,11 @@ fn commands_says(project: &Project, call: &CommandsCall) -> Result<Vec<String>, 
             command.description
         )]),
         _ => {
+            if call.template.is_some() {
+                return Err(Outcome::Refused(
+                    "refused: commands edit takes no template: template is for add".into(),
+                ));
+            }
             let mut edited = command.clone();
             if let Some(description) = &call.description {
                 edited.description = description.trim().to_owned();
@@ -1893,9 +1986,16 @@ pub async fn remove_discarding(
     .await
 }
 
-/// Performs a call the gate let through: on the agent's own project, always.
-pub async fn perform(daemon: &Arc<Daemon>, grant: &Grant, tool: &str, args: Value) -> Outcome {
-    match performed(daemon, grant, tool, args).await {
+/// Performs a call the gate let through: on the agent's own project, always. `pinned`, what its card
+/// held it to (`Card::pin`).
+pub async fn perform(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    tool: &str,
+    args: Value,
+    pinned: &[String],
+) -> Outcome {
+    match performed(daemon, grant, tool, args, pinned).await {
         Ok(text) => Outcome::Done(text),
         Err(outcome) => outcome,
     }
@@ -1906,9 +2006,10 @@ async fn performed(
     grant: &Grant,
     tool: &str,
     args: Value,
+    pinned: &[String],
 ) -> Result<String, Outcome> {
     if lists_machines(tool, &args) {
-        return machines_text(daemon).await;
+        return machines_text(daemon, grant).await;
     }
     if says_done(tool, &args) {
         let call: ProjectCall = arguments(tool, args)?;
@@ -1937,17 +2038,19 @@ async fn performed(
                     params[key] = value.clone().into();
                 }
             }
-            let answer = |method: &str, params: Value| {
-                crate::skills::call(daemon, method, params).map_err(refusal)
+            let answer = |method: &'static str, params: Value| async move {
+                let call = move |daemon: &Arc<Daemon>| crate::skills::call(daemon, method, params);
+                let answer = crate::daemon::aside_as(daemon, method, call);
+                answer.await.map_err(refusal)
             };
             match call.action.as_str() {
                 "list" => Ok(skills_text(&project)),
                 "show" => {
-                    let shown = answer("skill.show", params)?;
+                    let shown = answer("skill.show", params).await?;
                     Ok(skill_text(&shown))
                 }
                 "add" => {
-                    answer("skill.add", params)?;
+                    answer("skill.add", params).await?;
                     Ok(format!(
                         "Skill {} added: skill_read reads it now, and the agents started from now \
                          on see it in their instructions.",
@@ -1955,14 +2058,14 @@ async fn performed(
                     ))
                 }
                 "edit" => {
-                    answer("skill.edit", params)?;
+                    answer("skill.edit", params).await?;
                     Ok(format!(
                         "Skill {} changed: skill_read reads it as it is now.",
                         call.name.unwrap_or_default()
                     ))
                 }
                 "remove" => {
-                    answer("skill.remove", params)?;
+                    answer("skill.remove", params).await?;
                     Ok(format!("Skill {} removed.", call.name.unwrap_or_default()))
                 }
                 other => Err(unknown("skills", other, ACTIONS)),
@@ -2103,14 +2206,17 @@ async fn performed(
         }
         "commands" => {
             let call: CommandsCall = arguments(tool, args)?;
-            let answer = |method: &str, params: Value| {
-                crate::commands::call(daemon, method, params).map_err(refusal)
+            let answer = |method: &'static str, params: Value| async move {
+                let call =
+                    move |daemon: &Arc<Daemon>| crate::commands::call(daemon, method, params);
+                let answer = crate::daemon::aside_as(daemon, method, call);
+                answer.await.map_err(refusal)
             };
             match call.action.as_str() {
                 "list" => Ok(commands_text(&project)),
                 "show" => {
                     let shown =
-                        answer("command.show", json!({"project": name, "name": call.name}))?;
+                        answer("command.show", json!({"project": name, "name": call.name})).await?;
                     Ok(command_text(&shown))
                 }
                 "add" => {
@@ -2123,7 +2229,7 @@ async fn performed(
                             params["instructions"] = call.instructions.clone().into();
                         }
                     }
-                    answer("command.add", params)?;
+                    answer("command.add", params).await?;
                     Ok(format!(
                         "Command {command} added: /{command} at the start of a message sends it."
                     ))
@@ -2136,7 +2242,7 @@ async fn performed(
                     if let Some(instructions) = &call.instructions {
                         params["instructions"] = instructions.clone().into();
                     }
-                    answer("command.edit", params)?;
+                    answer("command.edit", params).await?;
                     Ok(format!(
                         "Command {} changed.",
                         call.name.unwrap_or_default()
@@ -2146,7 +2252,8 @@ async fn performed(
                     answer(
                         "command.remove",
                         json!({"project": name, "name": call.name}),
-                    )?;
+                    )
+                    .await?;
                     Ok(format!(
                         "Command {} removed.",
                         call.name.unwrap_or_default()
@@ -2179,13 +2286,15 @@ async fn performed(
                             .map_err(refusal)?,
                         None => BTreeMap::new(),
                     };
-                    let created = answer(
-                        "workspace.create",
+                    let created = crate::workspaces::create_as_read(
+                        daemon.clone(),
                         json!({"project": name, "name": call.name, "branch": call.branch,
                             "repositories": call.repositories, "bases": bases,
                             "ticket": call.ticket.flatten(), "steps": call.steps}),
+                        pinned,
                     )
-                    .await?;
+                    .await
+                    .map_err(refusal)?;
                     let made = created["name"].as_str().unwrap_or_default();
                     Ok(format!(
                         "Workspace {made} created in {}: its worktrees are made, and its setup \
@@ -2198,11 +2307,13 @@ async fn performed(
                 }
                 "prepare" => {
                     let workspace = named_workspace(daemon, grant, call.name.as_deref())?;
-                    answer(
-                        "workspace.prepare",
+                    crate::workspaces::prepare_as_read(
+                        daemon.clone(),
                         json!({"project": name, "name": workspace.name}),
+                        pinned,
                     )
-                    .await?;
+                    .await
+                    .map_err(refusal)?;
                     Ok(format!(
                         "The preparation of workspace {} goes on: workspace {{\"action\": \
                          \"show\", \"name\": \"{}\"}} follows it.",
@@ -2378,17 +2489,7 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
     if creates {
         // Only the steps the creation chooses run: those left out are not played.
         let steps: Option<Vec<String>> = serde_json::from_value(args["steps"].clone()).ok()?;
-        let chosen = crate::workspaces::chosen_setup(&project, steps.as_deref()).ok()?;
-        return Some(
-            project
-                .setup
-                .into_iter()
-                .zip(chosen)
-                .enumerate()
-                .filter(|(_, (_, chosen))| *chosen)
-                .map(|(at, (step, _))| (at + 1, step, Vec::new()))
-                .collect(),
-        );
+        return plays_new(&project, steps.as_deref());
     }
     let workspace = named_workspace(daemon, grant, args["name"].as_str()).ok()?;
     // Judged where the project is now, nothing read of where it was: the card reads that.
@@ -2398,16 +2499,55 @@ pub fn plays(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> Option
     Some(numbered_again(&workspace, &redone))
 }
 
-/// A setup step a call plays: its number, the step, and the arguments its values froze.
-pub type Played = (usize, SetupStep, Vec<String>);
+/// The steps of the setup of `project` a new workspace plays: those `steps` names, or those checked
+/// by default when it names none.
+pub fn plays_new(project: &Project, steps: Option<&[String]>) -> Option<Vec<Played>> {
+    let chosen = crate::workspaces::chosen_setup(project, steps).ok()?;
+    let steps = project.setup.iter().zip(chosen).enumerate();
+    Some(
+        steps
+            .filter(|(_, (_, chosen))| *chosen)
+            .map(|(at, (step, _))| Played {
+                number: at + 1,
+                task: match step.kind() {
+                    StepKind::Task(task) => Some(task.to_owned()),
+                    _ => None,
+                },
+                step: step.clone(),
+                args: Vec::new(),
+            })
+            .collect(),
+    )
+}
+
+/// A setup step a call plays.
+pub struct Played {
+    pub number: usize,
+    /// The step: a task's as the line it froze when it is played again.
+    pub step: SetupStep,
+    /// The arguments its task's values froze after its line.
+    pub args: Vec<String>,
+    /// The task it runs, whose services start first.
+    pub task: Option<String>,
+}
 
 /// The steps resuming a workspace does again, numbered from 1.
 fn numbered_again(workspace: &Workspace, redone: &[u32]) -> Vec<Played> {
     again(workspace, redone)
         .into_iter()
-        .filter_map(|step| Some((step_of(step)?, frozen_args(step))))
+        .filter_map(|step| {
+            Some(Played {
+                number: 0,
+                step: step_of(step)?,
+                args: frozen_args(step),
+                task: crate::workspaces::task_of(step).map(str::to_owned),
+            })
+        })
         .enumerate()
-        .map(|(at, (step, args))| (at + 1, step, args))
+        .map(|(at, played)| Played {
+            number: at + 1,
+            ..played
+        })
         .collect()
 }
 
@@ -2441,7 +2581,10 @@ pub fn plays_said(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> V
 fn numbered(steps: &[Played]) -> Vec<String> {
     steps
         .iter()
-        .map(|(number, step, args)| format!("{number}. {}", played_said(step, args)))
+        .map(|played| {
+            let said = played_said(&played.step, &played.args);
+            format!("{}. {said}", played.number)
+        })
         .collect()
 }
 
@@ -2526,24 +2669,21 @@ async fn workspace_card(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<
     match call.action.as_str() {
         "remove" => removal_says(daemon, grant, &call).await.map(Card::from),
         "rename_branch" => rename_says(daemon, grant, &call).await.map(Card::from),
-        "create" => creation_card(daemon, grant, &project, &call).await,
-        _ => workspace_says(daemon, grant, &project, &call)
-            .await
-            .map(Card::from),
+        "create" => creation_card(daemon, &project, &call).await,
+        "prepare" => prepare_card(daemon, grant, &call).await,
+        _ => workspace_says(daemon, grant, &project, &call).map(Card::from),
     }
 }
 
 /// The card of `workspace` `create`: the workspace, with the ticket it is linked to.
 async fn creation_card(
     daemon: &Daemon,
-    grant: &Grant,
     project: &Project,
     call: &WorkspaceCall,
 ) -> Result<Card, Outcome> {
     let name = named(&call.name, "workspace", "create", "login")?;
     let mut card = create_says(
         daemon,
-        &grant.place,
         project,
         &Creation {
             name,
@@ -2562,9 +2702,75 @@ async fn creation_card(
     Ok(card)
 }
 
-/// What a call of `workspace` that neither makes nor removes one changes, in words, once it can
-/// be done.
-async fn workspace_says(
+/// The card of `workspace` `prepare`: the steps it plays again, each with the services its task
+/// starts first, held to as those of a creation are.
+async fn prepare_card(
+    daemon: &Daemon,
+    grant: &Grant,
+    call: &WorkspaceCall,
+) -> Result<Card, Outcome> {
+    let workspace = named_workspace(daemon, grant, call.name.as_deref())?;
+    let name = &workspace.name;
+    if daemon.preparing.lock().unwrap().contains(&workspace.id) {
+        let removing = daemon
+            .removing_workspaces
+            .lock()
+            .unwrap()
+            .contains(&workspace.id);
+        let doing = if removing { "removed" } else { "prepared" };
+        return Err(Outcome::Refused(format!(
+            "refused: workspace {name} is being {doing}: workspace show follows it"
+        )));
+    }
+    let checkouts = crate::workspaces::checkouts_now(daemon, &workspace).await;
+    let redone = crate::workspaces::missing(&workspace, &checkouts)
+        .await
+        .map_err(Outcome::Failed)?;
+    let again = numbered_again(&workspace, &redone);
+    let worktrees = workspace
+        .steps
+        .iter()
+        .any(|step| step.action == Action::Worktree && step.state != StepState::Done);
+    if again.is_empty() && !worktrees {
+        return Err(Outcome::Refused(format!(
+            "refused: workspace {name} has nothing to resume: its setup is done"
+        )));
+    }
+    let mut says = vec![format!(
+        "Resume the preparation of the workspace {name}, from where it stopped"
+    )];
+    if again.is_empty() {
+        return Ok(Card::from(says));
+    }
+    says.push("These steps of its setup run again, without the gate:".into());
+    let first = says.len();
+    says.extend(numbered(&again));
+    let mut card = Card::from(says);
+    let services = crate::services::load(daemon).unwrap_or_default();
+    let project = projects::load_project(daemon, &workspace.project).ok();
+    let mut pins = Vec::new();
+    for (at, played) in again.iter().enumerate() {
+        // The line is the one frozen; what the task needs is read as it is now.
+        let Some(task) = played
+            .task
+            .as_ref()
+            .and_then(|task| project.as_ref()?.tasks.get(task))
+        else {
+            continue;
+        };
+        for starts in crate::services::needs_said(daemon, &task.needs) {
+            card.says[first + at].push_str(&format!(". {starts}"));
+        }
+        let what = json!([played.step.run, played.args]);
+        pins.extend(crate::services::pin(daemon, &services, &what, &task.needs));
+    }
+    card.pin = (!pins.is_empty()).then(|| json!(pins).to_string());
+    Ok(card)
+}
+
+/// What a call of `workspace` that neither makes, prepares nor removes one changes, in words, once
+/// it can be done.
+fn workspace_says(
     daemon: &Daemon,
     grant: &Grant,
     project: &Project,
@@ -2591,41 +2797,6 @@ async fn workspace_says(
             let name = &workspace.name;
             match action {
                 "show" => Ok(Vec::new()),
-                "prepare" => {
-                    if daemon.preparing.lock().unwrap().contains(&workspace.id) {
-                        let removing = daemon
-                            .removing_workspaces
-                            .lock()
-                            .unwrap()
-                            .contains(&workspace.id);
-                        let doing = if removing { "removed" } else { "prepared" };
-                        return Err(Outcome::Refused(format!(
-                            "refused: workspace {name} is being {doing}: workspace show follows \
-                             it"
-                        )));
-                    }
-                    let checkouts = crate::workspaces::checkouts_now(daemon, &workspace).await;
-                    let redone = crate::workspaces::missing(&workspace, &checkouts)
-                        .await
-                        .map_err(Outcome::Failed)?;
-                    let again = numbered_again(&workspace, &redone);
-                    let worktrees = workspace.steps.iter().any(|step| {
-                        step.action == Action::Worktree && step.state != StepState::Done
-                    });
-                    if again.is_empty() && !worktrees {
-                        return Err(Outcome::Refused(format!(
-                            "refused: workspace {name} has nothing to resume: its setup is done"
-                        )));
-                    }
-                    let mut says = vec![format!(
-                        "Resume the preparation of the workspace {name}, from where it stopped"
-                    )];
-                    if !again.is_empty() {
-                        says.push("These steps of its setup run again, without the gate:".into());
-                        says.extend(numbered(&again));
-                    }
-                    Ok(says)
-                }
                 _ => {
                     let ticket = match &call.ticket {
                         Some(Some(ticket)) => ticket,
@@ -2692,7 +2863,6 @@ struct Creation<'a> {
 /// first.
 async fn create_says(
     daemon: &Daemon,
-    place: &Place,
     project: &Project,
     creation: &Creation<'_>,
 ) -> Result<Card, Outcome> {
@@ -2771,9 +2941,14 @@ async fn create_says(
     says.extend(bases.iter().map(|(path, base)| {
         format!("The repository {path} starts from {base}, in place of its base rule")
     }));
+    // Read again after the last wait: the setup said is the one held to.
+    let project = &projects::load_project(daemon, &project.name).map_err(refused)?;
     let chosen = crate::workspaces::chosen_setup(project, steps).map_err(refused)?;
     // The services a step starts first, by its line: said on it, and held to by none.
     let mut started = Vec::new();
+    // The line of a step's task, which the step only names: said on it, and held to by the pin.
+    let mut pins = Vec::new();
+    let services = crate::services::load(daemon).unwrap_or_default();
     match project.setup.is_empty() {
         true => says.push("The project has no setup: nothing else runs.".into()),
         false => {
@@ -2785,12 +2960,9 @@ async fn create_says(
                     true => SETUP_CHECKED,
                     false => SETUP_UNCHECKED,
                 };
-                if let StepKind::Task(task) = step.kind() {
-                    let run = json!({"task": task});
-                    for starts in crate::services::starts_said(daemon, place, "run", &run) {
-                        started.push((says.len(), format!(". {starts}")));
-                    }
-                }
+                let (runs, pin) = task_step(daemon, &services, project, step);
+                started.push((says.len(), runs));
+                pins.extend(pin);
                 says.push(format!("{checked}“{name}”: {}", step_said(step)));
             }
         }
@@ -2799,7 +2971,71 @@ async fn create_says(
     for (at, starts) in started {
         card.says[at].push_str(&starts);
     }
+    card.pin = (!pins.is_empty()).then(|| json!(pins).to_string());
     Ok(card)
+}
+
+/// What a step of the setup of `project` that runs a task runs, which it only names: the task's line
+/// and the services it starts first, after the words of the step, and their pin. Nothing for any
+/// other step, whose words say it all.
+fn task_step(
+    daemon: &Daemon,
+    services: &BTreeMap<String, flottille_core::service::Service>,
+    project: &Project,
+    step: &SetupStep,
+) -> (String, Vec<String>) {
+    let StepKind::Task(name) = step.kind() else {
+        return Default::default();
+    };
+    let Some(task) = project.tasks.get(name) else {
+        return Default::default();
+    };
+    let args = flottille_core::params::arguments(name, &task.params, Some(&step.params))
+        .unwrap_or_default();
+    let line = crate::runs::visible(&flottille_core::params::shown(&task.line, &args));
+    let at = match (&step.repository, step.for_each_repository) {
+        (None, false) => format!(
+            " in {}",
+            task.repository.as_deref().unwrap_or("the workspace folder")
+        ),
+        _ => String::new(),
+    };
+    let mut said = format!(". It runs `{line}`{at}");
+    for starts in crate::services::needs_said(daemon, &task.needs) {
+        said.push_str(&format!(". {starts}"));
+    }
+    let what = json!([task.line, args, task.repository, project.variables]);
+    let pin = crate::services::pin(daemon, services, &what, &task.needs);
+    (said, pin)
+}
+
+/// The `steps` of the setup of `project` that a launch from another machine plays, one line each as
+/// a creation here says them, and what the user's answer, or the judge's, holds them to
+/// (`services::same`).
+pub fn plays_held(
+    daemon: &Daemon,
+    project: &Project,
+    steps: &[Played],
+) -> (Vec<String>, Vec<String>) {
+    let services = crate::services::load(daemon).unwrap_or_default();
+    let mut says = Vec::new();
+    let mut pins = Vec::new();
+    for played in steps {
+        let (runs, pin) = task_step(daemon, &services, project, &played.step);
+        let said = step_said(&played.step);
+        says.push(format!("{}. {said}{runs}", played.number));
+        pins.extend(crate::services::pin(
+            daemon,
+            &services,
+            &json!(played.step),
+            &[],
+        ));
+        pins.extend(pin);
+    }
+    if !says.is_empty() {
+        says.insert(0, "Its setup then runs, without the gate:".to_owned());
+    }
+    (says, pins)
 }
 
 /// What a child is told of `agent_launch` with `root`.
@@ -2833,11 +3069,12 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
     {
         checked.remove("project");
     }
-    crate::tree::launch_refusal(
-        &grant.place.project,
+    let from = (
+        grant.place.project.as_str(),
         grant.place.workspace.as_deref(),
-        &checked,
-    )?;
+    );
+    crate::tree::launch_refusal(from.0, from.1, &checked)?;
+    let starts = crate::starts::chosen(daemon, &grant.agent, from, args).await?;
     // A child says nothing to the user, a bot's as any other.
     if bot && !root {
         return Ok(Card::of_arguments(Vec::new()));
@@ -2847,7 +3084,7 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
         return Ok(Card::of_arguments(Vec::new()));
     }
     if let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args) {
-        return launch_elsewhere_says(daemon, grant, elsewhere, args).await;
+        return launch_elsewhere_says(daemon, grant, elsewhere, args, starts).await;
     }
     let title = args["title"].as_str().unwrap_or_default();
     let mut card = match (args["new_workspace"].as_str(), args["workspace"].is_null()) {
@@ -2856,26 +3093,21 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
             let repositories: Option<Vec<String>> =
                 serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
             let branch = args["branch"].as_str();
-            let bases = bases_of(
-                &project,
-                serde_json::from_value(args["base"].clone()).unwrap_or_default(),
-                repositories.as_deref(),
-            )?;
             let steps: Option<Vec<String>> =
                 serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             let mut card = create_says(
                 daemon,
-                &grant.place,
                 &project,
                 &Creation {
                     name,
                     repositories: &repositories,
                     branch,
-                    bases: &bases,
+                    bases: &BTreeMap::new(),
                     steps: steps.as_deref(),
                 },
             )
             .await?;
+            starts_said(&mut card, starts).await;
             let whose = match args["kind"].as_str() {
                 Some("led") => "a session led by this agent",
                 Some("handed") => "a session of the user's, handed over",
@@ -2910,11 +3142,21 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
     };
     if root {
         card.says.push(format!(
-            "Its first message: {}",
+            "{}{}",
+            flottille_core::approval::FIRST_MESSAGE,
             args["brief"].as_str().unwrap_or_default()
         ));
     }
     Ok(card)
+}
+
+/// Says on the `card` of a workspace made for a session where it starts. Not held to: the choice is
+/// the call's own argument, and what it leads to (a commit, the files changed) moves on while the
+/// request waits.
+async fn starts_said(card: &mut Card, starts: Option<crate::starts::Chosen>) {
+    if let Some(starts) = starts {
+        card.says.splice(1..1, starts.says().await);
+    }
 }
 
 /// What a launch in another project does, in words, for the user who decides it every time: the
@@ -2926,6 +3168,7 @@ async fn launch_elsewhere_says(
     grant: &Grant,
     elsewhere: &str,
     args: &Value,
+    starts: Option<crate::starts::Chosen>,
 ) -> Result<Card, Outcome> {
     let project = projects::load_project(daemon, elsewhere).map_err(|failure| {
         Outcome::Refused(format!(
@@ -2953,27 +3196,22 @@ async fn launch_elsewhere_says(
         (Some(name), None) => {
             let repositories: Option<Vec<String>> =
                 serde_json::from_value(args["repositories"].clone()).unwrap_or_default();
-            let bases = bases_of(
-                &project,
-                serde_json::from_value(args["base"].clone()).unwrap_or_default(),
-                repositories.as_deref(),
-            )?;
             let steps: Option<Vec<String>> =
                 serde_json::from_value(args["steps"].clone()).unwrap_or_default();
             // The services its setup starts are told as that project's own place reaches them.
             card = create_says(
                 daemon,
-                &crate::place::Place::main(&project, project.folder.clone()),
                 &project,
                 &Creation {
                     name,
                     repositories: &repositories,
                     branch: args["branch"].as_str(),
-                    bases: &bases,
+                    bases: &BTreeMap::new(),
                     steps: steps.as_deref(),
                 },
             )
             .await?;
+            starts_said(&mut card, starts).await;
             card.says[0].push_str(&format!(" of project {}", project.name));
             format!("the new workspace {name}")
         }
@@ -2994,7 +3232,8 @@ async fn launch_elsewhere_says(
     };
     // Both say the call's arguments, the second with the title of who asks.
     card.says.push(format!(
-        "Its first message: {}",
+        "{}{}",
+        flottille_core::approval::FIRST_MESSAGE,
         args["brief"].as_str().unwrap_or_default()
     ));
     card.says.insert(
@@ -3185,8 +3424,9 @@ fn only_done_takes(tool: &str, args: &Value) -> Result<(), Outcome> {
 }
 
 /// The user's machines as `remote.machines` says them to the window: each one's name, role, state
-/// and agent providers, never its key nor how it is reached.
-async fn machines_text(daemon: &Arc<Daemon>) -> Result<String, Outcome> {
+/// and agent providers, never its key nor how it is reached; and of the caller's projects, those
+/// it has and those a launch brings there.
+async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Outcome> {
     if daemon.link().is_none() {
         return Ok(
             "This machine is linked to no other (remote is off): machine takes no name.".into(),
@@ -3198,11 +3438,107 @@ async fn machines_text(daemon: &Arc<Daemon>) -> Result<String, Outcome> {
     let mut text = "The user's machines. agent_launch and bot_create take as machine the name of \
                     another one that is a runner and online."
         .to_owned();
+    let (names, runners) = {
+        let (daemon, caller) = (daemon.clone(), grant.agent.clone());
+        let own = grant.place.project.clone();
+        crate::timings::spawn_blocking(move || {
+            (
+                crate::bots::launches_in(&daemon, &caller, &own),
+                crate::link::projects_elsewhere(&daemon),
+            )
+        })
+        .await
+        .unwrap_or_default()
+    };
+    let here: Vec<Project> = names
+        .iter()
+        .filter_map(|name| projects::load_project(daemon, name).ok())
+        .collect();
     text.push_str(&machine_line(&read["this"], true));
+    if !here.is_empty() {
+        let has: Vec<&str> = here.iter().map(|project| project.name.as_str()).collect();
+        text.push_str(&format!("; has {}", has.join(", ")));
+    }
+    // What each project a launch would bring needs there, read once.
+    let mut needs: BTreeMap<&str, String> = BTreeMap::new();
+    let mut brings = false;
     for machine in read["machines"].as_array().into_iter().flatten() {
         text.push_str(&machine_line(machine, false));
+        let Some(runner) = runners.iter().find(|r| machine["name"] == r.name.as_str()) else {
+            continue;
+        };
+        let has: Vec<String> = runner
+            .projects
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(name, remotes)| match remotes.is_empty() {
+                true => format!("{name} (no remote there)"),
+                false => name.clone(),
+            })
+            .collect();
+        if !has.is_empty() {
+            text.push_str(&format!("; has {}", has.join(", ")));
+        }
+        let mut brought = Vec::new();
+        for project in &here {
+            if runner
+                .projects
+                .iter()
+                .any(|(name, _)| *name == project.name)
+            {
+                continue;
+            }
+            if !needs.contains_key(project.name.as_str()) {
+                needs.insert(&project.name, needed_there(project).await);
+            }
+            brought.push(format!("{}{}", project.name, needs[project.name.as_str()]));
+        }
+        if !brought.is_empty() {
+            brings = true;
+            text.push_str(&format!("; a launch brings {}", brought.join(", ")));
+        }
+    }
+    if brings {
+        text.push_str(&format!(
+            "\nagent_launch with machine takes a project it brings there at once, code and \
+             settings: nothing is to be added by hand; {}.",
+            crate::starts::SAY_IT
+        ));
+        if needs.values().any(|needed| !needed.is_empty()) {
+            text.push_str(
+                " A file one needs comes from the vault: the launch waits for the user, whose \
+                 card shares it.",
+            );
+        }
+        text.push(' ');
+        text.push_str(&crate::bots::brought("<machine>"));
     }
     Ok(text)
+}
+
+/// The files the setup of `project` copies, which a launch that brings it to another machine lays
+/// there from the vault, as its line says them; nothing when it copies none. Its folder may be on
+/// a disk that does not answer, which holds the listing 2 seconds at most.
+async fn needed_there(project: &Project) -> String {
+    if project.setup.iter().all(|step| step.copy.is_none()) {
+        return String::new();
+    }
+    let paths: Vec<String> = project
+        .repositories
+        .iter()
+        .map(|repository| repository.path.clone())
+        .collect();
+    let project = project.clone();
+    let reading =
+        crate::timings::spawn_blocking(move || crate::travelled::copied(&project, &paths));
+    match tokio::time::timeout(std::time::Duration::from_secs(2), reading).await {
+        Ok(Ok(files)) if files.is_empty() => String::new(),
+        Ok(Ok(files)) => format!(
+            " (needs {} from the vault)",
+            crate::travelled::listed(&files)
+        ),
+        _ => " (the files its setup copies could not be read)".to_owned(),
+    }
 }
 
 /// A machine of `remote.machines` as an agent reads it.

@@ -1735,7 +1735,7 @@ fn scroll_up(agent: &str, cx: &mut VisualTestContext) {
             .center()
     });
     for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: middle,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(400.))),
             ..Default::default()
@@ -1830,7 +1830,7 @@ fn the_button_marks_new_messages_and_leaves_at_the_end(cx: &mut TestAppContext) 
             .center()
     });
     for _ in 0..8 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: middle,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-800.))),
             ..Default::default()
@@ -2147,7 +2147,7 @@ fn wheel_up(agent: &str, cx: &mut VisualTestContext) {
             .bounds()
             .center()
     });
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: middle,
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(400.))),
         ..Default::default()
@@ -2259,6 +2259,27 @@ fn bubble_height(delivery: &str, cx: &mut VisualTestContext) -> f32 {
             .try_find(format!("queued-item-{delivery}"))
             .map_or(0., |item| f32::from(item.bounds().size.height))
     })
+}
+
+#[gpui_kit::test]
+fn a_message_read_is_never_shown_in_both_places(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, _, delivery, cx) =
+        with_a_waiting_message(&user, &lead, "work a while", "and update the docs", cx);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut after = 0;
+    while after < 40 {
+        let over = has(queued_id(&delivery), cx);
+        let read = drawn_record(&page, "and update the docs", cx);
+        assert!(!(over && read), "drawn in both places");
+        assert!(over || read, "drawn nowhere");
+        after += usize::from(read);
+        assert!(Instant::now() < deadline, "never read");
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        draw_alone(cx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The case a bot takes at once (#2118, `window_bot_no_queue`): a session keeps its queue.
@@ -3508,7 +3529,7 @@ fn wheel(agent: &str, by: f32, cx: &mut VisualTestContext) {
             .bounds()
             .center()
     });
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: middle,
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
         ..Default::default()

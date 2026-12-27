@@ -1256,37 +1256,36 @@ pub async fn perform(
 /// Flottille's, waits until the workspace is prepared. `before` runs once the agent is made and
 /// before it is written: its refusal leaves no agent behind. The extension then knows the
 /// session as its own (`Extension::started`), so a daemon stopped before its first message
-/// delivers it at the next start (`tree::brief_at_start`).
-pub fn start_session(
+/// delivers it at the next start (`tree::brief_at_start`). The project's rules are read first, off
+/// the runtime's thread: `before` checks again what its caller decided.
+pub async fn start_session(
     daemon: &Arc<Daemon>,
-    project: &Project,
+    project: &str,
     workspace: Option<&str>,
     title: &str,
     message: &str,
     before: impl FnOnce(&Agent) -> Result<(), Failure>,
 ) -> Result<Agent, Failure> {
     let role = crate::roles::role(crate::roles::LEAD).expect("the lead role");
-    let agent = crate::agents::made(
-        daemon,
-        project,
-        crate::agents::New {
-            id: None,
-            workspace: workspace.map(str::to_owned),
-            preparing: workspace.is_some(),
-            role,
-            parent: None,
-            title: Some(title.to_owned()),
-            brief: message.to_owned(),
-            provider: None,
-            model: None,
-            effort: None,
-            gate_mode: None,
-            launched_by: None,
-            led: false,
-            launched: None,
-            account: None,
-        },
-    )?;
+    let new = crate::agents::New {
+        id: None,
+        workspace: workspace.map(str::to_owned),
+        preparing: workspace.is_some(),
+        role,
+        parent: None,
+        title: Some(title.to_owned()),
+        brief: message.to_owned(),
+        provider: None,
+        model: None,
+        effort: None,
+        gate_mode: None,
+        launched_by: None,
+        led: false,
+        launched: None,
+        account: None,
+    };
+    let ready = crate::agents::ready(daemon, project, workspace, workspace.is_some()).await?;
+    let agent = crate::agents::made_of(daemon, ready, new)?;
     before(&agent)?;
     crate::agents::write_new(daemon, &agent)?;
     match workspace {

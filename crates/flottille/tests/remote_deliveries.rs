@@ -9,7 +9,8 @@ use crate::common;
 use crate::remote_asks::{led_on_server, offline};
 use crate::remote_launch::{
     Machine, a_while, allowing, done, eventually, folder_of, id_in, launched, pair, pc_and_server,
-    prompted, refused, restarted, sent_with, server_user, titled,
+    pc_and_server_with, prompted, refused, restarted, runner_user, sent_with, server_user, sign_in,
+    titled,
 };
 
 use common::mcp::{Mcp, server_of};
@@ -356,7 +357,7 @@ fn the_pilot_stops_its_led_session_on_the_other_machine() {
     let (_root, mcp) = pc.root("full");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export of the report."}),
     );
     let session = id_in(done(&answer));
@@ -1302,6 +1303,84 @@ fn a_message_sent_from_another_machine_is_masked_with_the_receiver_s_place() {
     );
 }
 
+/// The user of `server` allows the launch it holds: its setup writes a `.env`, which only the user
+/// allows, in Auto too, as for a new workspace on one machine (#2407). Its brief is given to no one
+/// before.
+fn allow_its_setup(server: &Machine) {
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    let reasons = requests[0]["reasons"].to_string();
+    assert!(reasons.contains(".env is a sensitive place"), "{reasons}");
+    assert_eq!(prompts_with(server, "Sign the export tests"), 0);
+    let number = json!({"number": requests[0]["number"]});
+    server.user.call("approval.approve", number).unwrap();
+}
+
+/// The user's request `number` on `server` says `said`, and holds the secret of its project nowhere:
+/// not where the user reads it, in the store, in its events, nor in the notification of it.
+fn request_masked(server: &Machine, number: &Value, said: &str) {
+    let shown = server
+        .user
+        .call("approval.show", json!({"number": number}))
+        .unwrap()
+        .to_string();
+    assert!(shown.contains(said), "{shown}");
+    assert!(!shown.contains(SERVER_SECRET), "{shown}");
+    let store =
+        rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
+    for kept in [
+        "SELECT COUNT(*) FROM approval_requests \
+         WHERE instr(arguments || shown || says || reasons, ?1) > 0",
+        "SELECT COUNT(*) FROM events WHERE name LIKE 'approval.%' AND instr(data, ?1) > 0",
+        "SELECT COUNT(*) FROM notifications WHERE instr(title || excerpt, ?1) > 0",
+    ] {
+        let found: usize = store
+            .query_row(kept, [SERVER_SECRET], |row| row.get(0))
+            .unwrap();
+        assert_eq!(found, 0, "{kept}");
+    }
+}
+
+#[test]
+fn a_request_for_a_launch_from_another_machine_is_masked_with_the_receiver_s_place() {
+    let (_hub, pc, server) = pc_and_server(server_user(None), None);
+    let (from, to) = (pc.folder(), server.folder());
+    server.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            from.to_str().unwrap(),
+            to.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(to.join(".env"), format!("EXPORT_KEY={SERVER_SECRET}\n")).unwrap();
+    server.register("[[setup]]\nrun = \"git status --short\"\n");
+    pc.wait_for_offer("server", 12);
+    let (_root, mcp) = pc.root("ask");
+
+    done(&launched(
+        &mcp,
+        json!({"kind": "child", "machine": "server", "title": "Write the tests",
+            "brief": format!("Sign the export tests with {SERVER_SECRET}.")}),
+    ));
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    let number = requests[0]["number"].clone();
+    request_masked(&server, &number, "Sign the export tests with [masked].");
+
+    // Asked again, its setup edited meanwhile: the same.
+    server.register("[[setup]]\nrun = \"git log -1\"\n");
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = server.user.asked_again(number.as_u64().unwrap());
+    assert!(again["says"].to_string().contains("git log -1"), "{again}");
+    request_masked(&server, &number, "Sign the export tests with [masked].");
+}
+
 #[test]
 fn a_brief_from_another_machine_given_again_after_a_compaction_is_masked() {
     let user = server_user(allowing());
@@ -1324,6 +1403,7 @@ fn a_brief_from_another_machine_given_again_after_a_compaction_is_masked() {
     );
 
     done(&answer);
+    allow_its_setup(&server);
     eventually("the brief again", || {
         prompts_with(&server, "Your brief, again") == 1
     });
@@ -1353,6 +1433,7 @@ fn a_brief_from_another_machine_is_masked_with_the_receiver_s_place() {
     );
 
     done(&answer);
+    allow_its_setup(&server);
     prompted(&server, "Sign the export tests with [masked].");
     assert_eq!(
         stored_or_prompted(&server, SERVER_SECRET),
@@ -1360,4 +1441,122 @@ fn a_brief_from_another_machine_is_masked_with_the_receiver_s_place() {
         "{:#?}",
         server.prompts()
     );
+}
+
+#[test]
+fn words_from_another_machine_come_once_the_folder_of_their_agent_answers() {
+    let pc = runner_user();
+    let folder = pc.path("work/app");
+    let pc = pc
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", folder.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "2000")
+        .with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+    sign_in(&pc);
+    let (_hub, pc, server) = pc_and_server_with("runner", pc, server_user(allowing()), Some(""));
+    let (child, launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    let parent = pc
+        .agents()
+        .into_iter()
+        .find(|agent| agent["parent"].is_null())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let secret = "hunter2-hunter2";
+    std::fs::write(folder.join(".env"), format!("WHERE={secret}\n")).unwrap();
+    let hangs = folder.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&hangs).status();
+    assert!(made.unwrap().success());
+    let deliver = MachineMessage::Deliver(Box::new(Deliver {
+        id: "late-words".into(),
+        launch,
+        agent: parent,
+        kind: "session-turn-ended".into(),
+        body: format!("The export is signed with {secret}."),
+        urgency: "between-turns".into(),
+        ended: false,
+    }));
+
+    let answers = sent_with(&server.stand_in(), &pc, vec![deliver]);
+
+    assert!(answers[0].is_ok(), "{answers:?}");
+    prompted(&pc, "cannot be shown yet");
+    // It is told where they are read should its daemon stop.
+    prompted(&pc, &child);
+    assert_eq!(prompts_with(&pc, "The export is signed"), 0);
+    assert_eq!(stored_or_prompted(&pc, secret), 0, "kept in clear");
+    let mut open = std::fs::OpenOptions::new();
+    drop(open.read(true).write(true).open(&hangs).unwrap());
+    std::fs::remove_file(&hangs).unwrap();
+    prompted(&pc, "The export is signed with [masked].");
+    assert_eq!(stored_or_prompted(&pc, secret), 0, "shown in clear");
+}
+
+#[test]
+fn a_report_of_a_child_whose_secrets_cannot_be_read_reaches_its_parent_after_it_was_swept() {
+    let server = server_user(allowing()).with_env("FLOTTILLE_TEST_AGAIN_MS", "300");
+    let (_hub, pc, server) = pc_and_server(server, Some(""));
+    let secret = "hunter2-hunter2";
+    script(
+        &server,
+        json!([{"when": "Write the tests of the export.", "times": 1, "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "report", "arguments": {
+                "text": format!("The export is signed with {secret}.")}}}
+        ]}]),
+    );
+    let (child, _launch, _mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    prompted(&server, "Write the tests of the export.");
+    // The read of its `.env`, a link to itself, fails.
+    let secrets = folder_of(&server.agent(&child)).join(".env");
+    std::os::unix::fs::symlink(".env", &secrets).unwrap();
+
+    release(&server);
+
+    prompted(&pc, "What it reports cannot be shown yet");
+    eventually("the child ended with its report", || {
+        server.agent(&child)["state"] == "ended"
+    });
+    // Past a sweep, which forgets what an ended child kept.
+    std::thread::sleep(std::time::Duration::from_secs(7));
+    assert_eq!(prompts_with(&pc, "The export is signed"), 0);
+    // In one step: never seen missing.
+    let written = secrets.with_file_name("written");
+    std::fs::write(&written, format!("WHERE={secret}\n")).unwrap();
+    std::fs::rename(written, &secrets).unwrap();
+    prompted(&pc, "The export is signed with [masked].");
+    for machine in [&pc, &server] {
+        assert_eq!(stored_or_prompted(machine, secret), 0, "shown in clear");
+    }
+}
+
+#[test]
+fn the_conversation_of_a_child_there_is_whole_while_its_project_s_folder_there_is_silent() {
+    let server = server_user(allowing());
+    let folder = server.path("work/app");
+    let server = server
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", folder.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "2000");
+    let (_hub, pc, server) = pc_and_server(server, Some(""));
+    let long = format!("{} THE-END", "The export is written. ".repeat(200));
+    script(
+        &server,
+        json!([{"when": "Write the tests of the export.", "do": [{"say": long}]}]),
+    );
+    let (child, _launch, mcp) = child_on_server(&pc, &server, "Write the tests of the export.");
+    let ask = json!({"agent_id": child, "action": "conversation"});
+    let read = || mcp.call("agent_status", ask.clone()).text;
+    eventually("its message", || read().contains("THE-END"));
+    // The child works in a workspace of its own, which answers.
+    let hangs = folder.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&hangs).status();
+    assert!(made.unwrap().success());
+
+    let said = read();
+
+    let mut open = std::fs::OpenOptions::new();
+    drop(open.read(true).write(true).open(&hangs).unwrap());
+    std::fs::remove_file(&hangs).unwrap();
+    assert!(said.contains("THE-END"), "{said}");
+    assert!(said.contains("read on with after"), "{said}");
 }

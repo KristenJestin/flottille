@@ -7,9 +7,17 @@
 use crate::common;
 use crate::window_notifications::{
     eventually, has, held_number, label, project, rect, session, settle, until, user, window,
+    window_through,
 };
 
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
 use common::desktop::{self, Bus, Notifications};
+use flottille_window::link::Connect;
 use serde_json::{Value, json};
 
 use gpui_kit::TestAppContext;
@@ -56,6 +64,79 @@ fn until_folded(
 
 fn frames_pending(cx: &mut gpui_kit::VisualTestContext) -> usize {
     cx.update(|window, cx| window.simulate_next_frame(cx))
+}
+
+/// Connects to the user's daemon through a relay that keeps what the window asks from its
+/// `events.watch` on, until `follows` is set: a window whose other connections are up first.
+fn following_late(user: &common::User, follows: &Arc<AtomicBool>) -> Connect {
+    let (connect, follows) = (user.connector(), follows.clone());
+    Arc::new(move || {
+        let daemon = connect()?;
+        let (window_side, relay_side) = UnixStream::pair()?;
+        let (mut to_daemon, from_window) = (daemon.try_clone()?, relay_side.try_clone()?);
+        let follows = follows.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(from_window).lines() {
+                let Ok(line) = line else { break };
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while line.contains("\"events.watch\"")
+                    && !follows.load(Ordering::SeqCst)
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if writeln!(to_daemon, "{line}").is_err() {
+                    break;
+                }
+            }
+            let _ = to_daemon.shutdown(std::net::Shutdown::Both);
+        });
+        let mut to_window = relay_side;
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut &daemon, &mut to_window);
+            let _ = to_window.shutdown(std::net::Shutdown::Both);
+        });
+        Ok(window_side)
+    })
+}
+
+#[gpui_kit::test]
+fn what_rings_before_the_window_follows_the_events_is_the_desktop_s(cx: &mut TestAppContext) {
+    let user = user();
+    let Some(bus) = Bus::start(&user) else {
+        return;
+    };
+    let server = Notifications::start(&bus, &["actions", "body"]);
+    project(&user);
+    let (_, mcp) = session(&user, "hello");
+    let follows = Arc::new(AtomicBool::new(false));
+    let (shell, cx) = window_through(&user, following_late(&user, &follows), cx);
+    cx.update(|window, _| window.activate_window());
+    // Its presence is known, and has had the time to say more.
+    until(&shell, cx, "the daemon knows of the window", |_| {
+        presence(&user)["focused"].is_boolean()
+    });
+    let since = Instant::now();
+    until(&shell, cx, "a moment", |_| {
+        since.elapsed() > Duration::from_millis(500)
+    });
+
+    let first = held_number(mcp.call("fs_read", json!({"path": ".env"})));
+
+    // The window would never hear of it: it is on the desktop.
+    let told = server.wait_for(1);
+    assert_eq!(told[0].summary, format!("Request #{first} waits for you"));
+
+    // Once it follows them, what rings is its toast's.
+    follows.store(true, Ordering::SeqCst);
+    until(&shell, cx, "the window says it is focused", |_| {
+        presence(&user)["focused"] == true
+    });
+    let second = held_number(mcp.call("fs_read", json!({"path": ".env"})));
+    until(&shell, cx, "its toast", |cx| {
+        label("toast-1", cx).is_some_and(|said| said.starts_with(&format!("Request #{second}")))
+    });
+    assert_eq!(server.notified().len(), 1);
 }
 
 #[gpui_kit::test]
@@ -285,7 +366,7 @@ fn a_request_of_another_machine_is_a_toast_answered_there(cx: &mut TestAppContex
     });
     // Any input says the user is at it.
     let middle = cx.update(|window, _| window.find("sidebar").bounds().center());
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: middle,
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-20.))),
         ..Default::default()

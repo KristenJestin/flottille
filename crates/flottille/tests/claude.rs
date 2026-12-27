@@ -1379,3 +1379,32 @@ fn a_sign_in_of_claude_forgets_the_limits_of_the_account_before() {
 
     assert_eq!(limits(&user), Value::Null);
 }
+
+#[test]
+fn a_sign_in_of_claude_lifts_the_limit_of_its_account() {
+    let user = User::with_fake_claude().with_sign_in_programs(&["claude"]);
+    user.sign_in_script(
+        "claude",
+        json!({"sign_in": {"accepts": "abc123"},
+            "turns": [{"when": "hello", "do": [{"limit": "five_hour"}]}]}),
+    );
+    project(&user);
+    let (id, after) = run(&user, "hello");
+    events_until(&user, &id, after, "agent.turn_ended");
+    let waits = || show(&user, &id)["agent"]["quota"].is_object();
+    assert!(waits());
+
+    user.call("signin.start", json!({"program": "claude"}))
+        .unwrap();
+    user.call(
+        "signin.code",
+        json!({"program": "claude", "code": "abc123"}),
+    )
+    .unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while waits() {
+        assert!(std::time::Instant::now() < deadline, "it waits on");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}

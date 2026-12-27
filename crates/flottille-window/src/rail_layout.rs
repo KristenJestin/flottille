@@ -9,8 +9,8 @@
 
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, ScrollHandle, Style, Styled as _, Window,
-    div, point, px, relative, size,
+    InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, ScrollHandle, Style,
+    Styled as _, Window, div, point, px, relative, size,
 };
 
 /// Makes the scroll area of a section, as tall as it is told, around the space of its list.
@@ -21,6 +21,9 @@ pub struct Section {
     pub heading: AnyElement,
     pub list: AnyElement,
     pub open: f32,
+    /// How far the section itself is there, 0 to 1: one that comes or goes takes its room, its
+    /// heading's and its gap's, as it does.
+    pub there: f32,
     pub area: Area,
     /// The scroll of `area`.
     pub scroll: ScrollHandle,
@@ -72,17 +75,9 @@ fn natural(element: &mut AnyElement, width: Pixels, window: &mut Window, cx: &mu
     element.layout_as_root(space, window, cx).height
 }
 
-impl IntoElement for Sections {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Sections {
     type RequestLayoutState = ();
-    type PrepaintState = (Vec<AnyElement>, Vec<Drawn>);
+    type PrepaintState = (Vec<(AnyElement, Bounds<Pixels>)>, Vec<Drawn>);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -113,33 +108,49 @@ impl Element for Sections {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> (Vec<AnyElement>, Vec<Drawn>) {
+    ) -> Self::PrepaintState {
         let width = bounds.size.width;
-        let mut room = bounds.size.height - self.gap * self.sections.len().saturating_sub(1) as f32;
+        let mut room = bounds.size.height;
         let mut laid = Vec::new();
-        for mut section in self.sections.drain(..) {
-            let heading = natural(&mut section.heading, width, window, cx);
-            room -= heading;
+        for (at, mut section) in self.sections.drain(..).enumerate() {
+            if section.there < 1. {
+                let heading = div().opacity(section.there).child(section.heading);
+                section.heading = heading.into_any_element();
+                section.open *= section.there;
+            }
+            let heading = natural(&mut section.heading, width, window, cx) * section.there;
+            let gap = match at {
+                0 => px(0.),
+                _ => self.gap * section.there,
+            };
+            room -= gap + heading;
             // Folded, nothing of it is drawn: nothing of it asks for a frame.
             let list = match section.open > 0. {
                 true => natural(&mut section.list, width, window, cx),
                 false => px(0.),
             };
-            laid.push((section, heading, list));
+            laid.push((section, gap, heading, list));
         }
         let wanted: Vec<(f32, f32)> = laid
             .iter()
-            .map(|(section, _, list)| (f32::from(*list), section.open))
+            .map(|(section, _, _, list)| (f32::from(*list), section.open))
             .collect();
         let shares = shares(f32::from(room), &wanted);
         let (mut headings, mut drawn) = (Vec::new(), Vec::new());
         let mut top = bounds.top();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for ((mut section, heading, list), share) in laid.into_iter().zip(shares) {
-                section
-                    .heading
-                    .prepaint_at(point(bounds.left(), top), window, cx);
-                headings.push(section.heading);
+            for ((mut section, gap, heading, list), share) in laid.into_iter().zip(shares) {
+                top += gap;
+                let at = point(bounds.left(), top);
+                // One that comes or goes shows no more of its heading than its room.
+                let within = match section.there < 1. {
+                    true => Bounds::new(at, size(width, heading)),
+                    false => bounds,
+                };
+                window.with_content_mask(Some(ContentMask { bounds: within }), |window| {
+                    section.heading.prepaint_at(at, window, cx);
+                });
+                headings.push((section.heading, within));
                 top += heading;
                 if section.open > 0. {
                     // A list shown whole keeps its exact height, or it would scroll by a part of a
@@ -152,7 +163,15 @@ impl Element for Sections {
                     let mut area = (section.area)(space, height);
                     natural(&mut area, width, window, cx);
                     let at = Bounds::new(point(bounds.left(), top), size(width, height));
+                    let measured = |scroll: &ScrollHandle| {
+                        (scroll.bounds().size.height, scroll.max_offset().y)
+                    };
+                    let before = measured(&section.scroll);
                     area.prepaint_at(at.origin, window, cx);
+                    // Its bar and its fades were drawn for what it hid before: one more frame, once.
+                    if measured(&section.scroll) != before {
+                        window.request_animation_frame();
+                    }
                     // The area has set how far it is scrolled, within what it now hides.
                     let from = at.origin + section.scroll.offset();
                     window.with_content_mask(Some(ContentMask { bounds: at }), |window| {
@@ -165,7 +184,6 @@ impl Element for Sections {
                     });
                     top += height;
                 }
-                top += self.gap;
             }
         });
         (headings, drawn)
@@ -177,13 +195,16 @@ impl Element for Sections {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        (headings, drawn): &mut (Vec<AnyElement>, Vec<Drawn>),
+        (headings, drawn): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for heading in headings {
-                heading.paint(window, cx);
+            for (heading, within) in headings {
+                let bounds = *within;
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    heading.paint(window, cx);
+                });
             }
             for Drawn { list, area, bounds } in drawn {
                 let bounds = *bounds;
