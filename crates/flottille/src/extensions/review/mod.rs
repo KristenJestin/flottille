@@ -672,6 +672,30 @@ impl Drop for Starting {
     }
 }
 
+/// The reviews whose pilot ended without its report and whose passes' last words are being read
+/// (`agent_ended`): they run until they are told of, so that a stop of the daemon meanwhile leaves
+/// them to [`fail_orphans`], which leaves them alone until then.
+static ENDING: crate::locks::Lock<BTreeSet<u64>> =
+    crate::locks::Lock::named("review::ENDING", BTreeSet::new());
+
+/// A review's place in `ENDING`, given back once it ended, whichever way.
+struct Ending(u64);
+
+impl Ending {
+    fn of(review: u64) -> Ending {
+        let mut ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
+        ending.insert(review);
+        Ending(review)
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
+        ending.remove(&self.0);
+    }
+}
+
 /// A running review whose pilot is gone or ended, which no `agent.ended` failed (a launch that
 /// failed once the review was written, a daemon stopped meanwhile), is failed: it would hold the
 /// session's next review back for ever. The pull requests of those it failed are returned: their
@@ -686,6 +710,11 @@ fn fail_orphans(daemon: &Daemon, reviews: &[Review]) -> Result<Vec<PullRequest>>
         if pilot.is_some_and(|pilot| !pilot.state.is_final()) {
             continue;
         }
+        let ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
+        if ending.contains(&review.id) {
+            continue;
+        }
+        drop(ending);
         let failed_now = in_space(daemon, |space| {
             let changed = space.tables().execute(
                 "UPDATE ext_review_reviews SET state = 'failed', why = ?2, ended_at = ?3 \
@@ -1663,25 +1692,29 @@ fn agent_ended(daemon: &Arc<Daemon>, data: &Value) {
         BY_THE_USER => STOPPED,
         _ => "failed",
     };
-    let ended = claim(daemon, &review, state, &reason).unwrap_or(false);
-    let silent = match ended {
-        true => unreported(daemon, review.id),
-        false => Vec::new(),
+    let ending = Ending::of(review.id);
+    let silent = unreported(daemon, review.id);
+    let ends = move |daemon: &Arc<Daemon>, review: &Review, shown: &Shown| {
+        if claim(daemon, review, state, &reason).unwrap_or(false) {
+            give_found(daemon, review, state, &reason, None, shown);
+        }
     };
-    if ended && silent.is_empty() {
-        give_found(daemon, &review, state, &reason, None, &Shown::default());
-    }
-    if silent.is_empty() && review.pull.is_none() {
-        return;
+    if silent.is_empty() {
+        ends(daemon, &review, &Shown::default());
+        if review.pull.is_none() {
+            return;
+        }
     }
     let daemon = daemon.clone();
     tokio::spawn(async move {
         // What the passes last said is masked of the secrets of their place, read here, a second at
-        // most: nothing may wait where an agent ends. Before that place is removed.
+        // most, as nothing may wait where an agent ends. It runs still meanwhile: nothing waits
+        // between its end and what is told of it.
         if !silent.is_empty() {
             let shown = Shown::read(&daemon, &silent).await;
-            give_found(&daemon, &review, state, &reason, None, &shown);
+            ends(&daemon, &review, &shown);
         }
+        drop(ending);
         if let Some(pull) = &review.pull {
             pull_request::remove(&PathBuf::from(&pull.folder), &PathBuf::from(&pull.place)).await;
         }

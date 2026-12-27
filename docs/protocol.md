@@ -3325,7 +3325,8 @@ does (#2541). The texts of the answer are then masked of the secrets of the plac
 tells of, each waited for a second at most. An agent whose place cannot be read is given by its
 `agent` (`id`, `role`, `project`, `workspace`, `parent`, `state`, `depth`), `waiting_on` and
 `needs_user`; its `line` and `doing` say its state, and that the rest `cannot be shown yet`, as does the one
-line of `agent.read`, whose `after` stays the one asked. Left out, the answer is the user's, as it
+line of `agent.read`, whose `after` stays the one asked; `can no longer be shown` once its workspace was
+removed. Left out, the answer is the user's, as it
 always was. A daemon of before refuses it as an unknown field: the door then asks without it, and
 shows the agents' states alone.
 

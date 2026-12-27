@@ -3468,3 +3468,40 @@ fn what_a_stopped_review_had_found_shows_no_secret_of_its_place() {
     let told = prompted(&user, &["[flottille:review]", "The key is"]);
     assert!(!told.contains(SECRET), "{told}");
 }
+
+#[test]
+fn a_review_whose_place_is_being_read_runs_until_it_is_told_and_no_other_starts() {
+    // A pipe is waited for two seconds, past the one a review waits for a place.
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_PINS_MS", "4000");
+    let (session, folder) = review_that_said_a_secret(&user);
+    let pilot = reviews(&user, &session)[0]["pilot"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    std::fs::remove_file(folder.join(".env")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(folder.join(".env"))
+        .status();
+    assert!(made.unwrap().success());
+
+    std::fs::write(user.path("fake/die"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while state(&user, &pilot) != "failed" {
+        assert!(Instant::now() < deadline, "its pilot never failed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Its end is not told yet: it runs, for a stop of Flottille and for a `/review` alike.
+    let (_, why) = user
+        .call("review.start", json!({"agent": session}))
+        .unwrap_err();
+    assert!(why.contains("runs already"), "{why}");
+    let all = reviews(&user, &session);
+    assert_eq!(all[0]["state"], "running", "{all:?}");
+    let told = prompted(&user, &["[flottille:review]", "ended without its findings"]);
+    assert!(told.contains("cannot be shown yet"), "{told}");
+    assert!(told.contains("it keeps failing"), "{told}");
+    let all = reviews(&user, &session);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0]["state"], "failed", "{all:?}");
+}

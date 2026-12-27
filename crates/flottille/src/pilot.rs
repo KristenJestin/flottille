@@ -41,6 +41,8 @@ const ROOM: usize = 36_000;
 /// What a line of an event keeps of each text of its data, and of its whole.
 const EVENT_TEXT: usize = 500;
 const EVENT_LINE: usize = 2_000;
+/// What ends the line of an event whose texts are left out ([`shown_data`]).
+const LEFT_OUT: &str = " (its texts: agent_read, agent_status)";
 /// How long a list of tools may be cached: it never changes.
 const LIST_TTL_MS: u64 = 24 * 3600 * 1000;
 
@@ -257,7 +259,9 @@ const TOOLS: [Definition; 11] = [
         description: "Reads the daemon's events after an event number, oldest first, and says \
             the number to ask next. With wait_seconds (at most 90) and nothing new, it waits \
             for the next event instead of answering empty, and answers empty if none comes: \
-            the way to follow agents without polling. after 0 reads from the start.",
+            the way to follow agents without polling. What an agent said or did is left out of \
+            its events, but for its reports and questions: agent_read shows it. after 0 reads \
+            from the start.",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -1002,11 +1006,80 @@ fn short(value: &Value) -> Value {
     }
 }
 
+/// The fields of an event of an agent whose text names or counts something, never words of an agent
+/// nor of the user.
+const NAMING: [&str; 24] = [
+    "agent",
+    "bot",
+    "class",
+    "deliveries",
+    "delivery",
+    "gate",
+    "id",
+    "kind",
+    "led_by",
+    "note",
+    "outcome",
+    "parent",
+    "pilot",
+    "project",
+    "provider",
+    "request",
+    "role",
+    "run",
+    "session",
+    "state",
+    "status",
+    "stop_reason",
+    "to",
+    "tool",
+];
+
+/// The events of no agent: Flottille's own, and those of the user's projects.
+const OF_NO_AGENT: [&str; 6] = [
+    "daemon.",
+    "item.",
+    "items.",
+    "project.",
+    "provider.",
+    "workspace.",
+];
+
+/// The data of `event` as this door's caller, an agent itself, reads it, and whether something of it
+/// was left out: the texts of an agent, masked of the daemon's secrets alone, not of those of its
+/// place. What an agent reports and asks stays, masked of them as it was said.
+fn shown_data(event: &flottille_core::protocol::Event) -> (Value, bool) {
+    let Some(data) = event.data.as_object() else {
+        return (Value::Null, !event.data.is_null());
+    };
+    let of_none = OF_NO_AGENT.iter().any(|of| event.name.starts_with(of));
+    if of_none && !data.get("agent").is_some_and(Value::is_string) {
+        return (event.data.clone(), false);
+    }
+    // `true`: a report of 0.7.5-beta.54 kept in clear (`late_words::UNREAD`).
+    let said: &[&str] = match event.name.as_str() {
+        _ if data.get(crate::late_words::UNREAD) == Some(&Value::Bool(true)) => &[],
+        "agent.reported" => &["text", "waits_for"],
+        "agent.asked" => &["question", "questions"],
+        _ => &[],
+    };
+    let mut shown = data.clone();
+    shown.retain(|name, value| match value {
+        _ if said.contains(&name.as_str()) => true,
+        Value::Null | Value::Bool(_) | Value::Number(_) => true,
+        Value::String(_) => NAMING.contains(&name.as_str()),
+        Value::Array(held) => NAMING.contains(&name.as_str()) && held.iter().all(Value::is_string),
+        Value::Object(_) => false,
+    });
+    let left = shown.len() < data.len();
+    (Value::Object(shown), left)
+}
+
 fn event_line(event: &flottille_core::protocol::Event) -> String {
-    cut(
-        &format!("#{} {} {}", event.seq, event.name, short(&event.data)),
-        EVENT_LINE,
-    )
+    let (data, left) = shown_data(event);
+    let line = format!("#{} {} {}", event.seq, event.name, short(&data));
+    // Said at the end of each line: a page may hold one event alone.
+    cut(&line, EVENT_LINE) + if left { LEFT_OUT } else { "" }
 }
 
 fn events_since(paths: &Paths, args: Value) -> Done {
@@ -1153,7 +1226,7 @@ mod tests {
             .map(|seq| flottille_core::protocol::Event {
                 seq,
                 at: 0,
-                name: "agent.tool_call".into(),
+                name: "item.changed".into(),
                 data: json!({"items": (0..8).map(|_| "é".repeat(400)).collect::<Vec<_>>()}),
             })
             .collect();
@@ -1229,27 +1302,95 @@ mod tests {
     }
 
     #[test]
+    fn an_event_of_an_agent_shows_none_of_its_texts_but_what_it_reports_and_asks() {
+        let line = |name: &str, data: Value| {
+            event_line(&flottille_core::protocol::Event {
+                seq: 7,
+                at: 0,
+                name: name.into(),
+                data,
+            })
+        };
+        let left_out = [
+            ("agent.message", json!({"agent": "a1", "text": "hunter2"})),
+            (
+                "agent.prompted",
+                json!({"agent": "a1", "text": "hunter2", "deliveries": ["d1"]}),
+            ),
+            (
+                "agent.tool_call",
+                json!({"agent": "a1", "raw_input": {"hunter2": 1}}),
+            ),
+            (
+                "agent.tool_served",
+                json!({"agent": "a1", "arguments": ["hunter2"]}),
+            ),
+            (
+                "run.started",
+                json!({"agent": null, "run": "r1", "line": "login hunter2"}),
+            ),
+            (
+                "memory.noted",
+                json!({"note": "N-1", "agent": "a1", "text": "hunter2"}),
+            ),
+            (
+                "workspace.removed",
+                json!({"agent": "a1", "why": "hunter2"}),
+            ),
+            ("something.new", json!({"said": "hunter2"})),
+            // Kept in clear by 0.7.5-beta.54.
+            (
+                "agent.reported",
+                json!({"agent": "a1", "text": "hunter2", "unread": true}),
+            ),
+        ];
+        for (name, data) in left_out {
+            let agent = data["agent"].is_string();
+            let said = line(name, data);
+            assert!(said.starts_with(&format!("#7 {name} ")), "{said}");
+            assert_eq!(said.contains("a1"), agent, "{said}");
+            assert!(said.ends_with(LEFT_OUT), "{said}");
+            assert!(!said.contains("hunter2"), "{said}");
+        }
+        let asked = json!({"agent": "a1", "question": "Which key?", "to": "user"});
+        for (name, data) in [
+            (
+                "agent.reported",
+                json!({"agent": "a1", "text": "All done.", "unread": "m1"}),
+            ),
+            ("agent.asked", asked),
+            ("daemon.started", json!({"version": "1.0.0", "pid": 4})),
+        ] {
+            let told = data.clone();
+            let said = line(name, data);
+            let texts = ["text", "question", "version"];
+            let text = texts.iter().find_map(|text| told[*text].as_str()).unwrap();
+            assert!(said.contains(text), "{said}");
+        }
+    }
+
+    #[test]
     fn a_long_text_of_an_event_is_cut() {
         let event = flottille_core::protocol::Event {
             seq: 7,
             at: 0,
-            name: "agent.message".into(),
+            name: "agent.reported".into(),
             data: json!({"agent": "a", "text": "é".repeat(5_000)}),
         };
         let line = event_line(&event);
-        assert!(line.starts_with("#7 agent.message "));
+        assert!(line.starts_with("#7 agent.reported "));
         assert!(line.chars().count() < 700, "{}", line.chars().count());
         assert!(line.contains("‹+"));
     }
 
     #[test]
     fn a_page_of_events_dense_in_markers_still_ends_with_its_cursor_once_shown() {
-        // What an agent said can be all markers: shown escaped, each grows, and the cursor line
+        // What an item says can be all markers: shown escaped, each grows, and the cursor line
         // after them must still be there.
         let dense = |seq: u64, marker: &str| flottille_core::protocol::Event {
             seq,
             at: 0,
-            name: "agent.message".into(),
+            name: "item.changed".into(),
             data: json!({"text": marker.repeat(500 / marker.len())}),
         };
         for marker in ["<flottille-note", "[flottille:", "</flottille-note"] {

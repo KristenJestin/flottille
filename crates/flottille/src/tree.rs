@@ -1721,19 +1721,22 @@ impl Shown {
     /// Those of the places of `agents`, read side by side: nothing waits between the words it masks
     /// ([`Shown::values`]).
     pub(crate) async fn read(daemon: &Daemon, agents: &[Agent]) -> Shown {
-        let mut places = HashMap::new();
-        for agent in agents {
-            places
-                .entry(agent.folder.clone())
-                .or_insert_with(|| crate::mcp::grant_of(daemon, agent).map(|grant| grant.place));
-        }
-        let read = places.into_iter().map(|(folder, place)| async move {
+        let places: HashMap<&PathBuf, &Agent> =
+            agents.iter().map(|agent| (&agent.folder, agent)).collect();
+        let read = places.into_values().map(|agent| async move {
             let read = |place: Place| async move { place.secrets_there().await };
-            let known = match place {
-                Ok(place) => place.at_once(read).await,
+            let known = match crate::mcp::grant_of(daemon, agent) {
+                Ok(grant) => grant.place.at_once(read).await,
                 Err(why) => Err(why),
             };
-            (folder, known)
+            let known = match known {
+                Ok(values) => Ok(values),
+                Err(why) => Err(match place_is_gone(daemon, agent).await {
+                    true => NO_LONGER.to_owned(),
+                    false => format!("{NOT_YET} ({why})"),
+                }),
+            };
+            (agent.folder.clone(), known)
         });
         Shown(futures::future::join_all(read).await.into_iter().collect())
     }
@@ -1741,16 +1744,33 @@ impl Shown {
     /// The secrets of the place of `agent`, or why its words are not shown now. An agent's folder is
     /// the root of its place.
     pub(crate) fn values(&self, agent: &Agent) -> Result<&Vec<String>, String> {
-        let known = match self.0.get(&agent.folder) {
-            Some(known) => known.as_ref().map_err(String::as_str),
-            None => Err(crate::subscriptions::NOT_READ),
-        };
-        known.map_err(|why| format!("{NOT_YET} ({why})"))
+        match self.0.get(&agent.folder) {
+            Some(known) => known.as_ref().map_err(Clone::clone),
+            None => Err(format!("{NOT_YET} ({})", crate::subscriptions::NOT_READ)),
+        }
+    }
+}
+
+/// Whether the place of `agent` is no more: its workspace was removed, or the copy of the pull request
+/// it reviewed, which goes with the review.
+pub(crate) async fn place_is_gone(daemon: &Daemon, agent: &Agent) -> bool {
+    match &agent.workspace {
+        Some(name) => daemon
+            .read(|store| store.workspace(&agent.project, name))
+            .is_ok_and(|found| found.is_none()),
+        None => {
+            agent.folder.starts_with(daemon.paths.reviews())
+                && !tokio::fs::try_exists(&agent.folder).await.unwrap_or(true)
+        }
     }
 }
 
 /// What is said of an agent's words while its place does not answer.
 const NOT_YET: &str = "cannot be shown yet, as the secrets of its place cannot be read";
+
+/// What is said of them once its place is no more ([`place_is_gone`]).
+const NO_LONGER: &str = "can no longer be shown: its place was removed, and the secrets to mask in \
+                         it with it";
 
 /// How one child, or each of them, does: a line each, with the child's last messages when `full`.
 async fn states(
@@ -2305,9 +2325,7 @@ pub(crate) async fn read_by_an_agent(
         Err(why) => Ok((
             format!("agent {}", agent.id),
             Page {
-                lines: vec![format!(
-                    "What it was told and said {why}: read it again later."
-                )],
+                lines: vec![format!("What it was told and said {why}.")],
                 after,
                 more: false,
             },

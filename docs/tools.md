@@ -2682,9 +2682,10 @@ So are three more (#2541):
 - **What the passes of a review that ended without its report last said**, given to the session it is
   of and to its lead, and in the answer of `review {action: stop}`. They are told a second later at
   most that it ended: of a pass whose place cannot be read then, that what it last said `cannot be
-  shown yet`, and that the user can read it in its conversation. Nothing is told a second time.
-- **What the outside MCP server shows** of an agent (`agent_status`, `agent_read`, `agents_list`;
-  `docs/cli.md`, "The pilot door"), whose reader is an agent. The user's window, phone and command
+  shown yet`, and that the user can read it in its conversation. Nothing is told a second time. The
+  review runs until it is told: no other starts meanwhile.
+- **What the outside MCP server shows** of an agent (`agent_status`, `agent_read`, `agents_list`,
+  `events_since`; `docs/cli.md`, "The pilot door"), whose reader is an agent. The user's window, phone and command
   line show them what the agent said, as it said it.
 - **What the memory's model reads** of a conversation (`docs/memory.md`, "The memory writer"): a
   batch waits while its place cannot be read.

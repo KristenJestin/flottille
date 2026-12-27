@@ -1981,7 +1981,9 @@ fn a_conversation_whose_place_cannot_be_read_is_written_later() {
 #[test]
 fn a_note_of_a_removed_workspace_is_filed_without_the_messages_nothing_masks() {
     let (user, _) = with_a_secret(json!({"turns": [
-        drops(1), {"when": "HELLO", "do": [{"say": "hello"}]}
+        drops(1), drops(2),
+        {"when": "NOTE", "do": [note("another"), {"say": "ok"}]},
+        {"when": "HELLO", "do": [{"say": "hello"}]}
     ]}));
     let id = root(&user, "app", "HELLO sign with the-other-secret");
     let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
@@ -1999,6 +2001,12 @@ fn a_note_of_a_removed_workspace_is_filed_without_the_messages_nothing_masks() {
 
     let given = writer_prompts(&user).concat();
     assert!(given.contains("a note"), "{given}");
-    assert!(given.contains("(not shown: the workspace"), "{given}");
+    assert!(given.contains("(1 not shown: the workspace"), "{given}");
+    // Nor to the next batch.
+    send(&user, &id, "NOTE keep it");
+    eventually("the next batch", || writer_prompts(&user).len() == 2);
+    no_note_waiting(&user);
+    let given = writer_prompts(&user).concat();
+    assert!(given.contains("NOTE keep it"), "{given}");
     assert!(!given.contains("the-other-secret"), "{given}");
 }

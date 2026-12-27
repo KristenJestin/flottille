@@ -371,8 +371,9 @@ bot's notes and a session's are never filed together.
 - the notes of the batch, each with its agent, its session's title, its place, branch, time,
   sources and outside mark;
 - the user's messages of that session since the last batch it filed (masked), so that it can quote
-  the user; left out when a workspace they may have been written in was removed, as nothing masks them
-  any more;
+  the user; what was written in a workspace removed since is withheld for good, as nothing masks it any
+  more: all of it for an agent whose workspace is gone, and what came before its move for one that goes
+  on in the project's folder. The model is told how many are;
 - the types, with their sentences;
 - the project's name, so that the clean check's refusals make sense to it.
 
@@ -437,8 +438,10 @@ reset (`design.md` §5.9). The memory turned off keeps its notes; they are filed
 The notes and the messages are masked of the secrets of the places they were said from: that of the
 note, and those its agent and its session are in (#2541). **A place that cannot be read** (`tools.md`,
 "Words said from a place that does not answer") puts the batch off, and no run is made: it is tried
-again as a batch whose run failed is, at the project's next batch or ten minutes later, however long
-the place stays silent, since that is no failure of the writer. The tab says why it waits.
+again at the project's next batch or ten minutes later, however long the place stays silent, since that
+is no failure of the writer. The tab says why it waits. It counts as the first of the three tries of a
+batch, whatever failed before it. The notes of a bot removed since have no place left: they are filed as
+they were masked when they were made, without its messages.
 
 A turn whose end the writer did not see (its events lagged) is found by a look each minute, and its
 notes filed then.
