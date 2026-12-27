@@ -275,6 +275,9 @@ pub struct Shell {
     heard_there: HashMap<String, Arc<Seen>>,
     /// What the window tells the daemon of itself: focused or not, and the session it shows.
     presence: crate::presence::Presence,
+    /// Whether this machine's events are followed: until then what rings here would not be drawn, and
+    /// the daemon is not told that the window is focused.
+    following: bool,
     seen: Arc<Seen>,
     /// What "Restart Flottille" runs, off the UI's thread: `flottille daemon stop`, after which
     /// the link starts Flottille again.
@@ -1351,12 +1354,13 @@ impl Shell {
         })
         .detach();
         presence.tell(crate::presence::State {
-            focused: window.is_window_active(),
+            focused: false,
             session: None,
         });
         let mut shell = Self {
             renders: 0,
             presence,
+            following: false,
             seen,
             restart: Arc::new(|| {
                 restart_flottille(Err(std::io::Error::other(
@@ -5039,6 +5043,9 @@ impl Shell {
                 self.set_finishing(false, cx);
                 self.waiting_for_the_daemon(false, cx);
                 self.main.update(cx, |main, cx| main.set_read(cx));
+                if !std::mem::replace(&mut self.following, true) {
+                    self.tell_window_presence(window);
+                }
                 self.read = Some(snapshot.clone());
                 self.settle_work_chosen();
                 let snapshot = self.with_elsewhere(snapshot, cx);
@@ -8507,7 +8514,7 @@ impl Shell {
             _ => None,
         };
         self.presence.tell(crate::presence::State {
-            focused: window.is_window_active(),
+            focused: self.following && window.is_window_active(),
             session,
         });
     }

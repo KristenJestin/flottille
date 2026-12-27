@@ -32,6 +32,11 @@ use crate::presence::{self, At};
 use crate::rings::{self, NotDone, Stage, Toasted};
 use crate::system_notifications::{ANSWER_WITHIN, Hears};
 
+/// Past this, the word of where the user is was long on its way, or the other machine's clock is not
+/// what it was: it may be dated wrong by as much, and is said again.
+const DATED_WITHIN: Duration = Duration::from_millis(500);
+/// How many times such a word is said again, on a link that is always slow.
+const DATED_TRIES: u32 = 3;
 /// How long another machine has to take a word of a notification: its desktop's two calls.
 const TAKEN_WITHIN: Duration = Duration::from_secs(2 * ANSWER_WITHIN.as_secs());
 /// How long the machine the user is at has to ring, before the others do.
@@ -272,13 +277,18 @@ async fn send_within(remote: &Remote, link: &Link, ring: Ring) -> Option<Result<
 }
 
 /// Says to the machine of `link`, while it lasts, when the user was last at this one: when it is
-/// made, and at each input. A machine of before refuses it, and is known as one that does not ring.
+/// made, and at each input. Its clock is asked first: the word says when that was on it, right
+/// however long it is on its way. A machine of before says none, and dates the word by when it comes;
+/// one of before that refuses it, and is known as one that does not ring.
 pub(crate) async fn say_where(remote: Arc<Remote>, link: Link) {
     let Some(mut changes) = remote.daemon().map(|daemon| daemon.presence.changes()) else {
         return;
     };
     let mut said = None;
     let mut wait = RETRY;
+    let mut late = 0;
+    // How far the other machine's clock is ahead of this one's, as it last said it.
+    let (mut asked, mut ahead) = (false, None::<i64>);
     loop {
         changes.borrow_and_update();
         let Some(last) = remote.daemon().map(|daemon| daemon.presence.last()) else {
@@ -289,14 +299,44 @@ pub(crate) async fn say_where(remote: Arc<Remote>, link: Link) {
         if let Some((at, focused)) = last
             && said != last
         {
-            let here = RingHere {
-                age_ms: now_ms().saturating_sub(at),
-                focused,
+            let word = match asked {
+                false => Ring::Over(Vec::new()),
+                true => Ring::Here(RingHere {
+                    age_ms: now_ms().saturating_sub(at),
+                    focused,
+                    at_ms: ahead.map(|ahead| at.saturating_add_signed(ahead)),
+                }),
             };
-            match send_within(&remote, &link, Ring::Here(here)).await {
+            let sent = Instant::now();
+            let answer = send_within(&remote, &link, word).await;
+            let mut dated = sent.elapsed() <= DATED_WITHIN;
+            if let Some(Ok(answer)) = &answer
+                && let Some(there) = answer["now"].as_u64()
+            {
+                // Never too far ahead: what the answer took to come back is left out.
+                let found = there as i64 - now_ms() as i64;
+                ahead = Some(match ahead {
+                    Some(known) if !dated => known.max(found),
+                    known => {
+                        let most = DATED_WITHIN.as_millis() as u64;
+                        dated = known.is_none_or(|known| known.abs_diff(found) <= most);
+                        found
+                    }
+                });
+            }
+            match answer {
+                Some(Ok(_)) if !asked => {
+                    asked = true;
+                    continue;
+                }
+                Some(Ok(_)) if !dated && late < DATED_TRIES => {
+                    late += 1;
+                    failed = true;
+                }
                 Some(Ok(_)) => {
                     said = last;
                     wait = RETRY;
+                    late = 0;
                 }
                 Some(Err(LinkError::Declined { reason, .. })) if reason == UNKNOWN_MESSAGE => {
                     remote.rings_not_there(&link.peer());
@@ -597,9 +637,12 @@ pub(crate) async fn serve(
             Ok(json!({"taken": taken}))
         }
         Ring::Over(ids) => {
-            let _one = daemon.rings.across.lock().await;
-            forget(&daemon, peer, &ids).await;
-            Ok(json!({}))
+            // With none named, only the clock is asked.
+            if !ids.is_empty() {
+                let _one = daemon.rings.across.lock().await;
+                forget(&daemon, peer, &ids).await;
+            }
+            Ok(json!({"now": now_ms()}))
         }
         Ring::Here(here) => {
             daemon.presence.told_there(&peer, here);
@@ -608,7 +651,7 @@ pub(crate) async fn serve(
                 .or_default() += 1;
             // What waits may ring there now.
             daemon.rings.over.send_modify(|count| *count += 1);
-            Ok(json!({}))
+            Ok(json!({"now": now_ms()}))
         }
         // A viewer answers nothing: nothing rings there.
         Ring::Act(_) if !matches!(role, Some(Role::Runner | Role::Controller)) => {

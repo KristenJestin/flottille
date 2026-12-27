@@ -1766,8 +1766,7 @@ const BOT_ON_DEMAND: [(&str, &str); 15] = [
     ),
     (
         "run",
-        "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
-         status\"}.",
+        "Runs one line, with no shell syntax. {\"line\": \"git -C <folder> status\"}.",
     ),
     (
         "run_status",
@@ -1819,9 +1818,9 @@ const BOT_ON_DEMAND: [(&str, &str); 15] = [
     ),
     (
         "bot_create",
-        "Creates a bot of the user's, which does not report to you. Its scope (\"all\" or \
-         projects) and mode are at most yours, and yours when left out. {\"name\": \
-         \"Iris\", \"instructions\": \"Keeps the docs.\"}.",
+        "Creates a bot of the user's, which does not report to you. Its scope and mode \
+         are at most yours, and yours when left out. machine: one of project machines. look: \
+         {\"face\": {\"head\": \"dome\", \"colour\": \"teal\"}}.",
     ),
 ];
 

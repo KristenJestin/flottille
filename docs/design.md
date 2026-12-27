@@ -2575,7 +2575,8 @@ window is closed.
 - **Where it rings.** The window tells the daemon its presence (`presence.set`: focused or not,
   and the session its page shows), on a connection it keeps open, so that a window that closes or
   dies is no longer there; it is the presence the remote design uses (`remote.md`,
-  "Notifications"), seen from this machine. **Window focused**: no system notification; the window
+  "Notifications"), seen from this machine. It says that it is focused once it follows the events:
+  what rings while it opens is the desktop's, never a toast nobody draws. **Window focused**: no system notification; the window
   draws a toast of the kit at the corner, with the same title and text and the same buttons
   (below): **Deny** (quiet) and **Allow** (primary) of a request, each choice of a question; what
   is written, is in the page: a click opens the session; it folds away after a few seconds unless hovered, and at once when the notification is

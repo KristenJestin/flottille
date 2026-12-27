@@ -602,6 +602,64 @@ fn a_machine_whose_daemon_restarts_still_knows_the_user_is_at_it() {
     assert!(there.is_empty(), "{there:?}");
 }
 
+#[test]
+fn an_old_input_said_late_does_not_move_the_user_to_its_machine() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    // An older input on the pc, then the user at the server.
+    let mut pc = at_the_pc(&desk);
+    a_moment();
+    Window::input(&desk.server.user);
+    known(&desk, "server");
+
+    // The server is busy (a disk that stalls) while the pc says again when its input was.
+    let daemon = desk.server.user.status()["pid"].as_u64().unwrap() as i32;
+    // SAFETY: kill has no memory precondition; the process is the daemon this test started.
+    unsafe { libc::kill(daemon, libc::SIGSTOP) };
+    pc.tell(true, None);
+    std::thread::sleep(Duration::from_secs(4));
+    // SAFETY: as above.
+    unsafe { libc::kill(daemon, libc::SIGCONT) };
+
+    // It has taken what the pc said, and the user is at the server still.
+    a_moment();
+    known(&desk, "server");
+    let (_, mcp) = session(&desk);
+    mcp.call("fs_read", json!({"path": ".env"}));
+    desk.at_server.desktop.wait_for(1);
+}
+
+#[test]
+fn a_ring_beside_an_old_input_said_late_rings_where_the_user_is() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let (_, mcp) = session(&desk);
+    // An older input on the pc, then the user at the server.
+    let mut pc = at_the_pc(&desk);
+    a_moment();
+    Window::input(&desk.server.user);
+    known(&desk, "server");
+
+    // The server is busy while the pc says again when its input was, and something rings as soon as
+    // it has taken it.
+    let daemon = desk.server.user.status()["pid"].as_u64().unwrap() as i32;
+    // SAFETY: kill has no memory precondition; the process is the daemon this test started.
+    unsafe { libc::kill(daemon, libc::SIGSTOP) };
+    pc.tell(true, None);
+    std::thread::sleep(Duration::from_secs(4));
+    // SAFETY: as above.
+    unsafe { libc::kill(daemon, libc::SIGCONT) };
+    std::thread::sleep(Duration::from_millis(300));
+    mcp.call("fs_read", json!({"path": ".env"}));
+
+    desk.at_server.desktop.wait_for(1);
+    a_moment();
+    let there = desk.at_pc.desktop.notified();
+    assert!(there.is_empty(), "{there:?}");
+}
+
 /// Until the pc's screen has one notification again, another than `before`: what it says.
 fn back(desk: &Desk, before: &Notified) -> Notified {
     eventually("it is back on the pc's screen", || {
@@ -649,20 +707,31 @@ fn what_a_machine_whose_daemon_was_killed_told_is_back_and_leaves_once_read() {
     let bot = bot(&desk);
     // Nobody anywhere: on both screens.
     send(&desk, &bot, "again");
-    let there = desk.at_pc.desktop.wait_for(1).remove(0);
+    desk.at_pc.desktop.wait_for(1);
     let here = desk.at_server.desktop.wait_for(1).remove(0);
+    // On the pc's screen a moment before the server hears that it is: a daemon killed in between
+    // does not know it.
+    let told = desk.server.user.path("state/flottille/rings/told.json");
+    eventually("the server knows that the pc took it", || {
+        std::fs::read_to_string(&told).is_ok_and(|told| told.contains("\"taken\""))
+    });
 
     killed(&desk.server);
-
-    let there = back(&desk, &there);
-    assert_eq!(there.body, "Merged.");
+    // Killed and back at once, it may be linked again before the pc saw that it left: the pc keeps
+    // then the notification it shows, which it takes off and shows again otherwise.
+    desk.server.wait_for("pc", "online");
+    eventually("it is on the pc's screen", || desk.at_pc.on_it().len() == 1);
+    a_moment();
+    let there = desk.at_pc.on_it();
+    assert_eq!(there.len(), 1, "{there:?}");
+    assert_eq!(there[0].body, "Merged.");
     // Its own too, the one it left closed.
     desk.at_server.desktop.wait_closed(here.id);
     eventually("its own is back", || desk.at_server.on_it().len() == 1);
 
     let read = json!({"session": bot});
     desk.server.user.call("notifications.read", read).unwrap();
-    desk.at_pc.desktop.wait_closed(there.id);
+    eventually("it left the pc", || desk.at_pc.on_it().is_empty());
     eventually("its own left", || desk.at_server.on_it().is_empty());
 }
 
@@ -1077,7 +1146,7 @@ impl Speaking {
         use flottille_link::{MachineMessage, Message, Ring, RingHere};
         let here = Ring::Here(RingHere {
             age_ms: 0,
-            focused: false,
+            ..RingHere::default()
         });
         let here = Message::Machine(MachineMessage::Ring(here));
         self.runtime.block_on(self.link.send(&here)).unwrap();
@@ -1179,7 +1248,7 @@ fn an_answer_is_taken_only_for_what_was_told_and_as_it_was_said() {
     // From now on the user is at the pc.
     let here = flottille_link::Ring::Here(flottille_link::RingHere {
         age_ms: 0,
-        focused: false,
+        ..Default::default()
     });
     let here = flottille_link::Message::Machine(flottille_link::MachineMessage::Ring(here));
     speaking

@@ -18,7 +18,8 @@ it (`docs/design.md` §3, §11).
   daemon started while another still holds the store (one whose runtime folder was removed, which
   is stopping its agents) waits for it to exit before it opens the store: it never kills, settles
   or resumes the agents of a daemon still alive, and it takes over, as at any start, what that one
-  left.
+  left. Meanwhile `daemon.held-up`, in the runtime folder, holds its pid and the other's: a client
+  says so rather than take it for a slow start (`docs/cli.md`).
 - The daemon and its agents end with the user's last session, unless `loginctl enable-linger` keeps
   the runtime folder. The socket and the lock carry the sticky bit, so that a cleanup of files
   untouched for 6 hours does not remove them.
@@ -4157,7 +4158,8 @@ machine, which this daemon tells that machine; none for another page). Answers `
 belongs to **the connection that tells it** and goes with it: a window that closes, or dies, is no
 longer there, and the daemon counts the user as away. The window says it again on any change, and
 every 30 seconds, so that a daemon that started again is told; a focus not said again for 75 seconds
-(a window that hangs) counts as away. Only a client of this machine (`local`). With a focused window
+(a window that hangs) counts as away. A client says it is focused once it follows the events
+(`events.watch`), which is how it hears of what to draw. Only a client of this machine (`local`). With a focused window
 the daemon sends no system notification: it says `notification.rang` (`docs/events.md`) and the
 window draws a toast; for the session the window shows, it rings nothing (`docs/design.md`, §11).
 

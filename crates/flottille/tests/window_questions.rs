@@ -501,6 +501,11 @@ fn a_session_s_waiting_message_and_answers_keep_their_buttons(cx: &mut TestAppCo
     until(&shell, cx, "the answer waits", |cx| {
         label(waits_of(ask), cx).as_deref() == Some(WAITS)
     });
+    // They read as waiting once sent; their buttons name the delivery that holds them, which the
+    // daemon's next word gives.
+    until(&shell, cx, "the answer's delivery is known", |cx| {
+        has(queued_button(&answers, "send-now"), cx)
+    });
     settle(cx);
     for key in [&message, &answers] {
         for which in ["send-now", "edit", "cancel"] {
@@ -1334,6 +1339,11 @@ fn ctrl_enter_in_the_field_of_something_else_sends(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-enter");
     until(&shell, cx, "the answer went", |cx| {
         card.read_with(cx, |card, cx| card.is_sent(cx))
+    });
+    // The card leaves the dock when the conversation says that it was answered, after the daemon's
+    // answer to this window or before it.
+    until(&shell, cx, "the card left the dock", |cx| {
+        page.read_with(cx, |page, cx| page.ask_dock().read(cx).shown().is_none())
     });
     settle(cx);
     assert!(

@@ -28,6 +28,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import java.time.Instant
 import java.time.ZoneOffset
+import org.flottille.app.ui.Palette
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
@@ -547,6 +548,7 @@ class QuotesTest {
 
         assertEquals("Done. See main.rs and the notes.", clipboard())
         rule.onNode(hasTestTag("toast") and (hasText(COPIED, substring = true) or hasAnyDescendant(hasText(COPIED, substring = true)))).assertExists()
+        rule.assertToast(COPIED, Palette.Dark, failed = false)
     }
 
     private fun clipboard(): String? =
