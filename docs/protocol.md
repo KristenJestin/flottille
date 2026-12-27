@@ -3201,8 +3201,8 @@ else `reset_at` (null when it is not known), `resume`, whether it goes on by its
 `limit`, the limit's name (`Weekly`, `5-hour`, `Opus`; null when it is not known), `account`, the
 account it is of (`Claude`, `Claude · work`), `tried_at`, when its last try was refused, `again_at`,
 when one refused alone tries again, and `waiting`, how many things came for it meanwhile, the user's
-messages aside. `limit_near` of a session's line is null, else the window of its account used the most,
-from 90%: `limit`, `used` (percent), `reset_at`, `account`.
+messages aside. `limit_near`, on a session's line only while there is one, is the window of its account used the
+most, from 90%: `limit`, `used` (percent), `reset_at`, `account`.
 
 #### `agent.quota_try`
 

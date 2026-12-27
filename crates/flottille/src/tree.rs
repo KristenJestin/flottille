@@ -4785,8 +4785,6 @@ pub(crate) fn summary_known(
         "compacting": !hushed && crate::compaction::running(daemon, &agent.id),
         // It waits for its quota's reset (`docs/design.md` §5.9): when, and whether it resumes.
         "quota": crate::quota::shown_of(daemon, agent, known.quota.get(&agent.id)),
-        // The limit of its account it comes near, said once by a quiet line of its page.
-        "limit_near": crate::quota::near(daemon, agent, known.quota.get(&agent.id)),
         // What it is about, derived from what it took in hand and kept as last said
         // (`subject::said`): `null` while it held nothing.
         "subject": crate::subject::said(daemon, agent, said),
@@ -4807,6 +4805,11 @@ pub(crate) fn summary_known(
     // alone, a child's is its `title`.
     if let Some(title) = known.titles.get(&agent.id) {
         said["shown_title"] = title.as_str().into();
+    }
+    // The limit of its account it comes near, which its page says once: only then, as below.
+    let near = crate::quota::near(daemon, agent, known.quota.get(&agent.id));
+    if !near.is_null() {
+        said["limit_near"] = near;
     }
     // A bot that tidies its memory, which its composer says, and whether what the user writes
     // waits for it (`docs/bots.md`, "Its compaction"): only then, every other row goes without.
