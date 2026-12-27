@@ -3,7 +3,8 @@
 Every change the daemon makes emits an event. Events are stored, numbered, and streamed to the
 subscribers of `events.watch` (`docs/protocol.md`); `flottille watch [--after <n>]` prints them,
 one JSON object per line. This file is the contract: an event is added here with the code that
-emits it.
+emits it, and in the table of `crates/flottille-window/src/refresh.rs`, which says the lists it has
+an open window read again.
 
 ## Shape
 
@@ -745,6 +746,12 @@ face do not change. `tidying` of `agent.tree` says the same.
 `{"bot", "agent", "task"}` (`agent` the bot's id, `task` as `bot.tasks` gives it): the bot added,
 moved, attached sessions to, detached sessions from or reopened one of its tasks, or a watch of it
 was opened or ended (`docs/bots.md`, "Its tasks").
+
+### `bot_listen.changed`
+
+`{"bot", "agent"}` (`agent` the bot's id): what the bot listens to changed, or something was heard of
+it (`docs/bots.md`, "What it listens to"): `bot.listens` gives it as it is now. One that says
+something was heard takes the place, in the store, of the last one that did.
 
 ### `bot.task_card`, `bot.task_dropped`
 
@@ -1661,6 +1668,7 @@ activity.
 | `agent` | The session. |
 | `state` | `written` or `none`. |
 | `why` | Why there is none; `null` when written. |
+| `waits` | `true` when its words wait for its place to answer (`docs/tools.md`, "Words said from a place that does not answer"): another event follows once they came or are lost. |
 
 #### `agent.released`
 
@@ -1790,6 +1798,8 @@ lists it (`docs/cli.md`), and a pilot sees it with `events_since`.
 |---|---|
 | `agent` | |
 | `text` | Its report, masked. |
+| `unread` | Only when its place did not answer as it reported, so that its words could not be masked: a mark. `text` says why they wait (`docs/tools.md`, "Words said from a place that does not answer"). |
+| `words_of` | Only in the event that says the words of an earlier one, or that they no longer come: the mark of that one. It is the agent's last report only when it made none since that one. |
 | `waits_for` | Only when a session a bot leads gave it: the bot's own act its finished work waits for (`merge #12`), masked. |
 
 #### `agent.told`
@@ -1822,6 +1832,7 @@ closed by it.
 | `to` | `user`, `parent` or `pilot`. |
 | `pilot` | With `to` `pilot`: the pilot's id; `null` otherwise. |
 | `moved_from` | Present on a question to the pilot moved to the user: the pilot's id. |
+| `unread`, `words_of` | As in `agent.reported`: a question whose words wait for its place to answer, and the one asked again with them, which closes the first (`agent.answered`, `why` `shown`). |
 | `offline` | Present on a question that went to the user because the machine of the agent of another machine that started the session (its parent or its pilot) was not linked: that machine's name (`docs/remote.md`, "Where a question goes when the parent is off"). |
 
 #### `agent.pilot_told`
@@ -1888,6 +1899,12 @@ The user detached a session from the agent that started it (`agent.detach`): `la
 | `agent` | The session. |
 | `from` | The agent it was detached from. |
 
+#### `agent.stood_in`
+
+An agent of another machine called a session of this one for the first time: it is kept here as
+`<its id>@<its machine's key>`, shown nowhere but on the requests and in the leaves it makes. Its
+`data` is empty. It is stored, and not sent to the subscribers as it comes.
+
 #### `agent.claimed`
 
 The user wrote to a routine's run (`agent.send`): the session is theirs from now on, a row of their
@@ -1913,7 +1930,7 @@ across a bot's compaction (`questions_kept`).
 | Field | |
 |---|---|
 | `agent` | |
-| `why` | `replaced` or `resumed`, when that is why; `taken`, the answer of the card of `asked`, told before, reached the agent; `passed on`, whoever leads the session answered it; absent otherwise. |
+| `why` | `replaced` or `resumed`, when that is why; `taken`, the answer of the card of `asked`, told before, reached the agent; `passed on`, whoever leads the session answered it; `shown`, `asked` only said that its words waited, and was asked again with them; `lost`, those words never came; absent otherwise. |
 | `asked` | The number of the one `agent.asked` event it answers: with `agent.answer`, and when the agent took an answer while other asks still wait (one event for each answered). Without it, none waits any more. |
 | `message` | With `asked`: the delivery of the user's message that answered it. |
 | `by` | `agent` when the agent said that `message` answered `asked` (`ask`, `answered`); absent otherwise. |

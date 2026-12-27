@@ -196,8 +196,17 @@ pub async fn send(
     place: &[(String, PathBuf)],
     testing: Testing,
 ) -> Result<Value, String> {
-    let (sent, snapshots) =
-        send_placing(daemon, machine, launch, project, place, testing, || ()).await;
+    let mut snapshots = Snapshots::of(launch);
+    let mut sent = Ok(Value::Null);
+    for (_, folder) in place {
+        if let Err(why) = snapshots.take(folder).await {
+            sent = Err(why.into());
+            break;
+        }
+    }
+    if sent.is_ok() {
+        sent = send_placing(daemon, machine, project, place, &snapshots, testing, || ()).await;
+    }
     snapshots.remove().await;
     sent.map_err(|unplaced| match unplaced {
         Unplaced::Refused(why) | Unplaced::Cut(why) => why,
@@ -219,62 +228,81 @@ impl From<String> for Unplaced {
     }
 }
 
-/// [`send`], `placing` called once the code is there, as its workspace is asked; the snapshots
-/// left for the caller to remove, once it recorded what it must at once.
-pub(crate) async fn send_placing<'a>(
+/// [`send`] of the `snapshots` taken of `place`, one for each of its repositories in their order,
+/// `placing` called once the code is there, as its workspace is asked; the snapshots are the
+/// caller's to remove, once it recorded what it must at once.
+pub(crate) async fn send_placing(
     daemon: &Arc<Daemon>,
     machine: &str,
-    launch: &str,
     project: &str,
-    place: &'a [(String, PathBuf)],
+    place: &[(String, PathBuf)],
+    snapshots: &Snapshots,
     testing: Testing,
     placing: impl FnOnce(),
-) -> (Result<Value, Unplaced>, Snapshots<'a>) {
-    let mut snapshots = Snapshots {
-        launch: launch.to_owned(),
-        folders: Vec::new(),
-    };
-    let remote = match remote_of(daemon) {
-        Ok(remote) => remote,
-        Err(why) => return (Err(why.into()), snapshots),
-    };
-    let (link, key) = match remote.link_to(machine) {
-        Ok(link) => link,
-        Err(why) => return (Err(why.into()), snapshots),
-    };
-    match stored(daemon.read(|store| store.travels("out", None, launch))) {
-        Ok(travels) if travels.is_empty() => {}
-        Ok(_) => {
-            let why = format!("launch {launch} was sent already");
-            return (Err(why.into()), snapshots);
-        }
-        Err(why) => return (Err(why.into()), snapshots),
+) -> Result<Value, Unplaced> {
+    let launch = &snapshots.launch;
+    let remote = remote_of(daemon)?;
+    let (link, key) = remote.link_to(machine)?;
+    if !stored(daemon.read(|store| store.travels("out", None, launch)))?.is_empty() {
+        return Err(format!("launch {launch} was sent already").into());
     }
-    let sent = send_place(
+    send_place(
         daemon,
         &remote,
         (&link, &key, machine),
-        launch,
         project,
         place,
+        snapshots,
         &testing,
-        &mut snapshots.folders,
         placing,
     )
-    .await;
-    (sent, snapshots)
+    .await
 }
 
-/// The snapshots made of a place for a launch, whose refs are removed once it is sent.
-pub(crate) struct Snapshots<'a> {
+/// The snapshots made of the repositories of a place for a launch, whose refs are removed once it
+/// is sent or its workspace made.
+pub(crate) struct Snapshots {
     launch: String,
-    folders: Vec<&'a Path>,
+    made: Vec<(PathBuf, bundle::Snapshot)>,
 }
 
-impl Snapshots<'_> {
+impl Snapshots {
+    pub(crate) fn of(launch: &str) -> Snapshots {
+        Snapshots {
+            launch: launch.to_owned(),
+            made: Vec::new(),
+        }
+    }
+
+    /// The repository at `folder` as it is, its uncommitted work with it.
+    pub(crate) async fn take(&mut self, folder: &Path) -> Result<bundle::Snapshot, String> {
+        let snapshot = bundle::snapshot(folder, &self.launch).await?;
+        self.made.push((folder.to_owned(), snapshot.clone()));
+        Ok(snapshot)
+    }
+
+    /// The repository at `folder` at `commit`, where `branch` starts, nothing uncommitted with it.
+    pub(crate) async fn start(
+        &mut self,
+        folder: &Path,
+        branch: &str,
+        commit: &str,
+    ) -> Result<(), String> {
+        let snapshot = bundle::start(folder, &self.launch, branch, commit).await?;
+        self.made.push((folder.to_owned(), snapshot));
+        Ok(())
+    }
+
+    /// Has each of them travel as `branch`, whatever branch it was taken on.
+    pub(crate) fn named(&mut self, branch: &str) {
+        for (_, snapshot) in &mut self.made {
+            snapshot.branch = branch.to_owned();
+        }
+    }
+
     pub(crate) async fn remove(self) {
         let launch = &self.launch;
-        for folder in self.folders {
+        for (folder, _) in &self.made {
             if let Err(error) = bundle::remove_ref(folder, &bundle::outgoing_ref(launch)).await {
                 eprintln!(
                     "flottille daemon: the snapshot of launch {launch} in {} is kept: {error}",
@@ -286,23 +314,22 @@ impl Snapshots<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_place<'a>(
+async fn send_place(
     daemon: &Arc<Daemon>,
     remote: &Remote,
     (link, key, machine): (&Link, &PublicKey, &str),
-    launch: &str,
     project: &str,
-    place: &'a [(String, PathBuf)],
+    place: &[(String, PathBuf)],
+    snapshots: &Snapshots,
     testing: &Testing,
-    snapshotted: &mut Vec<&'a Path>,
     placing: impl FnOnce(),
 ) -> Result<Value, Unplaced> {
+    let launch = snapshots.launch.as_str();
     let mut sent = Vec::new();
     let mut records = Vec::new();
     let mut branch = None;
-    for (index, (repository, folder)) in place.iter().enumerate() {
-        let snapshot = bundle::snapshot(folder, launch).await?;
-        snapshotted.push(folder);
+    let taken = place.iter().zip(&snapshots.made);
+    for (index, ((repository, folder), (_, snapshot))) in taken.enumerate() {
         branch.get_or_insert_with(|| snapshot.branch.clone());
         let asked = GitRepository {
             project: project.to_owned(),
@@ -310,6 +337,12 @@ async fn send_place<'a>(
             launch: Some(launch.to_owned()),
         };
         let has = ask(remote, link, Git::Has(asked)).await?;
+        // What a shallow clone lacks, only a machine that has the repository may have.
+        let shallow = bundle::shallow(folder).await;
+        let lacking = || bundle::unshallow(&folder.display().to_string());
+        if shallow && has["commits"].is_null() {
+            return Err(lacking().into());
+        }
         let has: Vec<String> = serde_json::from_value(has["commits"].clone()).unwrap_or_default();
         let scratch = scratch()?;
         let file = scratch.path().join("bundle");
@@ -337,7 +370,12 @@ async fn send_place<'a>(
             sha256,
             back: false,
         };
-        offer_on(remote, link, offer).await?;
+        offer_on(remote, link, offer)
+            .await
+            .map_err(|why| match shallow {
+                true => format!("{why}; {}", lacking()),
+                false => why,
+            })?;
         records.push(Travel {
             way: "out".into(),
             machine: hex(key.as_bytes()),
@@ -633,6 +671,7 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         stream(&remote, &from, fetch, received).await;
         return;
     }
+    let place = matches!(git, Git::Place(_));
     // The launch the code is for: one this machine's gate did not refuse, waiting for its code.
     let named = match &git {
         Git::Has(asked) => asked.launch.clone(),
@@ -695,6 +734,7 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
         Some(launch) => localised(git, &launch.project),
         None => git,
     };
+    let sent = launch.clone();
     let answer = match git {
         Git::Fetch(_) => unreachable!("served above"),
         Git::Has(asked) => has(&daemon, &asked).await,
@@ -736,6 +776,16 @@ pub(crate) async fn serve(remote: Arc<Remote>, link: Link, received: Received, g
             },
         },
     };
+    if let (Some(launch), Err(why)) = (&sent, &answer) {
+        eprintln!(
+            "flottille daemon: the code of launch {} from {name} is not taken: {why}",
+            launch.launch
+        );
+        // Its machine sends it no more, and nothing is started of it.
+        if place {
+            crate::launches::forget_unplaced(&daemon, launch).await;
+        }
+    }
     received.answer(answer);
     // Its machine was told meanwhile that this launch, or another of its own, never came: nothing
     // of it stays.
@@ -943,17 +993,24 @@ fn received_before(folder: &Path) -> Result<bool, String> {
     }
 }
 
+/// [`received_before`] of the repository at `path` of the project folder `root`, looked at off the
+/// runtime's thread, refused when it leads out of it.
+async fn received_inside(root: &Path, folder: &Path, path: &str) -> Result<bool, String> {
+    let (of, at, path) = (root.to_owned(), folder.to_owned(), path.to_owned());
+    git::held::read_in(root, Class::Read, move || {
+        if !projects::stays_inside(&of, &path) {
+            return Err(format!("{path} leads outside the project folder"));
+        }
+        received_before(&at)
+    })
+    .await?
+}
+
 /// `Has`: the commits of the repository's branches and of `refs/flottille/machines/*`.
 async fn has(daemon: &Daemon, asked: &GitRepository) -> Result<Value, String> {
     let (root, folder) = repository_of(daemon, &asked.project, &asked.repository)?;
     // A repository behind a link out of the project is not one of it: its commits are not listed.
-    if !projects::stays_inside(&root, &asked.repository) {
-        return Err(format!(
-            "{} leads outside the project folder",
-            asked.repository
-        ));
-    }
-    if !received_before(&folder)? {
+    if !received_inside(&root, &folder, &asked.repository).await? {
         return Ok(json!({"commits": null}));
     }
     let listed = git::output(
@@ -1003,28 +1060,25 @@ async fn offered(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    // Waited for before the lock every launch needs.
+    git::held::answers(&root).await?;
     let _taking = TAKING.lock().await;
     // Checked here, right before anything is made, and not only when the launch was classed: a
     // link planted since then leads out all the same.
-    if !projects::stays_inside(&root, &offer.repository) {
-        return Err(format!(
-            "{} leads outside the project folder",
-            offer.repository
-        ));
-    }
-    let before = received_before(&folder)?;
+    let before = received_inside(&root, &folder, &offer.repository).await?;
     if playing_slow_receive() {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     let received = if before {
         bundle::receive(&folder, &file, &machine, &offer.launch).await?
     } else {
-        if folder.exists() {
-            std::fs::remove_dir(&folder)
-                .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
-        } else {
-            folders_inside(&root, &offer.repository)?;
-        }
+        let (at, of, path) = (folder.clone(), root.clone(), offer.repository.clone());
+        let room = move || match at.exists() {
+            true => std::fs::remove_dir(&at)
+                .map_err(|error| format!("cannot make {}: {error}", at.display())),
+            false => folders_inside(&of, &path),
+        };
+        git::held::read_in(&root, Class::Read, room).await??;
         bundle::clone(&folder, &file, &machine, &offer.launch).await?
     };
     eprintln!(
@@ -1124,6 +1178,11 @@ async fn placed(
     launch: Option<crate::launches::Launch>,
 ) -> Result<Value, String> {
     let machine = hex(from.as_bytes());
+    // A workspaces' folder that does not answer is waited for before the lock every launch needs, and
+    // refused at once under it.
+    if let Ok(project) = projects::load_project(daemon, &place.project) {
+        let _ = git::held::answers(&project.workspaces_root).await;
+    }
     let placing = PLACING.lock().await;
     let travels = stored(daemon.read(|store| store.travels("in", Some(&machine), &place.launch)))?;
     let made = place_travels(daemon, &machine, name, &place, &travels, launch.as_ref()).await;
@@ -1174,7 +1233,7 @@ async fn place_travels(
         folders.push(PathBuf::from(&travel.folder));
     }
     let branch = free_everywhere(&folders, &place.branch).await?;
-    let workspace = free_name(daemon, &place.project, &branch)?;
+    let workspace = free_name(daemon, &place.project, &branch).await?;
     let asked = flottille_core::protocol::WorkspaceCreate {
         project: place.project.clone(),
         name: workspace.clone(),
@@ -1188,10 +1247,13 @@ async fn place_travels(
     let travelled = Travelled {
         from: name.to_owned(),
         repositories,
+        bases: launch.map(crate::launches::bases_of).unwrap_or_default(),
         setup: launch.is_some(),
     };
     let read = launch.and_then(crate::launches::services_read);
-    let made = workspaces::create_from(daemon.clone(), asked, Some(travelled), read.as_deref())
+    let brought = BTreeMap::new();
+    let read = read.as_deref();
+    let made = workspaces::create_from(daemon.clone(), asked, Some(travelled), brought, read)
         .await
         .map_err(|failure| failure.message)?;
     stored(daemon.write(|store| {
@@ -1268,7 +1330,7 @@ async fn free_everywhere(folders: &[PathBuf], wanted: &str) -> Result<String, St
 /// A workspace name of the project made of `branch`, free: its letters, digits, dots, dashes and
 /// underscores, the others dashes, `-2`, `-3`… when it is taken, or names the project folder
 /// (`main`, which a project just made for a launch has no branch of).
-fn free_name(daemon: &Daemon, project: &str, branch: &str) -> Result<String, String> {
+async fn free_name(daemon: &Daemon, project: &str, branch: &str) -> Result<String, String> {
     let mut base: String = branch
         .chars()
         .map(|c| match c {
@@ -1289,9 +1351,12 @@ fn free_name(daemon: &Daemon, project: &str, branch: &str) -> Result<String, Str
             1 => base.clone(),
             n => format!("{base}-{n}"),
         };
-        let taken = flottille_core::workspace::reserved(&name).is_some()
-            || stored(daemon.read(|store| store.workspace(project, &name)))?.is_some()
-            || std::fs::symlink_metadata(root.join(&name)).is_ok();
+        let at = root.join(&name);
+        let there = move || std::fs::symlink_metadata(at).is_ok();
+        let there = git::held::read_in(&root, Class::Read, there).await?;
+        let taken = there
+            || flottille_core::workspace::reserved(&name).is_some()
+            || stored(daemon.read(|store| store.workspace(project, &name)))?.is_some();
         if !taken && flottille_core::project::valid_name(&name) {
             return Ok(name);
         }

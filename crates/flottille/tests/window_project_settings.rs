@@ -15,6 +15,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::project_settings::{ProjectSettingsPage, Reveal};
+use flottille_window::providers::next_read;
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
@@ -1646,7 +1647,7 @@ fn the_tabs_sit_under_the_header_with_the_page_s_usual_space(cx: &mut TestAppCon
     let page = open_settings(&shell, "app", cx);
     let settings = said_nothing(&user, "app");
     page.update_in(cx, |page, window, cx| {
-        page.answered(Ok(settings), None, window, cx)
+        page.answered(next_read(), Ok(settings), None, window, cx)
     });
     settle(cx);
 
@@ -1674,7 +1675,7 @@ fn a_notice_above_the_tabs_unfolds_and_folds_away_with_its_space(cx: &mut TestAp
     let page = open_settings(&shell, "app", cx);
     let settings = said_nothing(&user, "app");
     page.update_in(cx, |page, window, cx| {
-        page.answered(Ok(settings), None, window, cx)
+        page.answered(next_read(), Ok(settings), None, window, cx)
     });
     settle(cx);
     let usual = f32::from(gpui_design_system::space::LG);
@@ -1683,7 +1684,13 @@ fn a_notice_above_the_tabs_unfolds_and_folds_away_with_its_space(cx: &mut TestAp
 
     // A settings read that fails says so above the tabs: the notice unfolds, the tabs slide down.
     page.update_in(cx, |page, window, cx| {
-        page.answered(Err("the store is busy".into()), None, window, cx)
+        page.answered(
+            next_read(),
+            Err("the store is busy".into()),
+            None,
+            window,
+            cx,
+        )
     });
     run_for(gpui_design_system::motion::PANEL / 2, cx);
     let midway = top(cx, "project-settings-tabs");
@@ -1705,7 +1712,7 @@ fn a_notice_above_the_tabs_unfolds_and_folds_away_with_its_space(cx: &mut TestAp
     // Read again, it folds away with its space: the tabs slide back under the header.
     let settings = said_nothing(&user, "app");
     page.update_in(cx, |page, window, cx| {
-        page.answered(Ok(settings), None, window, cx)
+        page.answered(next_read(), Ok(settings), None, window, cx)
     });
     run_for(gpui_design_system::motion::PANEL / 2, cx);
     let midway = top(cx, "project-settings-tabs");

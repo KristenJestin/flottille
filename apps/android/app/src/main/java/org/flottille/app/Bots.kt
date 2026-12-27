@@ -175,7 +175,7 @@ private fun PlainAvatar(phone: Phone?, bot: Bot, size: Dp, modifier: Modifier = 
 
 /** A press fades the fill in over [Motion.HOVER]. */
 @Composable
-private fun pressed(source: MutableInteractionSource): Color {
+internal fun pressed(source: MutableInteractionSource): Color {
     val palette = LocalPalette.current
     val down by source.collectIsPressedAsState()
     val fill by animateColorAsState(if (down) palette.sel else palette.sel.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "press fill")
@@ -237,13 +237,15 @@ internal fun runningAgents(children: List<org.flottille.core.Child>, bot: String
  * A bot's rail, the window's, as a sheet from its page's header (`docs/bots.md`, "Its rail"): its
  * open tasks, what waits for the user first, then its agents. Its sections are unfolded at first and
  * all in sight at once, each scrolling inside past its share of the sheet; each task is folded under
- * its line. A section the user folds stays so for that bot.
+ * its line. A section the user folds stays so for that bot. What it listens to is a third, there only
+ * while it listens to something.
  */
 @Composable
 internal fun BotRail(
     tasks: List<Task>,
     children: List<org.flottille.core.Child>,
     bot: String,
+    listening: Listening,
     onOpen: (String, String) -> Unit,
     onLink: (String) -> Unit = {},
     onFile: (FileLink) -> Unit = {},
@@ -266,12 +268,13 @@ internal fun BotRail(
             }
             Unfolding(agents, id = { it.agent }) { AgentLine(it) }
         },
+        RailPart("Listens to", listening.listens.size, "rail-listens", present = listening.listens.isNotEmpty()) { ListenLines(listening) },
     )
     RailSections(sections, bot, Modifier.fillMaxWidth().padding(horizontal = Space.Lg).testTag("bot-rail"))
 }
 
-/** A section of the rail: its name, how many it holds and what is under it. */
-private class RailPart(val title: String, val count: Int, val tag: String, val content: @Composable () -> Unit)
+/** A section of the rail: its name, how many it holds and what is under it; it unfolds as it becomes [present], and folds away. */
+private class RailPart(val title: String, val count: Int, val tag: String, val present: Boolean = true, val content: @Composable () -> Unit)
 
 /** The folds of the bots' rails, kept on the phone under `<section>:<bot>`. */
 private const val RAIL_FOLDS = "rail-sections"
@@ -286,7 +289,7 @@ private fun RailSections(sections: List<RailPart>, bot: String, modifier: Modifi
     val folds = remember(context) { Folds(context, RAIL_FOLDS) }
     val opens = sections.map { folds.isOpen("${it.tag}:$bot", default = true) }
     val unfolded = sections.mapIndexed { at, part ->
-        animateFloatAsState(if (opens[at]) 1f else 0f, Motion.spec(Motion.PANEL), label = "${part.tag} unfolded")
+        animateFloatAsState(if (opens[at] && part.present) 1f else 0f, Motion.spec(Motion.PANEL), label = "${part.tag} unfolded")
     }
     Layout(
         content = {
@@ -294,9 +297,11 @@ private fun RailSections(sections: List<RailPart>, bot: String, modifier: Modifi
                 // Folded, nothing of it is drawn.
                 val drawn by remember(unfolded[at]) { derivedStateOf { unfolded[at].value > 0f } }
                 Box(Modifier.layoutId(at to false)) {
-                    RailHeading(part, opens[at]) { folds.toggle("${part.tag}:$bot", default = true) }
+                    Folding(part.present) {
+                        RailHeading(part, opens[at]) { folds.toggle("${part.tag}:$bot", default = true) }
+                    }
                 }
-                if (opens[at] || drawn) {
+                if (opens[at] && part.present || drawn) {
                     val scroll = rememberScrollState()
                     Column(
                         Modifier
@@ -407,7 +412,7 @@ private fun AgentLine(agent: org.flottille.core.Child) {
 
 /** [content], unfolding and fading in when it becomes [visible], folding away when it no longer is. */
 @Composable
-private fun Folding(visible: Boolean, content: @Composable () -> Unit) {
+internal fun Folding(visible: Boolean, content: @Composable () -> Unit) {
     val state = remember { MutableTransitionState(visible) }
     state.targetState = visible
     Folding(state, content)
@@ -435,18 +440,19 @@ private fun Folding(state: MutableTransitionState<Boolean>, content: @Composable
 /**
  * Rows that unfold and fade in as they come, and fold away and fade out as they leave, a row leaving
  * drawn as it last was until its fold ends. Those there when it is first drawn are simply there.
+ * One that comes goes under the others, or over them when the [newestFirst] is.
  */
 @Composable
-private fun <T> Unfolding(items: List<T>, id: (T) -> String, row: @Composable (T) -> Unit) {
+internal fun <T> Unfolding(items: List<T>, id: (T) -> String, newestFirst: Boolean = false, row: @Composable (T) -> Unit) {
     val ids = items.map(id).toSet()
     val first = remember { ids }
     // What each row last was and the order the rows came in.
     val last = remember { mutableMapOf<String, T>() }
     val order = remember { mutableListOf<String>() }
     val shown = remember { mutableMapOf<String, MutableTransitionState<Boolean>>() }
-    items.forEach {
+    (if (newestFirst) items.asReversed() else items).forEach {
         last[id(it)] = it
-        if (id(it) !in order) order += id(it)
+        if (id(it) !in order) order.add(if (newestFirst) 0 else order.size, id(it))
     }
     order.toList().forEach { each ->
         key(each) {

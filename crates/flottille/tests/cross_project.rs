@@ -247,7 +247,11 @@ fn an_accepted_launch_starts_a_led_root_of_the_other_project_in_its_place() {
     let user = user();
     let (lead, mcp) = lead(&user, "auto");
 
-    let (session, _) = started_in_kit(&user, &mcp, json!({"new_workspace": "fonts"}));
+    let (session, _) = started_in_kit(
+        &user,
+        &mcp,
+        json!({"base": "base branch", "new_workspace": "fonts"}),
+    );
 
     let agent = shown(&user, &session);
     assert_eq!(agent["project"], "kit", "{agent}");
@@ -709,7 +713,11 @@ fn the_reminder_of_a_session_led_in_another_project_never_invites_removing_a_wor
         json!({"project": "app", "name": "fonts"}),
     )
     .unwrap();
-    let (session, _) = started_in_kit(&user, &mcp, json!({"new_workspace": "fonts"}));
+    let (session, _) = started_in_kit(
+        &user,
+        &mcp,
+        json!({"base": "base branch", "new_workspace": "fonts"}),
+    );
     eventually("the pilot woken", || {
         !delivered(&user, &lead, "session-turn-ended").is_empty()
     });
@@ -838,7 +846,10 @@ fn the_card_of_a_launch_in_another_project_says_the_services_of_that_project_s_s
     .unwrap();
     let (_, mcp) = lead(&user, "auto");
 
-    held(&mcp.call("agent_launch", in_kit(json!({"new_workspace": "fonts"}))));
+    held(&mcp.call(
+        "agent_launch",
+        in_kit(json!({"base": "base branch", "new_workspace": "fonts"})),
+    ));
 
     let says = requests(&user)[0]["says"].to_string();
     assert!(says.contains("the service db"), "{says}");
@@ -853,7 +864,10 @@ fn a_setup_step_the_gate_refuses_in_the_other_project_refuses_the_launch() {
     std::fs::write(&file, text).unwrap();
     let (_, mcp) = lead(&user, "auto");
 
-    let refused = mcp.call("agent_launch", in_kit(json!({"new_workspace": "fonts"})));
+    let refused = mcp.call(
+        "agent_launch",
+        in_kit(json!({"base": "base branch", "new_workspace": "fonts"})),
+    );
 
     assert!(refused.error, "{}", refused.text);
     assert!(refused.text.starts_with("refused: "), "{}", refused.text);

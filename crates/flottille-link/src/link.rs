@@ -209,6 +209,15 @@ pub enum MachineMessage {
     /// the receiver renames the copy the sender shared with it, if it holds one, as the user would
     /// there. Kept by the sender until it is answered. Answered `{}`, or refused.
     VaultRenamed(VaultRenamed),
+    /// What the sender's bots listen to of what programs announce (`docs/bots.md`, "What it listens
+    /// to"): sent by a runner when a link is made and again when it changes, kept by the receiver
+    /// beside its sessions. A message of its own for the reason of `projects`. Answered `{}`, or
+    /// refused.
+    Listens(crate::ListenList),
+    /// Events a program announced on the sender, for the receiver's bots that listen to it: only to
+    /// a machine that said so (`listens`), kept by the sender until it is answered, each event
+    /// taken once. Answered `{}`, `{"later": why}`, or refused.
+    Announced(Box<crate::Announced>),
     /// The documents the receiver's bots and sessions handed, asked once a link by a machine that
     /// keeps their last copy (`docs/documents.md`, "Machines are one"). Answered `{}`, then, on the
     /// same stream, a [`crate::DocumentNews`] a frame for as long as the link lasts, or refused. A
@@ -430,6 +439,28 @@ pub struct LaunchAsk {
     /// that task since its last session was stopped goes to it (#2077). Left out otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<u64>,
+    /// Where the session starts, each repository of its place (`docs/tools.md`, "Where a session
+    /// starts"). Left out for a child, by a machine of before, whose launch is a copy of the
+    /// caller's place, and to one, which would refuse it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starts: Vec<LaunchStart>,
+}
+
+/// Where a session starts in one repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchStart {
+    /// The repository, by its path in the project.
+    pub path: String,
+    /// The branch it starts from, and its commit.
+    pub branch: String,
+    pub commit: String,
+    /// The uncommitted files that come with it, for a place taken as it is; none for a branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<u64>,
+    /// Why it is not that branch as its remote has it now; none when it was fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 fn is_zero(depth: &u32) -> bool {
@@ -437,13 +468,13 @@ fn is_zero(depth: &u32) -> bool {
 }
 
 /// What a repository is, whatever its folder: its root commits, and its remote's URL when it has
-/// one.
+/// one. A shallow clone gives no root: it does not have them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryIdentity {
     /// Its path in the project.
     pub path: String,
-    /// The commits of its branch with no parent.
+    /// The commits of its branch with no parent; none for a shallow clone.
     pub roots: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,

@@ -31,7 +31,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
     section_blocks, spaced, stack,
 };
-use crate::opening::{For, Opened, Unread};
+use crate::opening::{For, Opened, Unread, said_opening};
 use crate::project::{only_at_root, repository_label};
 use crate::runs::{CommandList, CommandOutput, CommandPanel, CommandRow, Watch};
 
@@ -518,6 +518,7 @@ pub struct TasksSection {
 
 impl TasksSection {
     pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
+        let unread = Unread::of(&shell, format!("{project}/tasks"));
         Self {
             shell,
             project,
@@ -527,7 +528,7 @@ impl TasksSection {
             repositories: Vec::new(),
             problem: None,
             form: Opened::default(),
-            unread: Unread::default(),
+            unread,
             flags: TaskInfo::default(),
             fields: None,
             services: None,
@@ -684,6 +685,9 @@ impl TasksSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.unread.is_old(read) {
+            return;
+        }
         let known = listed.is_ok();
         match listed {
             Ok(list) => {
@@ -694,7 +698,7 @@ impl TasksSection {
             }
             Err(why) => self.problem = Some(why.into()),
         }
-        if known && let Some([name, _]) = self.unread.read(read) {
+        if known && let Some([name, _]) = self.unread.read(read, cx) {
             self.edit(&name, window, cx);
         }
         cx.notify();
@@ -755,7 +759,7 @@ impl TasksSection {
     /// "Edit" on a task. One whose save is not read again yet opens once it is: filled with what
     /// it was, it would be saved back so.
     pub fn edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unread.waits(name) {
+        if self.unread.waits(name, cx) {
             self.read(cx);
             return;
         }
@@ -786,7 +790,7 @@ impl TasksSection {
         perform_later(&self.shell, Command::Services, cx);
         self.flags = shown;
         self.form.open(info.map(|info| info.name.clone()));
-        self.unread.forget();
+        self.unread.forget(cx);
         self.form_error = None;
         self.param_editing = None;
         self.param_error = None;
@@ -871,13 +875,13 @@ impl TasksSection {
         };
         params["params"] = json!(self.flags.params);
         let (method, writing) = match original {
-            Some(_) => {
-                self.unread.saving(&name, &name);
-                ("task.edit", Writing::Saved(name))
-            }
+            Some(_) => ("task.edit", Writing::Saved(name)),
             None => ("task.add", Writing::Added(name)),
         };
         let asked = self.form.ask(writing);
+        if let Writing::Saved(name) = &asked.what {
+            self.unread.saving(name, name, &asked, cx);
+        }
         self.write(method, params, asked, cx);
     }
 
@@ -1311,9 +1315,6 @@ impl TasksSection {
             return;
         }
         let its = self.form.answered(&asked, refused.is_none());
-        if let Writing::Saved(name) = &asked.what {
-            self.unread.answered(name, crate::providers::next_read());
-        }
         self.read(cx);
         match refused {
             None => {
@@ -1453,7 +1454,8 @@ impl TasksSection {
             );
         }
         let edit = info.name.clone();
-        row.on_click(cx.listener(move |this, _, window, cx| this.edit(&edit, window, cx)))
+        said_opening(row, self.unread.is_awaited(&info.name, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.edit(&edit, window, cx)))
     }
 
     /// The confirmation of a removal.

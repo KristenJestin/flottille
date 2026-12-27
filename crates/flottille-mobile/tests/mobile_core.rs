@@ -23,8 +23,8 @@ use flottille_link::{
     Requests, Role, Tls, ToDevice, arrive,
 };
 use flottille_mobile::{
-    AttachedFile, Batch, BotChanges, Core, Listener, MobileError, Picture, Quote, Reply, Sealer,
-    ViewState, hub_card,
+    AttachedFile, Batch, BotChanges, Core, Listener, MobileError, Moment, Picture, Quote, Reply,
+    Sealer, ViewState, hub_card, listen_said,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -5695,6 +5695,124 @@ async fn an_ask_card_answered_on_the_phone_answers_the_bot_s_ask() {
         .emit("agent.answered", json!({"agent": "b1", "asked": asked}));
     let view = until(&phone, "the ask answered", |view| view.asks.is_empty()).await;
     assert_eq!(view.bots[0].waiting, 0);
+    place.served.stop().await;
+}
+
+/// What Ada listens to, as `bot.listens` gives it.
+fn practice(paused: bool, last: Value) -> Value {
+    json!({"id": 3, "bot": "b1", "title": "Practice under 60", "program": "app.timer",
+        "events": ["Finished"], "condition": {"field": "score", "is": "less", "value": 60},
+        "only_when": "score < 60", "note": "Read `timer show`.", "paused": paused, "made_at": 1,
+        "last": last, "too_many": null, "lost": null})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_of_a_bot_follows_what_it_listens_to() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "bot.listens",
+        json!({"listens": [practice(false, json!([]))], "deaf": null}),
+    );
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    let listens = |view: &ViewState| match &view.conversation {
+        Some(page) => page.listens.clone(),
+        None => Vec::new(),
+    };
+    let view = until(&phone, "what Ada listens to", |view| {
+        !listens(view).is_empty()
+    })
+    .await;
+    assert_eq!(
+        params_of(&place.runner.taken("bot.listens")[0]),
+        json!({"bot": "b1"})
+    );
+    assert_eq!(the_page(&view).deaf, None);
+    let at = 1_795_000_200_000;
+    let now = Moment {
+        ms: at + 5 * 60_000,
+        offset: 0,
+    };
+    let said = |view: &ViewState| {
+        let kept = listens(view)[0].kept.clone();
+        listen_said(kept, "Ada".to_owned(), now, false)
+    };
+    let first = said(&view);
+    assert_eq!(
+        (
+            first.sign.as_str(),
+            first.what.as_str(),
+            first.only_when.as_str()
+        ),
+        (
+            "Nothing heard yet",
+            "app.timer · Finished",
+            "only when score < 60"
+        )
+    );
+
+    // Something is heard: the event says only whose it is, and it is read again.
+    let heard = json!([{"name": "Finished", "data": "{\"score\":78}", "value": "78", "at": at,
+        "machine": null, "held": "condition", "count": 1}]);
+    place.runner.answer(
+        "bot.listens",
+        json!({"listens": [practice(false, heard)], "deaf": "no session bus"}),
+    );
+    place
+        .runner
+        .emit("bot_listen.changed", json!({"bot": "b1"}));
+    let view = until(&phone, "what it heard", |view| {
+        view.conversation
+            .as_ref()
+            .is_some_and(|page| page.deaf.is_some())
+    })
+    .await;
+    let row = said(&view);
+    assert_eq!(row.sign, "5 min ago, held back by its condition");
+    assert_eq!((row.newest, row.heard[0].held), (at, true));
+    assert_eq!(
+        (row.heard[0].said.as_str(), row.heard[0].when.as_str()),
+        ("score 78, held back", "5 min ago")
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_bot_listens_to_is_paused_resumed_and_removed_on_its_machine() {
+    let place = Place::new().await;
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    let server = || "server".to_owned();
+    phone.pause_listen(server(), 3, true).await.unwrap();
+    phone.pause_listen(server(), 3, false).await.unwrap();
+    phone.remove_listen(server(), 3).await.unwrap();
+    for method in ["bot.listen_pause", "bot.listen_resume", "bot.listen_remove"] {
+        let asked = place.runner.taken(method);
+        assert_eq!(asked.len(), 1, "{method}");
+        assert_eq!(params_of(&asked[0]), json!({"listen": 3}));
+    }
+    place.runner.refuse_as(
+        "bot.listen_remove",
+        "not-found",
+        "no bot listens to anything as 3",
+    );
+    let refused = phone.remove_listen(server(), 3).await.unwrap_err();
+    assert!(refused.to_string().contains("no bot listens"), "{refused}");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_of_before_what_a_bot_listens_to_says_nothing_of_it() {
+    let place = Place::new().await;
+    place.runner.refuse_as(
+        "bot.listens",
+        "unknown-method",
+        "unknown method `bot.listens`",
+    );
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    assert_eq!(place.runner.taken("bot.listens").len(), 1);
+    let view = phone.view();
+    let page = the_page(&view);
+    assert!(page.listens.is_empty() && page.deaf.is_none());
+    assert!(view.said.is_empty(), "{:?}", view.said);
     place.served.stop().await;
 }
 

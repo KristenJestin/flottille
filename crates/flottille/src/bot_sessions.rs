@@ -142,10 +142,10 @@ fn quiet(daemon: &Daemon, id: &str, turns: u32) {
 
 /// The bot's own act the last report of `session` waits for (`report`'s `waits_for`), if any.
 fn act_awaited(daemon: &Daemon, session: &str) -> Option<String> {
-    let reports = daemon
-        .read(|store| store.last_agent_events(session, "agent.reported", 1))
-        .ok()?;
-    Some(reports.first()?.data["waits_for"].as_str()?.to_owned())
+    let (_, report) = daemon
+        .read(|store| crate::late_words::last_report(store, session))
+        .ok()??;
+    Some(report.data["waits_for"].as_str()?.to_owned())
 }
 
 /// What `session`, one a bot leads, waits for at the end of a turn, in a few words (`waiting for
@@ -213,6 +213,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
             quiet(daemon, &session.id, 3);
             let last = crate::tree::last_messages(daemon, &session.id)
                 .pop()
+                .map(|last| crate::subscriptions::masked_of(daemon, session)(&last))
                 .unwrap_or_else(|| "(no message)".to_owned());
             let said = [user_meanwhile(daemon, &session.id)]
                 .into_iter()

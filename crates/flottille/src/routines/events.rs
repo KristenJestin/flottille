@@ -695,7 +695,7 @@ fn fire(daemon: &Arc<Daemon>, routine: &Routine, said: &[String], at: u64, now: 
         ));
         return;
     }
-    let _ = super::start(daemon, routine, at, Some(&said));
+    super::start(daemon, routine, at, Some(&said));
 }
 
 /// The most runs a routine of an event starts in an hour, whatever its `at_most_once` says: past

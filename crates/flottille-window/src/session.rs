@@ -53,7 +53,8 @@ use gpui_kit::{
 };
 
 use crate::actions::{
-    Answer, AttachedFile, Command, Pasted, Picture, RepositoryStatus, RunAct, RunAnswer, RunFrom,
+    Answer, AttachedFile, Command, ListenAct, Pasted, Picture, RepositoryStatus, RunAct, RunAnswer,
+    RunFrom,
 };
 use crate::attachments::{Attachments, STILL_SCALING};
 use crate::browsers::{BrowserCard, BrowserList};
@@ -74,6 +75,7 @@ use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::leaves::LeaveList;
 use crate::link::{Connect, Updates};
 use crate::links_card::{LinksCard, Open};
+use crate::listens::ListenList;
 use crate::loading::{CONVERSATION_AFTER, ConversationLoading, Opening, SessionStarting, Start};
 use crate::mode::ModeSwitch;
 use crate::model::Place;
@@ -632,6 +634,8 @@ pub struct SessionPage {
     /// One is open, and the page has the room of both: decided as it is drawn.
     document_open: bool,
     beside: bool,
+    /// What it listens to, in its rail too.
+    bot_listens: Entity<ListenList>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
     /// An agent was shown before the tree was read: `set_tree` checks that it is in it.
@@ -993,6 +997,10 @@ impl SessionPage {
             documents,
             document_open: false,
             beside: true,
+            bot_listens: {
+                let page = cx.entity().downgrade();
+                cx.new(|_| ListenList::new(page))
+            },
             providers: Providers::default(),
             unchecked: false,
             statuses: HashMap::new(),
@@ -1287,7 +1295,11 @@ impl SessionPage {
         // Its sessions' links open on the machine the bot runs on.
         let machine = head.as_ref().and_then(|head| head.bot.machine.clone());
         self.bot_tasks
-            .update(cx, |list, _| list.set_machine(machine));
+            .update(cx, |list, _| list.set_machine(machine.clone()));
+        if let Some(head) = &head {
+            self.bot_listens
+                .update(cx, |list, cx| list.set_bot(&head.bot.name, machine, cx));
+        }
         // Once, when it becomes a bot's page: its head is set again at each change of its state.
         if let Some(shown) = head.as_ref().map(|head| head.bot.show_work) {
             let first = self.bot.is_none();
@@ -1298,8 +1310,9 @@ impl SessionPage {
             }
             // Its rail is the session's, with its tasks and its agents (#2124).
             if first {
-                let tasks = self.bot_tasks.clone();
-                self.rail.update(cx, |rail, cx| rail.set_bot(tasks, cx));
+                let (tasks, listens) = (self.bot_tasks.clone(), self.bot_listens.clone());
+                self.rail
+                    .update(cx, |rail, cx| rail.set_bot(tasks, listens, cx));
             }
             self.conversation.update(cx, |view, cx| {
                 if first {
@@ -1373,6 +1386,11 @@ impl SessionPage {
         self.bot_tasks.read(cx).tasks().find(id).cloned()
     }
 
+    /// What the bot listens to, the last section of its rail.
+    pub fn bot_listen_list(&self) -> &Entity<ListenList> {
+        &self.bot_listens
+    }
+
     /// The bot's open tasks, the Tasks section of its rail.
     pub fn bot_task_list(&self) -> &Entity<crate::bot_tasks::TaskList> {
         &self.bot_tasks
@@ -1405,6 +1423,10 @@ impl SessionPage {
     /// Reads what became of the notes the session's agents took: the entries filed from them and
     /// the notes still waiting (`docs/memory.md`, "In the window").
     pub fn read_memory(&mut self, _: &mut Context<Self>) {
+        // A bot is of no project: its notes are its own memory's, which its page does not list.
+        if self.opened.project.is_empty() {
+            return;
+        }
         self.memory_asked += 1;
         let asked = self.memory_asked;
         let (session, project) = (self.opened.id.clone(), self.opened.project.clone());
@@ -2651,6 +2673,12 @@ impl SessionPage {
         );
     }
 
+    /// The user pauses, resumes or removes what the bot listens to, on the bot's machine: the list
+    /// follows its event.
+    pub fn act_on_listen(&mut self, listen: u64, act: ListenAct, cx: &mut Context<Self>) {
+        self.perform(Command::Listen { listen, act }, cx);
+    }
+
     /// The user withdraws a leave: the daemon takes it back, and the list follows its event.
     pub fn withdraw_leave(&mut self, writer: &str, session: &str, cx: &mut Context<Self>) {
         self.perform(
@@ -3508,6 +3536,10 @@ impl SessionPage {
             SessionUpdate::Documents(documents) => self
                 .documents
                 .update(cx, |page, cx| page.set(documents, cx)),
+            SessionUpdate::BotListens(listens) => {
+                self.bot_listens
+                    .update(cx, |list, cx| list.set(listens, cx));
+            }
             // The list at the top reads them, and each task's card in the conversation.
             SessionUpdate::BotTasks(tasks) => {
                 let list = self.bot_tasks.clone();
@@ -6226,6 +6258,8 @@ pub struct ConversationView {
     stretches: HashMap<u64, Motion>,
     /// The document open beside it.
     document: Option<String>,
+    /// The day the times over a bot's messages were last said on ([`crate::message_times::day`]).
+    day: i64,
     renders: usize,
 }
 
@@ -6347,6 +6381,19 @@ fn row_gap() -> Pixels {
     px(18.)
 }
 
+/// How high the time over a message a bot told is.
+const TIME_LINE: f32 = 17.;
+
+/// The conversation's column, which its items are centred in.
+fn column(window: &Window) -> Div {
+    let narrow = window.viewport_size().width < px(crate::shell::NARROW);
+    div()
+        .max_w(px(780.))
+        .w_full()
+        .mx_auto()
+        .px(if narrow { space::LG } else { space::XXL })
+}
+
 /// The groups the user unfolded, by agent: kept while the window is open, never stored.
 #[derive(Default)]
 struct Unfolded(HashMap<String, HashSet<Key>>);
@@ -6405,6 +6452,7 @@ impl ConversationView {
             told: Default::default(),
             stretches: HashMap::new(),
             document: None,
+            day: crate::message_times::day(now_ms()),
             renders: 0,
         };
         this.watch(cx);
@@ -7641,9 +7689,11 @@ impl ConversationView {
                 continue;
             }
             let work = self.work_told(at);
-            if self.rows[at].read(cx).work != work {
+            let row = self.rows[at].read(cx);
+            if row.work != work || !row.timed {
                 self.rows[at].update(cx, |row, cx| {
                     row.work = work;
+                    row.timed = true;
                     cx.notify();
                 });
                 let item = self.item(at);
@@ -8335,15 +8385,70 @@ impl ConversationView {
         }
     }
 
+    /// Another day began: the times over a bot's messages say it (`Yesterday 18:40`), and their
+    /// messages are not drawn again.
+    pub(crate) fn tick(&mut self, now: u64, cx: &mut Context<Self>) {
+        let day = crate::message_times::day(now);
+        if self.model.is_bot() && self.day != day {
+            cx.notify();
+        }
+        self.day = day;
+    }
+
     /// The id of the time that stands over the message `at`, when one does.
     fn time_id(&self, at: usize) -> ElementId {
         let (seq, same) = self.key_of(at);
         ElementId::Name(format!("time-{}-{seq}-{same}", self.id).into())
     }
 
-    /// The time over the list's item `ix`, when it is a message of a bot's conversation: its id,
-    /// what it says where one stands ([`crate::message_times`]), and whether it enters with its
-    /// message (one that was being sent is in its place already).
+    /// The message a bot told that the list's item `ix` starts.
+    fn told_from(&self, ix: usize) -> Option<usize> {
+        let (segment, piece) = self.segment_at(ix)?;
+        match self.segments.get(segment)? {
+            Segment::Row(at) if piece == 0 && self.model.is_bot() && self.model.is_told(*at) => {
+                Some(*at)
+            }
+            _ => None,
+        }
+    }
+
+    /// The time over the message `at` a bot told, at its left: when it was, the whole date in its
+    /// tooltip. It enters with its message.
+    fn render_told_time(
+        &self,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let when = self.model.at(at)?;
+        let id = self.time_id(at);
+        let part = |part: &str| ElementId::NamedChild(Arc::new(id.clone()), part.to_owned().into());
+        let (text, entrance) = (part("text"), part("enter"));
+        let said = SharedString::from(crate::message_times::said(when, now_ms()));
+        let line = div()
+            .id(id)
+            .h(px(TIME_LINE))
+            .line_height(px(TIME_LINE))
+            .mono(12.)
+            .text_color(palette(cx).faint)
+            .reads(said.clone())
+            .child(changing(text, said, |said| {
+                div().child(said).into_any_element()
+            }));
+        // As wide as its words: its tooltip is centred under them.
+        let line = column(window).flex().pb(space::XS).child(tipped(
+            line,
+            said_at(when),
+            TIME_LINE,
+            window,
+            cx,
+        ));
+        Some(enter(entrance, 0, line).into_any_element())
+    }
+
+    /// The time over the list's item `ix`, when it is a message of the user's in a bot's
+    /// conversation: its id, what it says where one stands ([`crate::message_times`]), and whether
+    /// it enters with its message (one that was being sent is in its place already).
     fn time_over(&self, ix: usize) -> Option<(ElementId, Option<String>, bool)> {
         if !self.model.is_bot() {
             return None;
@@ -8388,6 +8493,15 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let item = self.render_shown_item(ix, window, cx);
+        if let Some(at) = self.told_from(ix) {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children(self.render_told_time(at, window, cx))
+                .child(item)
+                .into_any_element();
+        }
         let Some((id, said, enters)) = self.time_over(ix) else {
             return item;
         };
@@ -8512,18 +8626,24 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let (segment, piece) = self.segment_at(ix).unwrap_or((usize::MAX, 0));
         let last = ix + 1 == self.pending_item() + self.pending.len();
-        let column = |below: Pixels| {
-            div()
-                .max_w(px(780.))
-                .w_full()
-                .mx_auto()
-                .px(if narrow { space::LG } else { space::XXL })
-                .pb(below)
+        let base = column(window);
+        let column = move |below: Pixels| base.pb(below);
+        // In a bot's conversation the line under a message, unseen until the pointer is on it, is
+        // the space under it already, with room for a focus ring; the same whether it is the last,
+        // so that nothing moves when more comes.
+        let message = self.model.is_bot()
+            && match self.segments.get(segment) {
+                Some(Segment::Row(at)) => self.is_message(*at),
+                Some(Segment::Group(_)) => false,
+                None => ix >= self.pending_item(),
+            };
+        let gap = match (message, last) {
+            (true, _) => space::XS,
+            (false, true) => px(20.),
+            (false, false) => row_gap(),
         };
-        let gap = if last { px(20.) } else { row_gap() };
         // A list's item is not stretched to its width: the column is centred in a full one.
         let centred = |column: Div| div().w_full().child(column).into_any_element();
         if self.head() == 1 && ix == 0 {
@@ -9105,6 +9225,8 @@ pub struct Row {
     document_open: bool,
     /// The card of a document is right under it: the line under it takes no more than the gap.
     over_card: bool,
+    /// It is a message a bot told: its time stands over it, and is not said again under it.
+    timed: bool,
     /// The steps of `memory` unfolded to what they read, by their call's id.
     memory_open: HashSet<String>,
     /// It was shown from a quote and is lit, and was ever: only then does it draw a light.
@@ -9203,6 +9325,7 @@ impl Row {
                 work: None,
                 document_open: false,
                 over_card: false,
+                timed: false,
                 card,
                 icons: HashMap::new(),
                 pills: HashMap::new(),
@@ -10756,8 +10879,8 @@ impl ItsWork {
     }
 }
 
-/// A message with what a hover shows under it: when it was said, and Copy, which puts its text
-/// on the clipboard and says it in a toast. Both fade in with the hover, in a line of their own
+/// A message with what a hover shows under it: when it was said (`when`, none for a message whose
+/// time stands over it), and Copy, which puts its text on the clipboard and says it in a toast. Both fade in with the hover, in a line of their own
 /// that is always there, so that nothing moves around them. `end`: on the right, under the user's
 /// bubble. `work`: See its work beside them, which the Tab key reaches too. `tight`, 0 to 1: how
 /// far the line gives its height back to what is under it, down to the gap between the two.
@@ -12551,7 +12674,7 @@ impl Row {
             format!("row-{}", self.at),
             content,
             false,
-            self.when,
+            self.when.filter(|_| !self.timed),
             text,
             work,
             tight,
@@ -13426,9 +13549,11 @@ pub struct SessionRail {
     /// open at first (#1690).
     agents_open: bool,
     workspace_open: bool,
-    /// A bot's page's rail: its open tasks, then its agents, and no other section (#2124). Which
-    /// are unfolded is the shell's, which keeps it for the bot (#2251).
+    /// A bot's page's rail: its open tasks, its agents, then what it listens to, and no other
+    /// section (#2124, #2365). Which are unfolded is the shell's, which keeps it for the bot
+    /// (#2251).
     bot: Option<Entity<crate::bot_tasks::TaskList>>,
+    listens: Option<Entity<ListenList>>,
     /// How far its Tasks are scrolled within their height.
     tasks_scroll: ScrollHandle,
     /// The documents it handed; whether the section is open on a session's, whose heading
@@ -13436,6 +13561,8 @@ pub struct SessionRail {
     documents: Option<Entity<DocumentList>>,
     documents_open: bool,
     documents_scroll: ScrollHandle,
+    /// The same of what it listens to.
+    listens_scroll: ScrollHandle,
     /// The "⋯" of each of a bot's agents: open its conversation, stop it.
     bot_agent_menus: HashMap<String, Entity<Menu>>,
     /// The scroll to a task shown from its card, while it moves.
@@ -13549,10 +13676,12 @@ impl SessionRail {
             place_known: false,
             agents_open: true,
             bot: None,
+            listens: None,
             tasks_scroll: ScrollHandle::new(),
             documents: None,
             documents_open: true,
             documents_scroll: ScrollHandle::new(),
+            listens_scroll: ScrollHandle::new(),
             bot_agent_menus: HashMap::new(),
             scrolling: None,
             workspace_open: true,
@@ -13901,10 +14030,17 @@ impl SessionRail {
         self.renders
     }
 
-    /// Makes it a bot's rail: its tasks, then its agents.
-    fn set_bot(&mut self, tasks: Entity<crate::bot_tasks::TaskList>, cx: &mut Context<Self>) {
+    /// Makes it a bot's rail: its tasks, its agents, then what it listens to.
+    fn set_bot(
+        &mut self,
+        tasks: Entity<crate::bot_tasks::TaskList>,
+        listens: Entity<ListenList>,
+        cx: &mut Context<Self>,
+    ) {
         cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
+        cx.observe(&listens, |_, _, cx| cx.notify()).detach();
         self.bot = Some(tasks);
+        self.listens = Some(listens);
         cx.notify();
     }
 
@@ -14370,6 +14506,7 @@ impl BotSection<'_> {
                 .into_any_element(),
             list: div().opacity(unfolded).child(self.list).into_any_element(),
             open: unfolded,
+            there: 1.,
             scroll: self.scroll.clone(),
             area: Box::new(move |space, height| {
                 div()
@@ -15309,9 +15446,9 @@ impl Render for SessionRail {
                 cx,
             ));
         }
-        // A bot's rail: its open tasks, then its agents, each counted by its heading, all in sight
-        // at once (#2124, #2251), and what waits for the user, pinned under them as in a session's
-        // (#2327); nothing else of a session's.
+        // A bot's rail: its open tasks, its agents, its documents, then what it listens to when it does (#2365),
+        // each counted by its heading, all in sight at once (#2124, #2251), and what waits for the
+        // user, pinned under them as in a session's (#2327); nothing else of a session's.
         if let Some(tasks) = self.bot.clone() {
             // A task shown from its card: its section scrolls it into sight once it is drawn, its
             // line a little under the top.
@@ -15379,7 +15516,7 @@ impl Render for SessionRail {
                 return div().id("rail").size_full().test_support();
             }
             use crate::bot_tasks as ids;
-            let sections = [
+            let mut sections = vec![
                 BotSection {
                     name: ids::TASKS_SECTION,
                     heading: ids::TASKS_HEADING,
@@ -15410,21 +15547,45 @@ impl Render for SessionRail {
                         None => div().into_any_element(),
                     },
                 },
-            ]
-            .map(|section| {
-                let open = self
-                    .page
-                    .upgrade()
-                    .and_then(|page| page.read(cx).bot_section_open(section.name, cx))
-                    .unwrap_or(true);
-                section.drawn(open, &self.page, &rail, window, cx)
-            });
+            ];
+            // What it listens to is a section only while it listens to something: it unfolds with
+            // the first and folds away with the last.
+            let listens = self.listens.clone();
+            let count = listens.as_ref().map_or(0, |list| list.read(cx).count());
+            let there = fade("rail-listens-there", count > 0, PANEL, window, cx);
+            if let Some(list) = listens.clone().filter(|_| there > 0.) {
+                sections.push(BotSection {
+                    name: crate::listens::SECTION,
+                    heading: crate::listens::HEADING,
+                    title: "Listens to",
+                    count,
+                    area: crate::listens::AREA,
+                    scroll: &self.listens_scroll,
+                    list: list.into_any_element(),
+                });
+            }
+            let mut sections: Vec<_> = sections
+                .into_iter()
+                .map(|section| {
+                    let open = self
+                        .page
+                        .upgrade()
+                        .and_then(|page| page.read(cx).bot_section_open(section.name, cx))
+                        .unwrap_or(true);
+                    section.drawn(open, &self.page, &rail, window, cx)
+                })
+                .collect();
+            if let Some(section) = sections.get_mut(3) {
+                section.there = there;
+            }
+            let removal = listens.map(|list| ListenList::confirm(&list, cx));
             return div()
                 .id("rail")
                 .size_full()
                 .flex()
                 .flex_col()
                 .opacity(shown)
+                .children(removal)
                 .child(
                     div()
                         .flex_1()
@@ -15433,7 +15594,7 @@ impl Render for SessionRail {
                         .pt(space::SM)
                         .pb(space::XS)
                         .child(crate::rail_layout::Sections {
-                            sections: sections.into(),
+                            sections,
                             gap: space::MD,
                         }),
                 )
@@ -18092,6 +18253,10 @@ impl Reply {
     /// Asks the daemon for the project's commands: the `/` list offers them, and the chips know
     /// them.
     fn list_commands(&self, _: &mut Context<Self>) {
+        // A bot is of no project: it has no commands to offer.
+        if self.project.is_empty() {
+            return;
+        }
         let command = Command::Commands {
             project: self.project.clone(),
         };

@@ -434,6 +434,70 @@ fn the_window_draws_no_frame_at_rest_on_a_document_open_beside_its_conversation(
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_what_it_listens_to(
+    cx: &mut TestAppContext,
+) {
+    use flottille_window::listens::{Listens, part_id};
+    use flottille_window::session_link::SessionUpdate;
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask",
+                "default": true}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || {
+        user.call("agent.show", json!({"agent": bot})).unwrap()["agent"]["state"] == "idle"
+    });
+    let mcp = Mcp::initialize(&url, &authorization);
+    let added = mcp.call(
+        "listen",
+        json!({"action": "add", "title": "Every print", "program": "app.printer",
+            "events": "all", "note": "Only say when a print is done."}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| {
+        cx.update(|window, _| window.try_find(part_id(1, "line")).is_some())
+    });
+    // Something was heard two days ago, and one of them held back.
+    let at = flottille_window::shell::now_ms() - 2 * 24 * 60 * 60 * 1000 - 60_000;
+    let mut said = user.call("bot.listens", json!({})).unwrap();
+    said["listens"][0]["last"] = json!([
+        {"name": "Finished", "data": "", "value": null, "at": at, "machine": "server",
+            "held": null, "count": 1},
+        {"name": "Started", "data": "", "value": null, "at": at, "machine": null,
+            "held": "condition", "count": 1}
+    ]);
+    let page = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    page.update(cx, |page, cx| {
+        let token = page.token().unwrap();
+        page.apply(token, SessionUpdate::BotListens(Listens::of(&said)), cx)
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(part_id(1, "line"), cx));
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_bots_settings_with_its_routines(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);

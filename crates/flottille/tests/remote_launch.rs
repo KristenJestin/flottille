@@ -483,7 +483,7 @@ fn a_led_session_starts_on_another_machine_with_the_caller_s_work() {
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export of the report."}),
     );
 
@@ -670,7 +670,7 @@ fn a_launch_to_an_offline_machine_is_refused_at_once() {
     let started = Instant::now();
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Night", "brief": "Work."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Night", "brief": "Work."}),
     );
 
     let text = refused(&answer);
@@ -743,7 +743,7 @@ fn the_receiving_machine_s_gate_judges_the_launch_in_ask_and_auto() {
     let (asking, mcp) = pc.root("ask");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export of the report, whole."}),
     );
     let text = done(&answer);
@@ -792,7 +792,7 @@ fn the_receiving_machine_s_gate_judges_the_launch_in_ask_and_auto() {
     let (_judged, mcp) = pc.root("auto");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Second export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Second export",
             "brief": "Export the second report."}),
     );
     let text = done(&answer);
@@ -818,7 +818,7 @@ fn full_follows_the_tree_with_no_switch_signed() {
 
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "In Full", "brief": "One."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "In Full", "brief": "One."}),
     ));
 
     // As a launch of the tree here: Full, and no judge asked.
@@ -835,7 +835,7 @@ fn full_follows_the_tree_with_no_switch_signed() {
         .unwrap();
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "In Auto", "brief": "Two."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "In Auto", "brief": "Two."}),
     ));
     assert_eq!(titled(&server, "In Auto")["gate_mode"], "auto");
     pc.user
@@ -843,7 +843,7 @@ fn full_follows_the_tree_with_no_switch_signed() {
         .unwrap();
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Again", "brief": "Three."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Again", "brief": "Three."}),
     ));
     assert_eq!(titled(&server, "Again")["gate_mode"], "full");
 }
@@ -924,6 +924,7 @@ pub(crate) fn launch_ask(launch: &str, caller: &str) -> LaunchAsk {
         account: None,
         bot: None,
         task: None,
+        starts: Vec::new(),
     }
 }
 
@@ -1008,7 +1009,7 @@ fn a_provider_not_signed_in_there_is_refused_naming_it() {
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Night", "brief": "Work."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Night", "brief": "Work."}),
     );
 
     let text = refused(&answer);
@@ -1125,7 +1126,7 @@ fn held_launch(pc: &Machine, server: &Machine, mcp: &Mcp, title: &str) -> u64 {
     let before = server.requests().len();
     done(&launched(
         mcp,
-        json!({"kind": "led", "machine": "server", "title": title, "brief": "Do the work."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": title, "brief": "Do the work."}),
     ));
     let requests = server.requests();
     assert_eq!(requests.len(), before + 1, "{requests:#?}\n{}", pc.log());
@@ -1373,7 +1374,7 @@ fn a_setup_edited_between_the_judge_and_the_code_of_a_launch_is_refused() {
         let launching = scope.spawn(|| {
             launched(
                 &mcp,
-                json!({"kind": "led", "machine": "server", "title": "Judged",
+                json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Judged",
                     "brief": "Do the work."}),
             )
         });
@@ -1500,7 +1501,7 @@ fn a_launch_from_another_machine_whose_setup_starts_an_agent_s_service_is_judged
     std::fs::write(&file, text.replace(&folder, &ssh.display().to_string())).unwrap();
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Refused", "brief": "Do it."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Refused", "brief": "Do it."}),
     );
     assert!(answer.error, "not refused: {}", answer.text);
     assert!(answer.text.contains("the service mongo"), "{}", answer.text);
@@ -1567,12 +1568,12 @@ fn a_launch_asks_the_user_as_often_and_for_the_same_setup_here_and_on_another_ma
         let here = asked(
             &pc,
             json!({"kind": "led", "title": format!("Here in {mode}"), "brief": "Do the work.",
-                "new_workspace": format!("here-{mode}")}),
+                "base": "base branch", "new_workspace": format!("here-{mode}")}),
         );
         let there = asked(
             &server,
             json!({"kind": "led", "title": format!("There in {mode}"), "brief": "Do the work.",
-                "machine": "server"}),
+                "base": "as it is", "machine": "server"}),
         );
         assert_eq!(here.0, cards, "here in {mode}: {:#?}", pc.requests());
         assert_eq!(there.0, cards, "there in {mode}: {:#?}", server.requests());
@@ -1801,7 +1802,7 @@ fn a_launch_the_judge_denies_is_held_for_the_user_and_never_started() {
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Denied", "brief": "Deny me."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Denied", "brief": "Deny me."}),
     );
 
     let text = done(&answer);
@@ -1832,7 +1833,7 @@ fn a_launch_whose_judge_fails_is_held_for_the_user_and_never_started() {
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Unjudged", "brief": "Judge me."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Unjudged", "brief": "Judge me."}),
     );
 
     let text = done(&answer);
@@ -1863,7 +1864,7 @@ fn a_machine_leaves_a_bounded_number_of_launches_held_for_the_user() {
 
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "One more", "brief": "More."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "One more", "brief": "More."}),
     );
 
     let text = refused(&answer);
@@ -1990,7 +1991,7 @@ fn an_old_allowed_launch_lets_no_held_launch_of_the_same_name_set_up() {
     let (_allowing, mcp) = pc.root("auto");
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Allowed", "brief": "First."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Allowed", "brief": "First."}),
     ));
     eventually("the allowed launch's setup", || mark.exists());
     let allowed = titled(&server, "Allowed");
@@ -2169,7 +2170,7 @@ fn full_still_follows_the_tree_more_than_twelve_hours_after_the_switch() {
 
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Later", "brief": "One."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Later", "brief": "One."}),
     ));
 
     assert_eq!(titled(&server, "Later")["gate_mode"], "full");
@@ -2197,7 +2198,7 @@ fn full_set_from_a_child_counts_for_its_tree() {
         .unwrap();
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "From the child", "brief": "One."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "From the child", "brief": "One."}),
     ));
 
     assert_eq!(titled(&server, "From the child")["gate_mode"], "full");
@@ -2246,7 +2247,7 @@ fn a_session_an_agent_started_launches_on_another_machine_only_with_the_user() {
 
     let answer = launched(
         &second,
-        json!({"kind": "led", "machine": "server", "title": "Third",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Third",
             "brief": "And the tests, there."}),
     );
 
@@ -2282,7 +2283,7 @@ fn a_led_session_from_another_machine_starts_a_session_only_with_the_user() {
     let opened = server.user.received_requests("session/new").len();
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Export",
             "brief": "Finish the export."}),
     ));
     let led = titled(&server, "Export");
@@ -2352,7 +2353,7 @@ fn launched_on_server(pc: &Machine, server: &Machine, kind: &str) -> (Mcp, Strin
     let opened = server.user.received_requests("session/new").len();
     done(&launched(
         &mcp,
-        json!({"kind": kind, "machine": "server", "title": "Export",
+        json!({"kind": kind, "base": (kind != "child").then_some("as it is"), "machine": "server", "title": "Export",
             "brief": "Finish the export."}),
     ));
     let there = titled(server, "Export")["id"].as_str().unwrap().to_owned();
@@ -2417,7 +2418,7 @@ fn a_led_session_from_another_machine_launches_back_only_with_the_user() {
 
     let answer = launched(
         &led,
-        json!({"kind": "handed", "machine": "pc", "title": "Back", "brief": "And the tests."}),
+        json!({"kind": "handed", "base": "as it is", "machine": "pc", "title": "Back", "brief": "And the tests."}),
     );
 
     let text = done(&answer);
@@ -2445,7 +2446,7 @@ fn a_chain_launch_in_full_starts_as_it_does_here() {
 
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Third",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Third",
             "brief": "And the tests, there."}),
     ));
 
@@ -2469,7 +2470,7 @@ fn a_chain_launch_in_ask_is_held_as_base_with_its_reason() {
 
     done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Third",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Third",
             "brief": "And the tests, there."}),
     ));
 
@@ -2686,7 +2687,7 @@ fn a_led_session_started_on_another_machine_says_what_follows() {
 
     let text = done(&launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "title": "Started led", "brief": "Do it."}),
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Started led", "brief": "Do it."}),
     ))
     .to_owned();
 
@@ -3131,7 +3132,7 @@ const SLOW_SETUP: &str = "[[setup]]\nrun = \"sleep 600\"\n";
 fn told_approved_then_cut(pc: &Machine, server: &Machine, mcp: &Mcp, kind: &str) {
     done(&launched(
         mcp,
-        json!({"kind": kind, "machine": "server", "title": "Cut once told",
+        json!({"kind": kind, "base": (kind != "child").then_some("as it is"), "machine": "server", "title": "Cut once told",
             "brief": "Do the work."}),
     ));
     let number = server.requests()[0]["number"].as_u64().unwrap();

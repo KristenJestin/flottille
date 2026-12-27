@@ -8,6 +8,10 @@
 //! side. A run that fails changes nothing: its notes stay and hold no other batch, tried again at
 //! the project's next batch or a while later, and after three failures once the writer's settings
 //! change or its provider is ready.
+//!
+//! What a run is given is masked of the secrets of the places it was said from. While one of them
+//! cannot be read, the batch is put off, as one whose run failed is, and never counts as another
+//! failure.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -19,15 +23,16 @@ use flottille_core::memory::{
     note_number, title_of,
 };
 use flottille_core::protocol::Event;
-use flottille_core::store::WriterState;
+use flottille_core::store::{NoteBatch, WriterState};
 use flottille_core::usage::Purpose;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::daemon::Daemon;
-use crate::mcp::{Grant, Outcome};
+use crate::mcp::{Grant, Masks, Outcome};
 use crate::memory_tool::{self, SourceAsked};
+use crate::place::Place;
 use crate::projects::Failure;
 
 /// What a grant of the memory writer's runs is named after: `memory-writer-<random>`.
@@ -89,6 +94,8 @@ struct Run {
     written: usize,
     /// It read the types: it may define one.
     read_types: bool,
+    /// What masked its notes and the user's messages.
+    masks: Arc<Masks>,
 }
 
 /// Whether the grant is one of the memory writer's runs.
@@ -298,12 +305,20 @@ async fn drain(daemon: &Arc<Daemon>, project: &str) {
         if batch.failures >= FAILURES {
             batch.failures = 0;
         }
-        let _slot = SLOTS.acquire().await;
         let Ok(notes) = daemon.read(|store| store.memory_batch(project, &batch)) else {
             return;
         };
         let count = notes.len();
-        match file(daemon, project, notes, &writer).await {
+        let said = match Said::of(daemon, project, notes).await {
+            Ok(said) => said,
+            Err(why) => {
+                put_off(daemon, project, &mut batch, &why);
+                tried.insert((batch.batch, batch.agent));
+                continue;
+            }
+        };
+        let _slot = SLOTS.acquire().await;
+        match file(daemon, project, said, &writer).await {
             Ok(()) => {
                 let _ = daemon
                     .read(|store| store.set_memory_writer_state(project, &WriterState::default()));
@@ -325,6 +340,162 @@ async fn drain(daemon: &Arc<Daemon>, project: &str) {
     }
 }
 
+/// `batch` waits for a place that cannot be read, for `why`: it is tried again when a batch whose run
+/// failed once is, however long that lasts. Said once.
+fn put_off(daemon: &Daemon, project: &str, batch: &mut NoteBatch, why: &str) {
+    let why = crate::forge::masked(&format!(
+        "what was said cannot be shown to the memory writer yet, as the secrets of its place cannot \
+         be read ({why})"
+    ));
+    let notes = daemon
+        .read(|store| store.memory_batch(project, batch))
+        .unwrap_or_default();
+    // The time a first failure waits, whatever failed before.
+    batch.failures = 1;
+    batch.blocked = None;
+    let _ = daemon.read(|store| store.fail_memory_batch(project, batch, &why));
+    if notes.iter().any(|note| note.error.as_ref() != Some(&why)) {
+        waiting(daemon, project, notes.len(), &why);
+    }
+}
+
+/// What a run is given of a batch, masked.
+struct Said {
+    notes: Vec<Note>,
+    messages: Messages,
+    masks: Arc<Masks>,
+}
+
+/// The user's messages of the sessions of a batch.
+#[derive(Default)]
+struct Messages {
+    /// `(session, message id, text)`.
+    shown: Vec<(String, String, String)>,
+    /// Those written in a workspace removed since, whose secrets nothing masks any more: the session
+    /// of each, and when. Never given to a later batch either.
+    withheld: Vec<(String, u64)>,
+}
+
+/// Until when what the user wrote to each agent, by its id, was written in a workspace removed since.
+type Gone = HashMap<String, u64>;
+
+impl Said {
+    /// `notes`, and the user's messages of their sessions, masked of the secrets of the places they
+    /// were said from, read off the daemon's thread: an error when one cannot be read.
+    async fn of(daemon: &Daemon, project: &str, mut notes: Vec<Note>) -> Result<Said, String> {
+        let (places, gone) = places_of(daemon, project, &notes).await?;
+        let mut masks = Masks::with(Vec::new());
+        for place in &places {
+            masks = Masks::read_strictly(place).await?.and(masks);
+        }
+        for note in &mut notes {
+            note.text = masks.text(&note.text);
+            note.why = masks.text(&note.why);
+            for source in &mut note.sources {
+                source.value = masks.text(&source.value);
+            }
+            for named in ["title", "branch"] {
+                if let Some(text) = note.noted_by[named].as_str() {
+                    note.noted_by[named] = masks.text(text).into();
+                }
+            }
+        }
+        Ok(Said {
+            messages: user_messages(daemon, &notes, &masks, &gone),
+            notes,
+            masks: Arc::new(masks),
+        })
+    }
+}
+
+/// The places `notes` were made in, and those their agents and sessions are in now. One removed since
+/// can never be read, and its notes were masked when they were made: the project's folder, whose
+/// secret files a workspace is given, stands for it, and none at all for a bot's, removed with it.
+async fn places_of(
+    daemon: &Daemon,
+    project: &str,
+    notes: &[Note],
+) -> Result<(Vec<Place>, Gone), String> {
+    let mut places: Vec<Place> = Vec::new();
+    let mut gone = Gone::new();
+    let add = |places: &mut Vec<Place>, place: Place| {
+        if places.iter().all(|known| known.tops() != place.tops()) {
+            places.push(place);
+        }
+    };
+    // The workspace `name` as it was at `at`: another made since under its name is not it.
+    let workspace = |project: &str, name: &str, at: u64| {
+        let found = daemon.read(|store| store.workspace(project, name));
+        found
+            .map(|found| found.filter(|found| found.created_at <= at))
+            .map_err(|error| error.to_string())
+    };
+    // A bot's notes are of no project.
+    if !project.is_empty() {
+        let found = crate::projects::load_project(daemon, project).map_err(|f| f.message)?;
+        for note in notes {
+            let named = note.noted_by["place"].as_str();
+            let made_in = match named.filter(|name| *name != "main") {
+                Some(name) => {
+                    let there = workspace(project, name, note.at)?;
+                    if there.is_none() {
+                        gone.insert(note.agent.clone(), u64::MAX);
+                    }
+                    there
+                }
+                None => None,
+            };
+            let place = match made_in {
+                Some(made_in) => Place::of_workspace(&made_in, made_in.folder.clone()),
+                None => Place::main(&found, found.folder.clone()),
+            };
+            add(&mut places, place);
+        }
+    }
+    let mut seen = HashSet::new();
+    for note in notes {
+        for id in [Some(note.agent.as_str()), note.noted_by["session"].as_str()] {
+            let Some(id) = id.filter(|id| seen.insert(*id)) else {
+                continue;
+            };
+            let (agent, moves) = daemon
+                .read(|store| {
+                    // Kept among all the events, not with the agent's own.
+                    let mut moves = store.events_named(&["agent.moved"], 0)?;
+                    moves.retain(|moved| moved.data["agent"] == id);
+                    Ok((store.agent(id)?, moves))
+                })
+                .map_err(|error| error.to_string())?;
+            let Some(agent) = agent else {
+                gone.insert(id.to_owned(), u64::MAX);
+                continue;
+            };
+            if crate::tree::place_is_gone(daemon, &agent).await {
+                gone.insert(id.to_owned(), u64::MAX);
+                continue;
+            }
+            add(&mut places, crate::mcp::grant_of(daemon, &agent)?.place);
+            // Out of a workspace it worked in before: the last that is gone says until when.
+            for moved in moves.iter().rev() {
+                let Some(from) = moved.data["from"].as_str() else {
+                    continue;
+                };
+                match workspace(&agent.project, from, moved.at)? {
+                    Some(there) => add(
+                        &mut places,
+                        Place::of_workspace(&there, there.folder.clone()),
+                    ),
+                    None => {
+                        gone.insert(id.to_owned(), moved.at);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok((places, gone))
+}
+
 /// A random name for a run's grant.
 fn run_name() -> String {
     let mut bytes = [0u8; 8];
@@ -336,8 +507,8 @@ fn run_name() -> String {
 }
 
 /// The user's messages of the sessions of `notes` since their last batch was filed, oldest
-/// first: `(session, message id, text)`, masked as every delivery is.
-fn user_messages(daemon: &Daemon, notes: &[Note]) -> Vec<(String, String, String)> {
+/// first, masked, then cut; those written until what `gone` says of their agent, withheld.
+fn user_messages(daemon: &Daemon, notes: &[Note], masks: &Masks, gone: &Gone) -> Messages {
     let mut agents: Vec<(String, String)> = Vec::new();
     for note in notes {
         let session = note.noted_by["session"]
@@ -350,7 +521,7 @@ fn user_messages(daemon: &Daemon, notes: &[Note]) -> Vec<(String, String, String
             }
         }
     }
-    let mut messages = Vec::new();
+    let mut messages = Messages::default();
     for (agent, session) in agents {
         let since = daemon
             .read(|store| store.memory_filed_upto(&session))
@@ -360,15 +531,22 @@ fn user_messages(daemon: &Daemon, notes: &[Note]) -> Vec<(String, String, String
             .unwrap_or_default();
         found.retain(|delivery| delivery.created_at > since);
         found.reverse();
+        let until = gone.get(&agent).copied().unwrap_or(0);
         for delivery in found {
+            if delivery.created_at <= until {
+                let withheld = (session.clone(), delivery.created_at);
+                messages.withheld.push(withheld);
+                continue;
+            }
             if !messages
+                .shown
                 .iter()
                 .any(|(_, id, _): &(String, String, String)| *id == delivery.id)
             {
-                messages.push((
+                messages.shown.push((
                     session.clone(),
                     delivery.id,
-                    flottille_core::memory::cut(&delivery.body, MESSAGE_CHARS),
+                    flottille_core::memory::cut(&masks.text(&delivery.body), MESSAGE_CHARS),
                 ));
             }
         }
@@ -382,7 +560,7 @@ fn prompt(
     project: &str,
     bot: Option<&(flottille_core::bot::Bot, Vec<String>)>,
     notes: &[Note],
-    messages: &[(String, String, String)],
+    messages: &Messages,
     types: &str,
 ) -> String {
     let escaped = crate::compaction::escaped;
@@ -420,13 +598,21 @@ fn prompt(
             notes_text.push_str(&format!("  sources: {}\n", sources.join(", ")));
         }
     }
-    let messages_text = match messages.is_empty() {
+    let mut lines: Vec<String> = messages
+        .shown
+        .iter()
+        .map(|(session, _, text)| format!("- in session {session}: {text}"))
+        .collect();
+    if !messages.withheld.is_empty() {
+        lines.push(format!(
+            "({} not shown: the workspace they were written in was removed, and the secrets to mask \
+             in them with it)",
+            messages.withheld.len()
+        ));
+    }
+    let messages_text = match lines.is_empty() {
         true => "(none)".to_owned(),
-        false => messages
-            .iter()
-            .map(|(session, _, text)| format!("- in session {session}: {text}"))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        false => lines.join("\n"),
     };
     let whose = match bot {
         Some((bot, _)) => format!("of the bot {}, filed in its own memory", bot.name),
@@ -450,9 +636,14 @@ fn prompt(
 async fn file(
     daemon: &Arc<Daemon>,
     project: &str,
-    notes: Vec<Note>,
+    said: Said,
     writer: &crate::memory::Writer,
 ) -> Result<(), String> {
+    let Said {
+        notes,
+        messages,
+        masks,
+    } = said;
     let folder = daemon.paths.state.join("memory writer");
     // The bots' notes are of no project: their batch is read in the writer's folder alone.
     let found = match project {
@@ -467,7 +658,6 @@ async fn file(
         }
     };
     std::fs::create_dir_all(&folder).map_err(|error| format!("cannot make its folder: {error}"))?;
-    let messages = user_messages(daemon, &notes);
     let types = memory_tool::types_text(daemon)?;
     let name = run_name();
     let session = notes
@@ -500,6 +690,7 @@ async fn file(
                 filed: HashSet::new(),
                 written: 0,
                 read_types: false,
+                masks,
             },
         );
     let grant = Grant {
@@ -565,10 +756,13 @@ async fn file(
         .count();
     let written = run.as_ref().map_or(0, |run| run.written);
     // The user's messages it was given are not given again to the next batch of their session.
-    for (session, id, _) in &messages {
+    for (session, id, _) in &messages.shown {
         if let Ok(Some(delivery)) = daemon.read(|store| store.delivery(id)) {
             let _ = daemon.read(|store| store.set_memory_filed_upto(session, delivery.created_at));
         }
+    }
+    for (session, at) in &messages.withheld {
+        let _ = daemon.read(|store| store.set_memory_filed_upto(session, *at));
     }
     if left > 0 && written < ENTRIES_PER_BATCH {
         return Err(format!(
@@ -867,8 +1061,9 @@ pub(crate) fn quotes(message: &str, said: &str) -> bool {
 
 /// The user's own words, `said`, checked against every message the user wrote in the session of
 /// each note's agent (its root's too, for a child), whitespace folded (`docs/memory.md`, "The
-/// user's own words", D5): the message it is part of, or why not.
-fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String> {
+/// user's own words", D5): the message it is part of, or why not. `masks` masked what the writer read
+/// of them.
+fn quoted(daemon: &Daemon, notes: &[Note], said: &str, masks: &Masks) -> Result<String, String> {
     let said = unquoted(said);
     if !long_enough(&said) {
         return Err(format!(
@@ -891,10 +1086,12 @@ fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String>
         let messages = daemon
             .read(|store| store.last_deliveries_of(&agent, "user", SESSION_MESSAGES))
             .unwrap_or_default();
-        if let Some(message) = messages
-            .into_iter()
-            .find(|message| folded(&message.body).contains(&said))
-        {
+        let holds = |body: &str| {
+            folded(body).contains(&said)
+                || (said.contains(flottille_core::secrets::MASK)
+                    && folded(&masks.text(body)).contains(&said))
+        };
+        if let Some(message) = messages.into_iter().find(|message| holds(&message.body)) {
             return Ok(message.id);
         }
     }
@@ -907,8 +1104,9 @@ fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String>
 }
 
 fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
-    let Some((home, bot)) = with_run(&grant.agent, |run| (run.project.clone(), run.bot.clone()))
-    else {
+    let Some((home, bot, masks)) = with_run(&grant.agent, |run| {
+        (run.project.clone(), run.bot.clone(), run.masks.clone())
+    }) else {
         return Outcome::Refused("refused: this run is over".into());
     };
     if with_run(&grant.agent, |run| run.written).unwrap_or(0) >= ENTRIES_PER_BATCH {
@@ -1060,7 +1258,7 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     // The user's own words are the user's only when the user wrote them (`docs/memory.md`,
     // "The user's own words").
     if let Some(said) = fields.get("user_said").and_then(Value::as_str) {
-        match quoted(daemon, &notes, said) {
+        match quoted(daemon, &notes, said, &masks) {
             Ok(message) => sources.push(Source::new("message", message)),
             Err(why) => return Outcome::Refused(why),
         }

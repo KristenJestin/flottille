@@ -97,6 +97,10 @@ pub struct Worktree {
     /// on the worktree as uncommitted changes once it is made (`docs/remote.md`, "What travels").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laid: Option<String>,
+    /// The uncommitted work of the place of the agent that launched the session it is made for, a
+    /// commit on top of the base, laid as `laid` is (`docs/tools.md`, "Where a session starts").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brought: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

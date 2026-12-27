@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,6 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,7 +109,7 @@ fun Group(modifier: Modifier = Modifier, label: String? = null, content: @Compos
 /**
  * A row of a [Group]: what it says, and at its [end] a value, a button, or where it leads. With [onClick]
  * the whole row is the control, and its fill fades over [Motion.HOVER] as it is pressed; one that is
- * [chosen] or not is a choice among its group's. A hair line parts it from the row before, unless it
+ * [chosen] or not is a choice among its group's, one that is [switched] or not a switch. A hair line parts it from the row before, unless it
  * is the [first].
  */
 @Composable
@@ -117,6 +119,7 @@ fun GroupRow(
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
     chosen: Boolean? = null,
+    switched: Boolean? = null,
     unfolded: Boolean? = null,
     inset: Dp = 0.dp,
     minHeight: Dp = 52.dp,
@@ -139,6 +142,8 @@ fun GroupRow(
             .then(
                 if (onClick == null) {
                     Modifier
+                } else if (switched != null) {
+                    Modifier.toggleable(switched, source, indication = null, enabled = enabled, role = Role.Switch) { onClick() }
                 } else {
                     val role = if (chosen == null) Role.Button else Role.RadioButton
                     Modifier.clickable(source, indication = null, enabled = enabled, role = role, onClick = onClick)
@@ -163,9 +168,9 @@ fun GroupRow(
 
 /** The value of a row, at its end: another one fades in its place. */
 @Composable
-fun Value(text: String, modifier: Modifier = Modifier) {
+fun Value(text: String, modifier: Modifier = Modifier, align: TextAlign = TextAlign.Start) {
     val palette = LocalPalette.current
-    Crossfade(text, modifier, Motion.spec(Motion.ENTER), label = "row value") { Label(it, style = RowType.Main, color = palette.mute) }
+    Crossfade(text, modifier, Motion.spec(Motion.ENTER), label = "row value") { Label(it, style = RowType.Main.copy(textAlign = align), color = palette.mute) }
 }
 
 /** The row leads somewhere; [turned], what it holds is unfolded under it. */

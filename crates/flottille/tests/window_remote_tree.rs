@@ -125,7 +125,7 @@ fn root(pc: &Machine, mode: &str) -> (String, Mcp) {
 fn led_on_server(mcp: &Mcp) -> String {
     let answer = mcp.call(
         "agent_launch",
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "Finish the export of the report."}),
     );
     assert!(!answer.error, "{}", answer.text);
@@ -1453,7 +1453,7 @@ fn a_child_on_another_machine_is_in_the_sub_agents_list_with_its_machine_icon(
 fn held_on_server(mcp: &Mcp, server: &Machine) -> String {
     let answer = mcp.call(
         "agent_launch",
-        json!({"kind": "led", "machine": "server", "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "Finish the export",
             "brief": "You build the export of the report.\nStart with the totals."}),
     );
     assert!(!answer.error, "{}", answer.text);
@@ -3160,7 +3160,7 @@ fn a_bot_s_task_opens_its_session_on_another_machine_from_its_line_and_its_card(
         .unwrap();
     let answer = mcp.call(
         "agent_launch",
-        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "task": task, "title": "Finish the export",
             "brief": "Finish the export of the report."}),
     );
     assert!(!answer.error, "{}", answer.text);

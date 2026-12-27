@@ -9,6 +9,7 @@
 
 use super::Expression;
 use super::model::{ActDef, Rng, lerp, smooth, timing::*};
+use super::temper::Habit;
 
 /// A number of a pose, or of a mouth over its expression's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,14 +393,8 @@ pub(crate) struct Playing {
 
 impl Playing {
     /// The act `act`, by the way `way`, from `t`: always the same, for a face that is told
-    /// (`told.rs`). Its habit is what gives `into` and `out`.
-    pub(crate) fn told(
-        act: Act,
-        way: usize,
-        side: f64,
-        t: f64,
-        [into, out]: [fn(f64) -> f64; 2],
-    ) -> Self {
+    /// (`told.rs`), at its habit's speed.
+    pub(crate) fn told(act: Act, way: usize, side: f64, t: f64, habit: Habit) -> Self {
         let mut r = Rng::new(act as u32);
         let score = match act.ways() {
             0 => Acts::new().written(act, &mut r),
@@ -410,13 +405,13 @@ impl Playing {
             way,
             score: score.timed(),
             t0: t,
-            speed: 1.0,
+            speed: habit.speed,
             side,
             follow: 0.1,
             lag: 0.03,
             late: Key::LagL,
-            into,
-            out,
+            into: habit.into,
+            out: habit.out,
         }
     }
 }

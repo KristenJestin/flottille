@@ -42,7 +42,7 @@ use crate::commit_checks::CommitChecks;
 use crate::conventions::{Convention, Kind};
 use crate::message_checks::MessageChecks;
 use crate::notification_settings::NotificationSettings;
-use crate::opening::{For, Opened};
+use crate::opening::{For, Next, Opened, Unread, forget_edit, said_opening};
 use crate::programs::{ProgramChecks, ProgramState, ProgramValue, program_block};
 use crate::project::{only_at_root, repository_label};
 use crate::project_removal::ProjectRemoval;
@@ -409,6 +409,13 @@ pub enum Dialog {
     Tracker,
 }
 
+/// The tracker, the branch prefix and a repository as the page's [`Unread`] names them.
+const TRACKER_SAVED: &str = "tracker";
+const PREFIX_SAVED: &str = "branch_prefix";
+fn repository_saved(path: &str) -> String {
+    format!("repository/{path}")
+}
+
 /// What a save of `project.set_settings` is for, said in its toast.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Saving {
@@ -419,6 +426,16 @@ pub enum Saving {
 }
 
 impl Saving {
+    /// What it is of, for the page's [`Unread`].
+    fn on(&self) -> String {
+        match self {
+            Saving::Forge { path, .. } => repository_saved(path),
+            Saving::Tracker => TRACKER_SAVED.to_owned(),
+            Saving::BranchPrefix => PREFIX_SAVED.to_owned(),
+            Saving::Windows => "windows".to_owned(),
+        }
+    }
+
     /// What says it was refused, in a toast: no form of the project `name` is there to say it.
     pub fn refused(&self, name: &str) -> String {
         match self {
@@ -556,13 +573,14 @@ pub struct ProjectSettingsPage {
     delete_branch: bool,
     fields: Option<Fields>,
     dialog_error: Option<SharedString>,
-    /// The save the daemon has not answered yet: one at a time, as each sends the settings whole.
-    saving: Option<Saving>,
+    /// What is saved and not read again, on which Edit waits: one save at a time, as each sends
+    /// the settings whole.
+    unread: Unread,
     /// The tracker was saved and its key not listed again since.
     key_unread: bool,
     /// A dialog asked again while what it shows is being saved: opened once it is known, never
     /// filled with what it was, which its Save would write back.
-    next: Option<Dialog>,
+    next: Next<Dialog>,
     /// The confirmation of its removal, which reads what the removal would do.
     removal: Entity<ProjectRemoval>,
     narrow: bool,
@@ -614,6 +632,7 @@ impl ProjectSettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let unread = Unread::of(&shell, format!("{name}/settings"));
         let rules = {
             let (shell, project) = (shell.clone(), name.clone());
             cx.new(|_| RulesEditor::new(shell, Some(project)))
@@ -728,9 +747,9 @@ impl ProjectSettingsPage {
             delete_branch: false,
             fields: None,
             dialog_error: None,
-            saving: None,
+            unread,
             key_unread: false,
-            next: None,
+            next: Next::default(),
             removal,
             narrow: false,
             machine_menu: false,
@@ -823,7 +842,7 @@ impl ProjectSettingsPage {
     /// Whether Save has something to write: the field differs from what is kept. Empty is a
     /// prefix like another (`docs/projects.md`).
     pub fn branch_prefix_savable(&self, cx: &App) -> bool {
-        self.saving.is_none()
+        !self.unread.is_saving(cx)
             && self
                 .branch_prefix
                 .as_deref()
@@ -840,7 +859,7 @@ impl ProjectSettingsPage {
         window.focus(&focus, cx);
         self.prefix_error = None;
         self.prefix_form.open(());
-        self.next = None;
+        self.next.take(cx);
         cx.notify();
     }
 
@@ -914,7 +933,7 @@ impl ProjectSettingsPage {
     /// The switch of the windows: it moves at once and the file follows; a refused save puts it
     /// back.
     pub fn toggle_windows(&mut self, cx: &mut Context<Self>) {
-        if self.saving.is_some() || !self.loaded {
+        if self.unread.is_saving(cx) || !self.loaded {
             return;
         }
         self.windows = !self.windows;
@@ -1039,11 +1058,13 @@ impl ProjectSettingsPage {
         }
     }
 
-    /// The daemon's answer to a read or a save: the repositories' forges and the tracker as the
-    /// file declares them now. What a save did (`saved`, what it was for) is a toast; its refusal
-    /// stays in the dialog it was asked from, and another opened since is left as it is.
+    /// The daemon's answer to the read `asked_at` or to a save: the repositories' forges and the
+    /// tracker as the file declares them now. What a save did (`saved`, what it was for) is a
+    /// toast; its refusal stays in the dialog it was asked from, and another opened since is left
+    /// as it is.
     pub fn answered(
         &mut self,
+        asked_at: u64,
         read: Result<Value, String>,
         saved: Option<For<Saving>>,
         window: &mut Window,
@@ -1052,7 +1073,6 @@ impl ProjectSettingsPage {
         let saves = saved.is_some();
         let mut wrote_prefix = false;
         if let Some(asked) = saved {
-            self.saving = None;
             if asked.what == Saving::Tracker {
                 // Its account and state are listed apart, by the keys.
                 self.key_unread = true;
@@ -1084,13 +1104,39 @@ impl ProjectSettingsPage {
         let settings = match read {
             Ok(settings) => settings,
             Err(why) => {
-                if !saves {
-                    self.error = Some(why);
+                match saves {
+                    // Read again: a machine that stopped answering may have saved it.
+                    true => {
+                        let read = Command::ReadProjectSettings(self.name.clone());
+                        crate::commands::perform_later(&self.shell, read, cx);
+                    }
+                    false => self.error = Some(why),
                 }
-                self.open_next(window, cx);
                 cx.notify();
                 return;
             }
+        };
+        // Each saves apart: a read too old for the page may be the one a section waits for.
+        for kind in [
+            Kind::BranchFormat,
+            Kind::PullRequestTemplate,
+            Kind::TitleRule,
+        ] {
+            let value = settings[kind.key()].as_str().unwrap_or_default().to_owned();
+            self.convention(kind.key())
+                .clone()
+                .update(cx, |section, cx| section.read(asked_at, value, window, cx));
+        }
+        let checks = strings(&settings["message_checks"]);
+        self.message_checks
+            .update(cx, |section, cx| section.read(asked_at, checks, window, cx));
+        if !saves && self.unread.is_old(asked_at) {
+            cx.notify();
+            return;
+        }
+        match saves {
+            true => self.unread.known(cx),
+            false => self.unread.read(asked_at, cx),
         };
         self.loaded = true;
         self.error = None;
@@ -1128,19 +1174,6 @@ impl ProjectSettingsPage {
         self.tasks
             .update(cx, |section, cx| section.set_repositories(paths, cx));
         self.tracker = serde_json::from_value::<ProjectTracker>(settings["tracker"].clone()).ok();
-        for kind in [
-            Kind::BranchFormat,
-            Kind::PullRequestTemplate,
-            Kind::TitleRule,
-        ] {
-            let value = settings[kind.key()].as_str().unwrap_or_default().to_owned();
-            self.convention(kind.key())
-                .clone()
-                .update(cx, |section, cx| section.read(value, window, cx));
-        }
-        let checks = strings(&settings["message_checks"]);
-        self.message_checks
-            .update(cx, |section, cx| section.read(checks, window, cx));
         let kept = settings["branch_prefix"].as_str().map(str::to_owned);
         // What was typed stays unless it was only the former value, or a save just wrote it.
         let untouched =
@@ -1156,19 +1189,36 @@ impl ProjectSettingsPage {
         cx.notify();
     }
 
-    /// Whether what `dialog` shows is being saved.
-    fn is_saving(&self, dialog: &Dialog) -> bool {
-        match (dialog, &self.saving) {
-            (Dialog::Repository(shown), Some(Saving::Forge { path, .. })) => shown == path,
-            (Dialog::Tracker, saving) => *saving == Some(Saving::Tracker) || self.key_unread,
-            _ => false,
+    /// Whether what `dialog` shows is saved and not read again.
+    fn is_saving(&self, dialog: &Dialog, cx: &App) -> bool {
+        match dialog {
+            Dialog::Repository(path) => self.unread.holds(&repository_saved(path), cx),
+            Dialog::Tracker => self.key_unread || self.unread.holds(TRACKER_SAVED, cx),
         }
+    }
+
+    /// `dialog` is asked: whether it waits for what it shows to be saved, which its row says.
+    fn waits(&mut self, dialog: Dialog, cx: &mut Context<Self>) -> bool {
+        let waits = self.is_saving(&dialog, cx);
+        match waits {
+            true => self.next.wait(dialog, cx),
+            false => {
+                self.next.take(cx);
+            }
+        }
+        waits
     }
 
     /// The dialog asked again during a save opens, once what it shows is known.
     fn open_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.next.take() {
-            Some(next) if self.is_saving(&next) => self.next = Some(next),
+        if self
+            .next
+            .on(cx)
+            .is_some_and(|next| self.is_saving(next, cx))
+        {
+            return;
+        }
+        match self.next.take(cx) {
             Some(Dialog::Repository(path)) => self.open_repository(&path, window, cx),
             Some(Dialog::Tracker) => self.open_tracker(window, cx),
             None => {}
@@ -1287,10 +1337,11 @@ impl ProjectSettingsPage {
     }
 
     fn send(&mut self, settings: Value, asked: For<Saving>, cx: &mut Context<Self>) {
-        if self.saving.is_some() || !self.loaded {
+        if self.unread.is_saving(cx) || !self.loaded {
             return;
         }
-        self.saving = Some(asked.what.clone());
+        let on = asked.what.on();
+        self.unread.saving(&on, &on, &asked, cx);
         self.dialog_error = None;
         let command = Command::SaveProjectSettings {
             project: self.name.clone(),
@@ -1377,8 +1428,7 @@ impl ProjectSettingsPage {
     /// A click on a repository's row: its dialog, on the forge declared, or the one its remote
     /// proposes.
     pub fn open_repository(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.next = Some(Dialog::Repository(path.to_owned())).filter(|next| self.is_saving(next));
-        if self.next.is_some() {
+        if self.waits(Dialog::Repository(path.to_owned()), cx) {
             return;
         }
         let Some(form) = self.forms.iter().find(|form| form.path == path).cloned() else {
@@ -1499,8 +1549,7 @@ impl ProjectSettingsPage {
 
     /// A click on the tracker's row: its dialog, on what the file declares.
     pub fn open_tracker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.next = Some(Dialog::Tracker).filter(|next| self.is_saving(next));
-        if self.next.is_some() {
+        if self.waits(Dialog::Tracker, cx) {
             if self.key_unread {
                 crate::commands::perform_later(&self.shell, Command::FeatureKeys, cx);
             }
@@ -1787,16 +1836,18 @@ impl ProjectSettingsPage {
                         .update(cx, |field, cx| field.set_value("", window, cx));
                 }
                 let settings = self.params(None, None, Some(tracker));
-                if self.saving.is_some() || !self.loaded {
+                if self.unread.is_saving(cx) || !self.loaded {
                     return;
                 }
-                self.saving = Some(Saving::Tracker);
+                let asked = self.dialog.ask(Saving::Tracker);
+                let on = asked.what.on();
+                self.unread.saving(&on, &on, &asked, cx);
                 self.dialog_error = None;
                 let command = Command::SaveTracker {
                     project: self.name.clone(),
                     settings,
                     key,
-                    asked: self.dialog.ask(Saving::Tracker),
+                    asked,
                 };
                 crate::commands::perform_later(&self.shell, command, cx);
                 cx.notify();
@@ -2079,7 +2130,8 @@ impl ProjectSettingsPage {
                 if !info.found {
                     row = row.tag("not in the folder");
                 }
-                row
+                let shown = Dialog::Repository(info.path.clone());
+                said_opening(row, self.next.on(cx) == Some(&shown))
             }
             RepositoryRow::Found(path) => {
                 let label = repository_label(&self.name, path);
@@ -2206,7 +2258,7 @@ impl ProjectSettingsPage {
         let kept = self.branch_prefix.clone().unwrap_or_default();
         let warning = Self::refused_by_format(kept.trim(), &self.branch_format, cx);
         let edit = Button::secondary(id("edit"), "Edit")
-            .disabled(self.branch_prefix.is_none())
+            .disabled(self.branch_prefix.is_none() || self.unread.holds(PREFIX_SAVED, cx))
             .on_click(cx.listener(|this, _, window, cx| this.edit_branch_prefix(window, cx)));
         Section::new(format!("branches-section-{}", self.name), "Branches")
             .sentence("How new workspaces name their branch.")
@@ -2340,6 +2392,7 @@ impl ProjectSettingsPage {
                     .child(block),
             )
             .on_click(cx.listener(|this, _, window, cx| this.open_tracker(window, cx)));
+        let row = said_opening(row, self.next.on(cx) == Some(&Dialog::Tracker));
         Section::new("tracker", "Tracker")
             .sentence("Where the project's tickets come from.")
             // A skeleton stands for the row until the project's file is read.
@@ -2635,7 +2688,7 @@ impl ProjectSettingsPage {
         let worklog = s.key_field(section.downgrade(), &fields, cx);
         let error = problem_line("settings-modal-error", s.dialog_error.clone(), px(0.), cx);
         let save = Button::primary("save-settings-modal", "Save")
-            .disabled(s.saving.is_some())
+            .disabled(s.unread.is_saving(cx))
             .on_click(
                 window.listener_for(section, |this, _, window, cx| this.save_dialog(window, cx)),
             );
@@ -3086,6 +3139,7 @@ impl ProjectSettingsPage {
         let entry = entry.min(SECTIONS.len() - 1);
         if self.tab != entry {
             self.tab = entry;
+            forget_edit(cx);
             // A tab starts at its top, not where the former one was scrolled to.
             self.scroll.set_offset(Point::default());
             self.read_again(cx);
@@ -3102,6 +3156,7 @@ impl ProjectSettingsPage {
     pub fn set_feature(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if self.feature != key {
             self.feature = key;
+            forget_edit(cx);
             cx.notify();
         }
     }
@@ -3125,8 +3180,12 @@ impl ProjectSettingsPage {
             .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
             .collect();
         let mut list = ListCard::new("project-vault-list");
+        let vault = self.shell.upgrade().map(|shell| shell.read(cx).vault(cx));
         for (key, placement, entry) in drawn {
             let (shell, name) = (self.shell.clone(), key.clone());
+            let waits = vault
+                .as_ref()
+                .is_some_and(|vault| vault.read(cx).is_opening(&key, cx));
             let row = crate::vault::entry_row(
                 ElementId::Name(format!("project-vault-{key}").into()),
                 &entry,
@@ -3140,6 +3199,7 @@ impl ProjectSettingsPage {
                     })
                     .ok();
             });
+            let row = said_opening(row, waits);
             list = list.item(
                 ElementId::Name(format!("project-vault-item-{key}").into()),
                 placement,
