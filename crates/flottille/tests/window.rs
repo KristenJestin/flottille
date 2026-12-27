@@ -15666,9 +15666,11 @@ fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_chang
             )
         })
     };
-    let mut saved = 0;
     // Left for another tab and come back, then Escape: neither opens it.
-    for (line, leave) in [("cargo test --all", true), ("cargo test --lib", false)] {
+    for (toast, line, leave) in [
+        ("toast-1", "cargo test --all", true),
+        ("toast-2", "cargo test --lib", false),
+    ] {
         held.lock().unwrap().insert("task.edit");
         open(cx);
         let field = section.read_with(cx, |s, _| s.line_field().unwrap().clone());
@@ -15712,10 +15714,7 @@ fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_chang
         });
         // The list says so by the event alone: the save is over once its answer came too, which the
         // next one would hold back again.
-        saved += 1;
-        until(&shell, cx, "the save is answered", |cx| {
-            drawn(&format!("toast-{saved}"), cx)
-        });
+        until(&shell, cx, "the save is answered", |cx| drawn(toast, cx));
         settle(cx);
         assert!(!shown(cx).0, "it does not open over what is shown now");
     }
