@@ -32,6 +32,11 @@ use crate::presence::{self, At};
 use crate::rings::{self, NotDone, Stage, Toasted};
 use crate::system_notifications::{ANSWER_WITHIN, Hears};
 
+/// Past this, the word of where the user is was long on its way: the machine it went to dates it by
+/// when it came, too late by as much.
+const DATED_WITHIN: Duration = Duration::from_millis(500);
+/// How many times such a word is said again, on a link that is always slow.
+const DATED_TRIES: u32 = 3;
 /// How long another machine has to take a word of a notification: its desktop's two calls.
 const TAKEN_WITHIN: Duration = Duration::from_secs(2 * ANSWER_WITHIN.as_secs());
 /// How long the machine the user is at has to ring, before the others do.
@@ -279,6 +284,7 @@ pub(crate) async fn say_where(remote: Arc<Remote>, link: Link) {
     };
     let mut said = None;
     let mut wait = RETRY;
+    let mut late = 0;
     loop {
         changes.borrow_and_update();
         let Some(last) = remote.daemon().map(|daemon| daemon.presence.last()) else {
@@ -293,10 +299,16 @@ pub(crate) async fn say_where(remote: Arc<Remote>, link: Link) {
                 age_ms: now_ms().saturating_sub(at),
                 focused,
             };
+            let sent = Instant::now();
             match send_within(&remote, &link, Ring::Here(here)).await {
+                Some(Ok(_)) if sent.elapsed() > DATED_WITHIN && late < DATED_TRIES => {
+                    late += 1;
+                    failed = true;
+                }
                 Some(Ok(_)) => {
                     said = last;
                     wait = RETRY;
+                    late = 0;
                 }
                 Some(Err(LinkError::Declined { reason, .. })) if reason == UNKNOWN_MESSAGE => {
                     remote.rings_not_there(&link.peer());
