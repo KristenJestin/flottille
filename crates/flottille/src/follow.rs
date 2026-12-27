@@ -111,6 +111,12 @@ pub fn follow(
                     if stop != "end_turn" {
                         writeln!(out, "(the turn ended: {stop})")?;
                     }
+                    // Its provider refused it: what the user would else take for an answer.
+                    let shown =
+                        client.request("agent.status", serde_json::json!({"agent": agent}))?;
+                    if let Some(waits) = crate::agent_command::waits_said(&shown["agent"]) {
+                        writeln!(out, "{waits}")?;
+                    }
                 }
                 return Ok(ExitCode::SUCCESS);
             }

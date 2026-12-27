@@ -378,7 +378,7 @@ pub fn told(daemon: &Daemon, child: &Agent) -> Option<String> {
         .filter(|wait| wait.tries == 0)?;
     let when = wait
         .reset_at
-        .and_then(|at| flottille_core::provider::reset_said(at, now_ms()));
+        .and_then(flottille_core::provider::reset_dated);
     let what = match when {
         _ if wait.again_at.is_some() => {
             "was refused by its provider: it waits, and tries again by itself in a few minutes"
@@ -478,7 +478,7 @@ fn change_limit(
     why: &str,
     change: impl FnOnce(Option<QuotaLimit>) -> Option<QuotaLimit>,
 ) {
-    let said = said_of(daemon, limit, now_ms());
+    let said = said_of(daemon, limit);
     let key = (&*limit.provider, &*limit.account, &*limit.model);
     let _ = daemon.write(|store| store.change_quota_limit(key, said, why, change));
 }
@@ -532,8 +532,14 @@ pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Val
                 None => limits(daemon),
             };
             let limit = limit_of(&limits, agent);
+            let words = limit.map(|limit| words_of(daemon, limit));
+            let words = words.unwrap_or_default();
+            // With no reset to wait for, only the provider says what to do.
+            let sentence = (wait.reset_at.is_none())
+                .then(|| flottille_protocol::usage_limits::sentence(&words))
+                .flatten();
             json!({"reset_at": wait.reset_at, "resume": resume, "limited_at": wait.limited_at,
-                "limit": limit.and_then(|limit| name_of(daemon, limit)),
+                "limit": limit.and_then(|limit| name_of(limit, &words)), "sentence": sentence,
                 "account": shown_account(agent),
                 "tried_at": (wait.tries > 0).then_some(wait.limited_at),
                 "again_at": wait.again_at, "waiting": waiting(daemon, agent)})
@@ -542,19 +548,25 @@ pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Val
     }
 }
 
-/// The limit by the name the user reads it by: the model's (`Opus`), else what its provider's words
-/// say of it, else the length of the window of its account that was full (`Weekly`, `5-hour`).
-fn name_of(daemon: &Daemon, limit: &QuotaLimit) -> Option<String> {
-    if let Some(family) = FAMILIES.iter().find(|family| limit.model == **family) {
-        return Some(capitalised(family));
-    }
+/// The words its provider last said `limit` in.
+fn words_of(daemon: &Daemon, limit: &QuotaLimit) -> String {
     let said = daemon
         .read(|store| store.events_after(limit.seq.saturating_sub(1), 1))
         .unwrap_or_default();
     let said = said
         .first()
         .and_then(|event| event.data["message"].as_str());
-    let said = said.unwrap_or_default().to_lowercase();
+    said.unwrap_or_default().to_owned()
+}
+
+/// The limit by the name the user reads it by: the model's (`Opus`), else what its provider's words,
+/// `said`, say of it, else the length of the window of its account that was full (`Weekly`,
+/// `5-hour`).
+fn name_of(limit: &QuotaLimit, said: &str) -> Option<String> {
+    if let Some(family) = FAMILIES.iter().find(|family| limit.model == **family) {
+        return Some(capitalised(family));
+    }
+    let said = said.to_lowercase();
     if said.contains("weekly limit") {
         return Some("Weekly".to_owned());
     }
@@ -831,7 +843,7 @@ fn refused(daemon: &Daemon, agent: &Agent, text: &str, reset: Option<u64>, seq: 
 }
 
 /// `provider.limited` of `limit`: whose it is and until when, in the words of its notification.
-fn said_of(daemon: &Daemon, limit: &QuotaLimit, now: u64) -> Value {
+fn said_of(daemon: &Daemon, limit: &QuotaLimit) -> Value {
     let provider = crate::providers::get(&limit.provider).map_or(&*limit.provider, |p| p.title);
     let family = FAMILIES.iter().find(|family| limit.model == **family);
     let of = family.map_or_else(
@@ -844,7 +856,7 @@ fn said_of(daemon: &Daemon, limit: &QuotaLimit, now: u64) -> Value {
     };
     let when = limit
         .reset_at
-        .and_then(|at| flottille_core::provider::reset_said(at, now));
+        .and_then(flottille_core::provider::reset_dated);
     let resumes = crate::inactive::read(&daemon.paths).is_ok_and(|settings| settings.resume);
     let (until, says) = match when {
         Some(when) => (

@@ -598,6 +598,8 @@ pub struct Shell {
     updates: Option<UnboundedReceiver<Update>>,
     _link: Task<()>,
     _clock: Task<()>,
+    /// The day it is, counted since 1970, as the clock last looked.
+    day: i64,
     /// What this window last told of the user (`client.presence`): whether it was focused, and
     /// when it last told an input, which is told again past `PRESENCE_EVERY` only.
     told_focus: Option<bool>,
@@ -1314,10 +1316,11 @@ impl Shell {
             this.extensions_moved(window, cx)
         })
         .detach();
-        let _clock = cx.spawn(async move |this: WeakEntity<Shell>, cx| {
+        let _clock = cx.spawn_in(window, async move |this: WeakEntity<Shell>, cx| {
             loop {
                 cx.background_executor().timer(CLOCK).await;
-                if this.update(cx, |shell, cx| shell.tick(cx)).is_err() {
+                let ticked = this.update_in(cx, |shell, window, cx| shell.tick(window, cx));
+                if ticked.is_err() {
                     break;
                 }
             }
@@ -1510,6 +1513,7 @@ impl Shell {
             updates: Some(updates),
             _link: Task::ready(()),
             _clock,
+            day: crate::message_times::day(now_ms()),
             told_focus: None,
             told_input: None,
         };
@@ -8810,11 +8814,15 @@ impl Shell {
         }
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) {
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(timings) = crate::timings::of(cx) {
             timings.frames();
         }
         let now = now_ms();
+        let day = crate::message_times::day(now);
+        if std::mem::replace(&mut self.day, day) != day {
+            self.new_day(window, cx);
+        }
         for row in self.sessions.values() {
             if row.read(cx).ago_changes(now) {
                 row.update(cx, |row, cx| row.tick(now, cx));
@@ -8845,6 +8853,23 @@ impl Shell {
                 project: project.clone(),
             });
             self.actions.send(Command::Setup { project });
+        }
+    }
+
+    /// Another day began: what waits for a usage limit's reset says it again, tomorrow's being
+    /// today's. Nothing is read, and nothing drawn when nothing waits.
+    fn new_day(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut snapshot = self.snapshot.clone();
+        snapshot.gather_limits(&crate::limit_bar::clock_now());
+        if snapshot != self.snapshot {
+            self.show(snapshot, window, cx);
+        }
+        // A bot that waits alone says it on its row, which no field of the snapshot holds.
+        if self.snapshot.bots.iter().any(|bot| bot.quota.is_some()) {
+            self.mark_bots(cx);
+        }
+        if let Some(page) = self.main.read(cx).session_page().cloned() {
+            page.update(cx, |page, cx| page.new_day(cx));
         }
     }
 
@@ -12344,18 +12369,28 @@ impl Shell {
         }
     }
 
-    /// The user closed the line of the limit near `key`: the daemon keeps it `until` it resets, for
-    /// every page.
-    pub fn close_limit(&mut self, key: String, until: u64, cx: &mut Context<Self>) {
+    /// The user closed the line of a limit near, as `usage_limits::Near::closing` says it: the
+    /// daemon keeps it, for every page, and forgets those whose reset has long passed.
+    pub fn close_limit(&mut self, key: String, at: u64, cx: &mut Context<Self>) {
+        use flottille_protocol::usage_limits::CLOSED_MS;
         let mut closed = cx
             .try_global::<crate::limit_bar::ClosedLimits>()
             .map(|closed| closed.0.clone())
             .unwrap_or_default();
-        closed.insert(key.clone(), until);
+        let now = now_ms();
+        let past = |at: &u64| at.saturating_add(CLOSED_MS) <= now;
+        for (key, _) in closed.iter().filter(|(_, at)| past(at)) {
+            self.perform_here(Command::WindowSet {
+                key: crate::kept::limit_key(key),
+                value: serde_json::Value::Null,
+            });
+        }
+        closed.retain(|_, at| !past(at));
+        closed.insert(key.clone(), at);
         cx.set_global(crate::limit_bar::ClosedLimits(closed));
         self.perform_here(Command::WindowSet {
             key: crate::kept::limit_key(&key),
-            value: serde_json::json!(until),
+            value: serde_json::json!(at),
         });
     }
 

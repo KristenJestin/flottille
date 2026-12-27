@@ -38,6 +38,8 @@ fn user_with(turns: Value) -> User {
         {"when": "hello", "do": [
             limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
         {"when": "unreadable", "do": [limit("You've hit your limit · resets whenever")]},
+        {"when": "funds", "do": [
+            limit("Your org is out of usage · add funds to continue")]},
         {"when": "rejected", "do": [limit("Request rejected by the provider")]},
         {"when": "quoting", "do": [
             {"say": "You've hit your limit · resets 3pm (Europe/Paris)"}]},
@@ -427,6 +429,36 @@ fn a_wait_says_its_limit_its_account_and_what_waits() {
     let mcp = mcp(&user);
     woken(&user, &mcp, "look at the export");
     eventually("it is counted", || quota(&user, &id)["waiting"] == 1);
+}
+
+#[test]
+fn the_command_line_says_a_usage_limit_and_what_the_provider_says_to_do() {
+    let user = user();
+    let id = session(&user, "work");
+    let ran = |args: &[&str]| {
+        let output = user.run(args);
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(!ran(&["agent", "show", &id]).contains("Usage limit"));
+
+    let sent = ran(&["agent", "send", &id, "hello", "--follow"]);
+    assert!(
+        sent.contains("Usage limit reached · Weekly · resumes "),
+        "{sent}"
+    );
+    let shown = ran(&["agent", "show", &id]);
+    assert!(
+        shown.contains("Usage limit reached · Weekly · resumes "),
+        "{shown}"
+    );
+
+    // No reset to wait for: the provider's sentence says what to do.
+    let says = "Your org is out of usage · add funds to continue";
+    let other = started(&user, "funds");
+    eventually("its limit", || quota(&user, &other)["sentence"] == says);
+    let shown = ran(&["agent", "show", &other]);
+    assert!(shown.contains(says), "{shown}");
 }
 
 #[test]

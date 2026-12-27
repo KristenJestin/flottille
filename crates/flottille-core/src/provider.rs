@@ -498,30 +498,55 @@ pub fn reset_said(at: u64, now: u64) -> Option<String> {
     reset_said_in(at, now, &jiff::tz::TimeZone::system())
 }
 
+/// The same for what is stored, its day whole whatever the day: `tomorrow` would be false once
+/// midnight passed.
+pub fn reset_dated(at: u64) -> Option<String> {
+    let zone = jiff::tz::TimeZone::system();
+    with_clock(at, &zone, |clock| clock.whole(at))
+}
+
+/// What `say` says on the machine's clock at `now`.
+pub fn on_this_clock<T>(
+    now: u64,
+    say: impl FnOnce(&flottille_protocol::usage_limits::Clock) -> T,
+) -> Option<T> {
+    with_clock(now, &jiff::tz::TimeZone::system(), say)
+}
+
 /// What parts the title of a usage limit's notification from when it resets.
 pub const IT_RESETS: &str = ", it resets ";
 
 /// The title of a usage limit's notification, `title`, its reset `at` said in this machine's local
 /// time: another machine's may be in another zone.
-pub fn reset_retold(title: &str, at: u64, now: u64) -> String {
-    match (title.split_once(IT_RESETS), reset_said(at, now)) {
+pub fn reset_retold(title: &str, at: u64) -> String {
+    match (title.split_once(IT_RESETS), reset_dated(at)) {
         (Some((limit, _)), Some(when)) => format!("{limit}{IT_RESETS}{when}"),
         _ => title.to_owned(),
     }
 }
 
 fn reset_said_in(at: u64, now: u64, zone: &jiff::tz::TimeZone) -> Option<String> {
-    let offset = |ms: u64| {
-        let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
-        Some(i64::from(zone.to_offset(at).seconds()))
-    };
-    offset(at)?;
-    let clock = flottille_protocol::usage_limits::Clock {
+    offset(at, zone)?;
+    with_clock(now, zone, |clock| clock.when(at))
+}
+
+/// How far east of UTC `zone` is at `ms`, in seconds; `None` for an instant no calendar has.
+fn offset(ms: u64, zone: &jiff::tz::TimeZone) -> Option<i64> {
+    let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
+    Some(i64::from(zone.to_offset(at).seconds()))
+}
+
+fn with_clock<T>(
+    now: u64,
+    zone: &jiff::tz::TimeZone,
+    say: impl FnOnce(&flottille_protocol::usage_limits::Clock) -> T,
+) -> Option<T> {
+    offset(now, zone)?;
+    Some(say(&flottille_protocol::usage_limits::Clock {
         now,
-        offset: &|ms| offset(ms).unwrap_or(0),
+        offset: &|ms| offset(ms, zone).unwrap_or(0),
         twelve: false,
-    };
-    Some(clock.when(at))
+    }))
 }
 
 /// The usage limits of a provider's account on one line, as every client says them (`limits` of
@@ -600,13 +625,13 @@ mod tests {
         let at = now + 4 * 86_400_000;
         let told = "Claude's usage limit is reached, it resets on 1 Jan 2020, 05:00";
         assert_eq!(
-            reset_retold(told, at, now),
+            reset_retold(told, at),
             format!(
                 "Claude's usage limit is reached, it resets {}",
-                reset_said(at, now).unwrap()
+                reset_dated(at).unwrap()
             )
         );
-        assert_eq!(reset_retold("Failed", at, now), "Failed");
+        assert_eq!(reset_retold("Failed", at), "Failed");
     }
 
     #[test]

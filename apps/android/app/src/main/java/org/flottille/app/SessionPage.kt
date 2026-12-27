@@ -3,6 +3,7 @@ package org.flottille.app
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
@@ -1284,6 +1285,7 @@ private fun ConversationList(
                                     "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening, line.entry.files.firstOrNull())
                                     "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession, { url -> opening.open("task:$url", null, url, true) }, opening.file)
                                     "dropped" -> DroppedLine(line.entry)
+                                    "limit" -> line.entry.limit?.let { LimitLine(phone.limitSaid(it, now, zone, twelve), line.entry.seq) }
                                     else -> {
                                         val told = line.entry.seq
                                         val offered = if (showWork || told !in offers) null else {
@@ -1344,6 +1346,25 @@ private fun TimeTold(said: String, id: String) {
     // Today's becomes yesterday's.
     Crossfade(said, Modifier.padding(top = Space.Lg, bottom = Space.Xs), Motion.spec(Motion.HOVER), "time told") {
         Label(it, Modifier.testTag("told-at:$id"), style = Type.Small.copy(fontFamily = FontFamily.Monospace), color = LocalPalette.current.faint)
+    }
+}
+
+/** A wait at a usage limit, between two hairlines: once for the wait, and how it was over. */
+@Composable
+private fun LimitLine(said: String, seq: Long) {
+    val palette = LocalPalette.current
+    val rule: @Composable (Modifier) -> Unit = { Box(it.height(1.dp).background(palette.line)) }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = Space.Xs).animateContentSize(Motion.spec(Motion.PANEL)),
+        horizontalArrangement = Arrangement.spacedBy(Space.Md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        rule(Modifier.weight(1f))
+        // Its end comes after its words.
+        Crossfade(targetState = said, modifier = Modifier.weight(4f, fill = false), animationSpec = Motion.spec(Motion.HOVER), label = "limit") {
+            Label(it, Modifier.testTag("limit:$seq"), style = Type.Small, color = palette.faint)
+        }
+        rule(Modifier.weight(1f))
     }
 }
 

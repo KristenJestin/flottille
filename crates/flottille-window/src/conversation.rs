@@ -159,7 +159,8 @@ pub enum Block {
         at: u64,
         over: Option<(u64, bool)>,
     },
-    /// The message of the user's before it was refused while the limit held, until it is `over`.
+    /// Under a message the user wrote while the limit held: it was refused and waits, until the wait
+    /// is `over`; so it is from the start, while nobody knows.
     MessageWaits {
         over: bool,
     },
@@ -1723,9 +1724,14 @@ impl Conversation {
                     {
                         continue;
                     }
+                    let by_the_user =
+                        self.parent.is_none() && matches!(kind.as_str(), "" | "user" | "brief");
                     // A picture sent alone has no words: its thumbnails are the message.
                     if body.trim().is_empty() && !names.is_empty() {
                         changes.extend(self.push_pictures(names, delivery(at)));
+                        if by_the_user {
+                            changes.extend(self.may_wait());
+                        }
                         continue;
                     }
                     let said = changes.len();
@@ -1769,6 +1775,9 @@ impl Conversation {
                         }
                         // What an allowed call answered with, whose line holds no picture.
                         _ => changes.extend(self.push_pictures(names, delivery(at))),
+                    }
+                    if by_the_user && self.blocks.len() > rows {
+                        changes.extend(self.may_wait());
                     }
                 }
                 changes
@@ -2302,13 +2311,7 @@ impl Conversation {
     /// Its wait at a usage limit began: one line for the whole wait, the same one when a try was
     /// refused with nothing said by the agent since. The user's message refused then waits.
     fn limited(&mut self, alone: bool, at: u64) -> Vec<Change> {
-        let known = (self.blocks.iter())
-            .rposition(|block| matches!(block, Block::Limit { .. }))
-            .filter(|row| {
-                let mut since = self.blocks[row + 1..].iter();
-                !since.any(|block| matches!(block, Block::Text { .. } | Block::Steps { .. }))
-            });
-        let Some(row) = known else {
+        let Some(row) = self.limit_open() else {
             let mut changes = self.close(Some(at));
             changes.extend(self.push(Block::Limit {
                 refused: alone,
@@ -2324,11 +2327,31 @@ impl Conversation {
             (*refused, *over) = (alone, None);
             changes.push(Change::Changed(row));
         }
-        let user_s = |block: &Block| matches!(block, Block::Message { from, .. } if from == USER);
-        if self.blocks.last().is_some_and(user_s) {
-            changes.extend(self.push(Block::MessageWaits { over: false }));
+        for (at, block) in self.blocks.iter_mut().enumerate().skip(row + 1) {
+            if let Block::MessageWaits { over: over @ true } = block {
+                *over = false;
+                changes.push(Change::Changed(at));
+            }
         }
         changes
+    }
+
+    /// The row of the last limit reached, while the agent said and did nothing since.
+    fn limit_open(&self) -> Option<usize> {
+        let mut last = self.blocks.iter();
+        let row = last.rposition(|block| matches!(block, Block::Limit { .. }))?;
+        let mut since = self.blocks[row + 1..].iter();
+        let spoke = since.any(|block| matches!(block, Block::Text { .. } | Block::Steps { .. }));
+        (!spoke).then_some(row)
+    }
+
+    /// Under a message the user wrote while the limit held: the room of the words that say it
+    /// waits, should the provider refuse it, whatever comes after it in the same prompt.
+    fn may_wait(&mut self) -> Vec<Change> {
+        match self.limit_open() {
+            Some(_) => self.push(Block::MessageWaits { over: true }),
+            None => Vec::new(),
+        }
     }
 
     /// Its wait ended at `at`: it goes on (`resumed`), or the limit alone is over.
@@ -3667,11 +3690,11 @@ mod tests {
         let limited = |alone: Value| json!({"agent": "lead", "limited": true, "again_at": alone});
         let over = |why: &str| json!({"agent": "lead", "limited": false, "why": why});
         let user = |seq: u64| {
-            let text = "[flottille:user]\nGo on.";
+            let text = "[flottille:user]\nGo on.\n[flottille:child-report]\nDone.";
             event(
                 seq,
                 "agent.prompted",
-                json!({"text": text, "deliveries": ["d"]}),
+                json!({"text": text, "deliveries": ["d", "e"]}),
             )
         };
         c.apply(&event(1, "agent.quota", limited(json!(null))));
@@ -3690,13 +3713,12 @@ mod tests {
             over,
         };
         assert_eq!(c.blocks()[0], line(None));
-        assert_eq!(
-            c.blocks().last(),
-            Some(&Block::MessageWaits { over: false })
-        );
+        // Under the user's message, not under the report that came with it.
+        assert!(matches!(&c.blocks()[1], Block::Message { from, .. } if from == USER));
+        assert_eq!(c.blocks()[2], Block::MessageWaits { over: false });
         c.apply(&event(6, "agent.quota", over("resumed")));
         assert_eq!(c.blocks()[0], line(Some((600, true))));
-        assert_eq!(c.blocks().last(), Some(&Block::MessageWaits { over: true }));
+        assert_eq!(c.blocks()[2], Block::MessageWaits { over: true });
         // It worked since: another limit is another line, one that is not resumed was lifted.
         c.apply(&event(7, "agent.message", json!({"text": "Done."})));
         c.apply(&event(8, "agent.quota", limited(json!(900))));

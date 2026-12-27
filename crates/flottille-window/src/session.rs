@@ -99,7 +99,7 @@ use crate::to_end::ToEnd;
 use crate::tree::place_name;
 use crate::waiting::Waiting;
 use flottille_protocol::QuoteSource;
-use flottille_protocol::usage_limits::MESSAGE_WAITS;
+use flottille_protocol::usage_limits::{MESSAGE_WAITS, Wait};
 use flottille_protocol::words::{
     READ_ONCE_TIDIED, TIDIES_MEMORY, forwarded, judged, sentences, source as source_line,
 };
@@ -1137,6 +1137,19 @@ impl SessionPage {
     fn say_what_waits(&self, cx: &mut Context<Self>) {
         let waits = self.queued.read(cx).holds_any();
         self.reply.update(cx, |reply, _| reply.waits = waits);
+    }
+
+    /// Another day began: what says when a usage limit resets says it again.
+    pub(crate) fn new_day(&mut self, cx: &mut Context<Self>) {
+        for reply in [Some(&self.reply), self.launched_reply.as_ref()] {
+            let limit = reply.map(|reply| reply.read(cx).limit().clone());
+            if let Some(limit) = limit {
+                limit.update(cx, |limit, cx| limit.new_day(cx));
+            }
+        }
+        if self.tree.iter().any(|agent| agent.quota.is_some()) {
+            self.rail.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// What the root's events say of its prompt cache: expired, the composer offers to compact
@@ -3390,9 +3403,15 @@ impl SessionPage {
                     self.note_read(&event, cx);
                 }
                 self.cache_news(&event, cx);
-                if event.data["agent"].as_str() == Some(self.opened.id.as_str()) {
-                    let limit = self.reply.read(cx).limit().clone();
-                    limit.update(cx, |limit, cx| limit.hear(&event, cx));
+                // Each composer of the page hears the session it writes to.
+                for reply in [Some(&self.reply), self.launched_reply.as_ref()] {
+                    let Some(reply) = reply.map(|reply| reply.read(cx)) else {
+                        continue;
+                    };
+                    if event.data["agent"].as_str() == Some(reply.session()) {
+                        let limit = reply.limit().clone();
+                        limit.update(cx, |limit, cx| limit.hear(&event, cx));
+                    }
                 }
                 let (conversation, this) = (self.conversation.clone(), &*self);
                 conversation.update(cx, |view, cx| {
@@ -4362,7 +4381,6 @@ impl SessionPage {
         }
         let names: HashMap<String, String> =
             tree.iter().map(|a| (a.id.clone(), name_of(a))).collect();
-        let clock = crate::limit_bar::clock_now();
         let rows: Vec<RailAgent> = tree
             .iter()
             .filter_map(|agent| {
@@ -4390,7 +4408,7 @@ impl SessionPage {
                         .quota
                         .as_ref()
                         .filter(|_| state_of(agent) == AgentState::Waiting)
-                        .map(|wait| wait.row(&clock)),
+                        .cloned(),
                     status,
                     extensions: agent.extensions.clone(),
                     lasting: agent.lasting,
@@ -8515,6 +8533,18 @@ impl ConversationView {
             Some(Segment::Row(at)) if self.held.contains(at) => div().into_any_element(),
             Some(Segment::Row(at)) => {
                 let (at, more) = (*at, self.more[*at]);
+                // What says that a message waits is right under it, and keeps the space there was:
+                // nothing moves for it while it says nothing.
+                let waits = |at: usize| {
+                    let block = self.model.blocks().get(at);
+                    matches!(block, Some(Block::MessageWaits { .. }))
+                };
+                let gap = match (waits(at + 1), waits(at)) {
+                    (true, _) => space::XS,
+                    (_, true) if self.model.is_bot() => px(0.),
+                    (_, true) => row_gap() - space::XS,
+                    _ => gap,
+                };
                 if piece == 0 {
                     // Between the pieces of one reply, the gap of its paragraphs.
                     let below = match more {
@@ -12350,6 +12380,7 @@ impl Row {
                 div()
                     .id(id("message-waits"))
                     .w_full()
+                    .pb(space::SM)
                     .flex()
                     .justify_end()
                     .text_size(px(12.))
@@ -12808,7 +12839,7 @@ pub struct RailAgent {
     /// Flottille compacts its conversation.
     pub compacting: bool,
     /// Between turns, it waits for its usage limit to be over: until when, the bar saying why.
-    pub out_of_quota: Option<String>,
+    pub out_of_quota: Option<Wait>,
     pub status: Entity<Status>,
     /// What the parts of Flottille the user can turn off say of it (`agent.tree`).
     pub extensions: serde_json::Value,
@@ -14640,8 +14671,8 @@ impl Render for SessionRail {
             let waiting_line = says_what_it_waits_for(agent).then(|| {
                 SharedString::from(match wakes.get(&agent.id) {
                     _ if agent.compacting => COMPACTING.to_owned(),
-                    _ if agent.out_of_quota.is_some() => {
-                        agent.out_of_quota.clone().unwrap_or_default()
+                    _ if let Some(wait) = &agent.out_of_quota => {
+                        wait.row(&crate::limit_bar::clock_now())
                     }
                     Some(at) => format!("waiting: wake at {}", clock(*at)),
                     None => agent.doing.clone(),

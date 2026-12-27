@@ -280,8 +280,8 @@ pub struct Folds {
     /// The questions whose card the user folded, by the agent that asks and the ask's number
     /// (#2329). Read from keys of their own too (`ask-folded:<agent>:<ask>`).
     pub asks: HashSet<(String, u64)>,
-    /// The lines of a usage limit near the user closed, each by what it is of, and until when. Read
-    /// from keys of their own too (`limit-near:<account>:<limit>`).
+    /// The lines of a usage limit near the user closed (`usage_limits::Near::closing`). Read from keys
+    /// of their own too (`limit-near:<account>:<limit>:<the hour of its reset>`).
     pub limits: HashMap<String, u64>,
 }
 

@@ -736,7 +736,7 @@ pub(crate) async fn ring_here(
 /// may have a request #3), but a bot's message, titled by the bot wherever it runs.
 fn title_here(says: &RingSays, machine: Option<&str>) -> String {
     let title = match says.resets_at {
-        Some(at) => flottille_core::provider::reset_retold(&says.title, at, now_ms()),
+        Some(at) => flottille_core::provider::reset_retold(&says.title, at),
         None => says.title.clone(),
     };
     match machine.filter(|_| says.kind != "told") {

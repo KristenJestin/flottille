@@ -350,8 +350,8 @@ pub struct RunView {
     pub url: String,
 }
 
-/// One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link`, `delivery`, or a bot's
-/// `task` and `dropped`, and its text.
+/// One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link`, `delivery`, `limit` (a
+/// wait at a usage limit), or a bot's `task` and `dropped`, and its text.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Entry {
     /// The number of the event the entry starts at: stable, and what orders the page.
@@ -388,6 +388,23 @@ pub struct Entry {
     /// place of `text` (the same as the agent read it). Empty for the rest, and for an older
     /// window's, whose quotes have no place in its words.
     pub parts: Vec<Part>,
+    /// For a `limit` entry, the wait it says (`limit_said`); none for the rest.
+    pub limit: Option<LimitKept>,
+}
+
+/// A wait at a usage limit, as the conversation keeps it: one entry for the whole wait, whatever
+/// the tries, its words said on the phone's clock (`limit_said`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LimitKept {
+    /// Refused alone, by no limit of its account's.
+    pub refused: bool,
+    /// When it was reached, and when the wait was over.
+    pub at: u64,
+    pub ended: Option<u64>,
+    /// It went on by itself then, or with what the user wrote.
+    pub resumed: bool,
+    /// What the provider says to do, when there is no reset to wait for.
+    pub sentence: Option<String>,
 }
 
 /// A part of a message that quotes: words, or the quote that stands there.
@@ -2480,8 +2497,18 @@ fn entries<'a>(
     let mut tells = HashSet::new();
     // The exchanges between bots, each with the entry that says it.
     let mut talks: HashMap<String, (usize, Talk)> = HashMap::new();
+    // The words the provider last refused it with.
+    let mut refusal = String::new();
     for event in events {
         let data = &event["data"];
+        if event["name"] == "agent.provider_limit" {
+            refusal = text(&data["message"]);
+            continue;
+        }
+        if event["name"] == "agent.quota" {
+            limited(&mut entries, event, &refusal);
+            continue;
+        }
         // One that waited for another machine left.
         if event["name"] == talk::SETTLED {
             if let Some((at, talk)) = talks.get_mut(talk::exchange(data)) {
@@ -2514,6 +2541,7 @@ fn entries<'a>(
                     at: event["at"].as_u64().unwrap_or_default(),
                     given: Vec::new(),
                     parts: Vec::new(),
+                    limit: None,
                 });
                 message = None;
             }
@@ -2620,6 +2648,7 @@ fn entries<'a>(
                 at: event["at"].as_u64().unwrap_or_default(),
                 given: Vec::new(),
                 parts: Vec::new(),
+                limit: None,
             }),
         }
         message = if piece { id } else { None };
@@ -2635,6 +2664,57 @@ fn entries<'a>(
         lead(&mut entries, &told, &tells);
     }
     entries
+}
+
+/// Folds what `agent.quota` says into the entries, as the window does: a wait is one entry, the same
+/// when a try was refused with nothing said by the agent since, and it says how it was over.
+fn limited(entries: &mut Vec<Entry>, event: &Value, refusal: &str) {
+    let data = &event["data"];
+    let at = event["at"].as_u64().unwrap_or_default();
+    let last = entries.iter().rposition(|entry| entry.limit.is_some());
+    if data["limited"] != true {
+        let last = last.and_then(|last| entries[last].limit.as_mut());
+        if let Some(limit) = last.filter(|limit| limit.ended.is_none()) {
+            limit.ended = Some(at);
+            limit.resumed = data["why"] != "the quota reset";
+        }
+        return;
+    }
+    let refused = data["again_at"].is_u64();
+    let sentence = (!refused && data["reset_at"].is_null())
+        .then(|| flottille_protocol::usage_limits::sentence(refusal))
+        .flatten();
+    let open = last.filter(|last| {
+        let mut since = entries[last + 1..].iter();
+        !since.any(|entry| matches!(entry.kind.as_str(), "agent" | "tool"))
+    });
+    if let Some(limit) = open.and_then(|open| entries[open].limit.as_mut()) {
+        (limit.refused, limit.ended, limit.sentence) = (refused, None, sentence);
+        return;
+    }
+    entries.push(Entry {
+        seq: event["seq"].as_u64().unwrap_or_default(),
+        kind: "limit".into(),
+        text: String::new(),
+        images: Vec::new(),
+        link: String::new(),
+        delivery: String::new(),
+        summary: String::new(),
+        files: Vec::new(),
+        task: 0,
+        work: false,
+        led_to: 0,
+        at,
+        given: Vec::new(),
+        parts: Vec::new(),
+        limit: Some(LimitKept {
+            refused,
+            at,
+            ended: None,
+            resumed: false,
+            sentence,
+        }),
+    });
 }
 
 /// The tool a bot speaks to the user with, and what some agents name Flottille's tools after.
@@ -2734,6 +2814,7 @@ fn delivered(
         at: event["at"].as_u64().unwrap_or_default(),
         given: Vec::new(),
         parts: Vec::new(),
+        limit: None,
     };
     let mut out = Vec::new();
     if !bare.is_empty() {
@@ -2767,11 +2848,13 @@ fn delivered(
             at: event["at"].as_u64().unwrap_or_default(),
             given: Vec::new(),
             parts: Vec::new(),
+            limit: None,
         };
         out.push(match kind.as_str() {
             // An attached file is said by its number and its name, not by where the machine has it.
             "" | "user" => Entry {
                 parts: parts(&data["typed"][at]),
+                limit: None,
                 ..entry("user", attached::named(&body), "", String::new())
             },
             "brief" if !child => entry("user", attached::named(&body), "", String::new()),
@@ -5268,6 +5351,62 @@ mod tests {
             ),
             told(13, "Merged."),
         ])
+    }
+
+    #[test]
+    fn a_usage_limit_is_one_entry_for_its_wait_with_its_end() {
+        use serde_json::json;
+        let at = |seq: u64, name: &str, data: Value| json!({"name": name, "seq": seq, "at": seq * 100, "data": data});
+        let says = "Your org is out of usage · add funds to continue";
+        let refused = |seq: u64| at(seq, "agent.provider_limit", json!({"message": says}));
+        let waits = |seq: u64| {
+            at(
+                seq,
+                "agent.quota",
+                json!({"limited": true, "reset_at": null}),
+            )
+        };
+        let over =
+            |seq: u64, why: &str| at(seq, "agent.quota", json!({"limited": false, "why": why}));
+        let user = |seq: u64| {
+            at(
+                seq,
+                "agent.prompted",
+                json!({"text": "[flottille:user]\nGo on."}),
+            )
+        };
+        let mut events = vec![user(1), refused(2), waits(3)];
+        let limits = |events: &[Value]| -> Vec<LimitKept> {
+            let shown = entries(events.iter(), false, &[], true);
+            assert!(
+                shown.iter().all(|entry| !entry.work),
+                "in sight on a bot's page"
+            );
+            shown.into_iter().filter_map(|entry| entry.limit).collect()
+        };
+        let kept = |ended, resumed| LimitKept {
+            refused: false,
+            at: 300,
+            ended,
+            resumed,
+            sentence: Some(says.into()),
+        };
+        assert_eq!(limits(&events), [kept(None, false)]);
+        // The user tries, and is refused: the same wait.
+        events.extend([over(4, "the user wrote"), user(5), refused(6), waits(7)]);
+        assert_eq!(limits(&events), [kept(None, false)]);
+        events.push(over(8, "resumed"));
+        assert_eq!(limits(&events), [kept(Some(800), true)]);
+        // It worked since: another limit is another line, with a reset this time.
+        events.push(at(9, "agent.message", json!({"text": "Done."})));
+        events.push(at(
+            10,
+            "agent.quota",
+            json!({"limited": true, "reset_at": 9_000}),
+        ));
+        let all = limits(&events);
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[1].at, all[1].sentence.as_deref()), (1000, None));
     }
 
     #[test]

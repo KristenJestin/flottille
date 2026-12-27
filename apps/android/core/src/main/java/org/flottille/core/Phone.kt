@@ -48,7 +48,7 @@ data class Blocked(val by: List<String>, val why: String, val since: Long)
 data class Subject(val key: String, val line: String, val free: Boolean = false)
 
 /**
- * One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link` or `delivery`. [seq] orders and names
+ * One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link`, `delivery` or `limit`. [seq] orders and names
  * it. A `link` is one an agent showed: [text] is its title (or host), [link] its address.
  */
 data class Entry(
@@ -74,7 +74,16 @@ data class Entry(
     val given: List<GivenLine> = emptyList(),
     /** A message of the user that quotes: what they wrote, cut at its quotes, drawn in place of [text]. */
     val parts: List<Part> = emptyList(),
+    /** For a `limit` entry, the wait at a usage limit it says ([Phone.limitSaid]). */
+    val limit: LimitKept? = null,
 )
+
+/**
+ * A wait at a usage limit, one entry whatever its tries: reached [at], over at [ended], when it went on
+ * ([resumed]) or the limit alone was lifted. [refused]: by no limit of its account's. [sentence]: what
+ * its provider says to do when there is no reset to wait for.
+ */
+data class LimitKept(val at: Long, val ended: Long? = null, val resumed: Boolean = false, val refused: Boolean = false, val sentence: String? = null)
 
 /**
  * A part of a message that quotes: its [words], or with a [number] the [quote] that stands there and
@@ -684,6 +693,9 @@ interface Phone {
 
     /** The time over a message a bot told, said at [at], read as [timeBetween] reads. The window's words. */
     fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String
+
+    /** The line of the wait [kept], read as [timeBetween] reads. The window's words. */
+    fun limitSaid(kept: LimitKept, now: Long, zone: ZoneId, twelve: Boolean): String
 
     /** What the row of [listen], of the bot named [bot], says at [now], on the clock [timeBetween] reads. */
     fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid

@@ -58,19 +58,44 @@ impl Clock<'_> {
         self.dated(at, true)
     }
 
+    /// The day whole whatever the day: what is stored, and read any day after.
+    pub fn whole(&self, at: u64) -> String {
+        self.day(at, false)
+    }
+
+    fn day(&self, at: u64, short: bool) -> String {
+        let day = self.moment(at).day();
+        let (of_month, month) = day_and_month(day);
+        let cut = |name: &'static str| if short { &name[..3] } else { name };
+        let weekday = cut(weekday(day));
+        format!("{weekday} {of_month} {}, {}", cut(month), self.hour(at))
+    }
+
     fn dated(&self, at: u64, short: bool) -> String {
-        let (hour, day) = (self.hour(at), self.moment(at).day());
-        match day - self.moment(self.now).day() {
-            0 => format!("at {hour}"),
-            1 => format!("tomorrow {hour}"),
-            _ => {
-                let (of_month, month) = day_and_month(day);
-                let cut = |name: &'static str| if short { &name[..3] } else { name };
-                let weekday = cut(weekday(day));
-                format!("{weekday} {of_month} {}, {hour}", cut(month))
-            }
+        match self.moment(at).day() - self.moment(self.now).day() {
+            0 => format!("at {}", self.hour(at)),
+            1 => format!("tomorrow {}", self.hour(at)),
+            _ => self.day(at, short),
         }
     }
+}
+
+/// The longest sentence of a provider's that is kept.
+const SENTENCE_LIMIT: usize = 160;
+
+/// What a provider's words for a limit tell the user to do, when they say no reset to wait for
+/// (`Your org is out of usage · add funds to continue`). `None` for words that say a reset, read or
+/// not, and for those that only say the limit is reached.
+pub fn sentence(words: &str) -> Option<String> {
+    let words = words.trim();
+    let bare = ["You've hit your", "You've reached your"]
+        .iter()
+        .any(|start| words.starts_with(start))
+        && words
+            .split_once("limit")
+            .is_none_or(|(_, after)| !after.contains(char::is_alphanumeric));
+    (!words.is_empty() && !bare && !words.contains("resets "))
+        .then(|| words.chars().take(SENTENCE_LIMIT).collect())
 }
 
 /// A session's or a bot's wait for its account's usage limit to be over (`quota`).
@@ -80,6 +105,10 @@ pub struct Wait {
     pub reset_at: Option<u64>,
     /// It goes on by itself then.
     pub resume: bool,
+    /// When its provider said it last.
+    pub limited_at: u64,
+    /// With no known reset, what its provider says to do ([`sentence`]).
+    pub sentence: Option<String>,
     /// The limit by its name (`Weekly`, `5-hour`, `Opus`), when it is known.
     pub limit: Option<String>,
     /// The account it is of (`Claude`, `Claude · work`), when the daemon says it.
@@ -102,6 +131,8 @@ impl Wait {
         quota.is_object().then(|| Wait {
             reset_at: quota["reset_at"].as_u64(),
             resume: quota["resume"] == true,
+            limited_at: quota["limited_at"].as_u64().unwrap_or(0),
+            sentence: text_of(&quota["sentence"]),
             limit: text_of(&quota["limit"]),
             account: text_of(&quota["account"]),
             tried_at: quota["tried_at"].as_u64(),
@@ -124,12 +155,18 @@ impl Wait {
         let when = match (self.again_at, self.reset_at) {
             (Some(at), _) => format!("tries again {}", clock.when(at)),
             (None, Some(at)) => format!("{} {}", self.verb(), clock.when(at)),
-            (None, None) => match self.tried_at {
-                Some(at) => format!("still reached {}", clock.when(at)),
-                None => UNKNOWN.to_owned(),
+            (None, None) => match (self.tried_at, &self.sentence) {
+                (Some(at), None) => format!("still reached {}", clock.when(at)),
+                (Some(at), Some(says)) => format!("still reached {} · {says}", clock.when(at)),
+                (None, _) => self.unknown().to_owned(),
             },
         };
         self.named(when)
+    }
+
+    /// What is said in place of a reset nobody knows.
+    fn unknown(&self) -> &str {
+        self.sentence.as_deref().unwrap_or(UNKNOWN)
     }
 
     /// The detail while a try runs.
@@ -166,7 +203,7 @@ impl Wait {
                     when.strip_prefix("at ").unwrap_or(&when)
                 )
             }
-            (None, None) => UNKNOWN.to_owned(),
+            (None, None) => self.unknown().to_owned(),
         }
     }
 
@@ -213,12 +250,39 @@ impl Near {
             .unwrap_or_default()
     }
 
-    /// What it is closed by: this limit of this account, for all its sessions, until it resets.
-    pub fn key(&self) -> String {
+    /// What its line is closed under and with, at `now`: this limit of this account until its reset,
+    /// or for a while when that is not known. Another account may have the same name on another
+    /// machine: its reset is another.
+    pub fn closing(&self, now: u64) -> (String, u64) {
         let limit = self.limit.as_deref().unwrap_or("usage");
-        format!("{}:{limit}", self.account)
+        let reset = self.reset_at.unwrap_or(0) / HOUR_MS;
+        let key = format!("{}:{limit}:{reset}", self.account);
+        (key, self.reset_at.unwrap_or(now))
+    }
+
+    /// Whether one of `closed`, each a [`Near::closing`], closed it.
+    pub fn is_closed<'a>(
+        &self,
+        closed: impl IntoIterator<Item = (&'a String, &'a u64)>,
+        now: u64,
+    ) -> bool {
+        let (mine, _) = self.closing(now);
+        let of = |key: &str| key.rsplit_once(':').map(|(of, _)| of.to_owned());
+        closed.into_iter().any(|(key, at)| {
+            of(key) == of(&mine)
+                && match self.reset_at {
+                    Some(reset) => reset.abs_diff(*at) <= SAME_RESET_MS,
+                    None => key.ends_with(":0") && now.saturating_sub(*at) < CLOSED_MS,
+                }
+        })
     }
 }
+
+const HOUR_MS: u64 = 60 * 60 * 1000;
+/// Two readings of one reset are some minutes apart at most.
+const SAME_RESET_MS: u64 = 10 * 60 * 1000;
+/// How long a line whose reset is not known stays closed.
+pub const CLOSED_MS: u64 = 7 * 24 * HOUR_MS;
 
 /// `weekly limit`, `5-hour limit`, `Opus limit`, `usage limit`.
 fn limit_words(limit: &Option<String>) -> String {
@@ -276,7 +340,10 @@ pub fn account_lines(waiters: &[Waiter], clock: &Clock) -> Vec<AccountLine> {
         let account = wait.account.as_deref().unwrap_or_default();
         let resume = group.iter().filter(|waiter| waiter.wait.resume).count();
         let (who, when) = match wait.reset_at {
-            None => (format!("{} wait", people(&group)), UNKNOWN.to_owned()),
+            None => (
+                format!("{} wait", people(&group)),
+                wait.unknown().to_owned(),
+            ),
             Some(at) if resume == 0 => (
                 "None resumes by itself".to_owned(),
                 format!("resets {}", clock.when(at)),
@@ -344,8 +411,9 @@ pub fn kept(title: &str, at: u64, over: Option<(u64, bool)>, clock: &Clock) -> S
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::HashMap;
 
-    const HOUR: u64 = 3_600_000;
+    const HOUR: u64 = HOUR_MS;
     const DAY: u64 = 24 * HOUR;
     /// Wednesday 23 December 2026, 10:42 UTC.
     const NOW: u64 = 1_797_984_000_000 + 10 * HOUR + 42 * 60_000;
@@ -375,6 +443,8 @@ mod tests {
         assert_eq!(utc().when(SUNDAY - 3 * DAY), "tomorrow 13:00");
         assert_eq!(utc().when(SUNDAY), "Sunday 27 December, 13:00");
         assert_eq!(utc().when_short(SUNDAY), "Sun 27 Dec, 13:00");
+        // Stored, it is read any day after: never `tomorrow`.
+        assert_eq!(utc().whole(SUNDAY - 3 * DAY), "Thursday 24 December, 13:00");
         // Midnight is in the reader's zone, and so are the hours.
         let paris = Clock {
             offset: &|_| 3600,
@@ -417,6 +487,58 @@ mod tests {
             "resumes Sunday 27 December, 13:00"
         );
         assert_eq!(Wait::of(&Value::Null), None);
+    }
+
+    #[test]
+    fn a_limit_with_no_reset_to_wait_for_says_what_its_provider_says() {
+        let says = "Your org is out of usage · add funds to continue";
+        assert_eq!(sentence(says).as_deref(), Some(says));
+        assert!(sentence("Your usage allocation has been disabled by your admin").is_some());
+        assert!(sentence("You've hit your usage limit. Upgrade to go on.").is_some());
+        for bare in [
+            "You've hit your limit · resets whenever",
+            "You've hit your usage limit.",
+            "",
+        ] {
+            assert_eq!(sentence(bare), None, "{bare}");
+        }
+        let waits = |change: Value| {
+            let mut quota = json!({"reset_at": null, "limit": null, "sentence": says});
+            quota["tried_at"] = change;
+            wait(quota)
+        };
+        assert_eq!(
+            waits(json!(null)).said(&utc()),
+            format!("Usage limit reached · {says}")
+        );
+        assert_eq!(waits(json!(null)).row(&utc()), says);
+        assert_eq!(
+            waits(json!(NOW)).detail(&utc()),
+            format!("still reached at 10:42 · {says}")
+        );
+    }
+
+    #[test]
+    fn a_line_closed_is_closed_for_its_own_reset() {
+        let near = |reset: Value| {
+            Near::of(
+                &json!({"limit": "Weekly", "used": 92, "reset_at": reset, "account": "Claude"}),
+            )
+            .unwrap()
+        };
+        let closed = HashMap::from([near(json!(SUNDAY)).closing(NOW)]);
+        assert!(near(json!(SUNDAY)).is_closed(&closed, NOW));
+        assert!(
+            near(json!(SUNDAY - 120_000)).is_closed(&closed, NOW),
+            "read again"
+        );
+        // Another machine's first account has the same name.
+        assert!(!near(json!(SUNDAY + DAY)).is_closed(&closed, NOW));
+        assert!(!near(json!(null)).is_closed(&closed, NOW));
+        let closed = HashMap::from([near(json!(null)).closing(NOW)]);
+        assert!(near(json!(null)).is_closed(&closed, NOW + DAY));
+        assert!(!near(json!(null)).is_closed(&closed, NOW + 8 * DAY));
+        assert!(!near(json!(SUNDAY)).is_closed(&closed, NOW));
     }
 
     #[test]

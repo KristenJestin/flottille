@@ -306,6 +306,7 @@ impl Snapshot {
             if session.mark == Some(AgentState::Waiting)
                 && let Some(wait) = &session.quota
             {
+                session.mark_said = wait.said(clock);
                 session.waits = match gathered(&self.limits, wait) {
                     true => String::new(),
                     false => wait.row(clock),
@@ -1289,11 +1290,7 @@ impl BellItem {
             kind: text(row, "kind"),
             session: row["session"].as_str().map(str::to_owned),
             label: match row["resets_at"].as_u64() {
-                Some(at) => flottille_core::provider::reset_retold(
-                    &text(row, "title"),
-                    at,
-                    crate::shell::now_ms(),
-                ),
+                Some(at) => flottille_core::provider::reset_retold(&text(row, "title"), at),
                 None => text(row, "title"),
             },
             // An agent's text is shown as its words, never its raw Markdown.

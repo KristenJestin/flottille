@@ -125,6 +125,37 @@ pub fn time_between(before: Moment, at: Moment, now: Moment, twelve: bool) -> Op
     flottille_protocol::message_times::between(before.into(), at.into(), now.into(), twelve)
 }
 
+/// The line of a wait at a usage limit the conversation keeps, `at` and `ended` its two instants as
+/// the phone's clock reads them, read at `now`: the window's words, and the provider's when there is
+/// no reset to wait for.
+#[uniffi::export]
+pub fn limit_said(
+    kept: view::LimitKept,
+    at: Moment,
+    ended: Option<Moment>,
+    now: Moment,
+    twelve: bool,
+) -> String {
+    use flottille_protocol::usage_limits::{Clock, REACHED, REFUSED};
+    let offset = |ms: u64| {
+        let mut known = [Some(at), ended].into_iter().flatten();
+        let known = known.find(|moment| moment.ms == ms);
+        i64::from(known.unwrap_or(now).offset)
+    };
+    let clock = Clock {
+        now: now.ms,
+        offset: &offset,
+        twelve,
+    };
+    let title = if kept.refused { REFUSED } else { REACHED };
+    let over = ended.map(|ended| (ended.ms, kept.resumed));
+    let said = flottille_protocol::usage_limits::kept(title, at.ms, over, &clock);
+    match kept.sentence.filter(|_| ended.is_none()) {
+        Some(says) => format!("{said} · {says}"),
+        None => said,
+    }
+}
+
 /// The time over a message a bot told, said at `at`, read at `now`: the window's words.
 #[uniffi::export]
 pub fn time_said(at: Moment, now: Moment, twelve: bool) -> String {

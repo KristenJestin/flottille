@@ -38,8 +38,6 @@ use crate::state::{AgentState, StateIcon, Status};
 
 /// How long the bar says that the limit is over.
 const OVER: Duration = Duration::from_millis(1700);
-/// How long a limit whose reset is not known stays closed.
-const CLOSED_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Narrower than this, what follows the title goes under it.
 const NARROW: f32 = 560.;
 
@@ -52,7 +50,7 @@ pub(crate) fn clock_now() -> Clock<'static> {
     }
 }
 
-/// The lines of a limit near the user closed, each by its key, and until when: the shell keeps them
+/// The lines of a limit near the user closed, each as `Near::closing` says it: the shell keeps them
 /// (`kept::Folds::limits`), every page reads them.
 #[derive(Default)]
 pub struct ClosedLimits(pub HashMap<String, u64>);
@@ -172,9 +170,18 @@ impl LimitBar {
     ) {
         let before = (self.wait.clone(), self.near.clone(), self.news);
         if self.news == Some(News::Trying) {
-            // The turn ended and nothing said how: the tree does.
-            if self.ran && !running {
-                self.news = None;
+            // Its events may be another page's to hear: the tree says how the try ended too.
+            let refused_since = |wait: &Wait| {
+                let kept = self.kept.as_ref();
+                kept.is_none_or(|kept| kept.limited_at != wait.limited_at)
+            };
+            match &wait {
+                Some(wait) if refused_since(wait) => self.news = None,
+                _ if self.ran && !running => self.news = None,
+                // Over before it was seen running, or not started yet: a moment tells.
+                None if !running => self.fold_soon(cx),
+                _ if running => self.folding = None,
+                _ => {}
             }
             self.ran |= running;
         }
@@ -237,6 +244,12 @@ impl LimitBar {
     fn over(&mut self, early: bool, resuming: bool, cx: &mut Context<Self>) {
         self.news = Some(News::Over { early, resuming });
         self.wait = None;
+        self.fold_soon(cx);
+        cx.notify();
+    }
+
+    /// What it says now is over in a moment, unless something says otherwise.
+    fn fold_soon(&mut self, cx: &mut Context<Self>) {
         self.folding = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(OVER).await;
             this.update(cx, |this, cx| {
@@ -245,7 +258,13 @@ impl LimitBar {
             })
             .ok();
         }));
-        cx.notify();
+    }
+
+    /// Another day began: a reset of tomorrow is today's.
+    pub(crate) fn new_day(&mut self, cx: &mut Context<Self>) {
+        if self.wait.is_some() || self.near.is_some() {
+            cx.notify();
+        }
     }
 
     /// The user's choice of what happens at the reset, as shown: what was asked while the daemon has
@@ -310,10 +329,9 @@ impl LimitBar {
     /// The line of a limit near is closed, for every session of its account, until it resets.
     fn close(&mut self, cx: &mut Context<Self>) {
         let Some(near) = &self.near else { return };
-        let until = near.reset_at.unwrap_or_else(|| now_ms() + CLOSED_MS);
-        let key = near.key();
+        let (key, at) = near.closing(now_ms());
         self.shell
-            .update(cx, |shell, cx| shell.close_limit(key, until, cx))
+            .update(cx, |shell, cx| shell.close_limit(key, at, cx))
             .ok();
         cx.notify();
     }
@@ -360,11 +378,10 @@ impl LimitBar {
             });
         }
         let closed = cx.try_global::<ClosedLimits>();
-        let near = self.near.as_ref().filter(|near| {
-            closed
-                .and_then(|closed| closed.0.get(&near.key()))
-                .is_none_or(|until| *until <= clock.now)
-        })?;
+        let near = self
+            .near
+            .as_ref()
+            .filter(|near| !closed.is_some_and(|closed| near.is_closed(&closed.0, clock.now)))?;
         Some(Line {
             ends: Ends::Closes,
             quiet: true,

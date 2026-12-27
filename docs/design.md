@@ -765,9 +765,16 @@ from its provider's words, else from the window that was full. `Don't resume` tu
 the reset`, the bar then drawn quiet, and its "⋯" leads to the setting. With no known reset it says
 so (`reset time unknown`, `still reached at 12:17` after a try) and offers `Try now`
 (`agent.quota_try`), which tries at once with what waits; a refusal that is no limit of the account's
-says when it tries again. A try is said while it runs (`trying…`); once the limit is over the bar says
+says when it tries again. When the provider's words are no reset to wait for (`Your org is out of
+usage · add funds to continue`), they are said in place of `reset time unknown`: only they say what to
+do. A try is said while it runs (`trying…`); once the limit is over the bar says
 it for a moment (`The limit has reset`, `Limit lifted early`), then folds away. Over it, what came
 meanwhile is counted (`3 things wait for it`).
+
+Where there is no bar, it is said too: `agent show`, and the end of a turn `agent send --follow` and
+`agent run` print, in the bar's words; the phone's conversation, by the line below, with the provider's
+sentence when there is no reset. What is shown says `tomorrow` on the reader's day: the window says it
+again when its day changes. What is stored (the notification) has the whole date.
 
 The provider's own sentence is not shown as the agent's words. The conversation keeps the moment,
 once per wait, however many tries it had: `Usage limit reached · 10:42 · resumed Sun 27 Dec, 13:00`;
@@ -776,7 +783,7 @@ a message of the user's refused meanwhile says under it `Waits for the reset`. T
 the top of the sidebar (`Claude · weekly limit`, `6 sessions and Ada resume`, `Sunday 27 December,
 13:00`), and each row keeps its mark alone. From 90% of a window used, one quiet line says it over the
 composer (`92% of the weekly limit used · resets …`, `limit_near`); closed, it is for every session of
-the account until that window resets. The words are `flottille_protocol::usage_limits`', the same for
+the account until that reset (another account of the same name, on another machine, has another). The words are `flottille_protocol::usage_limits`', the same for
 every client.
 
 ### 5.10 Routines
@@ -2017,8 +2024,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   sessions" ("Ends a session idle for the days below. One with work waiting is never ended."),
   off by default; switched on it chooses 7 days and **After**, a select of the days, unfolds
   under it: 1, 3, 7, 14, 30, 60 or 90, and what a file edited by hand says (`sessions.set`,
-  §5.7); under it a switch, "Resume when a usage limit resets" ("A session stopped by its quota goes
-  on at the reset. Each session can change it in its composer."), on by default, §5.9.
+  §5.7); under it a switch, "Resume when a usage limit resets" ("What waited goes then, in one turn.
+  A session or a bot can choose otherwise in its bar."), on by default, §5.9.
   **Approvals** holds the **Auto judge**, drawn as a feature's page (`reference/gpui.md`, rule
   14): its switch, "Let a model decide in Auto" ("The rules let through what is known to be harmless;
   the model allows the rest or asks you. It never denies."), its usage line ("Used by sessions in

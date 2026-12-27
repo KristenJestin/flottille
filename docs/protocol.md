@@ -3197,7 +3197,8 @@ and emits `agent.quota`. Refused for a session that does not wait and for a chil
 it too, and `agent.quota_try`.
 
 `quota` of `agent.show`, `agent.list`, `agent.tree` and of a bot is null for one that does not wait,
-else `reset_at` (null when it is not known), `resume`, whether it goes on by itself then, `limited_at`,
+else `reset_at` (null when it is not known), `sentence`, what its provider says to do when there is no
+reset to wait for (null otherwise), `resume`, whether it goes on by itself then, `limited_at`,
 `limit`, the limit's name (`Weekly`, `5-hour`, `Opus`; null when it is not known), `account`, the
 account it is of (`Claude`, `Claude · work`), `tried_at`, when its last try was refused, `again_at`,
 when one refused alone tries again, and `waiting`, how many things came for it meanwhile, the user's

@@ -1069,4 +1069,10 @@ fn a_bot_at_its_usage_limit_says_until_when_and_takes_the_user_s_choice() {
     user.call("agent.quota_resume", json!({"agent": id, "resume": false}))
         .unwrap();
     assert_eq!(listed(&user, &id)["quota"]["resume"], false);
+    // The provider answers this time: nothing waits any more.
+    user.call("agent.quota_try", json!({"agent": id})).unwrap();
+    eventually("it went on", || {
+        let bot = listed(&user, &id);
+        bot["quota"].is_null() && bot["state"] == "at_rest"
+    });
 }

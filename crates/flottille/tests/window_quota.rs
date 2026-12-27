@@ -6,6 +6,7 @@
 //! page rests. No window opens on a screen.
 
 use crate::common;
+use crate::remote::{Machine, pc_and_server_on};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,6 +32,7 @@ fn user() -> User {
     user.fake_script(json!({"turns": [
         {"when": "hello", "do": [
             limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
+        {"when": "funds", "do": [limit("Your org is out of usage · add funds to continue")]},
         {"when": "unreadable", "do": [limit("You've hit your limit · resets whenever")]},
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
@@ -48,6 +50,19 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
         assert!(Instant::now() < deadline, "{what} never happened");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The bot Ada, the default one, whose first turn spent its quota: its id.
+fn limited_bot(user: &User) -> String {
+    let made = user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask", "default": true}),
+    );
+    let id = made.unwrap()["bot"]["id"].as_str().unwrap().to_owned();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    eventually("the bot's wait", || quota(user, &id).is_object());
+    id
 }
 
 /// A project `app` and a root agent whose first turn spent its quota: its id and its reset.
@@ -399,6 +414,207 @@ fn a_limit_with_no_known_reset_offers_to_try_now(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_limit_with_no_reset_to_wait_for_says_what_the_provider_says(cx: &mut TestAppContext) {
+    let user = user();
+    let id = start(&user, "funds");
+    let (shell, cx) = window(&user, cx);
+    let page = open_session(&shell, &id, cx);
+    until(&shell, cx, "the bar says it", |cx| {
+        bar(&page, cx).as_deref()
+            == Some("Usage limit reached · Your org is out of usage · add funds to continue")
+    });
+    settle(cx);
+    assert!(visible(cx, "limit-try"));
+}
+
+#[gpui_kit::test]
+fn a_bot_s_page_has_its_bar_and_takes_its_choice(cx: &mut TestAppContext) {
+    let user = user();
+    let id = limited_bot(&user);
+    let reset = quota(&user, &id)["reset_at"].as_u64().unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot is listed", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().bot(&id).is_some())
+    });
+    shell.update_in(cx, |s, window, cx| s.open_bot(&id, window, cx));
+    until(&shell, cx, "its bar", |cx| {
+        let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
+        page.is_some_and(|page| {
+            bar(&page, cx)
+                == Some(format!(
+                    "Usage limit reached · Weekly · resumes {}",
+                    when(reset)
+                ))
+        })
+    });
+    settle(cx);
+    let line = flottille_window::bots::bot_row_line_id(&id);
+    let said = cx.update(|window, _| {
+        let found = window.try_find(line);
+        found.and_then(|found| found.label().map(str::to_owned))
+    });
+    assert_eq!(said, Some(format!("resumes {}", when(reset))), "its row");
+
+    cx.update(|window, cx| window.click("limit-dont-resume", cx));
+    until(&shell, cx, "the daemon takes it", |_| {
+        quota(&user, &id)["resume"] == false
+    });
+}
+
+/// The window of `machine`, which signs what it asks of the others as its device.
+fn window_signing<'a>(
+    machine: &Machine,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let user = &machine.user;
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(user.connector());
+    let device = flottille_window::device::Device::in_folder(user.path("state/flottille/remote"));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, Some(device), window, cx));
+    cx.simulate_resize(size(px(1280.), px(3000.)));
+    let folder = machine.folder();
+    let sign: flottille_window::link::Sign = Arc::new(move |target, request| {
+        let key = flottille_link::DeviceKey::load(&crate::remote::NoKeyring, &folder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .ok_or_else(|| std::io::Error::other("no device key"))?;
+        let signed = flottille_link::Request::sign(
+            &key,
+            &request.id,
+            target,
+            &request.method,
+            &request.params,
+            std::time::SystemTime::now(),
+        );
+        signed.map_err(|error| std::io::Error::other(error.to_string()))
+    });
+    shell.update(cx, |shell, _| shell.sign_with(sign));
+    (shell, cx)
+}
+
+#[gpui_kit::test]
+fn a_session_and_a_bot_of_another_machine_have_the_same_bar(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(user()), user());
+    let (id, reset) = spent(&server.user);
+    let ada = limited_bot(&server.user);
+    let words = format!("Usage limit reached · Weekly · resumes {}", when(reset));
+    let (shell, cx) = window_signing(&pc, cx);
+
+    // One line for the two, on this machine too.
+    until(&shell, cx, "the account's line", |cx| {
+        shell.read_with(cx, |s, _| {
+            let limits = &s.snapshot().limits;
+            limits.len() == 1 && limits[0].who == "1 session and Ada resume"
+        })
+    });
+
+    let row = flottille_window::model::elsewhere_id("server", &id);
+    let opens: [&dyn Fn(&mut Shell, &mut gpui_kit::Window, &mut gpui_kit::Context<Shell>); 2] = [
+        &|s, window, cx| {
+            let session = flottille_window::shell::Selection::Session(row.clone());
+            s.open(session, window, cx)
+        },
+        &|s, window, cx| s.open_bot(&ada, window, cx),
+    ];
+    for (open, its) in opens.into_iter().zip([&id, &ada]) {
+        shell.update_in(cx, |s, window, cx| open(s, window, cx));
+        until(&shell, cx, "its bar", |cx| {
+            let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
+            page.is_some_and(|page| {
+                bar(&page, cx).as_ref() == Some(&words) && visible(cx, "limit-dont-resume")
+            })
+        });
+        settle(cx);
+        cx.update(|window, cx| window.click("limit-dont-resume", cx));
+        until(&shell, cx, "its machine takes the choice", |_| {
+            quota(&server.user, its)["resume"] == false
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_try_refused_before_it_was_seen_running_ends_with_the_tree(cx: &mut TestAppContext) {
+    use flottille_protocol::usage_limits::Wait;
+    let user = user();
+    let id = start(&user, "unreadable");
+    let (shell, cx) = window(&user, cx);
+    let page = open_session(&shell, &id, cx);
+    let limit = page.read_with(cx, |page, cx| {
+        page.reply().unwrap().read(cx).limit().clone()
+    });
+    let waits = |limited_at: u64| {
+        Wait::of(&json!({"reset_at": null, "limited_at": limited_at, "tried_at": null}))
+    };
+    // As the composer of a session its launcher's page shows: it hears no event of its own.
+    let news = flottille_protocol::Event {
+        seq: 1,
+        at: 1,
+        name: "agent.quota".into(),
+        data: json!({"limited": false, "why": "the user wrote"}),
+    };
+    let said = |cx: &mut VisualTestContext| limit.read_with(cx, |limit, cx| limit.said(cx));
+    limit.update(cx, |limit, cx| {
+        limit.set(waits(1), None, false, cx);
+        limit.hear(&news, cx);
+        // A read begun before says the wait of before.
+        limit.set(waits(1), None, false, cx);
+    });
+    assert_eq!(said(cx).as_deref(), Some("Usage limit reached · trying…"));
+    limit.update(cx, |limit, cx| limit.set(waits(2), None, false, cx));
+    assert_eq!(
+        said(cx).as_deref(),
+        Some("Usage limit reached · reset time unknown")
+    );
+    // Answered as fast, the tree says no wait and no turn.
+    limit.update(cx, |limit, cx| {
+        limit.hear(&news, cx);
+        limit.set(None, None, false, cx);
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(said(cx), None);
+}
+
+#[gpui_kit::test]
+fn past_midnight_what_waits_says_its_day_again_with_nothing_read(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, reset) = spent(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = open_session(&shell, &id, cx);
+    until(&shell, cx, "the bar shows", |cx| bar(&page, cx).is_some());
+    settle(cx);
+    let row = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| s.snapshot().session(&id).unwrap().waits.clone())
+    };
+    let before = when(reset);
+    assert_eq!(row(cx), format!("resumes {before}"));
+
+    flottille_window::shell::move_clock_on_this_thread(Duration::from_secs(24 * 60 * 60));
+    // The window looks at its clock every thirty seconds; what the daemon says is not taken.
+    cx.executor().advance_clock(Duration::from_secs(31));
+    settle(cx);
+    let clock = flottille_core::provider::on_this_clock(flottille_window::shell::now_ms(), |c| {
+        c.when_short(reset)
+    });
+    let after = clock.unwrap();
+    assert_ne!(after, before);
+    assert_eq!(row(cx), format!("resumes {after}"));
+    assert_eq!(
+        label(cx, &format!("rail-waiting-{id}")),
+        Some(format!("resumes {after}"))
+    );
+    let whole = when(reset);
+    assert_eq!(
+        label(cx, "limit-said"),
+        Some(format!("Usage limit reached · Weekly · resumes {whole}"))
+    );
+}
+
+#[gpui_kit::test]
 fn a_limit_near_is_one_line_closed_once(cx: &mut TestAppContext) {
     let user = user();
     user.fake_script(json!({"turns": [{"when": "busy", "do": [
@@ -421,8 +637,9 @@ fn a_limit_near_is_one_line_closed_once(cx: &mut TestAppContext) {
     assert_eq!(bar(&page, cx), None);
     until(&shell, cx, "it folds away, and is kept closed", |cx| {
         one_frame(cx);
-        let state = user.call("window.get", json!({})).unwrap();
-        !present(cx, "limit-bar") && state["state"]["limit-near:Claude:Weekly"].is_u64()
+        let state = user.call("window.get", json!({})).unwrap()["state"].clone();
+        let mut keys = state.as_object().unwrap().keys();
+        !present(cx, "limit-bar") && keys.any(|key| key.starts_with("limit-near:Claude:Weekly:"))
     });
 }
 
