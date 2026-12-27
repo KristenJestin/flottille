@@ -45,7 +45,7 @@ fn ask(user: &User, method: &str, params: Value) -> Value {
 
 /// Connects to the user's daemon through a relay that keeps the requests of `method` from it
 /// while the test holds them: what is saved is not known to the daemon, nor answered.
-fn holding(user: &User, method: &'static str) -> (Connect, Arc<AtomicBool>) {
+pub fn holding(user: &User, method: &'static str) -> (Connect, Arc<AtomicBool>) {
     let real = user.connector();
     let held = Arc::new(AtomicBool::new(false));
     let gate = held.clone();
