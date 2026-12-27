@@ -89,7 +89,8 @@ pub struct AttachedFile {
 
 /// A passage of the conversation the user quoted to answer it (`docs/protocol.md`, `agent.send`):
 /// [`Quote::answer`] empty sends the quote alone; [`Quote::agent`] and [`Quote::seq`] are where it
-/// was written, the agent whose conversation holds it and the number of its entry.
+/// was written, the agent whose conversation holds it and the number of its entry (none for a
+/// passage of a document).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Quote {
     pub text: String,
@@ -270,6 +271,13 @@ pub(crate) enum Note {
         machine: String,
         bot: String,
         listens: Value,
+    },
+    /// The documents the followed bot or session handed (`document.list`); `document.changed` says
+    /// them from then on.
+    Documents {
+        machine: String,
+        agent: String,
+        listed: Value,
     },
     Changed,
 }
@@ -621,9 +629,21 @@ impl Core {
                         .await
                 {
                     inner.note(Note::Listens {
-                        machine,
-                        bot: agent,
+                        machine: machine.clone(),
+                        bot: agent.clone(),
                         listens,
+                    });
+                }
+                // Read last too. A machine of before has no document.
+                if let Ok(link) = inner.link_of(&machine)
+                    && let Ok(listed) = inner
+                        .whole(&machine, &link, "document.list", json!({"agent": agent}))
+                        .await
+                {
+                    inner.note(Note::Documents {
+                        machine,
+                        agent,
+                        listed,
                     });
                 }
                 Ok(())
@@ -793,7 +813,8 @@ impl Core {
                 .map(|quote| flottille_protocol::Quote {
                     text: quote.text,
                     answer: quote.answer,
-                    from: Some(flottille_protocol::QuoteSource {
+                    // A passage of a document was written in no message.
+                    from: (!quote.agent.is_empty()).then_some(flottille_protocol::QuoteSource {
                         agent: quote.agent,
                         seq: quote.seq,
                     }),
@@ -2253,6 +2274,11 @@ async fn pump(
                         bot,
                         listens,
                     } => state.view.listens(&machine, &bot, &listens),
+                    Note::Documents {
+                        machine,
+                        agent,
+                        listed,
+                    } => state.view.documents(&machine, &agent, &listed),
                     Note::Changed => {}
                 }
             }

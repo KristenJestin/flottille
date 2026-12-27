@@ -23,8 +23,8 @@ use flottille_link::{
     Requests, Role, Tls, ToDevice, arrive,
 };
 use flottille_mobile::{
-    AttachedFile, Batch, BotChanges, Core, Listener, MobileError, Moment, Picture, Quote, Reply,
-    Sealer, ViewState, hub_card, listen_said,
+    AttachedFile, Batch, BotChanges, Core, DocumentAgainst, Listener, MobileError, Moment, Picture,
+    Quote, Reply, Sealer, ViewState, hub_card, listen_said,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -6217,5 +6217,280 @@ async fn a_bot_is_removed_with_bot_remove() {
         params_of(&place.runner.taken("bot.remove")[0]),
         json!({"bot": "b1"})
     );
+    place.served.stop().await;
+}
+
+// ---- The documents a bot or a session hands (#2555) ----
+
+/// The document `d1` of the bot `b1`, its last version `number`, by `by`.
+fn week(number: u64, by: &str, at: u64) -> Value {
+    json!({"id": "d1", "agent": "b1", "author": "Ada", "project": null, "title": "The week",
+        "kind": "summary", "version": {"number": number, "by": by, "said": "Numbers added",
+        "at": at, "characters": 40}, "choices": 0, "created_at": 1})
+}
+
+/// The bot `b1` of `server`, whose page is followed.
+async fn with_a_bot(place: &Place) -> Arc<Core> {
+    place.runner.answer(
+        "bot.list",
+        json!({"bots": [{"id": "b1", "name": "Ada", "look": {}, "state": "at_rest",
+            "created_at": 1}]}),
+    );
+    let mut agent = a1("full", "idle");
+    agent["id"] = json!("b1");
+    place.runner.show(agent, None);
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "the bot", |view| !view.bots.is_empty()).await;
+    phone.follow("server".into(), "b1".into()).await.unwrap();
+    phone
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_lists_the_documents_of_a_bot() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let mut plan = week(1, "agent", 9_000);
+    plan["id"] = json!("d2");
+    plan["title"] = json!("Plan of the export");
+    plan["kind"] = json!("plan");
+    runner.answer(
+        "document.list",
+        json!({"documents": [week(2, "agent", 5_000), plan], "more": false}),
+    );
+    let phone = with_a_bot(&place).await;
+    let listed = |view: &ViewState| -> Vec<(String, String, u64, bool)> {
+        let documents = the_page(view).documents.iter();
+        documents
+            .map(|it| (it.title.clone(), it.kind.clone(), it.version, it.by_user))
+            .collect()
+    };
+    let view = until(&phone, "its documents", |view| listed(view).len() == 2).await;
+    assert_eq!(
+        params_of(&runner.taken("document.list")[0])["agent"],
+        json!("b1")
+    );
+    assert_eq!(
+        listed(&view),
+        [
+            ("Plan of the export".into(), "Plan".into(), 1, false),
+            ("The week".into(), "Summary".into(), 2, false),
+        ]
+    );
+
+    // The user corrects one, from any client: it goes first. The copy another machine's document
+    // has there, and what another agent handed, are none of its own.
+    runner.emit(
+        "document.changed",
+        json!({"document": week(3, "user", 9_500)}),
+    );
+    let mut copy = week(4, "agent", 9_900);
+    copy["machine"] = json!("laptop");
+    runner.emit("document.changed", json!({"document": copy}));
+    let mut other = week(1, "agent", 9_950);
+    (other["id"], other["agent"]) = (json!("d3"), json!("a1"));
+    runner.emit("document.changed", json!({"document": other}));
+    // One is removed.
+    let mut gone = week(1, "agent", 9_000);
+    gone["id"] = json!("d2");
+    runner.emit(
+        "document.changed",
+        json!({"document": gone, "removed": true}),
+    );
+    let view = until(&phone, "one alone", |view| listed(view).len() == 1).await;
+    assert_eq!(
+        listed(&view),
+        [("The week".into(), "Summary".into(), 3, true)]
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_reads_a_document_from_its_card_with_its_versions() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let handed = |version: u64| {
+        json!({"agent": "b1", "document": "d1", "title": "The week", "kind": "summary",
+            "version": version, "said": "Numbers added", "line": "Eleven merged."})
+    };
+    runner.emit("agent.document_handed", handed(1));
+    runner.emit("agent.document_handed", handed(2));
+    runner.answer(
+        "document.list",
+        json!({"documents": [week(3, "user", 9_500)], "more": false}),
+    );
+    let phone = with_a_bot(&place).await;
+    let view = until(&phone, "its card corrected", |view| {
+        let last = the_page(view).entries.last();
+        last.and_then(|it| it.document.as_ref())
+            .is_some_and(|card| card.corrected)
+    })
+    .await;
+    let cards: Vec<_> = (the_page(&view).entries.iter())
+        .filter_map(|entry| entry.document.clone())
+        .collect();
+    assert_eq!(
+        [cards[0].newer, cards[1].newer, cards[0].corrected],
+        [true, false, false],
+        "the one before is a line"
+    );
+    let card = &cards[1];
+    assert_eq!((card.kind.as_str(), card.version), ("Summary", 2));
+    assert_eq!(card.line, "Eleven merged.");
+
+    // Its text, what the user corrected of it, and its versions.
+    runner.answer(
+        "document.show",
+        json!({"document": week(3, "user", 9_500), "version": 3, "text": "# The week\n\nNine.\n",
+            "given": "# The week\n\nEleven merged.\n", "choices": []}),
+    );
+    let versions = json!([
+        {"number": 1, "by": "agent", "said": "First version", "at": 1_000, "characters": 9},
+        {"number": 2, "by": "agent", "said": "Numbers added", "at": 5_000, "characters": 9},
+        {"number": 3, "by": "user", "said": "1 changed", "at": 9_500, "characters": 9},
+    ]);
+    runner.answer(
+        "document.history",
+        json!({"document": week(3, "user", 9_500), "versions": versions, "dropped": 0}),
+    );
+    let read = phone.document("server".into(), "d1".into()).await.unwrap();
+    assert_eq!((read.author.as_str(), read.version), ("Ada", 3));
+    assert!(read.by_user && !read.last_copy);
+    let mine: Vec<bool> = read.passages.iter().map(|it| it.mine).collect();
+    assert_eq!(mine, [false, true]);
+    let numbers: Vec<u64> = read.versions.iter().map(|it| it.number).collect();
+    assert_eq!(numbers, [1, 2, 3]);
+
+    // What a version changed: of the one before, and of the one its agent handed before.
+    runner.answer(
+        "document.compare",
+        json!({"changes": [{"change": "changed", "before": "Eleven merged.", "after": "Nine.",
+            "at": 1, "passages": 1}]}),
+    );
+    let compared = async |number, against| {
+        let read = phone.document_version("server".into(), "d1".into(), number, against);
+        read.await.unwrap()
+    };
+    let since = compared(3, DocumentAgainst::Before).await;
+    assert_eq!((since.from, since.said.as_str()), (Some(2), "1 changed"));
+    let changes: Vec<&str> = (since.passages.iter())
+        .map(|it| it.change.as_str())
+        .collect();
+    assert_eq!(changes, ["", "changed"]);
+    let made = compared(3, DocumentAgainst::Handed).await;
+    assert_eq!(made.from, Some(2));
+    // The first is as it was: nothing of it is a change.
+    let first = compared(1, DocumentAgainst::Before).await;
+    assert_eq!(first.from, None);
+    assert!(first.passages.iter().all(|it| it.change.is_empty()));
+
+    // One put back is a new version.
+    runner.answer(
+        "document.restore",
+        json!({"document": week(4, "user", 9_900), "changed": true}),
+    );
+    let restored = phone.restore_document("server".into(), "d1".into(), 1);
+    assert_eq!(restored.await.unwrap(), 4);
+    assert_eq!(
+        params_of(&runner.taken("document.restore")[0]),
+        json!({"document": "d1", "version": 1})
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_keeps_or_takes_a_passage_both_wrote() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let (phone, _taken) = place.linked().await;
+    runner.answer(
+        "document.show",
+        json!({"document": week(3, "agent", 9_500), "version": 3,
+            "text": "# The week\n\nWe keep it.\n", "given": "# The week\n\nDrop it.\n",
+            "choices": [{"id": 7, "at": 1, "mine": "We keep it.", "other": "Drop it.",
+                "by": "agent"}]}),
+    );
+    let read = phone.document("server".into(), "d1".into()).await.unwrap();
+    let choice = &read.passages[1].choices[0];
+    assert_eq!(
+        (choice.id, choice.other.as_str(), choice.take.as_str()),
+        (7, "Drop it.", "Take Ada's")
+    );
+    for take in [false, true] {
+        let chosen = phone.choose_passage("server".into(), "d1".into(), 7, take);
+        chosen.await.unwrap();
+    }
+    let asked: Vec<Value> = (runner.taken("document.choose").iter())
+        .map(params_of)
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            json!({"document": "d1", "choice": 7, "take": false}),
+            json!({"document": "d1", "choice": 7, "take": true})
+        ]
+    );
+    // Its machine's refusal is said, and nothing else is shown for it.
+    runner.refuse_as("document.show", "not-found", "there is no document d1");
+    let gone = phone.document("server".into(), "d1".into()).await;
+    assert!(matches!(gone, Err(MobileError::Gone { .. })), "{gone:?}");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_of_a_machine_that_is_off_reads_from_its_last_copy() {
+    let place = Place::new().await;
+    let off = Behaviour {
+        offline: true,
+        ..Behaviour::default()
+    };
+    place.runner_as("laptop", 2, off).await;
+    let (phone, _taken) = place.linked().await;
+    // The other machine's own document of that name is no copy of the laptop's.
+    let text = json!({"document": week(2, "agent", 5_000), "version": 2, "text": "Its own.\n",
+        "given": null, "choices": []});
+    place.runner.answer("document.show", text.clone());
+    let none = phone.document("laptop".into(), "d1".into()).await;
+    assert!(none.is_err(), "{none:?}");
+
+    let mut copy = text;
+    copy["document"]["machine"] = json!("laptop");
+    copy["text"] = json!("Eleven merged.\n");
+    place.runner.answer("document.show", copy);
+    let read = phone.document("laptop".into(), "d1".into()).await.unwrap();
+    assert!(read.last_copy);
+    assert_eq!((read.text.as_str(), read.at), ("Eleven merged.\n", 5_000));
+    assert!(read.versions.is_empty());
+    // What is asked of its machine is refused, saying so.
+    let refused = phone
+        .restore_document("laptop".into(), "d1".into(), 1)
+        .await;
+    assert!(refused.unwrap_err().to_string().contains("laptop"));
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passage_of_a_document_is_quoted_with_no_message_it_was_written_in() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let passage = Quote {
+        text: "Eleven merged.".into(),
+        answer: String::new(),
+        agent: String::new(),
+        seq: 0,
+    };
+    phone
+        .send_bot(
+            "server".into(),
+            "b1".into(),
+            "[Quote 1] Which?".into(),
+            vec![],
+            vec![],
+            vec![passage],
+        )
+        .await
+        .unwrap();
+    let sent = params_of(&place.runner.taken("bot.send")[0]);
+    assert_eq!(sent["quotes"][0]["text"], "Eleven merged.");
+    assert!(sent["quotes"][0]["from"].is_null());
     place.served.stop().await;
 }
