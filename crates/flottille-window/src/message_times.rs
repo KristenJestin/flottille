@@ -8,7 +8,7 @@ use flottille_protocol::message_times::{self, Moment};
 
 use crate::session::local_offset;
 
-fn moment(ms: u64) -> Moment {
+pub(crate) fn moment(ms: u64) -> Moment {
     Moment {
         ms,
         offset: local_offset(ms),
@@ -32,7 +32,7 @@ pub fn between(before: u64, at: u64, now: u64) -> Option<String> {
 }
 
 /// Whether this machine reads its hours by twelve, as its locale writes a time (`LC_TIME`).
-fn twelve_hours() -> bool {
+pub(crate) fn twelve_hours() -> bool {
     static TWELVE: OnceLock<bool> = OnceLock::new();
     *TWELVE.get_or_init(|| {
         // SAFETY: the locale is this function's own, made from the environment's names and freed
