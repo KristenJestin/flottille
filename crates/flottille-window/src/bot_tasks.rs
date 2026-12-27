@@ -1104,6 +1104,30 @@ fn rail_pill(rank: u8, p: &Palette) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
     }
 }
 
+/// A state in the rail, the prototype's small tinted pill.
+pub(crate) fn rail_tag(
+    id: ElementId,
+    state: SharedString,
+    ink: gpui_kit::Hsla,
+    tint: gpui_kit::Hsla,
+) -> AnyElement {
+    div()
+        .id(id)
+        .flex_none()
+        .px(space::XS)
+        .rounded(gpui_design_system::theme::radius::PILL)
+        .bg(tint)
+        .text_color(ink)
+        .mono(10.)
+        .medium()
+        .whitespace_nowrap()
+        .noted(state.clone())
+        // Uppercase, as the prototype's and the window's pills.
+        .child(state.to_uppercase())
+        .test_support()
+        .into_any_element()
+}
+
 /// The project a task's items are of: the one its watches name, else its first session's.
 fn project_of(task: &Task) -> Option<String> {
     task.watches
@@ -1468,21 +1492,7 @@ impl Render for TaskList {
                                 ))
                                 // Its state, the prototype's small tinted pill.
                                 .child(changing(task_state_fade_id(id), state, move |state| {
-                                    div()
-                                        .id(task_state_id(id))
-                                        .flex_none()
-                                        .px(space::XS)
-                                        .rounded(gpui_design_system::theme::radius::PILL)
-                                        .bg(pill_bg)
-                                        .text_color(pill_ink)
-                                        .mono(10.)
-                                        .medium()
-                                        .whitespace_nowrap()
-                                        .noted(state.clone())
-                                        // Uppercase, as the prototype's and the window's pills.
-                                        .child(state.to_uppercase())
-                                        .test_support()
-                                        .into_any_element()
+                                    rail_tag(task_state_id(id), state, pill_ink, pill_bg)
                                 })),
                         ),
                 )

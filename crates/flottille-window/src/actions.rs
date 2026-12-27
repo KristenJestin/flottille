@@ -128,6 +128,34 @@ pub enum RunAct {
     Dismiss,
 }
 
+/// What the user does to a subscription of a bot's, on its page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenAct {
+    /// It wakes nobody until it is resumed.
+    Pause,
+    Resume,
+    Remove,
+}
+
+impl ListenAct {
+    fn method(self) -> &'static str {
+        match self {
+            ListenAct::Pause => "bot.listen_pause",
+            ListenAct::Resume => "bot.listen_resume",
+            ListenAct::Remove => "bot.listen_remove",
+        }
+    }
+
+    /// What its toast says: done, and refused.
+    pub fn said(self) -> (&'static str, &'static str) {
+        match self {
+            ListenAct::Pause => ("Paused", "Not paused"),
+            ListenAct::Resume => ("Listening again", "Not resumed"),
+            ListenAct::Remove => ("Removed", "Not removed"),
+        }
+    }
+}
+
 impl RunAct {
     fn method(self) -> &'static str {
         match self {
@@ -974,6 +1002,11 @@ pub enum Command {
     CancelSubscription {
         session: String,
         subscription: String,
+    },
+    /// Pauses, resumes or removes the subscription `listen` of a bot.
+    Listen {
+        listen: u64,
+        act: ListenAct,
     },
     /// Takes back the user's leave for `writer` to write to `leave_session`.
     WithdrawLeave {
@@ -2003,6 +2036,12 @@ pub enum Outcome {
     /// why.
     SubscriptionCancelled {
         session: String,
+        refused: Option<String>,
+    },
+    /// A subscription of a bot was paused, resumed or removed as asked, or the daemon refused with
+    /// why.
+    Listened {
+        act: ListenAct,
         refused: Option<String>,
     },
     /// A leave was withdrawn as asked, or the daemon refused with why.
@@ -5430,6 +5469,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::SubscriptionCancelled { session, refused }
+        }
+        Command::Listen { listen, act } => {
+            let asked = json!({"listen": listen});
+            let refused = match ask_alone(connect, act.method(), asked, bounds.quick) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::Listened { act, refused }
         }
         Command::WithdrawLeave {
             session,

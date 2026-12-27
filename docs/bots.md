@@ -637,7 +637,7 @@ wakes it, and it reads the rest with the program's own command line.
 - **The user sees and holds them**: `bot.listens` gives each with its last three events, whether
   each woke the bot or was held back and why; `bot.listen_pause`, `bot.listen_resume` and
   `bot.listen_remove` (`docs/protocol.md`, "The bot methods"); `flottille bot listens` and
-  `flottille bot listen`. Its place on the bot's page comes with the window's half of #2365.
+  `flottille bot listen`; and the section **Listens to** of its page ("Its rail").
 - **A wake** is a delivery (`announced`) between turns: the subscription, the note, then each event
   with its time, its machine when it is another, and its data, 2,000 characters at most. What comes
   while the bot has not read the last one joins it, so that a turn's events are told together at its
@@ -1310,7 +1310,8 @@ what waits for it waits there; it comes back by itself with its machine.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
   one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
-  not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
+  not moved for 3 days`, `woken by app.timer, Finished` (another program it listens to, each event's
+  name once), and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
 - **While its machine is off**, the badge of its machine's mark says so in its header, and its
@@ -1350,7 +1351,7 @@ what waits for it waits there; it comes back by itself with its machine.
   fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
   fails, open by default; until the window read it, the column is not drawn. In a narrower window
-  the toggle opens the drawer. Two sections, **open at first, what they
+  the toggle opens the drawer. Two sections, and a third while it listens to something, **open at first, what they
   hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
   whatever they hold and however low the window is: a section scrolls inside past its share of the
   rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
@@ -1367,7 +1368,7 @@ what waits for it waits there; it comes back by itself with its machine.
   above the composer, where the bot's questions alone stand. In a low window its cards scroll within
   half the window's height, so that the headings above stay in sight. A click on the row of a bot
   that needs the user, or on the line of a request in the conversation, brings the card in sight: a
-  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The two
+  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The
   sections:
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
     progress, what is to do (the oldest first among equals): its line says its state's mark (the
@@ -1394,6 +1395,17 @@ what waits for it waits there; it comes back by itself with its machine.
     same row (its machine's mark, `laptop · running`), its Stop sent to that machine as the page
     sends one of this machine's. `No agent running.` while none runs. The same list gives the
     count and the toggle's words.
+  - **Listens to** (#2549, "What it listens to"): what it listens to, a row each, the oldest first;
+    the section unfolds with the first and folds away with the last. A row says its title and its
+    last sign: when it last heard something (`2 h ago`, `Now, held back by its condition`), `Nothing
+    heard yet`, or a tag, `PAUSED`, `TOO MANY` with the time. Its ear lights as something is heard.
+    A click unfolds what it listens to (`app.timer · Finished`, `only when score < 60`), its note,
+    its last three events with their time (`score 78, held back`; one of another machine names it,
+    `on server · 2 h ago`), what the limit held back (`41 held back in an hour: Ada was woken 6
+    times.`) and what was lost (`9 more were lost since 14:05: too many at once, or not readable.`),
+    **Pause** or **Resume**, and **Remove**, which asks first. The bot makes and changes
+    them, in the conversation. Where the bot's machine has no session bus, a quiet line under them
+    says that it hears no program itself. Of a bot of another machine, the same, done there.
 
   A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
   fold and unfold under it, its order slides, a task done folds away.
