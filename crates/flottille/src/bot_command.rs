@@ -174,10 +174,46 @@ pub enum BotAction {
         #[arg(long, requires = "sheet")]
         json: bool,
     },
+    /// What the bots listen to of what your programs announce: each subscription, with its last
+    /// events
+    Listens {
+        /// Its name or its id: every bot's when left out
+        bot: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pause, resume or remove a subscription of a bot's to a program
+    Listen {
+        #[command(subcommand)]
+        action: ListenAction,
+    },
     /// Remove a bot, its conversation and its settings
     Remove {
         /// Its name or its id
         bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ListenAction {
+    /// It wakes its bot no more, until it is resumed
+    Pause {
+        /// Its number, as `flottille bot listens` gives it
+        subscription: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// It wakes its bot again
+    Resume {
+        subscription: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// It is over
+    Remove {
+        subscription: u64,
         #[arg(long)]
         json: bool,
     },
@@ -488,6 +524,30 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             std::io::Write::flush(&mut out)?;
         }
+        BotAction::Listens { bot, json } => {
+            let mut client = client()?;
+            let listed = client.request("bot.listens", json!({"bot": bot}))?;
+            let bots = client.whole("bot.list", json!({}))?;
+            say(json, &listed, || listens_text(&listed, &bots));
+        }
+        BotAction::Listen { action } => {
+            let (method, done, id, json) = match action {
+                ListenAction::Pause { subscription, json } => {
+                    ("bot.listen_pause", "Paused", subscription, json)
+                }
+                ListenAction::Resume { subscription, json } => {
+                    ("bot.listen_resume", "Resumed", subscription, json)
+                }
+                ListenAction::Remove { subscription, json } => {
+                    ("bot.listen_remove", "Removed", subscription, json)
+                }
+            };
+            let answer = client()?.request(method, json!({"listen": id}))?;
+            say(json, &answer, || {
+                let title = answer["listen"]["title"].as_str().unwrap_or_default();
+                format!("{done} {id}, \"{title}\".")
+            });
+        }
         BotAction::Remove { bot, json } => {
             let removed = client()?.request("bot.remove", json!({"bot": bot}))?;
             say(json, &removed, || "Removed.".into());
@@ -673,6 +733,85 @@ fn say(json: bool, answer: &Value, text: impl FnOnce() -> String) {
     } else {
         println!("{}", text());
     }
+}
+
+/// The subscriptions `bot.listens` answered, each with its last events, under the name of its bot.
+fn listens_text(listed: &Value, bots: &Value) -> String {
+    let listens = listed["listens"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut lines: Vec<String> = Vec::new();
+    if listens.is_empty() {
+        lines.push("No bot listens to a program. Ask one to, in words.".into());
+    }
+    for listen in listens {
+        let text = |key: &str| listen[key].as_str().unwrap_or_default();
+        let bot = named(bots, text("bot"), &[]).ok().flatten();
+        let events = match listen["events"].as_array() {
+            Some(names) => names
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            None => "all its events".into(),
+        };
+        let condition = match listen["only_when"].as_str() {
+            Some(condition) => format!(", only when {condition}"),
+            None => String::new(),
+        };
+        let paused = match listen["paused"] == true {
+            true => " (paused)",
+            false => "",
+        };
+        lines.push(format!(
+            "{}  {}  {}: {} {events}{condition}{paused}",
+            listen["id"],
+            bot.map_or_else(|| text("bot").to_owned(), |(_, name)| name),
+            text("title"),
+            text("program"),
+        ));
+        if !text("note").is_empty() {
+            lines.push(format!("    Note: {}", text("note")));
+        }
+        if !listen["too_many"].is_null() {
+            lines.push(format!(
+                "    Too many: {} held back in an hour, {} wakes",
+                listen["too_many"]["held_back"], listen["too_many"]["woken"]
+            ));
+        }
+        let last = listen["last"].as_array().map_or(&[][..], Vec::as_slice);
+        if last.is_empty() {
+            lines.push("    Nothing heard yet".into());
+        }
+        lines.extend(last.iter().map(|row| format!("    {}", heard_text(row))));
+    }
+    if let Some(why) = listed["deaf"].as_str() {
+        lines.push(format!(
+            "This machine hears nothing of its own: {why}. What your other machines hear still \
+             comes."
+        ));
+    }
+    lines.join("\n")
+}
+
+/// `2026-12-27T14:05:00Z  Finished {"score":78}, held back by its condition`.
+fn heard_text(row: &Value) -> String {
+    let text = |key: &str| row[key].as_str().unwrap_or_default();
+    let at = crate::session_read::shown_date(row["at"].as_u64().unwrap_or_default());
+    let mut line = format!("{at}  {} {}", text("name"), text("data"))
+        .trim_end()
+        .to_owned();
+    if let Some(machine) = row["machine"].as_str() {
+        line.push_str(&format!(", on {machine}"));
+    }
+    if row["count"].as_u64().unwrap_or(1) > 1 {
+        line.push_str(&format!(", {} times", row["count"]));
+    }
+    line.push_str(match row["held"].as_str() {
+        Some("condition") => ", held back by its condition",
+        Some("too_many") => ", held back: too many",
+        Some(_) => ", not told yet",
+        None => "",
+    });
+    line
 }
 
 /// What a bot's state is called.

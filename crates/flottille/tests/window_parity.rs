@@ -211,6 +211,15 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("bot send", Window(&["bot.send"])),
     ("bot set", Window(&["bot.set"])),
     ("bot remove", Window(&["bot.remove"])),
+    // Its section of the bot's page is #2365's own pull request, which puts the methods here.
+    (
+        "bot listens",
+        Script("its place, a section of the bot's page, comes with the rest of #2365"),
+    ),
+    (
+        "bot listen pause|resume|remove",
+        Script("its place, a section of the bot's page, comes with the rest of #2365"),
+    ),
     (
         "bot face",
         Script("draws a bot's face as an image for another program: the window draws it live"),
@@ -397,7 +406,7 @@ fn every_cli_command_has_its_place_in_the_window() {
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 13,
+        scripts <= 15,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }
