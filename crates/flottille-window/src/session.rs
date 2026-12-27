@@ -8701,6 +8701,13 @@ impl ConversationView {
                         cx.notify();
                     });
                 }
+                // The unseen line under a bot's message gives its height back over a card: the gap
+                // of any two things takes its place.
+                let tight = tight_line(at, over_card, window, cx);
+                let gap = match message {
+                    true => gap * (1. - tight) + row_gap() * tight,
+                    false => gap,
+                };
                 if piece == 0 {
                     // Between the pieces of one reply, the gap of its paragraphs.
                     let below = match more {
@@ -8727,7 +8734,6 @@ impl ConversationView {
                 // The last piece of a long reply carries its time and Copy.
                 if piece == more {
                     let p = palette(cx);
-                    let tight = tight_line(at, over_card, window, cx);
                     let row = self.rows[at].read(cx);
                     let said = row.said_text(div().children(shown), work, tight, p);
                     let said = self.told(at, piece, said.into_any_element(), window, cx);
