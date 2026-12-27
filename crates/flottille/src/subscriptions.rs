@@ -1146,7 +1146,7 @@ pub(crate) fn read_at_end(daemon: &Daemon, agent: &str) -> Option<crate::place::
 /// first, off the runtime's thread ([`read_at_end`]).
 pub(crate) async fn telling<T>(daemon: &Daemon, agent: &str, then: impl FnOnce() -> T) -> T {
     match read_at_end(daemon, agent) {
-        Some(place) => crate::mcp::with_read(crate::mcp::read_there(&place).await, then),
+        Some(place) => crate::mcp::with_read(crate::mcp::read_strictly(&place).await, then),
         None => then(),
     }
 }

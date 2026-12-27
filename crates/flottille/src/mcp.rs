@@ -2202,7 +2202,7 @@ pub async fn read_of(place: &Place) -> Arrived {
 
 /// [`read_of`], a place that cannot be read being one that does not answer
 /// ([`Place::secrets_there`]).
-pub async fn read_there(place: &Place) -> Arrived {
+pub async fn read_strictly(place: &Place) -> Arrived {
     (place.tops(), place.secrets_there().await)
 }
 

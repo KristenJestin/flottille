@@ -3711,7 +3711,7 @@ impl acp::Events for Recorder {
         if let Some(place) = crate::subscriptions::read_at_end(&self.daemon, &self.agent) {
             let kept = self.read_at_end.clone();
             checks.push(tokio::spawn(async move {
-                let read = crate::mcp::read_there(&place).await;
+                let read = crate::mcp::read_strictly(&place).await;
                 *kept.lock().unwrap() = Some(read);
             }));
         }
