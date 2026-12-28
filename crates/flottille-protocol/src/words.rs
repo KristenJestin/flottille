@@ -10,6 +10,12 @@ pub const TIDIES_MEMORY: &str = "Tidying its memory…";
 /// What a message to a bot says when it waits for that, in place of `Sending…`.
 pub const READ_ONCE_TIDIED: &str = "Tidying its memory, reads this right after";
 
+/// What a message says of itself while the machine it is for is off (`why`: `server is offline
+/// since 22:14`): it waits where it was written, sent once that one is back.
+pub fn waits_for_machine(why: &str) -> String {
+    format!("Queued · {why}")
+}
+
 /// Why a base card comes back whatever the mode, said on it.
 pub const BASE_SAYS: &str = "Flottille always asks you for this, in Ask and in Auto: it may lose \
                              work or reach what must stay private, so no judge decides it.";
