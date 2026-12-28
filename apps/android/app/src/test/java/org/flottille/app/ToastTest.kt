@@ -1,7 +1,11 @@
 package org.flottille.app
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.res.Configuration
 import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -9,8 +13,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
@@ -46,7 +53,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The toast says [words], in the red of a failure or in the quiet look of a card. */
 internal fun SemanticsNodeInteractionsProvider.assertToast(words: String, palette: Palette, failed: Boolean) {
@@ -60,8 +70,8 @@ internal fun SemanticsNodeInteractionsProvider.assertToast(words: String, palett
 
 /**
  * The phone's toasts: a failure alone is red, in both themes (#2570), and none covers a control nor
- * says what a control in sight says (#2576). What each other screen says is checked beside its own
- * scenarios, by [assertToast].
+ * says what a control in sight says (#2576); a screen reader says each as it comes (#2594). What each
+ * other screen says is checked beside its own scenarios, by [assertToast].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", application = android.app.Application::class)
@@ -332,5 +342,82 @@ class ToastTest {
         val down = tops()
         assertTrue("it comes down, frame by frame: $down", down.zipWithNext().all { (a, b) -> b >= a - 1f } && down.toSet().size > 5)
         assertEquals(resting, down.last(), 1f)
+    }
+
+    /**
+     * Has a screen reader on, and returns the words the app then asks it to say of a toast, in order.
+     * Compose finds what is in sight with a real `Region`: `GraphicsMode.NATIVE`, or nothing is said.
+     */
+    private fun listening(at: SessionKey?): Pair<FakePhone, List<String>> {
+        val reader = RuntimeEnvironment.getApplication().getSystemService(AccessibilityManager::class.java)
+        shadowOf(reader).setEnabled(true)
+        shadowOf(reader).setEnabledAccessibilityServiceList(listOf(AccessibilityServiceInfo()))
+        val phone = start(at)
+        val said = mutableListOf<String>()
+        (view.parent as View).accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onRequestSendAccessibilityEvent(host: ViewGroup, child: View, event: AccessibilityEvent): Boolean {
+                if (event.contentChangeTypes == AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION) {
+                    event.contentDescription?.toString()?.let { if (it in listOf(refusal, unshown, "Bot saved")) said += it }
+                }
+                return super.onRequestSendAccessibilityEvent(host, child, event)
+            }
+        }
+        return phone to said
+    }
+
+    /** What the toast has a screen reader say, and how: the region is there before any toast. */
+    private fun assertSaid(words: String?, mode: LiveRegionMode) {
+        val region = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).fetchSemanticsNode()
+        assertEquals(words, region.config.getOrNull(SemanticsProperties.ContentDescription)?.single())
+        assertEquals("how “$words” is said", mode, region.config[SemanticsProperties.LiveRegion])
+        assertTrue("it has a size", region.size.width > 0 && region.size.height > 0)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun a_refusal_is_said_as_it_comes() {
+        val (phone, said) = listening(session)
+        actions()
+        assertSaid(null, LiveRegionMode.Polite)
+        phone.refuses("pin", true)
+        tap("pin")
+        assertSaid(refusal, LiveRegionMode.Assertive)
+        assertEquals(listOf(refusal), said)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun a_success_waits_its_turn() {
+        val (phone, said) = listening(ada)
+        tap("open-bot-menu")
+        assertSaid(null, LiveRegionMode.Polite)
+        default(phone)
+        rule.waitForIdle()
+        assertSaid("Bot saved", LiveRegionMode.Polite)
+        assertEquals(listOf("Bot saved"), said)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun a_toast_is_said_once_as_it_replaces_another_moves_and_folds_away() {
+        val (phone, said) = listening(ada)
+        tap("open-bot-menu")
+        work(phone)
+        rule.waitForIdle()
+        // In its place, from the red of a failure to a card, and down as the menu closes.
+        default(phone)
+        rule.waitForIdle()
+        assertEquals(listOf(unshown, "Bot saved"), said)
+        startsToLeave()
+        assertSaid(null, LiveRegionMode.Polite)
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        rule.onNodeWithTag("toast").assertDoesNotExist()
+        assertEquals(listOf(unshown, "Bot saved"), said)
+        // The same words again are a toast that comes.
+        tap("open-bot-menu")
+        work(phone)
+        rule.waitForIdle()
+        assertEquals(listOf(unshown, "Bot saved", unshown), said)
     }
 }
