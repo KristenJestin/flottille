@@ -1990,10 +1990,17 @@ fn moving<'a>(daemon: &Daemon, agent: &Agent, next: &'a Next) -> Move<'a> {
                 .collect();
         }
     }
-    let said = (!crate::bots::is_bot(daemon, &agent.id)).then(|| {
+    let said = !crate::bots::is_bot(daemon, &agent.id);
+    let back = said.then(|| {
+        let own = Next {
+            provider: None,
+            account: crate::accounts::counted(&agent.provider, agent.account.as_deref()),
+        };
+        pending(agent, Some(&own))
+    });
+    let said = back.as_ref().map(|back| {
         let mut said = pending(agent, Some(next));
-        let own = crate::accounts::counted(&agent.provider, agent.account.as_deref());
-        said["from"] = crate::quota::account_said(&agent.provider, &own).into();
+        said["from"] = back["on"].clone();
         said
     });
     Move {
@@ -2001,6 +2008,7 @@ fn moving<'a>(daemon: &Daemon, agent: &Agent, next: &'a Next) -> Move<'a> {
         chosen,
         tools,
         said,
+        back,
     }
 }
 

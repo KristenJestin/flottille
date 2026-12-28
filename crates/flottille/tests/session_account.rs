@@ -1254,8 +1254,18 @@ fn a_session_stopped_where_it_did_not_start_is_resumed_on_the_one_it_had() {
     let native = show(&user, &id)["native_id"].clone();
     to_opencode(&user, &id);
     did_not_start(&user, &id, "OpenCode");
+    let watch = user.watch(&[]);
 
     user.call("agent.stop", json!({"agent": id})).unwrap();
+
+    // Its conversation says where it is back, as it happens.
+    let seen = watch.until(|event| event["name"] == "agent.ended");
+    let back = json!({"agent": id, "provider": "claude", "account": "Default", "on": "Claude",
+        "from": "OpenCode"});
+    let said = |event: &&Value| event["name"] == "agent.account_changed";
+    let told = seen.iter().find(said).map(|event| &event["data"]);
+    assert_eq!(told, Some(&back), "{seen:?}");
+    assert_eq!(events(&user, &id, "agent.account_changed").len(), 2);
     eventually("it is resumed", || {
         user.call("agent.resume", json!({"agent": id})).is_ok()
     });

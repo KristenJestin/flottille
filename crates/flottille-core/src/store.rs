@@ -2376,6 +2376,9 @@ pub struct Former {
     chosen: Choices,
     taken: Choices,
     tools: Vec<String>,
+    /// [`Move::back`], once it has it again.
+    #[serde(default)]
+    back: Option<Value>,
 }
 
 /// An agent runs somewhere else from now on ([`Renewal::to`], [`Store::take_next`]).
@@ -2387,6 +2390,9 @@ pub struct Move<'a> {
     pub tools: Vec<String>,
     /// The data of its `agent.account_changed`, for an agent whose conversation says it.
     pub said: Option<Value>,
+    /// The same for where it runs until then, `from` aside: said if it ends before its new session
+    /// was told anything, and is back there.
+    pub back: Option<Value>,
 }
 
 /// An agent waiting for its account's usage limit to be over (`docs/design.md` §5.9).
@@ -2480,6 +2486,8 @@ pub struct Store {
     connection: Connection,
     /// The prefix of the extension whose space the connection is confined to, if one is.
     confined: Confined,
+    /// The events a change wrote beside the one it returns ([`Store::beside`]).
+    beside: Vec<Event>,
 }
 
 type Confined = Arc<Mutex<Option<String>>>;
@@ -2510,6 +2518,7 @@ impl Store {
         Ok(Store {
             connection,
             confined: Confined::default(),
+            beside: Vec::new(),
         })
     }
 
@@ -2535,7 +2544,13 @@ impl Store {
         Ok(Store {
             connection,
             confined,
+            beside: Vec::new(),
         })
+    }
+
+    /// The events written beside those that were returned since the last call, for the subscribers.
+    pub fn beside(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.beside)
     }
 
     pub fn schema_version(&self) -> Result<usize> {
@@ -3321,6 +3336,7 @@ impl Store {
     ) -> Result<(Agent, Option<Event>)> {
         let transaction = self.connection.transaction()?;
         let now = now_ms();
+        let mut returned = None;
         if let Some(state) = change.state {
             let changed = transaction.execute(
                 "UPDATE agents SET state = ?2, state_reason = ?3, \
@@ -3354,6 +3370,7 @@ impl Store {
                     && former.native_id.is_some()
                 {
                     return_to_in(&transaction, id, &former)?;
+                    returned = said_back_in(&transaction, id, former)?;
                 }
             }
             // A child's session is never kept to be resumed (`tree::keeps_session`): its end
@@ -3470,6 +3487,7 @@ impl Store {
             .map(|(name, data)| append_agent_event(&transaction, id, name, data))
             .transpose()?;
         transaction.commit()?;
+        self.beside.extend(returned);
         let agent = self
             .agent(id)?
             .ok_or_else(|| Error::Refused(format!("there is no agent {id}")))?;
@@ -8097,6 +8115,10 @@ impl Store {
             (true, former) => had_in(&transaction, id, former.is_some())?,
             (false, _) => None,
         };
+        let had = had.map(|had| Former {
+            back: renewal.to.and_then(|to| to.back.clone()),
+            ..had
+        });
         let mut events = Vec::new();
         events.extend(give_back_in(&transaction, id)?);
         events.extend(supersede_like_in(&transaction, id, renewal.superseded)?);
@@ -9767,6 +9789,7 @@ fn had_in(connection: &Connection, id: &str, kept: bool) -> Result<Option<Former
         chosen: agent.chosen,
         taken: agent.taken,
         tools: agent.tools,
+        back: None,
     }))
 }
 
@@ -9822,6 +9845,25 @@ fn return_to_in(connection: &Connection, id: &str, former: &Former) -> Result<()
         ],
     )?;
     Ok(())
+}
+
+/// Its `agent.account_changed` as it is back on `former`, for an agent whose conversation says it.
+fn said_back_in(connection: &Connection, id: &str, former: Former) -> Result<Option<Event>> {
+    let Some(mut said) = former.back else {
+        return Ok(None);
+    };
+    // Where it was until now, however many places it tried since.
+    let from: Option<Option<String>> = connection
+        .prepare_cached(
+            "SELECT json_extract(e.data, '$.on') FROM agent_events a \
+             JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = 'agent.account_changed' \
+             ORDER BY a.seq DESC LIMIT 1",
+        )?
+        .query_row(params![id], |row| row.get(0))
+        .optional()?;
+    said["from"] = from.flatten().into();
+    append_agent_event(connection, id, "agent.account_changed", said).map(Some)
 }
 
 fn next_in(connection: &Connection, id: &str) -> Result<Option<Next>> {
@@ -13168,6 +13210,7 @@ mod tests {
             chosen: Choices::default(),
             tools: Vec::new(),
             said: None,
+            back: None,
         };
         let (kept, _) = store
             .renew_agent(&Renewal {
@@ -13177,6 +13220,56 @@ mod tests {
             .unwrap();
         assert_eq!(kept.native_id.as_deref(), Some("session-1"));
         assert_eq!(store.former(&agent.id).unwrap(), None);
+    }
+
+    /// However many places did not start, it says that it is back on the one it had (#2573).
+    #[test]
+    fn a_session_that_ends_after_two_places_did_not_start_says_where_it_is_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut agent = an_agent();
+        agent.native_id = Some("session-1".into());
+        store
+            .create_agent(&agent, ("agent.created", json!({})))
+            .unwrap();
+        let on = |title: &str| Some(json!({"agent": agent.id, "on": title}));
+        for (provider, title, was) in [
+            ("opencode", "OpenCode", "Claude"),
+            ("codex", "Codex", "OpenCode"),
+        ] {
+            let next = Next {
+                provider: Some(provider.into()),
+                account: String::new(),
+            };
+            store.ask_next(&agent.id, &next).unwrap();
+            let to = Move {
+                next: &next,
+                chosen: Choices::default(),
+                tools: Vec::new(),
+                said: on(title),
+                back: on(was),
+            };
+            store
+                .renew_agent(&Renewal {
+                    to: Some(&to),
+                    ..renewal(&agent.id, "its provider was changed")
+                })
+                .unwrap();
+        }
+        assert!(store.beside().is_empty());
+
+        let ended = AgentChange {
+            state: Some(AgentState::Ended),
+            ..AgentChange::default()
+        };
+        let (back, _) = store.change_agent(&agent.id, ended, None).unwrap();
+
+        assert_eq!(back.native_id.as_deref(), Some("session-1"));
+        let said: Vec<Value> = store.beside().into_iter().map(|event| event.data).collect();
+        assert_eq!(
+            said,
+            [json!({"agent": agent.id, "on": "Claude", "from": "Codex"})]
+        );
+        assert!(store.beside().is_empty());
     }
 
     /// A daemon killed at any point leaves the old account that waits, or the new one with what
@@ -13216,6 +13309,7 @@ mod tests {
             chosen: Choices::default(),
             tools: Vec::new(),
             said: None,
+            back: None,
         };
         let (work, home) = (on("work"), on("home"));
         let (to_work, to_home) = (to(&work), to(&home));
@@ -13288,6 +13382,7 @@ mod tests {
             },
             tools: vec!["run".into()],
             said: Some(json!({"agent": agent.id, "provider": "codex"})),
+            back: None,
         };
         assert!(store.ask_next(&agent.id, &codex).unwrap());
         let (moved, events) = store

@@ -1311,7 +1311,8 @@ else with its next turn (`docs/agents.md`, "A change of account"). A bot's is in
 
 #### `agent.account_changed`
 
-The session runs somewhere else from now on, in a new session of that provider.
+The session runs somewhere else from now on, in a new session of that provider; or, just before its `agent.ended` or
+`agent.failed`, it is back where it ran, whose session it has again: it ended before the new one was told anything.
 
 | Field | |
 |---|---|

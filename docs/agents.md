@@ -1451,7 +1451,7 @@ account it runs on, never which one.
   waited is kept, and it starts again once the user writes to it, or goes on elsewhere. That line alone holds it: after a restart of
   Flottille in the middle of that start it starts by itself. Gone back to the
   account it had, limited or not, it has that very session again, resumed, with its model, and is given only what waited. Stopped then, it is resumed
-  on it too. **A bot** rests for nobody: it fails, its face says so, and it comes back by itself as from any failure, what it had kept meanwhile.
+  on it too, and its conversation says at once that it is back (`agent.account_changed`). **A bot** rests for nobody: it fails, its face says so, and it comes back by itself as from any failure, what it had kept meanwhile.
 - **Its summary** is the compactor's, as a replacement's. When the compactor's own account is at its usage
   limit, it is asked where the agent goes. When none is set, it fails, or nothing was said since the last
   summary (which none is asked for then), **the last one stands**: a compactor's or the agent's own handoff, with the latest
