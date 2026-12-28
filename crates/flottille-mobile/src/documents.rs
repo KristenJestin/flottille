@@ -233,7 +233,7 @@ pub(crate) struct Shown {
     pub read: Read,
     /// Its machine does not answer.
     pub copy: bool,
-    /// The machine that keeps this copy: it reads with what was left with it.
+    /// The machine that keeps this copy, by its key: it reads with what was left with it.
     pub keeper: Option<String>,
 }
 
@@ -672,7 +672,7 @@ impl Inner {
                 last = Some(Shown {
                     read: copy,
                     copy: true,
-                    keeper: Some(other.name),
+                    keeper: self.key_of(&other.name),
                 });
             }
         }

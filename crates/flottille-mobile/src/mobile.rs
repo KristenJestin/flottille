@@ -475,10 +475,11 @@ impl Core {
         let inner = self.inner.clone();
         self.inner
             .on(async move {
-                asker
-                    .ask(Ask::Submit { change })
-                    .await
-                    .map_err(|error| MobileError::new(error.to_string()))?;
+                inner.reclaim_all().await;
+                if let Err(error) = asker.ask(Ask::Submit { change }).await {
+                    inner.send_corrections();
+                    return Err(MobileError::new(error.to_string()));
+                }
                 // The hub has it: it ends this device's session without sending the list, so the
                 // links end here and the view says it. The hub's file and the device key go too:
                 // started again, the phone is not joined and never dials with a revoked key.
@@ -742,8 +743,9 @@ impl Core {
     /// 20, 20 MiB each and 50 MiB together. The machine judges the quotes, as it does the window's.
     /// `seen` is the asks whose card was in sight as it was sent: it answers those (#2219).
     ///
-    /// Whether its machine has it: one with no picture nor file waits for a machine that is off, or
-    /// does not answer, in the view's `messages` ([`Core::take_message_back`]).
+    /// Whether its machine has it: it waits for one that is off, or does not answer, in the view's
+    /// `messages` ([`Core::take_message_back`]). One whose pictures and files travel before it, past
+    /// what a frame of the link holds, does not: it is refused, as the window's is.
     #[allow(clippy::too_many_arguments)]
     pub async fn send(
         &self,
@@ -873,8 +875,10 @@ impl Core {
         let inner = self.inner.clone();
         self.inner
             .on(async move {
-                if pictures.is_empty() && files.is_empty() {
-                    return inner.write_message(machine, method, words).await;
+                let parts = attachments(&pictures, &files);
+                if parts.is_empty() || flottille_link::fits_with(method, &words, &parts) {
+                    let attached = inline(&pictures, &files);
+                    return inner.write_message(machine, method, words, attached).await;
                 }
                 let whom = words["bot"].as_str().or(words["agent"].as_str());
                 let whom = whom.unwrap_or_default();
@@ -1322,6 +1326,7 @@ impl Inner {
                     self.state().view.say(error.to_string());
                 }
                 self.link_runners();
+                self.send_corrections();
             }
             Err(error) => {
                 state.view.say(format!(
@@ -1358,6 +1363,22 @@ impl Inner {
             }
         }
         gone
+    }
+
+    /// The name of the runner whose machine key is `key` (`machine_id`), if it is still the user's.
+    pub(crate) fn named(state: &State, key: &str) -> Option<String> {
+        let mut runners = Inner::runners(state).into_iter();
+        runners
+            .find(|(_, of)| machine_id(of) == key)
+            .map(|(name, _)| name)
+    }
+
+    /// The machine key of the runner `name`.
+    pub(crate) fn key_of(&self, name: &str) -> Option<String> {
+        let mut runners = Inner::runners(&self.state()).into_iter();
+        runners
+            .find(|(of, _)| of == name)
+            .map(|(_, key)| machine_id(&key))
     }
 
     /// The runners of the list, by name, with their machine keys.
@@ -1459,11 +1480,11 @@ impl Inner {
             .map_err(|error| MobileError::new(error.to_string()))
     }
 
-    /// The message `words` to `machine` with its `pictures` and `attached` files: inline when,
-    /// signed, it fits one frame of the link, else the files sent first in chunks, each a signed request of its own, then
-    /// the message naming their upload (`docs/remote.md`, "Pictures sent to another machine"). It
-    /// is judged from the pictures' sizes, and one is encoded only as it goes: a phone never holds
-    /// 20 large pictures encoded at once. What the runner refuses says which picture and why.
+    /// The message `words` to `machine` with its `pictures` and `attached` files, too large for one
+    /// frame of the link: the files sent first in chunks, each a signed request of its own, then the
+    /// message naming their upload (`docs/remote.md`, "Pictures sent to another machine"). One is
+    /// encoded only as it goes: a phone never holds 20 large pictures encoded at once. What the
+    /// runner refuses says which picture and why.
     async fn send_message(
         &self,
         machine: &str,
@@ -1512,39 +1533,7 @@ impl Inner {
         pictures: &[Picture],
         attached: &[AttachedFile],
     ) -> Result<(), MobileError> {
-        let files: Vec<flottille_link::Attached> = pictures
-            .iter()
-            .map(|picture| flottille_link::Attached::Picture {
-                mime: &picture.mime,
-                bytes: &picture.data,
-            })
-            .chain(attached.iter().map(|file| flottille_link::Attached::File {
-                name: &file.name,
-                bytes: &file.data,
-            }))
-            .collect();
-        if files.is_empty() || flottille_link::fits_with(method, &words, &files) {
-            use base64::Engine;
-            if !attached.is_empty() {
-                words["files"] = attached
-                    .iter()
-                    .map(|file| {
-                        json!({"name": file.name,
-                            "data": base64::engine::general_purpose::STANDARD.encode(&file.data)})
-                    })
-                    .collect();
-            }
-            if !pictures.is_empty() {
-                words["images"] = pictures
-                    .iter()
-                    .map(|picture| {
-                        json!({"mime": picture.mime,
-                            "data": base64::engine::general_purpose::STANDARD.encode(&picture.data)})
-                    })
-                    .collect();
-            }
-            return self.call(machine, method, words).await.map(drop);
-        }
+        let files = attachments(pictures, attached);
         // The words still travel in one frame: when they cannot, nothing is sent.
         if !flottille_link::fits(method, &words) {
             return Err(MobileError::new(TOO_BIG));
@@ -1837,17 +1826,19 @@ impl Inner {
         // Every link goes through the hub.
         let through_hub = link.is_some();
         state.view.online(machine, peer, through_hub, why);
+        let mut turned = link.is_some();
         if let Some(connection) = &mut state.connection {
             match link {
                 Some(link) => {
                     connection.links.insert(machine.to_owned(), link);
                 }
-                None => {
-                    connection.links.remove(machine);
-                }
+                None => turned = connection.links.remove(machine).is_some(),
             }
         }
         drop(state);
+        if turned {
+            self.wake(&machine_id(&key));
+        }
         self.note(Note::Changed);
     }
 }
@@ -2511,6 +2502,47 @@ fn write_json(file: &Path, value: &impl serde::Serialize) -> Result<(), MobileEr
     let bytes = serde_json::to_vec(value).expect("a state is JSON");
     write_private(file, &bytes)
         .map_err(|error| MobileError::new(format!("{}: {error}", file.display())))
+}
+
+/// The pictures and files of a message, as the link sends them.
+fn attachments<'a>(
+    pictures: &'a [Picture],
+    files: &'a [AttachedFile],
+) -> Vec<flottille_link::Attached<'a>> {
+    let pictures = pictures
+        .iter()
+        .map(|picture| flottille_link::Attached::Picture {
+            mime: &picture.mime,
+            bytes: &picture.data,
+        });
+    let files = files.iter().map(|file| flottille_link::Attached::File {
+        name: &file.name,
+        bytes: &file.data,
+    });
+    pictures.chain(files).collect()
+}
+
+/// The same in the message's own parameters; null when it has none.
+fn inline(pictures: &[Picture], files: &[AttachedFile]) -> Value {
+    use base64::Engine;
+    let encoded = |data: &[u8]| base64::engine::general_purpose::STANDARD.encode(data);
+    let mut attached = serde_json::Map::new();
+    if !pictures.is_empty() {
+        let pictures = pictures
+            .iter()
+            .map(|picture| json!({"mime": picture.mime, "data": encoded(&picture.data)}));
+        attached.insert("images".to_owned(), pictures.collect());
+    }
+    if !files.is_empty() {
+        let files = files
+            .iter()
+            .map(|file| json!({"name": file.name, "data": encoded(&file.data)}));
+        attached.insert("files".to_owned(), files.collect());
+    }
+    match attached.is_empty() {
+        true => Value::Null,
+        false => Value::Object(attached),
+    }
 }
 
 #[cfg(test)]
