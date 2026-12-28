@@ -250,6 +250,10 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun quotaTry(machine: String, agent: String) = Unit
 
+    override suspend fun goOn(machine: String, agent: String, room: org.flottille.core.Room): String? = null
+
+    override suspend fun waiting(machine: String, agent: String, now: Long, zone: java.time.ZoneId, twelve: Boolean) = emptyList<org.flottille.core.WaitingThing>()
+
     override fun closeLimit() = Unit
 
     override fun limitBarSaid(bar: String, whom: String, now: Long, zone: java.time.ZoneId, twelve: Boolean) = null

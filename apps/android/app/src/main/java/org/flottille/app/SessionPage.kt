@@ -160,6 +160,7 @@ import org.flottille.core.Picture
 import org.flottille.core.Quote
 import org.flottille.core.Reply
 import org.flottille.core.Request
+import org.flottille.core.Room
 
 /** A session of a machine: the one entry point of its page, for the list and for a notification. */
 data class SessionKey(val machine: String, val agent: String) {
@@ -400,12 +401,29 @@ fun SessionPage(
     var choosingMode by remember(key) { mutableStateOf(false) }
     var treeOpen by remember(key) { mutableStateOf(false) }
     var menuOpen by remember(key) { mutableStateOf(false) }
+    var placesOpen by remember(key) { mutableStateOf(false) }
     var botMenuOpen by remember(key) { mutableStateOf(false) }
     var railOpen by remember(key) { mutableStateOf(false) }
     fun setMode(mode: String) {
         scope.launch {
             try {
                 phone.setMode(key.machine, key.agent, mode)
+            } catch (refused: PhoneException) {
+                onToast(refused.why)
+            }
+        }
+    }
+
+    // At its usage limit its bar says it; else what comes of it is said.
+    fun goOn(room: Room) {
+        menuOpen = false
+        placesOpen = false
+        if (!online) return onToast(offlineSentence(key.machine, machine, zone))
+        scope.launch {
+            try {
+                phone.goOn(key.machine, key.agent, room)?.let(onDone)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (refused: PhoneException) {
                 onToast(refused.why)
             }
@@ -663,7 +681,10 @@ fun SessionPage(
             }
 
             if (bot != null) SendingMessages(sending, page?.waits ?: SENDING)
-            LimitBar(phone, key, page?.limit, bot?.name.orEmpty(), readOnly, if (online) null else offlineSentence(key.machine, machine, zone), at, zone, onToast)
+            LimitBar(
+                phone, key, page?.limit, bot?.name.orEmpty(), readOnly, if (online) null else offlineSentence(key.machine, machine, zone), at, zone, onToast,
+                onMore = if (menu && page?.rooms.orEmpty().isNotEmpty()) ({ placesOpen = true }) else null,
+            )
             when {
                 page == null || readOnly || page.child -> Unit
                 page.ended -> Row(
@@ -715,6 +736,10 @@ fun SessionPage(
         ListenRemoval(listening)
         Sheet(visible = menuOpen && menu, title = "Session actions", tag = "session-menu", onClose = { menuOpen = false }) {
             SwitchRow(PIN_ENTRY, on = row?.pinned == true, onChange = { pin(it) }, tag = "pin")
+            Rooms(page?.rooms.orEmpty(), tag = "session-room") { goOn(it) }
+        }
+        Sheet(visible = placesOpen && menu, title = "Usage limit reached", tag = "limit-menu", onClose = { placesOpen = false }) {
+            Rooms(page?.rooms.orEmpty(), tag = "limit-room") { goOn(it) }
         }
         // Drawn with the bot as it was last listed: removed, it leaves the view before its removal
         // is answered, and what the menu does next (the toast, Back) must not go with it.
@@ -1293,6 +1318,7 @@ private fun ConversationList(
                                     "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession, { url -> opening.open("task:$url", null, url, true) }, opening.file)
                                     "dropped" -> DroppedLine(line.entry)
                                     "limit" -> line.entry.limit?.let { LimitLine(phone.limitSaid(it, now, zone, twelve), line.entry.seq) }
+                                    "changed" -> LimitLine(line.entry.text, line.entry.seq)
                                     else -> {
                                         val told = line.entry.seq
                                         val offered = if (showWork || told !in offers) null else {
@@ -1356,7 +1382,7 @@ private fun TimeTold(said: String, id: String) {
     }
 }
 
-/** A wait at a usage limit, between two hairlines: once for the wait, and how it was over. */
+/** What the conversation says of the session itself, between two hairlines: a wait at a usage limit, once for the wait and how it was over; that its account changed. */
 @Composable
 private fun LimitLine(said: String, seq: Long) {
     val palette = LocalPalette.current

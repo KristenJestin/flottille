@@ -182,6 +182,11 @@ class RealPhone(
 
     override suspend fun quotaTry(machine: String, agent: String) = guarded { core.quotaTry(machine, agent) }
 
+    override suspend fun goOn(machine: String, agent: String, room: Room): String? = guarded { core.goOn(machine, agent, room) }
+
+    override suspend fun waiting(machine: String, agent: String, now: Long, zone: ZoneId, twelve: Boolean): List<WaitingThing> =
+        guarded { core.waiting(machine, agent, now, zone, twelve) }
+
     override fun closeLimit() = core.closeLimit()
 
     override suspend fun startChoices(machine: String, project: String): StartChoices =
@@ -356,6 +361,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 listens = page.listens.map { Listen(it.id.toLong(), it.title, it.paused, it.kept) },
                 deaf = page.deaf,
                 limit = page.limit,
+                rooms = page.rooms.map(FlottilleCore::room),
             )
         },
         requests = requests.map {

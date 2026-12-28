@@ -19,7 +19,7 @@ use flottille_protocol::prompt::{is_replay, same_message, sections};
 use flottille_protocol::quote;
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
-use flottille_protocol::usage_limits::{CLOSED_MS, Clock, MESSAGE_WAITS, Near, Wait};
+use flottille_protocol::usage_limits::{self, CLOSED_MS, Clock, MESSAGE_WAITS, Near, Room, Wait};
 use flottille_protocol::words::{self, THE_CONVERSATION, announced_by, woken_by};
 use flottille_protocol::work::{self, Row};
 
@@ -347,6 +347,40 @@ pub struct ConversationView {
     pub deaf: Option<String>,
     /// What stands over its composer at a usage limit or near one, which `limit_bar_said` says.
     pub limit: Option<String>,
+    /// Where the session may go on, as its menus offer it (`Core::go_on`): empty while there is no
+    /// choice, for a bot, and for a machine of before.
+    pub rooms: Vec<RoomView>,
+}
+
+/// An account or a provider a session may run on.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RoomView {
+    pub provider: String,
+    /// Empty for a provider that has one.
+    pub account: String,
+    /// `Claude · home`, `Codex`.
+    pub title: String,
+    /// How much of it is used, `38%`, `not known yet`, and the same in percent when it is known.
+    pub used: String,
+    pub percent: Option<u32>,
+    /// A menu's entry and what it says under it: `Continue on Claude · home`, `38% used`. Empty where
+    /// it is only read.
+    pub label: String,
+    pub detail: String,
+}
+
+impl RoomView {
+    pub(crate) fn of(room: &Room) -> RoomView {
+        RoomView {
+            provider: room.provider.clone(),
+            account: room.account.clone(),
+            title: room.title.clone(),
+            used: room.used_said(),
+            percent: room.used.map(|used| used as u32),
+            label: String::new(),
+            detail: String::new(),
+        }
+    }
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -360,7 +394,7 @@ pub struct RunView {
 }
 
 /// One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link`, `delivery`, `limit` (a
-/// wait at a usage limit), or a bot's `task` and `dropped`, and its text.
+/// wait at a usage limit), `changed` (its account changed, as its text says), or a bot's `task` and `dropped`, and its text.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Entry {
     /// The number of the event the entry starts at: stable, and what orders the page.
@@ -798,6 +832,8 @@ struct Followed {
     tidying_heard: bool,
     /// What stands over its composer at a usage limit.
     limit: Bar,
+    /// Where it may run, the one it is on first.
+    rooms: Vec<Room>,
 }
 
 impl Followed {
@@ -1216,7 +1252,7 @@ impl View {
                     blocked: blocked_view(&agent["blocked"]),
                     pinned: agent["pinned"] == true,
                     routine: is_run(agent),
-                    wait: Wait::of(&agent["quota"]),
+                    wait: Wait::of_line(agent),
                 },
             );
         }
@@ -1252,9 +1288,13 @@ impl View {
     /// Follows the session `agent` of `machine`: its conversation, from what `agent.show` gives
     /// and the events that come.
     pub(crate) fn follow(&mut self, machine: &str, agent: &str) {
+        let mut rooms = Vec::new();
         let limit = match self.followed_mut(machine, agent) {
             // Followed again: its machine is linked again, and says the rest.
-            Some(page) => std::mem::take(&mut page.limit),
+            Some(page) => {
+                rooms = std::mem::take(&mut page.rooms);
+                std::mem::take(&mut page.limit)
+            }
             // What its row says of its wait, until its page is read.
             None => {
                 self.folding = None;
@@ -1280,6 +1320,7 @@ impl View {
             tidying: None,
             tidying_heard: false,
             limit,
+            rooms,
         });
     }
 
@@ -1865,13 +1906,16 @@ impl View {
         let page = self.followed.as_ref().filter(|f| f.machine == machine);
         let page = page.filter(|page| page.info["parent"].is_null());
         match name {
-            "agent.quota" => {
+            "agent.quota" | "agent.account_pending" | "agent.account_changed" => {
                 let key = (machine.to_owned(), agent.to_owned());
                 let listed = self.sessions.contains_key(&key) || self.bots.contains_key(&key);
                 listed.then(|| agent.to_owned()).into_iter().collect()
             }
             // The usage of its account moves the line that says its limit is near.
-            "provider.limits_read" => page.map(|page| page.agent.clone()).into_iter().collect(),
+            // An account added or signed in is one more place to go.
+            "provider.limits_read" | "provider.accounts_changed" => {
+                page.map(|page| page.agent.clone()).into_iter().collect()
+            }
             // The setting is that of every session with no choice of its own.
             "sessions.changed" => {
                 let sessions = self.sessions.iter().map(|(key, held)| (key, &held.wait));
@@ -1900,12 +1944,13 @@ impl View {
     /// What `machine` says of the usage limit of `agent` in its line, `line` (`agent.status`,
     /// `agent.tree`).
     pub(crate) fn limit_read(&mut self, machine: &str, agent: &str, line: &Value) {
-        let wait = Wait::of(&line["quota"]);
+        let wait = Wait::of_line(line);
         self.waits(machine, agent, wait.clone());
         let Some(followed) = self.followed_mut(machine, agent) else {
             return;
         };
         let near = Near::of(&line["limit_near"]);
+        followed.rooms = Room::list(line);
         let moved = followed.limit.set(wait, near, line["state"] == "working");
         self.moved(moved);
     }
@@ -1959,6 +2004,21 @@ impl View {
         }
         if let Some(wait) = quota.and_then(Wait::of) {
             self.waits(machine, agent, Some(wait));
+        }
+    }
+
+    /// The user has `agent`, on the page followed, go on on `there`: whether its machine is to be
+    /// asked. One that does not wait has no bar to say it.
+    pub(crate) fn go_on(&mut self, machine: &str, agent: &str, there: &str) -> bool {
+        let followed = self.followed_mut(machine, agent);
+        let limit = followed.map(|followed| &mut followed.limit);
+        limit.is_none_or(|limit| limit.wait().is_none() || limit.go_on(there))
+    }
+
+    /// Its machine's answer: `now`, the session goes there at once.
+    pub(crate) fn went_on(&mut self, machine: &str, agent: &str, now: bool) {
+        if let Some(followed) = self.followed_mut(machine, agent) {
+            followed.limit.went_on(now);
         }
     }
 
@@ -2437,6 +2497,7 @@ impl View {
                     waits: (followed.tidying == Some(true))
                         .then(|| words::READ_ONCE_TIDIED.to_owned()),
                     limit: self.bar_of(followed),
+                    rooms: rooms_of(followed),
                 }
             }),
             requests: self
@@ -2761,6 +2822,14 @@ fn entries<'a>(
             limited(&mut entries, event, &refusal);
             continue;
         }
+        if event["name"] == "agent.account_changed" {
+            entries.push(Entry {
+                text: usage_limits::changed_said(data),
+                ..own_line("changed", event)
+            });
+            message = None;
+            continue;
+        }
         // One that waited for another machine left.
         if event["name"] == talk::SETTLED {
             if let Some((at, talk)) = talks.get_mut(talk::exchange(data)) {
@@ -2943,7 +3012,8 @@ fn limited(entries: &mut Vec<Entry>, event: &Value, refusal: &str) {
         .flatten();
     let open = last.filter(|last| {
         let mut since = entries[last + 1..].iter();
-        !since.any(|entry| matches!(entry.kind.as_str(), "agent" | "tool"))
+        // On another account, a limit is another one.
+        !since.any(|entry| matches!(entry.kind.as_str(), "agent" | "tool" | "changed"))
     });
     if let Some(open) = open {
         // What the user wrote since was refused too, whatever came after it in the same prompt.
@@ -2959,8 +3029,22 @@ fn limited(entries: &mut Vec<Entry>, event: &Value, refusal: &str) {
         return;
     }
     entries.push(Entry {
+        limit: Some(LimitKept {
+            refused,
+            at,
+            ended: None,
+            resumed: false,
+            sentence,
+        }),
+        ..own_line("limit", event)
+    });
+}
+
+/// The entry `kind` of what the conversation says of the session itself, by `event`: no words yet.
+fn own_line(kind: &str, event: &Value) -> Entry {
+    Entry {
         seq: event["seq"].as_u64().unwrap_or_default(),
-        kind: "limit".into(),
+        kind: kind.into(),
         text: String::new(),
         images: Vec::new(),
         link: String::new(),
@@ -2970,18 +3054,30 @@ fn limited(entries: &mut Vec<Entry>, event: &Value, refusal: &str) {
         task: 0,
         work: false,
         led_to: 0,
-        at,
+        at: event["at"].as_u64().unwrap_or_default(),
         given: Vec::new(),
         parts: Vec::new(),
-        limit: Some(LimitKept {
-            refused,
-            at,
-            ended: None,
-            resumed: false,
-            sentence,
-        }),
+        limit: None,
         waits: String::new(),
-    });
+    }
+}
+
+/// Where the session of the page may go, as its menus offer it.
+fn rooms_of(followed: &Followed) -> Vec<RoomView> {
+    let waits = followed.limit.wait().is_some();
+    let ended = matches!(followed.state.as_str(), "ended" | "failed");
+    let rooms = followed.rooms.iter();
+    let offered = rooms.filter(|room| room.continues && !ended && !followed.bot);
+    offered
+        .map(|room| {
+            let (label, detail) = room.entry(waits);
+            RoomView {
+                label,
+                detail,
+                ..RoomView::of(room)
+            }
+        })
+        .collect()
 }
 
 /// The tool a bot speaks to the user with, and what some agents name Flottille's tools after.

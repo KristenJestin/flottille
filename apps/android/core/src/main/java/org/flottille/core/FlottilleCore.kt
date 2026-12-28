@@ -20,6 +20,7 @@ import org.flottille.core.ffi.Offsets
 import org.flottille.core.ffi.Picture
 import org.flottille.core.ffi.Quote
 import org.flottille.core.ffi.Reply
+import org.flottille.core.ffi.RoomView
 import org.flottille.core.ffi.Sealer
 import org.flottille.core.ffi.ViewState
 import org.flottille.core.ffi.addressIsLocal as addressIsLocalIn
@@ -199,6 +200,14 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** It tries at once. */
     suspend fun quotaTry(machine: String, agent: String) = core.quotaTry(machine, agent)
 
+    /** The session goes on on `room`; what is said of it when it is not at once. */
+    suspend fun goOn(machine: String, agent: String, room: Room): String? =
+        core.goOn(machine, agent, RoomView(room.provider, room.account, room.title, room.used, room.percent?.toUInt(), room.label, room.detail))
+
+    /** What came for a session or a bot while it waits at its usage limit. */
+    suspend fun waiting(machine: String, agent: String, now: Long, zone: ZoneId, twelve: Boolean): List<WaitingThing> =
+        core.waiting(machine, agent, now.toULong(), twelve, offsets(zone)).map { WaitingThing(it.id, it.who, it.said, it.`when`) }
+
     /** The line of a limit near is closed, on the page followed. */
     fun closeLimit() = core.closeLimit()
 
@@ -248,6 +257,8 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
                 moment(kept.at, zone), kept.ended?.let { moment(it, zone) }, moment(now, zone), twelve,
             )
 
+        internal fun room(room: RoomView) = Room(room.provider, room.account, room.title, room.used, room.percent?.toInt(), room.label, room.detail)
+
         private fun offsets(zone: ZoneId) = object : Offsets {
             override fun at(ms: ULong): Int = zone.rules.getOffset(Instant.ofEpochMilli(ms.toLong())).totalSeconds
         }
@@ -274,7 +285,7 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
                 waiters.map { org.flottille.core.ffi.LimitWaiter(it.id, it.wait, it.bot) }, now.toULong(), twelve, offsets(zone),
             ).let { said ->
                 LimitsSaid(
-                    said.lines.map { LimitLine(it.key, it.title, it.who, it.`when`) },
+                    said.lines.map { LimitLine(it.key, it.title, it.who, it.`when`, it.rooms.map(::room)) },
                     said.rows.map { LimitRow(it.id, it.said, it.whole) },
                 )
             }
