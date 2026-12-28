@@ -1708,18 +1708,23 @@ impl Inner {
             routines,
             bots,
         });
-        self.list_documents(machine, link).await;
-        Ok(())
+        // Lost with its link: the next one reads it. A runner of before has none, and refuses.
+        match self.list_documents(machine, link).await {
+            Err(why) if link.is_gone() => Err(why),
+            _ => Ok(()),
+        }
     }
 
-    /// Reads what the runner lists of the documents. One of before has none, and refuses.
-    async fn list_documents(&self, machine: &str, link: &Link) {
-        if let Ok(listed) = self.whole(machine, link, "document.list", json!({})).await {
-            self.note(Note::Listed {
-                machine: machine.to_owned(),
-                listed,
-            });
-        }
+    /// Reads what the runner lists of the documents.
+    async fn list_documents(&self, machine: &str, link: &Link) -> Result<(), MobileError> {
+        let listed = self
+            .whole(machine, link, "document.list", json!({}))
+            .await?;
+        self.note(Note::Listed {
+            machine: machine.to_owned(),
+            listed,
+        });
+        Ok(())
     }
 
     /// The runner's events on `link`, after the last one handed over, until the link ends. The
@@ -1776,7 +1781,9 @@ impl Inner {
                 // Several copies of another machine's changed at once: the event names none.
                 if event["name"] == "document.changed" && event["data"]["document"].is_null() {
                     let (inner, link, machine) = (self.clone(), link.clone(), machine.to_owned());
-                    tokio::spawn(async move { inner.list_documents(&machine, &link).await });
+                    tokio::spawn(async move {
+                        let _ = inner.list_documents(&machine, &link).await;
+                    });
                 }
                 let limited = self.state().view.limit_to_read(machine, event);
                 for agent in limited {
