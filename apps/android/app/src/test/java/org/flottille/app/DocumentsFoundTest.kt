@@ -46,6 +46,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The documents out of their conversation, on the phone (#2589): found, listed in their project, removed. */
 @RunWith(RobolectricTestRunner::class)
@@ -298,6 +299,7 @@ class DocumentsFoundTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(fontScale = 2f)
     fun the_buttons_of_the_confirmation_stand_one_under_the_other_in_a_large_text() {
         start(phone())
