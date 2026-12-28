@@ -16,7 +16,8 @@ use super::By;
 /// The most passages a document has: what bounds the time a merge takes.
 pub const MAX_PASSAGES: usize = 2_000;
 
-/// The most pairs of rewritten passages weighed by their words; past it they pair in their order.
+/// How many pairs of rewritten passages are all weighed by their words; past it, only those near
+/// each other in their order are.
 const MAX_WEIGHED: usize = 40_000;
 
 /// A passage both wrote: the user's words are in the text, the others are here until the user keeps
@@ -99,12 +100,21 @@ struct Passage {
     kind: Kind,
     /// How deep it is: a title's level, the indentation of anything else.
     depth: usize,
+    /// The level a title is written at, when it is read at another (`levelled`); 0 for the rest.
+    level: usize,
     /// Its text, without the blank after it.
     body: String,
     /// The blank between it and the next.
     gap: String,
     /// What makes it the same passage: its words, however they are wrapped, aligned or numbered.
     key: String,
+}
+
+impl Passage {
+    /// What one changes who writes it again: its words, and a title's level.
+    fn wording(&self) -> (&str, usize) {
+        (&self.key, self.level)
+    }
 }
 
 /// The text as it is kept and compared: one kind of line end, no blank line first, one line end
@@ -213,12 +223,59 @@ fn split(text: &str) -> Vec<Passage> {
             Passage {
                 kind: *kind,
                 depth: *depth,
+                level: if *kind == Kind::Heading { *depth } else { 0 },
                 body: body.to_owned(),
                 gap: whole[body.len()..].to_owned(),
                 key: key(*kind, body),
             }
         })
         .collect()
+}
+
+/// `list` with each title that `like` has at another level read at that one: it is the same title
+/// when its words are and most of what is under it, and holds what it held.
+fn levelled(mut list: Vec<Passage>, like: &[Passage]) -> Vec<Passage> {
+    let titles = |list: &[Passage]| -> Vec<usize> {
+        let title = |k: &usize| list[*k].kind == Kind::Heading;
+        (0..list.len()).filter(title).collect()
+    };
+    fn name(title: &Passage) -> &str {
+        title.key.trim_start_matches('#')
+    }
+    // Up to the next title.
+    let section = |list: &[Passage], k: usize| {
+        let under = list[k + 1..].iter().take_while(|p| p.kind != Kind::Heading);
+        let mut all: Vec<String> = words(&list[k]);
+        all.extend(under.flat_map(words));
+        all.sort_unstable();
+        all
+    };
+    let mut left = titles(like);
+    let mut others = titles(&list);
+    // Those that did not change first, whatever is under them.
+    for unchanged in [true, false] {
+        others.retain(|k| {
+            let now = &list[*k];
+            let found = left.iter().position(|i| {
+                let was = &like[*i];
+                name(was) == name(now)
+                    && match unchanged {
+                        true => was.key == now.key || was.level == now.level,
+                        false => {
+                            let (was, now) = (section(like, *i), section(&list, *k));
+                            shared(&was, &now) * 2 >= was.len() + now.len()
+                        }
+                    }
+            });
+            if let Some(at) = found {
+                let was = &like[left.remove(at)];
+                list[*k].depth = was.depth;
+                list[*k].key.clone_from(&was.key);
+            }
+            found.is_none()
+        });
+    }
+    list
 }
 
 fn key(kind: Kind, body: &str) -> String {
@@ -319,6 +376,23 @@ impl<'a> Tree<'a> {
         titles.join("\n")
     }
 
+    /// The titles over the passage `k` in its text as it is written, one a line.
+    fn under_as_written(&self, k: usize) -> String {
+        let mut titles = Vec::new();
+        let mut level = match self.title(k) {
+            true => self.list[k].level,
+            false => usize::MAX,
+        };
+        for title in self.list[..k].iter().rev() {
+            if title.kind == Kind::Heading && title.level < level {
+                level = title.level;
+                titles.push(key(title.kind, &title.body));
+            }
+        }
+        titles.reverse();
+        titles.join("\n")
+    }
+
     /// All that a passage holds, at any depth.
     fn holds(&self, k: usize) -> Vec<usize> {
         let mut found = Vec::new();
@@ -351,7 +425,8 @@ struct Match {
     to: Vec<Option<usize>>,
     /// The reverse.
     of: Vec<Option<usize>>,
-    /// Whether each passage of the former text has the same words here.
+    /// Whether each passage of the former text has the same words here, at the same level for a
+    /// title.
     same: Vec<bool>,
     /// Those of the former text that have the same words at another place.
     moved: BTreeSet<usize>,
@@ -402,10 +477,10 @@ impl<'a> Matching<'a> {
         }
     }
 
-    fn link(&mut self, i: usize, j: usize, same: bool) {
+    fn link(&mut self, i: usize, j: usize) {
         self.found.to[i] = Some(j);
         self.found.of[j] = Some(i);
-        self.found.same[i] = same;
+        self.found.same[i] = self.from.list[i].wording() == self.into.list[j].wording();
     }
 
     /// Whether nothing is known of the passage `j` of the new text yet.
@@ -444,8 +519,7 @@ impl<'a> Matching<'a> {
                     _ => all.find(same),
                 };
                 if let Some(j) = found {
-                    let as_it_was = self.into.list[j].key == *key;
-                    self.link(i, j, as_it_was);
+                    self.link(i, j);
                     self.found.moved.insert(i);
                     self.held(i, j);
                 }
@@ -539,10 +613,7 @@ impl<'a> Matching<'a> {
     fn stood(&mut self, all: Vec<(Option<usize>, Option<usize>, usize)>) {
         for (i, w, j) in all {
             match (i, w) {
-                (Some(i), _) => {
-                    let same = self.from.list[i].key == self.into.list[j].key;
-                    self.link(i, j, same);
-                }
+                (Some(i), _) => self.link(i, j),
                 (None, Some(w)) => self.adopted(w, j),
                 (None, None) => {}
             }
@@ -673,7 +744,7 @@ impl<'a> Matching<'a> {
         };
         let kept = common(&passages(&a, from.list), &passages(&b, into.list));
         for (x, y) in &kept {
-            self.link(a[*x], b[*y], true);
+            self.link(a[*x], b[*y]);
         }
         self.adopt(there, &b);
         let kept: Vec<(usize, usize)> = kept
@@ -687,7 +758,7 @@ impl<'a> Matching<'a> {
                     .iter()
                     .find(|j| self.free(**j) && into.list[**j].key == from.list[*i].key)
             {
-                self.link(*i, *j, true);
+                self.link(*i, *j);
                 self.found.moved.insert(*i);
             }
         }
@@ -711,7 +782,7 @@ impl<'a> Matching<'a> {
                 from.title(i) && mine.is_some_and(|mine| mine.to[i].is_none())
             };
             for (i, j) in rewritten(from, &former, into, &new, &taken_out) {
-                self.link(i, j, false);
+                self.link(i, j);
             }
             (at, other) = (x + 1, y + 1);
         }
@@ -825,7 +896,7 @@ impl<'a> Matching<'a> {
                     if let Some(before) = self.found.to[i] {
                         self.found.of[before] = None;
                     }
-                    self.link(i, t, false);
+                    self.link(i, t);
                 }
                 None => self.adopted(w, t),
             }
@@ -841,13 +912,17 @@ impl<'a> Matching<'a> {
             && (0..self.into.list.len()).any(|j| self.into.list[j].key == *key && self.free(j))
     }
 
-    /// The reverse: whether the passage `j` of the new text was in the former one elsewhere.
+    /// The reverse: whether the passage `j` of the new text was in the former one elsewhere; a
+    /// title, with most of what it holds.
     fn was_elsewhere(&self, j: usize) -> bool {
         let key = &self.into.list[j].key;
-        !self.into.title(j)
-            && words(&self.into.list[j]).len() >= TELLING
-            && (0..self.from.list.len())
-                .any(|i| self.from.list[i].key == *key && self.found.to[i].is_none())
+        let title = self.into.title(j);
+        (title || words(&self.into.list[j]).len() >= TELLING)
+            && (0..self.from.list.len()).any(|i| {
+                self.from.list[i].key == *key
+                    && self.found.to[i].is_none()
+                    && (!title || self.same_under(i, j))
+            })
     }
 
     /// Whether the title `j` of the agent's is one the user added, with what they wrote under it.
@@ -903,7 +978,7 @@ impl<'a> Matching<'a> {
                 self.free(*t) && self.into.list[*t].key == ours.list[w].key && self.alike(w, *t)
             });
             if let Some(t) = found {
-                self.link(i, t, false);
+                self.link(i, t);
             }
         }
         for w in 0..ours.list.len() {
@@ -1050,15 +1125,6 @@ fn rewritten(
     let alike = |one: &[String], other: &[String]| {
         (100 * shared(one, other)).div_ceil((one.len() + other.len()).max(1))
     };
-    if old.len() * new.len() > MAX_WEIGHED {
-        return old
-            .iter()
-            .zip(new)
-            .map(|(i, j)| (*i, *j))
-            .filter(|(i, j)| from.list[*i].kind == into.list[*j].kind)
-            .filter(|(i, j)| shared(&words(&from.list[*i]), &words(&into.list[*j])) > 0)
-            .collect();
-    }
     let read = |tree: &Tree, list: &[usize]| -> Vec<(Vec<String>, Vec<String>)> {
         list.iter()
             .map(|k| {
@@ -1071,8 +1137,13 @@ fn rewritten(
             .collect()
     };
     let (former, now) = (read(from, old), read(into, new));
+    // As far from its place as the bound allows, and as many as were added or taken out before it.
+    let reach = MAX_WEIGHED / old.len().min(new.len());
+    let less = old.len().saturating_sub(new.len()) + reach;
+    let more = new.len().saturating_sub(old.len()) + reach;
+    let near = |i: usize, j: usize| i <= j + less && j <= i + more;
     let weight = |i: usize, j: usize| {
-        if from.list[old[i]].kind != into.list[new[j]].kind {
+        if !near(i, j) || from.list[old[i]].kind != into.list[new[j]].kind {
             return 0;
         }
         match alike(&former[i].1, &now[j].1) {
@@ -1200,7 +1271,9 @@ struct Merging<'a> {
 }
 
 fn by_passage(base: &str, ours: &str, theirs: &str) -> Merged {
-    let (base, ours, theirs) = (split(base), split(ours), split(theirs));
+    let base = split(base);
+    let ours = levelled(split(ours), &base);
+    let theirs = levelled(levelled(split(theirs), &ours), &base);
     let (base, ours, theirs) = (Tree::of(&base), Tree::of(&ours), Tree::of(&theirs));
     let mine = matched(&base, &ours);
     let written = Written {
@@ -1651,7 +1724,7 @@ impl<'a> Merging<'a> {
                     was: node.base,
                     mine: None,
                     other: Some(said(self.theirs.list, self.other.run[t].clone())),
-                    under: self.theirs.under(t),
+                    under: self.theirs.under_as_written(t),
                 });
             }
         }
@@ -1699,9 +1772,6 @@ impl<'a> Merging<'a> {
         let theirs = node.theirs.map(|t| self.other.run[t].clone());
         let as_ours = |run: &Range<usize>| said(self.ours.list, run.clone());
         let as_theirs = |run: &Range<usize>| said(self.theirs.list, run.clone());
-        let key = |list: &[Passage], run: &Range<usize>| -> Vec<String> {
-            list[run.clone()].iter().map(|p| p.key.clone()).collect()
-        };
         let left = |mine: String, other: Option<String>, under: String| {
             Some(Left {
                 node: n,
@@ -1725,7 +1795,10 @@ impl<'a> Merging<'a> {
                 let same_here = node.base.is_some_and(|b| self.mine.same[b]);
                 let same_there = node.base.is_some_and(|b| self.other.same[b]);
                 let was = node.base.map(|b| &self.base.list[b]);
-                let agree = key(self.ours.list, mine) == key(self.theirs.list, other);
+                let agree = {
+                    let mine = self.ours.list[mine.clone()].iter().map(Passage::wording);
+                    mine.eq(self.theirs.list[other.clone()].iter().map(Passage::wording))
+                };
                 // The same words: wrapped, aligned or numbered as the one who changed that.
                 let untouched = same_here && was.is_some_and(|was| as_ours(mine) == was.body);
                 if (same_here && !same_there) || (agree && untouched) {
@@ -1737,7 +1810,7 @@ impl<'a> Merging<'a> {
                         as_ours(mine),
                         Some(as_theirs(other)),
                         node.theirs
-                            .map_or_else(String::new, |t| self.theirs.under(t)),
+                            .map_or_else(String::new, |t| self.theirs.under_as_written(t)),
                     ),
                 };
                 (put(as_ours(mine), self.ours.list, mine), choice)
@@ -1798,7 +1871,8 @@ fn needed(one: Kind, next: Kind) -> &'static str {
 
 /// What changed from one text to another, in the order of the new one.
 pub fn changes(before: &str, after: &str) -> Vec<Changed> {
-    let (from, to) = (split(&normal(before)), split(&normal(after)));
+    let from = split(&normal(before));
+    let to = levelled(split(&normal(after)), &from);
     let side = matched(&Tree::of(&from), &Tree::of(&to));
     // Each with its place: what is gone comes after what was before it.
     let mut found: Vec<((usize, usize), Changed)> = Vec::new();
@@ -1837,7 +1911,8 @@ fn followed(choices: &[Choice], before: &str, after: &str) -> Vec<Choice> {
     if choices.is_empty() || before == after {
         return choices.to_vec();
     }
-    let (from, to) = (split(before), split(after));
+    let from = split(before);
+    let to = levelled(split(after), &from);
     let (was, now) = (Tree::of(&from), Tree::of(&to));
     let side = matched(&was, &now);
     // Where what stood before the passage `at` now ends.
@@ -1934,6 +2009,7 @@ fn taken(text: &str, choice: &Choice) -> Option<String> {
     let other = choice.other.as_ref().map(|body| Passage {
         kind: alone(body, near),
         depth: 0,
+        level: 0,
         body: body.trim_end().to_owned(),
         gap: String::new(),
         key: String::new(),
@@ -2619,6 +2695,62 @@ mod tests {
             text: "One, mine.\n\nTwo, its.\n",
             choices: &[],
         },
+        Case {
+            name: "a title whose level changes is the same title",
+            base: "# Plan\n\n## Risks\n\nNone.\n\n## Costs\n\nTen days.\n",
+            ours: "# Plan\n\n## Risks\n\nNone.\n\n### Costs\n\nTen days.\n",
+            theirs: "# Plan\n\n## Risks\n\nNone.\n\n## Costs\n\nTen days.\n\nAnd a week.\n",
+            text: "# Plan\n\n## Risks\n\nNone.\n\n### Costs\n\nTen days.\n\nAnd a week.\n",
+            choices: &[],
+        },
+        Case {
+            name: "a title the agent puts a level up over the next one, written under by the user",
+            base: "# Plan\n\n## Costs\n\nTen days.\n\n## Time\n\nTwo weeks of work in May.\n",
+            ours: "# Plan\n\n## Costs\n\nTen days.\n\nAnd a week.\n\n## Time\n\nTwo weeks of work in May.\n",
+            theirs: "# Plan\n\n# Costs\n\nTen days.\n\n## Time\n\nTwo weeks of work in May.\n",
+            text: "# Plan\n\n# Costs\n\nTen days.\n\nAnd a week.\n\n## Time\n\nTwo weeks of work in May.\n",
+            choices: &[],
+        },
+        Case {
+            name: "a title the user puts a level down under a new one, written under by the agent",
+            base: "# Plan\n\n## Costs\n\nTen days.\n",
+            ours: "# Plan\n\n## Budget\n\n### Costs\n\nTen days.\n",
+            theirs: "# Plan\n\n## Costs\n\nTen days.\n\nAnd a week.\n",
+            text: "# Plan\n\n## Budget\n\n### Costs\n\nTen days.\n\nAnd a week.\n",
+            choices: &[],
+        },
+        Case {
+            name: "a title whose level one changes and whose words the other does",
+            base: "# Plan\n\n## Costs\n\nTen days.\n",
+            ours: "# Plan\n\n### Costs\n\nTen days.\n",
+            theirs: "# Plan\n\n## Costs and fees\n\nTen days.\n",
+            text: "# Plan\n\n### Costs\n\nTen days.\n",
+            choices: &[("### Costs", "## Costs and fees")],
+        },
+        Case {
+            name: "an item added last follows the one the user moved",
+            base: "- apples\n- pears\n- plums\n",
+            ours: "- plums\n- apples\n- pears\n",
+            theirs: "- apples\n- pears\n- plums\n- figs\n",
+            text: "- plums\n- figs\n- apples\n- pears\n",
+            choices: &[],
+        },
+        Case {
+            name: "an item added last follows the one the user moved, what they added after it too",
+            base: "Buy:\n\n- apples\n- pears\n- plums\n\nEnd.\n",
+            ours: "Buy:\n\n- plums\n- bread\n- apples\n- pears\n\nEnd.\n",
+            theirs: "Buy:\n\n- apples\n- pears\n- plums\n- figs\n\nEnd.\n",
+            text: "Buy:\n\n- plums\n- bread\n- figs\n- apples\n- pears\n\nEnd.\n",
+            choices: &[],
+        },
+        Case {
+            name: "an item added last under another follows the one the user moved",
+            base: "- fruit\n  - apples\n  - pears\n  - plums\n- bread\n",
+            ours: "- fruit\n  - plums\n  - apples\n  - pears\n- bread\n",
+            theirs: "- fruit\n  - apples\n  - pears\n  - ripe plums\n  - figs\n- bread\n",
+            text: "- fruit\n  - ripe plums\n  - figs\n  - apples\n  - pears\n- bread\n",
+            choices: &[],
+        },
     ];
 
     fn said(choices: &[Choice]) -> Vec<(String, String)> {
@@ -3041,11 +3173,15 @@ mod tests {
             more.insert(i, format!("Something {who} thought of."));
             all.push(more);
         }
+        let mut last = text.to_vec();
+        last.push(format!("Something {who} thought of."));
+        all.push(last);
         all
     }
 
     /// Whatever each does, from the same text or the agent from the user's: no passage comes out
-    /// twice, in the text or beside it, and none that one of them wrote is lost.
+    /// twice, in the text or beside it, none that one of them wrote is lost, and what the agent adds
+    /// follows what it followed, wherever the user moved that.
     #[test]
     fn no_passage_of_either_comes_out_twice() {
         let base: Vec<String> = ["# Plan", "Alpha is one.", "Beta is two.", "Gamma is three."]
@@ -3084,6 +3220,21 @@ mod tests {
                     .chain(theirs)
                     .filter(|passage| !base.contains(passage))
                     .any(|passage| !out.contains(&key(Kind::Paragraph, passage)));
+                let text = keys(&both.text);
+                let added = theirs
+                    .iter()
+                    .position(|passage| !base.contains(passage) && !ours.contains(passage));
+                let strayed = added.is_some_and(|at| {
+                    let without = [&theirs[..at], &theirs[at + 1..]].concat();
+                    let before = &theirs[at - 1];
+                    let there = text.iter().position(|key| *key == theirs[at]);
+                    // Past what the user wrote at the same place; or it is left to choose.
+                    let follows = there.is_none_or(|there| {
+                        let mut over = text[..there].iter().rev();
+                        over.find(|key| base.contains(key)) == Some(before)
+                    });
+                    without == base && text.contains(before) && !follows
+                });
                 let unplaced = both.choices.iter().any(|choice| {
                     choice.mine.is_some() && place(&split(&both.text), choice).is_none()
                 });
@@ -3093,9 +3244,9 @@ mod tests {
                     let took = keys(&both.took(choice.id).expect("it can be taken").text);
                     (0..took.len()).any(|i| took[i + 1..].contains(&took[i]))
                 });
-                if twice || lost || unplaced || again != both || taken {
+                if twice || lost || strayed || unplaced || again != both || taken {
                     wrong.push(format!(
-                        "twice {twice} lost {lost} unplaced {unplaced} again {} taken {taken}\n\
+                        "twice {twice} lost {lost} strayed {strayed} unplaced {unplaced} again {} taken {taken}\n\
                          user: {ours:?}\nagent: {theirs:?}\n{both:#?}",
                         again != both
                     ));
@@ -3177,6 +3328,40 @@ mod tests {
         all
     }
 
+    /// Each title of `text` a level down, then a level up.
+    fn done_to_levels(text: &[&str]) -> Vec<(String, Vec<String>)> {
+        let mut all = Vec::new();
+        for (i, title) in text
+            .iter()
+            .enumerate()
+            .filter(|(_, one)| one.starts_with('#'))
+        {
+            let up = title.strip_prefix('#').filter(|up| up.starts_with('#'));
+            for other in [Some(format!("#{title}")), up.map(str::to_owned)] {
+                let Some(other) = other else {
+                    continue;
+                };
+                let mut own: Vec<String> = text.iter().map(|one| (*one).to_owned()).collect();
+                own[i] = other.clone();
+                all.push((format!("makes the level {other:?}"), own));
+            }
+        }
+        all
+    }
+
+    /// `text` with the titles of `first` at the level they have there.
+    fn levelled_as(first: &str, text: &str) -> String {
+        let first = split(first);
+        let was = |one: &Passage| {
+            let mut titles = first.iter().filter(|other| other.kind == Kind::Heading);
+            titles.find(|other| other.kind == one.kind && words(other) == words(one))
+        };
+        split(text)
+            .iter()
+            .map(|one| format!("{}{}", was(one).unwrap_or(one).body, one.gap))
+            .collect()
+    }
+
     /// Each passage of `text` that is no title, after the titles it is under.
     fn titled(text: &str) -> Vec<(String, String)> {
         let mut over: Vec<(usize, String)> = Vec::new();
@@ -3193,21 +3378,44 @@ mod tests {
         found
     }
 
-    /// The longest merge the bounds allow: every passage written again by both.
+    #[test]
+    fn one_passage_added_among_many_rewritten_shifts_no_pair() {
+        let text = |who: &str| -> Vec<String> {
+            (0..300)
+                .map(|n| format!("Passage {n} of the text{who}."))
+                .collect()
+        };
+        let whole = |text: &[String]| format!("{}\n", text.join("\n\n"));
+        let (base, ours, theirs) = (text(""), text(" the user has"), text(" the agent has"));
+        let added = "Another passage of the text the agent has.".to_owned();
+        let with =
+            |text: &[String]| [&text[..150], std::slice::from_ref(&added), &text[150..]].concat();
+        let merged = merge(&whole(&base), &whole(&ours), &whole(&with(&theirs)));
+        assert_eq!(merged.text, whole(&with(&ours)));
+        let pairs: Vec<(String, String)> = ours.into_iter().zip(theirs).collect();
+        assert_eq!(said(&merged.choices), pairs);
+    }
+
+    /// The longest merges the bounds allow: every passage written again by both, and as many added
+    /// as makes the most pairs to weigh.
     #[test]
     fn two_thousand_passages_written_again_by_both_are_merged_in_time() {
-        let text = |who: &str| -> String {
-            (0..MAX_PASSAGES)
+        let text = |count: usize, who: &str| -> String {
+            (0..count)
                 .map(|n| format!("Passage {n} of the text{who}.\n\n"))
                 .collect()
         };
-        let (base, ours, theirs) = (text(""), text(" the user has"), text(" the agent has"));
-        let began = std::time::Instant::now();
-        let merged = merge(&base, &ours, &theirs);
-        let took = began.elapsed();
-        println!("{MAX_PASSAGES} passages written again by both: {took:?}");
-        assert_eq!(merged.choices.len(), MAX_PASSAGES);
-        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+        for former in [MAX_PASSAGES, MAX_PASSAGES / 2] {
+            let base = text(former, "");
+            let ours = text(MAX_PASSAGES, " the user has");
+            let theirs = text(MAX_PASSAGES, " the agent has");
+            let began = std::time::Instant::now();
+            let merged = merge(&base, &ours, &theirs);
+            let took = began.elapsed();
+            println!("{former} passages written again by both, {MAX_PASSAGES} each: {took:?}");
+            assert_eq!(merged.choices.len(), former);
+            assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+        }
     }
 
     /// Whatever each writes, with the same words or not: each passage of the result is under the
@@ -3215,32 +3423,60 @@ mod tests {
     /// each wrote is under the titles it wrote it under, or left to choose.
     #[test]
     fn each_passage_is_under_the_title_it_was_written_under() {
-        under_its_title(&[
-            "# Plan",
-            "## Risks",
-            "Alpha is one here",
-            "None.",
-            "## Costs",
-            "To write.",
-            "Beta is two here",
-            "## Time",
-            "None.",
-        ]);
+        under_its_title(
+            &[
+                "# Plan",
+                "## Risks",
+                "Alpha is one here",
+                "None.",
+                "## Costs",
+                "To write.",
+                "Beta is two here",
+                "## Time",
+                "None.",
+            ],
+            false,
+        );
     }
 
     const DAYS: &str = "| who | days |\n|---|---|\n| Ada | 2 |\n| Max | 3 |";
 
     #[test]
     fn each_passage_of_a_text_with_no_title_is_where_it_was_written() {
-        under_its_title(&["- eggs", "- milk", "Alpha is one here", DAYS, "None."]);
+        under_its_title(
+            &["- eggs", "- milk", "Alpha is one here", DAYS, "None."],
+            false,
+        );
     }
 
     #[test]
     fn each_line_and_table_is_under_the_title_it_was_written_under() {
-        under_its_title(&["# Plan", "- eggs", "- milk", "## Leave", DAYS, "TBD"]);
+        under_its_title(
+            &["# Plan", "- eggs", "- milk", "## Leave", DAYS, "TBD"],
+            false,
+        );
     }
 
-    fn under_its_title(base: &[&str]) {
+    #[test]
+    fn each_passage_is_under_its_title_whatever_level_it_is_given() {
+        under_its_title(
+            &[
+                "# Plan",
+                "## Risks",
+                "Alpha is one here",
+                "None.",
+                "## Costs",
+                "To write.",
+                "Beta is two here",
+                "## Time",
+                "None.",
+            ],
+            true,
+        );
+    }
+
+    /// `levels`: one of them changes the level of a title.
+    fn under_its_title(base: &[&str], levels: bool) {
         let whole = |text: &[String]| format!("{}\n", text.join("\n\n"));
         let first = format!("{}\n", base.join("\n\n"));
         let was = titled(&first);
@@ -3258,7 +3494,11 @@ mod tests {
             })
             .step_by(211)
             .collect();
-        users.extend(twice);
+        let others = users.len();
+        users.extend(match levels {
+            true => done_to_levels(base),
+            false => twice,
+        });
         for (n, (user, ours)) in users.into_iter().enumerate() {
             let mut agents = done_with_the_same_words(base, "the agent");
             let theirs: Vec<&str> = ours.iter().map(String::as_str).collect();
@@ -3267,9 +3507,18 @@ mod tests {
                 read.into_iter()
                     .map(|(did, text)| (format!("having read it, {did}"), text)),
             );
+            // Every pair in which one of them changes a level, and no other.
+            if levels {
+                if n < others {
+                    agents.clear();
+                }
+                agents.extend(done_to_levels(base));
+                agents.extend(done_to_levels(&theirs));
+            }
             let ours = whole(&ours);
             // One pair in three, another third for each text of the user's: all of them take a minute.
-            for (agent, theirs) in agents.into_iter().skip(n % 3).step_by(3) {
+            let (skipped, step) = if levels { (0, 1) } else { (n % 3, 3) };
+            for (agent, theirs) in agents.into_iter().skip(skipped).step_by(step) {
                 let theirs = whole(&theirs);
                 let start = Both {
                     handed: first.clone(),
@@ -3278,7 +3527,22 @@ mod tests {
                     numbered: 0,
                 };
                 let both = start.corrected(&first, &ours).handed(&theirs);
-                let (mine, other, out) = (titled(&ours), titled(&theirs), titled(&both.text));
+                let of = |text: &str| titled(&levelled_as(&first, &levelled_as(&ours, text)));
+                let (mine, other, out) = (of(&ours), of(&theirs), of(&both.text));
+                // A title both have is at the level of the one who changed it, the user first.
+                let unlevelled = split(&first).iter().any(|title| {
+                    let level = |text: &str| {
+                        let all = split(text).into_iter().filter(|p| p.kind == Kind::Heading);
+                        all.filter(|p| words(p) == words(title))
+                            .map(|p| p.depth)
+                            .next()
+                    };
+                    let (Some(mine), Some(other)) = (level(&ours), level(&theirs)) else {
+                        return false;
+                    };
+                    let changed = if mine == title.depth { other } else { mine };
+                    title.kind == Kind::Heading && level(&both.text) != Some(changed)
+                });
                 let count = |list: &[(String, String)], one: &(String, String)| {
                     list.iter().filter(|passage| *passage == one).count()
                 };
@@ -3405,10 +3669,10 @@ mod tests {
                             wrote(&theirs, &other, one) && count(&out, one) < 1 && !left(one)
                         });
                 let again = both.handed(&theirs) != both;
-                if misplaced || lost || again || twice || strayed {
+                if misplaced || lost || again || twice || strayed || unlevelled {
                     wrong.push(format!(
                         "the user {user}; the agent {agent}: misplaced {misplaced} lost {lost} again {again} twice {twice} strayed \
-                         {strayed}\nuser: {ours:?}\n\
+                         {strayed} unlevelled {unlevelled}\nuser: {ours:?}\n\
                          agent: {theirs:?}\n{both:#?}"
                     ));
                 }
