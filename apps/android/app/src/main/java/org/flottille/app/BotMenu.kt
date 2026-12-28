@@ -75,6 +75,7 @@ import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.SwitchRow
@@ -482,6 +483,8 @@ private fun BotSettingsSheet(
 
     Holding(Until.Written) { open && form?.unkept == true }
     LaunchedEffect(visible && family != null) { onPage(visible && family != null) }
+    // Refused again after another Save, it is said again.
+    Said(error.takeIf { visible && !saving })
     val draws = "bot-face-draft-${bot.machine}-${bot.bot}"
     Sheet(visible = visible, title = "${bot.name}'s settings", tag = "bot-settings", onClose = close) {
         Crossfade(form, animationSpec = Motion.spec(Motion.HOVER), label = "bot settings read") { asked ->
