@@ -223,7 +223,7 @@ class PhoneViewTest {
                     org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u, led = false, parent = "b1"),
                 ),
                 runs = listOf(org.flottille.core.ffi.RunView(run = "r1", line = "pnpm dev", url = "http://localhost:5173/")),
-                bot = false, tasks = emptyList(), tasksRead = false, tidying = null, waits = null, listens = emptyList(), deaf = null, limit = "{}",
+                bot = false, tasks = emptyList(), tasksRead = false, tidying = null, waits = null, listens = emptyList(), deaf = null, limit = "{}", rooms = listOf(org.flottille.core.ffi.RoomView("claude", "home", "Claude · home", "38%", 38u, "Continue on Claude · home", "38% used")),
             ),
             requests = listOf(
                 RequestView(
@@ -252,6 +252,7 @@ class PhoneViewTest {
             Conversation(
                 "server", "a1", "Fix the login", "full", true, false, false, true, page.entries, page.children,
                 listOf(Run("r1", "pnpm dev", "http://localhost:5173/")), limit = "{}",
+                rooms = listOf(Room("claude", "home", "Claude · home", "38%", 38, "Continue on Claude · home", "38% used")),
             ),
             page,
         )
@@ -322,7 +323,7 @@ class PhoneViewTest {
                     ),
                 ),
                 tasksRead = true, tidying = "Tidying its memory…", waits = "Read right after",
-                listens = listOf(org.flottille.core.ffi.ListenView(id = 5uL, title = "Backup failed", paused = true, kept = "{}")), limit = null, deaf = "server hears no program itself",
+                listens = listOf(org.flottille.core.ffi.ListenView(id = 5uL, title = "Backup failed", paused = true, kept = "{}")), limit = null, rooms = emptyList(), deaf = "server hears no program itself",
             ),
         ).toPhoneView()
         assertEquals(
