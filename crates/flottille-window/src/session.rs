@@ -12455,11 +12455,7 @@ impl Row {
             }
             // A task its bot dropped: one quiet line, its reason, its references and Put it back
             // under a click (#2642).
-            Block::TaskDropped {
-                task,
-                title,
-                reason,
-            } => {
+            Block::TaskDropped { title, reason, .. } => {
                 let shell = match &self.bot {
                     Some(bot) => bot.shell.clone(),
                     None => WeakEntity::new_invalid(),
