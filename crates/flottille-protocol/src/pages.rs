@@ -96,6 +96,7 @@ pub fn named(method: &str) -> &'static str {
         "notifications.list" => "notifications",
         "bot.list" => "bots",
         "routine.list" => "routines",
+        "document.list" => "documents",
         "agent.trees" => "sessions that need you",
         _ => "sessions' first messages",
     }

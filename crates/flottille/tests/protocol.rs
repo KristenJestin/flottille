@@ -110,6 +110,8 @@ const BESIDES: &[&str] = &[
     "autosubscriptions.created_pull",
     "autosubscriptions.branch_pull",
     "autosubscriptions.ticket",
+    // What a page's script reads, in a test of the live view.
+    "document.cookie",
     // The agents' own settings file, beside the `settings.` methods.
     "settings.json",
     // A git setting a push the gate let through keeps of the repository's (`push_folder`).
