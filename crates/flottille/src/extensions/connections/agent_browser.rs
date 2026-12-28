@@ -1058,16 +1058,21 @@ pub(super) async fn tabs_closed_by_command(
     };
     // Only in a Chrome that runs: a command would start one that ended, whose tabs went with it.
     let running = session_states(browser.vault.path()).await;
+    let state_is = |session: &String, wanted| {
+        running
+            .iter()
+            .any(|(named, state)| named == session && *state == wanted)
+    };
+    // One that cannot be told is not started either: its tabs stay, which is said.
+    let mut closed = !tabs
+        .iter()
+        .any(|(session, _)| state_is(session, network::Session::Unknown));
     let tabs: Vec<&(String, String)> = tabs
         .iter()
-        .filter(|(session, _)| {
-            running
-                .iter()
-                .any(|(named, state)| named == session && *state == network::Session::Open)
-        })
+        .filter(|(session, _)| state_is(session, network::Session::Open))
         .collect();
     if tabs.is_empty() {
-        return true;
+        return closed;
     }
     // In the browser's network, as every command of agent-browser's (`close`).
     let network = match network::present(browser.vault.path(), crate::landlock::abi()) {
@@ -1075,7 +1080,6 @@ pub(super) async fn tabs_closed_by_command(
         Ok(None) => network::made(browser.vault.path()).await.ok(),
         Err(_) => None,
     };
-    let mut closed = true;
     for (session, id) in tabs {
         let mut args = Vec::new();
         if session != super::adapters::FIRST_SESSION {
@@ -1279,8 +1283,9 @@ pub async fn perform(
         };
         // Once the network closed a browser outside it: a session of that one is gone.
         if let Some(session) = &session {
-            let open = sessions(vault.path()).await;
-            if !open.contains(session) {
+            let state = session_told(vault.path(), session).await;
+            if !matches!(state, network::Session::Open | network::Session::Closed) {
+                let open = sessions(vault.path()).await;
                 return Outcome::Refused(format!("refused: {}", no_session(name, session, &open)));
             }
         }
@@ -1356,6 +1361,31 @@ pub(super) async fn session_states(vault: &Path) -> Vec<(String, network::Sessio
     crate::timings::spawn_blocking(move || network::session_states(&sockets))
         .await
         .unwrap_or_default()
+}
+
+/// How many looks a socket that does not accept at once is given, and how far apart: a daemon
+/// busy for a moment, which no action of an agent waits long for (#2606).
+const LOOKS: u32 = 5;
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// What the socket of the session `session` says of its browser, looked at again (`LOOKS`) while
+/// it cannot be told: `Unknown` when no look could tell, `Gone` when it has no socket.
+pub(super) async fn session_told(vault: &Path, session: &str) -> network::Session {
+    let mut state = network::Session::Unknown;
+    for look in 0..LOOKS {
+        if look > 0 {
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+        state = session_states(vault)
+            .await
+            .into_iter()
+            .find(|(named, _)| named == session)
+            .map_or(network::Session::Gone, |(_, state)| state);
+        if state != network::Session::Unknown {
+            break;
+        }
+    }
+    state
 }
 
 /// Why login is refused the session `session`, which the browser of the connection `name`, whose
