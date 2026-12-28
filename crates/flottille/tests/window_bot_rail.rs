@@ -15,8 +15,8 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
-    AGENTS_AREA, AGENTS_HEADING, TASKS_AREA, TASKS_HEADING, task_line_id, task_session_id,
-    task_state_id,
+    AGENTS_AREA, AGENTS_HEADING, TASKS_AREA, TASKS_HEADING, group_heading, task_changed_id,
+    task_line_id, task_refs_id, task_session_id, task_state_id, task_title_id,
 };
 use flottille_window::bots::{rail_toggle_counts_id, rail_toggle_id};
 use flottille_window::session::SessionPage;
@@ -89,6 +89,12 @@ fn bot(user: &User) -> (String, Mcp) {
                 .iter()
                 .any(|event| event["name"] == "agent.told")
     });
+    // What is to do is folded at first (#2622): unfolded here, as a user keeps it.
+    user.call(
+        "window.set",
+        json!({"key": format!("rail-section:{id}:tasks-to-do"), "value": true}),
+    )
+    .unwrap();
     (id, Mcp::initialize(&url, &authorization))
 }
 
@@ -674,7 +680,7 @@ fn a_task_unfolds_to_its_sessions_and_a_click_on_one_opens_it(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn the_tasks_are_ordered_waiting_stuck_in_progress_then_to_do(cx: &mut TestAppContext) {
+fn the_tasks_are_in_their_groups_each_with_its_count(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
     let to_do = add(&mcp, "Write the docs");
@@ -682,10 +688,11 @@ fn the_tasks_are_ordered_waiting_stuck_in_progress_then_to_do(cx: &mut TestAppCo
     update(&mcp, in_progress, json!({"state": "in_progress"}));
     let waiting = add(&mcp, "Pick the colours");
     update(&mcp, waiting, json!({"state": "waiting_for_you"}));
+    let docs = add(&mcp, "Tidy the docs");
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     until(&shell, cx, "the tasks counted", |cx| {
-        label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("3")
+        label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("4")
     });
     opened(&shell, cx, TASKS_HEADING);
     // 3 days on, nothing moved: all are stuck but the one waiting for the user.
@@ -698,20 +705,160 @@ fn the_tasks_are_ordered_waiting_stuck_in_progress_then_to_do(cx: &mut TestAppCo
     // The one in progress moves again.
     update(&mcp, in_progress, json!({"ticket": "APP-7"}));
     until(&shell, cx, "the moving task", |cx| {
-        label(cx, task_state_id(in_progress)).as_deref() == Some("In progress")
+        label(cx, task_line_id(in_progress)).as_deref() == Some("Ship the export · In progress")
     });
     settle(&shell, cx);
-    assert_eq!(
-        label(cx, task_state_id(waiting)).as_deref(),
-        Some("Waiting for you")
-    );
+    // Its group says the state: no words of it beside.
+    assert!(!present(cx, task_state_id(in_progress)));
+    assert!(!present(cx, task_state_id(waiting)));
     assert_eq!(
         label(cx, task_state_id(to_do)).as_deref(),
         Some("Stuck 3 days")
     );
-    let order = [waiting, to_do, in_progress];
-    let tops: Vec<f32> = order.iter().map(|id| top(cx, task_line_id(*id))).collect();
+    // Each group under its name and its count, the oldest first in it; an empty one is not there.
+    let order: [ElementId; 7] = [
+        group_heading(0).into(),
+        task_line_id(waiting),
+        group_heading(2).into(),
+        task_line_id(in_progress),
+        group_heading(3).into(),
+        task_line_id(to_do),
+        task_line_id(docs),
+    ];
+    let tops: Vec<f32> = order.into_iter().map(|id| top(cx, id)).collect();
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+    assert!(!present(cx, group_heading(1)));
+    for (group, name, count) in [
+        (0, "Waiting for you", "1"),
+        (2, "In progress", "1"),
+        (3, "To do", "2"),
+    ] {
+        let said = |cx: &mut VisualTestContext, part: &str| {
+            label(cx, format!("{}-{part}", group_heading(group)))
+        };
+        assert_eq!(said(cx, "title").as_deref(), Some(name));
+        assert_eq!(said(cx, "count").as_deref(), Some(count));
+    }
+}
+
+#[gpui_kit::test]
+fn what_is_to_do_is_folded_at_first_and_a_fold_is_kept_for_the_bot(cx: &mut TestAppContext) {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let kept = |group: &str| {
+        let state = user.call("window.get", json!({})).unwrap()["state"].clone();
+        state[format!("rail-section:{bot}:{group}")].clone()
+    };
+    // As a bot never touched.
+    user.call(
+        "window.set",
+        json!({"key": format!("rail-section:{bot}:tasks-to-do"), "value": null}),
+    )
+    .unwrap();
+    let to_do = add(&mcp, "Write the docs");
+    let in_progress = add(&mcp, "Ship the export");
+    update(&mcp, in_progress, json!({"state": "in_progress"}));
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    counted(&shell, cx, "2", "");
+    assert_eq!(expanded(cx, group_heading(3)), Some(false));
+    assert!(!present(cx, task_line_id(to_do)));
+    assert!(present(cx, task_line_id(in_progress)));
+
+    // A click unfolds it, over frames, and it is kept.
+    let item = |id: u64| format!("bot-task-{id}-item");
+    cx.update(|window, cx| window.click(group_heading(3), cx));
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        step(&shell, cx);
+        heights.push(height(cx, item(to_do)));
+    }
+    let full = *heights.last().unwrap();
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it unfolds: {heights:?}"
+    );
+    eventually("the unfolded group kept", || kept("tasks-to-do") == true);
+    // And folds the others the same.
+    click(&shell, cx, group_heading(2));
+    assert!(!present(cx, task_line_id(in_progress)));
+    assert_eq!(expanded(cx, group_heading(2)), Some(false));
+    eventually("the folded group kept", || {
+        kept("tasks-in-progress") == false
+    });
+
+    // Its card shows a task of a folded group: the group unfolds.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.reveal_bot_task(in_progress, window, cx)
+    });
+    settle(&shell, cx);
+    assert!(present(cx, task_line_id(in_progress)));
+    assert!(page.read_with(cx, |p, cx| {
+        p.bot_task_list().read(cx).is_unfolded(in_progress)
+    }));
+}
+
+#[gpui_kit::test]
+fn a_task_that_changes_state_slides_to_its_group(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let first = add(&mcp, "Ship the export");
+    update(&mcp, first, json!({"state": "in_progress"}));
+    let moves = add(&mcp, "Write the docs");
+    let stays = add(&mcp, "Fix the login");
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    counted(&shell, cx, "3", "");
+    let from = top(cx, task_line_id(moves));
+    update(&mcp, moves, json!({"state": "in_progress"}));
+    let mut tops = Vec::new();
+    until(&shell, cx, "its group", |cx| {
+        label(cx, format!("{}-count", group_heading(2))).as_deref() == Some("2")
+    });
+    for _ in 0..40 {
+        tops.push(top(cx, task_line_id(moves)));
+        step(&shell, cx);
+    }
+    let to = *tops.last().unwrap();
+    assert!(to < from, "{tops:?} from {from}");
+    assert!(tops.iter().any(|t| *t > to + 0.5), "it slides: {tops:?}");
+    assert!(to < top(cx, group_heading(3)));
+    assert!(top(cx, task_line_id(stays)) > top(cx, group_heading(3)));
+}
+
+#[gpui_kit::test]
+fn a_task_s_line_says_its_title_whole_and_its_references_short(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let title = "SHOP-333 – Check the vault in the pipeline before each deployment of the shop";
+    let id = add(&mcp, title);
+    let page = "https://github.com/acme/orders-monitoring/pull/41";
+    update(
+        &mcp,
+        id,
+        json!({"state": "waiting_for_you", "ticket": "SHOP-333", "pull": page}),
+    );
+    let short = add(&mcp, "Pick it");
+    update(&mcp, short, json!({"state": "waiting_for_you"}));
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    until(&shell, cx, "its references", |cx| {
+        label(cx, task_refs_id(id)).as_deref() == Some("SHOP-333, #41")
+    });
+    settle(&shell, cx);
+    // The key it holds is said once, under it; the title takes the lines it needs.
+    assert_eq!(
+        label(cx, task_title_id(id)).as_deref(),
+        Some("Check the vault in the pipeline before each deployment of the shop")
+    );
+    let one = height(cx, task_title_id(short));
+    assert!(height(cx, task_title_id(id)) > one * 1.5);
+    // When it changed, at the right.
+    assert_eq!(label(cx, task_changed_id(id)).as_deref(), Some("now"));
+    assert!(left(cx, task_changed_id(id)) > left(cx, task_title_id(id)));
+    // The bot still has its title as it gave it.
+    let line = label(cx, task_line_id(id)).unwrap();
+    assert!(line.starts_with(title), "{line}");
 }
 
 #[gpui_kit::test]
@@ -740,19 +887,20 @@ fn a_task_that_waits_for_someone_says_whom_and_not_in_progress(cx: &mut TestAppC
     // The mark of a session that waits for someone.
     let mark = page.read_with(cx, |p, cx| p.bot_task_list().read(cx).task_mark(waits, cx));
     assert_eq!(mark, Some(flottille_window::state::AgentState::Blocked));
-    // After what is in progress, before what is to do.
-    let tops = [in_progress, waits, to_do].map(|id| top(cx, task_line_id(id)));
+    // Before what is in progress, and what is to do.
+    let tops = [waits, in_progress, to_do].map(|id| top(cx, task_line_id(id)));
     assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
 
-    // It goes on: the line folds away and its state is back.
-    let full = height(cx, said(waits));
+    // It goes on: the line folds away.
+    let under = format!("bot-task-{waits}-under-shown");
+    let full = height(cx, under.clone());
     update(&mcp, waits, json!({"state": "in_progress"}));
     until(&shell, cx, "its state", |cx| {
-        label(cx, task_state_id(waits)).as_deref() == Some("In progress")
+        label(cx, task_line_id(waits)).as_deref() == Some("Ship the export · In progress")
     });
     let mut heights = Vec::new();
     for _ in 0..40 {
-        heights.push(height(cx, format!("bot-task-{waits}-waits-tip")));
+        heights.push(height(cx, under.clone()));
         step(&shell, cx);
     }
     assert!(
@@ -765,7 +913,7 @@ fn a_task_that_waits_for_someone_says_whom_and_not_in_progress(cx: &mut TestAppC
     update(&mcp, waits, whom);
     update(&mcp, waits, json!({"state": "waiting_for_you"}));
     until(&shell, cx, "the user first", |cx| {
-        label(cx, task_state_id(waits)).as_deref() == Some("Waiting for you")
+        label(cx, task_line_id(waits)).as_deref() == Some("Ship the export · Waiting for you")
     });
     settle(&shell, cx);
     assert!(!present(cx, said(waits)));
@@ -792,13 +940,13 @@ fn the_names_a_task_waits_for_stay_whole_and_what_for_is_cut(cx: &mut TestAppCon
     settle(&shell, cx);
     for id in [short, long] {
         let line = bounds_of(cx, task_line_id(id));
-        for held in ["-names", "-why"] {
+        for (held, least) in [("-names", 30.), ("-why", 60.)] {
             let drawn = bounds_of(cx, part(id, held));
             assert!(
                 f32::from(drawn.right()) <= f32::from(line.right()) + 0.5,
                 "{held} of {id}: {drawn:?} outside {line:?}"
             );
-            assert!(f32::from(drawn.size.width) >= 60., "{held}: {drawn:?}");
+            assert!(f32::from(drawn.size.width) >= least, "{held}: {drawn:?}");
         }
     }
     // One line for one name, the words beside it; several names wrap, never cut.
@@ -1420,24 +1568,32 @@ fn a_click_on_a_task_s_card_opens_the_rail_unfolds_and_rings_its_task(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn a_task_without_references_says_its_state_at_the_edge_of_those_with_some(
-    cx: &mut TestAppContext,
-) {
+fn what_a_task_s_line_says_under_its_title_starts_at_the_title_s_edge(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
-    let bare = add(&mcp, "Write the docs");
+    let waits = add(&mcp, "Write the docs");
+    let whom = json!({"waits_for": ["Maya"], "why": "an answer", "ticket": "APP-13"});
+    update(&mcp, waits, whom);
     let held = add(&mcp, "Fix the login");
     update(&mcp, held, json!({"ticket": "APP-12"}));
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     opened(&shell, cx, TASKS_HEADING);
     until(&shell, cx, "its ticket", |cx| {
-        label(cx, flottille_window::bot_tasks::task_refs_id(held)).as_deref() == Some("APP-12")
+        label(cx, task_refs_id(held)).as_deref() == Some("APP-12")
+            && label(cx, task_refs_id(waits)).as_deref() == Some("APP-13")
     });
     settle(&shell, cx);
-    let state = left(cx, task_state_id(bare));
-    let refs = left(cx, flottille_window::bot_tasks::task_refs_id(held));
-    assert!((state - refs).abs() < 0.5, "{state} vs {refs}");
+    let edge = left(cx, task_title_id(held));
+    let whom = left(cx, format!("bot-task-{waits}-waits"));
+    for said in [whom, left(cx, task_refs_id(held))] {
+        assert!((said - edge).abs() < 0.5, "{said} vs {edge}");
+    }
+    // One line under the title: whom it waits for, then its ticket.
+    let names = bounds_of(cx, format!("bot-task-{waits}-waits"));
+    let ticket = bounds_of(cx, task_refs_id(waits));
+    assert!(ticket.left() >= names.right(), "{names:?} {ticket:?}");
+    assert!(ticket.top() < names.bottom(), "{names:?} {ticket:?}");
 }
 
 #[gpui_kit::test]
@@ -1450,7 +1606,7 @@ fn a_task_in_progress_turns_its_spinner(cx: &mut TestAppContext) {
     let page = its_page(&shell, cx);
     opened(&shell, cx, TASKS_HEADING);
     until(&shell, cx, "its state", |cx| {
-        label(cx, task_state_id(task)).as_deref() == Some("In progress")
+        label(cx, task_line_id(task)).as_deref() == Some("Fix the login · In progress")
     });
     settle(&shell, cx);
     let mark = page.read_with(cx, |p, cx| p.bot_task_list().read(cx).task_mark(task, cx));
@@ -1489,8 +1645,8 @@ fn every_task_s_title_starts_on_one_line_whatever_its_state(cx: &mut TestAppCont
     opened(&shell, cx, TASKS_HEADING);
     until(&shell, cx, "the four states", |cx| {
         label(cx, task_state_id(stuck)).as_deref() == Some("Stuck 3 days")
-            && label(cx, task_state_id(in_progress)).as_deref() == Some("In progress")
-            && label(cx, task_state_id(to_do)).as_deref() == Some("To do")
+            && present(cx, task_line_id(in_progress))
+            && present(cx, task_line_id(to_do))
     });
     settle(&shell, cx);
     let lefts: Vec<f32> = [waiting, stuck, in_progress, to_do]

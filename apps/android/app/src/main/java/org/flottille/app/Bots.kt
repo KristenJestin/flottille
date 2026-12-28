@@ -208,22 +208,24 @@ internal fun railSaid(task: Task): String {
     }
 }
 
-/** Where an open task stands in the rail: waiting for the user, not moving, in progress, waiting for someone else, to do (`task_rail_rank`). */
+/** Where an open task stands in the rail: waiting for the user, waiting for someone else, in progress, to do (the window's groups, `task_rail_group`). */
 internal fun railRank(task: Task): Int =
     when {
         task.state == "waiting_for_you" -> 0
-        waits(task) -> 3
-        task.stuckDays != null -> 1
+        waits(task) -> 1
         task.state == "in_progress" -> 2
-        else -> 4
+        else -> 3
     }
 
+/** Whether a task waits for nobody and does not move: its mark is a dot in the ink of a failure. */
+private fun stuck(task: Task): Boolean = task.stuckDays != null && railRank(task) > 1
+
 private fun railInk(task: Task, palette: Palette): Color =
-    when (railRank(task)) {
-        0 -> palette.wait
-        1 -> palette.fail
-        2 -> palette.acc
-        3 -> palette.away
+    when {
+        stuck(task) -> palette.fail
+        railRank(task) == 0 -> palette.wait
+        railRank(task) == 1 -> palette.away
+        railRank(task) == 2 -> palette.acc
         else -> palette.faint
     }
 
@@ -512,10 +514,10 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
         ) {
             // Its state's mark: the spinner while it is in progress, a person while it waits for
             // someone else, a dot in its state's ink else.
-            Crossfade(railRank(task).takeIf { it == 2 || it == 3 }, animationSpec = Motion.spec(Motion.HOVER), label = "task mark") { rank ->
+            Crossfade(railRank(task).takeIf { (it == 1 || it == 2) && !stuck(task) }, animationSpec = Motion.spec(Motion.HOVER), label = "task mark") { rank ->
                 when (rank) {
                     2 -> Spinner()
-                    3 -> Person(palette.away, Modifier.testTag("task-person:${task.id}").size(12.dp))
+                    1 -> Person(palette.away, Modifier.testTag("task-person:${task.id}").size(12.dp))
                     else -> Box(Modifier.size(7.dp).background(ink, CircleShape))
                 }
             }
@@ -524,16 +526,16 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
                     BasicText(it, style = Type.Label.copy(color = palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
-                    // Its tickets and pull requests; one given by its address opens it.
+                    // Its tickets and pull requests; one whose page is known opens it.
                     Crossfade(refs, animationSpec = Motion.spec(Motion.HOVER), label = "task refs") { _ ->
                         Row {
                             (task.tickets + task.pulls).forEachIndexed { at, ref ->
-                                val web = ref.startsWith("https://") || ref.startsWith("http://")
+                                val page = task.pages[ref]
                                 Label(
                                     if (at == 0) ref else ", $ref",
-                                    if (web) Modifier.testTag("task-ref:${task.id}:$ref").clickable(role = Role.Button) { onLink(ref) } else Modifier.testTag("task-ref:${task.id}:$ref"),
+                                    if (page != null) Modifier.testTag("task-ref:${task.id}:$ref").clickable(role = Role.Button) { onLink(page) } else Modifier.testTag("task-ref:${task.id}:$ref"),
                                     style = Type.Small,
-                                    color = if (web) palette.acc else palette.faint,
+                                    color = if (page != null) palette.acc else palette.faint,
                                 )
                             }
                         }

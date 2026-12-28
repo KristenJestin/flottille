@@ -300,6 +300,12 @@ pub fn section_key(bot: &str, section: &str) -> String {
     format!("rail-section:{bot}:{section}")
 }
 
+/// Whether the section `section` of a bot's rail is unfolded until the user folds or unfolds it:
+/// each is, but what is to do (#2622).
+pub fn section_at_first(section: &str) -> bool {
+    section != crate::bot_tasks::TO_DO_SECTION
+}
+
 /// The bot and the section `key` keeps, when it is such a key.
 pub fn section_of(key: &str) -> Option<(&str, &str)> {
     key.strip_prefix("rail-section:")?

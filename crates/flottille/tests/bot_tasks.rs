@@ -882,14 +882,14 @@ fn a_task_that_waits_for_someone_says_whom_and_not_in_progress() {
             > since
     );
 
-    // The command line says it in the same words, after what is in progress.
+    // The command line says it in the same words, before what is in progress.
     moved_to(&mcp, "Fix the login", "in_progress");
     let ran = user.run(&["bot", "tasks", "Ada"]);
     let out = String::from_utf8_lossy(&ran.stdout).into_owned();
     let lines: Vec<&str> = out.lines().collect();
-    assert!(lines[0].ends_with("Fix the login: In progress"), "{out}");
+    assert!(lines[1].ends_with("Fix the login: In progress"), "{out}");
     assert!(
-        lines[1].contains("Ship the export: Waits for Sam · an answer on the colours, since "),
+        lines[0].contains("Ship the export: Waits for Sam · an answer on the colours, since "),
         "{out}"
     );
 }
@@ -1364,4 +1364,164 @@ fn the_role_s_fixed_part_says_to_reuse_a_subject_s_task_and_that_a_watch_belongs
     let (fixed, _) = record.instructions.split_once(BOUNDARY).unwrap();
     assert!(fixed.contains("reuse its task"), "{fixed}");
     assert!(fixed.contains("each watch to a task"), "{fixed}");
+}
+
+// One pull request or ticket, whatever name the bot gives it (#2622).
+
+const PAGE: &str = "https://github.com/acme/api/pull/12";
+
+/// What a client shows of what the task holds: the words of each, and its page.
+fn refs(user: &User, bot: &str, id: u64) -> Vec<(String, Option<String>)> {
+    task(user, bot, id)["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            let said = one["said"].as_str().unwrap().to_owned();
+            (said, one["url"].as_str().map(str::to_owned))
+        })
+        .collect()
+}
+
+fn read(said: &str, page: Option<&str>) -> (String, Option<String>) {
+    (said.to_owned(), page.map(str::to_owned))
+}
+
+#[test]
+fn a_task_s_pull_request_reads_as_its_number_whatever_was_given() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Add the login page");
+    for given in [
+        json!({"pull": PAGE}),
+        json!({"pull": "#14", "ticket": "https://github.com/acme/api/issues/5"}),
+        json!({"ticket": "https://acme.example.net/browse/ABC-12"}),
+    ] {
+        let answer = change(&mcp, id, given);
+        assert!(!answer.error, "{}", answer.text);
+    }
+    let issue = "https://github.com/acme/api/issues/5";
+    let ticket = "https://acme.example.net/browse/ABC-12";
+    assert_eq!(
+        refs(&user, &bot, id),
+        [
+            read("#5", Some(issue)),
+            read("ABC-12", Some(ticket)),
+            read("#12", Some(PAGE)),
+            read("#14", None),
+        ]
+    );
+    // What the bot gave stays as it gave it, for it and for a client of before.
+    assert_eq!(task(&user, &bot, id)["pulls"], json!([PAGE, "#14"]));
+    let ran = user.run(&["bot", "tasks", "Ada"]);
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert!(
+        out.contains("Add the login page (#5, ABC-12, #12, #14): To do"),
+        "{out}"
+    );
+
+    // The project has a second repository: each is said with its own.
+    let web = user.path("work/app/web");
+    user.git_init(&web);
+    std::fs::write(web.join("README.md"), "web\n").unwrap();
+    user.git(&web, &["add", "."]);
+    user.git(&web, &["commit", "--quiet", "-m", "start"]);
+    user.call(
+        "project.add_repository",
+        json!({"name": "app", "path": "web"}),
+    )
+    .unwrap();
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [
+            {"path": "api", "forge": {"kind": "github", "repository": "acme/api"}},
+            {"path": "web", "forge": {"kind": "github", "repository": "acme/web"}}]}),
+    )
+    .unwrap();
+    let said: Vec<String> = refs(&user, &bot, id).into_iter().map(|r| r.0).collect();
+    assert_eq!(said, ["api #5", "ABC-12", "api #12", "#14"]);
+}
+
+#[test]
+fn the_address_and_the_number_of_a_pull_request_are_one() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let first = add(&mcp, "Add the login page");
+    // In one task: the number then the address is one, whose address is kept for the click.
+    for pull in ["#12", PAGE, "12", "acme/api#12"] {
+        let answer = change(&mcp, first, json!({"pull": pull}));
+        assert!(!answer.error, "{}", answer.text);
+    }
+    assert_eq!(task(&user, &bot, first)["pulls"], json!([PAGE]));
+    // In two: refused under either name, and the same number of another repository is another.
+    let second = add(&mcp, "Review the login page");
+    for pull in ["#12", "https://github.com/acme/api/pull/12/files"] {
+        let refused = change(&mcp, second, json!({"pull": pull}));
+        assert_eq!(
+            refused.text,
+            format!("refused: {pull} is in \"Add the login page\": add to it")
+        );
+    }
+    let other = json!({"pull": "https://github.com/acme/other/pull/12"});
+    let answer = change(&mcp, second, other);
+    assert!(!answer.error, "{}", answer.text);
+    // It is taken off by its number too.
+    let answer = change(&mcp, first, json!({"remove": "#12"}));
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(task(&user, &bot, first)["pulls"], json!([]));
+}
+
+#[test]
+fn the_key_and_the_address_of_a_ticket_are_one() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let first = add(&mcp, "Admin dashboards");
+    let page = "https://acme.example.net/browse/ABC-12";
+    for ticket in ["ABC-12", page] {
+        let answer = change(&mcp, first, json!({"ticket": ticket}));
+        assert!(!answer.error, "{}", answer.text);
+    }
+    assert_eq!(refs(&user, &bot, first), [read("ABC-12", Some(page))]);
+    let second = add(&mcp, "Export the reports");
+    let refused = change(&mcp, second, json!({"ticket": "abc-12"}));
+    assert_eq!(
+        refused.text,
+        "refused: abc-12 is in \"Admin dashboards\": add to it"
+    );
+}
+
+#[test]
+fn two_tasks_that_hold_one_since_before_keep_it() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let first = add(&mcp, "Add the login page");
+    let second = add(&mcp, "Review the login page");
+    // As a version of before kept them, which told the two names apart.
+    let kept = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    kept.busy_timeout(Duration::from_secs(5)).unwrap();
+    for (id, pulls) in [(first, json!(["#12", PAGE])), (second, json!([PAGE]))] {
+        let changed = kept
+            .execute(
+                "UPDATE bot_tasks SET pull = ?1 WHERE id = ?2",
+                rusqlite::params![pulls.to_string(), id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+    for id in [first, second] {
+        assert_eq!(refs(&user, &bot, id), [read("#12", Some(PAGE))]);
+        // Each goes on.
+        let answer = change(&mcp, id, json!({"state": "in_progress"}));
+        assert!(!answer.error, "{}", answer.text);
+    }
+    // The next one is refused.
+    let refused = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Merge it", "pull": "#12"}),
+    );
+    assert!(
+        refused.text.starts_with("refused: #12 is in "),
+        "{}",
+        refused.text
+    );
 }

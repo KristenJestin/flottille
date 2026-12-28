@@ -1275,8 +1275,9 @@ impl SessionPage {
         }
         // Its sessions' links open on the machine the bot runs on.
         let machine = head.as_ref().and_then(|head| head.bot.machine.clone());
+        let bot = head.as_ref().map(|head| head.bot.id.clone());
         self.bot_tasks
-            .update(cx, |list, _| list.set_machine(machine.clone()));
+            .update(cx, |list, _| list.set_bot(bot, machine.clone()));
         if let Some(head) = &head {
             self.bot_listens
                 .update(cx, |list, cx| list.set_bot(&head.bot.name, machine, cx));

@@ -163,7 +163,7 @@ data class Task(
     val open: Boolean,
     val sessions: List<TaskSession> = emptyList(),
     val line: String = "",
-    /** Its tickets and its pull requests, as the bot gave them; what it watches, each as the daemon names it. */
+    /** Its tickets and its pull requests, ready to be shown (`ABC-12`, `#12`); what it watches, each as the daemon names it. */
     val tickets: List<String> = emptyList(),
     val pulls: List<String> = emptyList(),
     val watches: List<String> = emptyList(),
@@ -175,6 +175,8 @@ data class Task(
     val proofFile: FileLink? = null,
     /** Whom it waits for, other than the user, [said] then unless it waits for the user too. */
     val waitsFor: Blocked? = null,
+    /** The page of each of [tickets] and [pulls] that is known, by its words. */
+    val pages: Map<String, String> = emptyMap(),
 )
 
 /**

@@ -754,13 +754,13 @@ fn tasks_text(listed: &Value) -> String {
         list.filter_map(|text| text.as_str().map(str::to_owned))
             .collect()
     };
-    let mut lines: Vec<(u8, String)> = Vec::new();
+    let mut lines: Vec<(usize, String)> = Vec::new();
     for task in listed["open"].as_array().into_iter().flatten() {
         let state = task["state"].as_str().unwrap_or_default();
         let stuck = task["stuck_days"].as_u64();
         let wait = &task["waits_for"];
         let by = texts(&wait["by"]);
-        let rank = words::task_rail_rank(state, stuck, !by.is_empty());
+        let rank = words::task_rail_group(state, !by.is_empty());
         let mut said = words::task_rail_state(state, stuck);
         if !by.is_empty() {
             let whom = words::task_waits_said(&by, wait["why"].as_str().unwrap_or_default());
@@ -771,8 +771,8 @@ fn tasks_text(listed: &Value) -> String {
                 _ => format!("{whom}, since {since}"),
             };
         }
-        let mut held = texts(&task["tickets"]);
-        held.extend(texts(&task["pulls"]));
+        let refs = flottille_protocol::refs::Ref::of_task(task);
+        let held: Vec<String> = refs.into_iter().map(|one| one.said).collect();
         let held = match held.is_empty() {
             true => String::new(),
             false => format!(" ({})", held.join(", ")),

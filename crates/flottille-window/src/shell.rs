@@ -8805,7 +8805,9 @@ impl Shell {
         if let Some(page) = self.main.read(cx).session_page() {
             let conversation = page.read(cx).conversation().clone();
             let listens = page.read(cx).bot_listen_list().clone();
+            let tasks = page.read(cx).bot_task_list().clone();
             conversation.update(cx, |view, cx| view.tick(now, cx));
+            tasks.update(cx, |list, cx| list.tick(now, cx));
             listens.update(cx, |list, cx| list.tick(now, cx));
         }
         if let Some(page) = self.project_settings.clone() {
@@ -12164,7 +12166,10 @@ impl Shell {
         let kept = self
             .rail_sections
             .get(&(bot.to_owned(), section.to_owned()));
-        Some(serde_json::json!(kept.copied().unwrap_or(true)))
+        let open = kept
+            .copied()
+            .unwrap_or(crate::kept::section_at_first(section));
+        Some(serde_json::json!(open))
     }
 
     /// Closes the dialog of what was done in a bot's scope, when it is open.
@@ -12233,6 +12238,12 @@ impl Shell {
         let bot = page.read(cx).bot_id().map(str::to_owned);
         if let Some(bot) = bot {
             self.set_bot_section(&bot, crate::bot_tasks::TASKS_SECTION, true, cx);
+            // The group the task is in too.
+            let found = page.read(cx).bot_task(task, cx);
+            if let Some(found) = found {
+                let group = crate::bot_tasks::GROUPS[found.group()];
+                self.set_bot_section(&bot, group, true, cx);
+            }
         }
         page.update(cx, |page, cx| page.reveal_task(task, cx));
     }
@@ -12275,17 +12286,19 @@ impl Shell {
     }
 
     /// Whether the section `section` of the rail of the bot `id` is unfolded, as the user left it
-    /// for the bot: unfolded at first (#2251); `None` until the window read what the daemon keeps.
+    /// for the bot: unfolded at first (#2251), but what is to do (#2622); `None` until the window read what the daemon keeps.
     pub fn bot_section_open(&self, id: &str, section: &str) -> Option<bool> {
         let key = (id.to_owned(), section.to_owned());
+        let first = crate::kept::section_at_first(section);
         self.kept_read
-            .then(|| self.rail_sections.get(&key).copied().unwrap_or(true))
+            .then(|| self.rail_sections.get(&key).copied().unwrap_or(first))
     }
 
     /// Unfolds or folds the section `section` of the rail of the bot `id`: the daemon keeps it for
     /// the bot, under a key of its own.
     pub fn set_bot_section(&mut self, id: &str, section: &str, open: bool, cx: &mut Context<Self>) {
-        if self.bot_section_open(id, section).unwrap_or(true) == open {
+        let first = crate::kept::section_at_first(section);
+        if self.bot_section_open(id, section).unwrap_or(first) == open {
             return;
         }
         self.rail_sections

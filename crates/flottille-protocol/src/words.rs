@@ -610,16 +610,22 @@ pub fn task_rail_state(state: &str, stuck_days: Option<u64>) -> String {
     }
 }
 
-/// Where an open task stands in its bot's rail: what waits for the user first, then what does not
-/// move, what is in progress, what waits for someone else (`waits`), and what is to do; the oldest
-/// first among equals.
-pub fn task_rail_rank(state: &str, stuck_days: Option<u64>, waits: bool) -> u8 {
-    match (state, stuck_days) {
-        ("waiting_for_you", _) => 0,
-        _ if waits => 3,
-        (_, Some(_)) => 1,
-        ("in_progress", None) => 2,
-        _ => 4,
+/// The groups of the open tasks in a bot's rail, in order (#2622): each is drawn while it holds one.
+pub const TASK_GROUPS: [&str; 4] = [
+    "Waiting for you",
+    "Waiting for someone",
+    "In progress",
+    "To do",
+];
+
+/// The group of [`TASK_GROUPS`] an open task is in: what waits for the user first, then what waits
+/// for someone else (`waits`), what is in progress and what is to do; the oldest first in each.
+pub fn task_rail_group(state: &str, waits: bool) -> usize {
+    match state {
+        "waiting_for_you" => 0,
+        _ if waits => 1,
+        "in_progress" => 2,
+        _ => 3,
     }
 }
 
@@ -837,7 +843,7 @@ mod task_words {
     }
 
     #[test]
-    fn an_open_task_s_rail_state_and_its_rank() {
+    fn an_open_task_s_rail_state_and_its_group() {
         assert_eq!(
             task_rail_state("waiting_for_you", Some(4)),
             "Waiting for you"
@@ -846,24 +852,17 @@ mod task_words {
         assert_eq!(task_rail_state("to_do", Some(1)), "Stuck 1 day");
         assert_eq!(task_rail_state("in_progress", None), "In progress");
         assert_eq!(task_rail_state("to_do", None), "To do");
-        let ranks: Vec<u8> = [
-            ("waiting_for_you", None),
-            ("to_do", Some(3)),
-            ("in_progress", None),
-            ("to_do", None),
-        ]
-        .into_iter()
-        .map(|(state, stuck)| task_rail_rank(state, stuck, false))
-        .collect();
-        assert_eq!(ranks, [0, 1, 2, 4]);
+        let states = ["waiting_for_you", "in_progress", "to_do"];
+        let groups = states.map(|state| TASK_GROUPS[task_rail_group(state, false)]);
+        assert_eq!(groups, ["Waiting for you", "In progress", "To do"]);
     }
 
     #[test]
     fn the_user_s_wait_comes_before_someone_else_s() {
-        assert_eq!(task_rail_rank("waiting_for_you", None, true), 0);
-        // After what is in progress, before what is to do.
-        assert_eq!(task_rail_rank("in_progress", None, true), 3);
-        assert_eq!(task_rail_rank("in_progress", Some(3), true), 3);
+        assert_eq!(task_rail_group("waiting_for_you", true), 0);
+        // Before what is in progress (#2622).
+        assert_eq!(task_rail_group("in_progress", true), 1);
+        assert_eq!(task_rail_group("in_progress", false), 2);
     }
 
     #[test]

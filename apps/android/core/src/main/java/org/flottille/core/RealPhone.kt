@@ -328,6 +328,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         task.stuckDays?.toLong(),
                         task.proofFile?.let { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                         task.waitsFor?.let { Blocked(it.by, it.why, it.since.toLong()) },
+                        task.pages,
                     )
                 },
                 tasksRead = page.tasksRead,
