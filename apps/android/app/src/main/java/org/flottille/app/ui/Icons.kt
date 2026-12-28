@@ -70,6 +70,9 @@ object Icons {
     val Share = icon("share", "M12 15V4M8 7.5L12 4l4 3.5", "M6 11v8h12v-8")
     val Text = icon("text", "M5 7h14M5 12h14M5 17h9")
     val Trash = icon("trash", "M4.5 6.75h15M9.75 6.75V4.5h4.5v2.25M6.75 6.75l1.05 12.75h8.4l1.05-12.75")
+    val Folder = icon("folder", "M3.5 6.5a1.5 1.5 0 0 1 1.5-1.5h4l2 2.5h8a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z")
+    val Ticket = icon("ticket", "M3 9.5V7.5a1.5 1.5 0 0 1 1.5-1.5h15a1.5 1.5 0 0 1 1.5 1.5v2a2.5 2.5 0 0 0 0 5v2a1.5 1.5 0 0 1-1.5 1.5h-15a1.5 1.5 0 0 1-1.5-1.5v-2a2.5 2.5 0 0 0 0-5z", "M14 6v2M14 11v2M14 16v2")
+    val Pull = icon("pull", circle(6f, 6f, 2.5f), circle(18f, 18f, 2.5f), "M6 8.5V21", "M12.5 6H16a2 2 0 0 1 2 2v7.5")
     val More = icon("more", circle(5f, 12f, 1f), circle(12f, 12f, 1f), circle(19f, 12f, 1f))
     val Pin = icon(
         "pin",

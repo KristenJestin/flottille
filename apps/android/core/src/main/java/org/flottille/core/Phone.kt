@@ -128,7 +128,8 @@ data class LimitsSaid(val lines: List<LimitLine> = emptyList(), val rows: List<L
 /**
  * A part of a message that is cut: its [words], or with a [number] what stands there. That is a [quote]
  * and where it was written, the conversation of [agent] (empty when it is not said) and its entry's
- * [seq]; or one of the entry's images, [picture], and the [name] its sender gave it.
+ * [seq]; or one of the entry's images, [picture], and the [name] its sender gave it. One quoted
+ * [ofDocument] was written in no message: [Phone.quotedDocument] finds it.
  */
 data class Part(
     val words: String,
@@ -138,6 +139,7 @@ data class Part(
     val seq: Long = 0,
     val picture: String = "",
     val name: String = "",
+    val ofDocument: Boolean = false,
 )
 
 /** One line of the memory given: [kind] is `part` (a heading), `memory` ([about]: its kind and its date) or `more`. */
@@ -418,7 +420,8 @@ data class DocumentVersion(val number: Long, val byUser: Boolean, val said: Stri
 
 /**
  * A document as its page reads it: [text] its Markdown, whole, [author] whom its versions are of;
- * [lastCopy] when its machine does not answer, and this is its last copy.
+ * [lastCopy] when its machine does not answer, and this is its last copy. [project] is its session's,
+ * empty for a bot's; [origin] ends a passage quoted from it, by which its chip leads back to it.
  */
 data class DocumentText(
     val title: String,
@@ -430,13 +433,65 @@ data class DocumentText(
     val passages: List<DocumentPassage>,
     val versions: List<DocumentVersion> = emptyList(),
     val lastCopy: Boolean = false,
+    val project: String = "",
+    val origin: String = "",
 )
+
+/** The document a passage was quoted from. */
+sealed interface QuotedDocument {
+    /** [passage] is what was quoted of it, which [Phone.quotedAt] finds in its text. */
+    data class There(val document: String, val passage: String) : QuotedDocument
+
+    /** It is no longer there: [why] says it. */
+    data class Gone(val why: String) : QuotedDocument
+}
+
+/** What the sheet that sends a document to a ticket or a pull request asks now. */
+enum class SendStep { Closed, Project, Item, Text }
+
+/** What the button of its last step does: sends it, opens the item to look at, shares the document, asks again. */
+enum class SendAct { Send, Open, Share, Again }
+
+/** What became of a comment, said once. */
+data class SendSaid(val words: String, val failed: Boolean)
+
+/**
+ * The sheet that sends a document, as the core holds it: it changes with [turn]. [opened] numbers its
+ * opening and [place] is the project looked in; [problem] says why what is read could not be, or why the
+ * [text] cannot go or did not; [act] is what its button does, [ready] whether it does it now. [title] and
+ * [document] are what [SendAct.Share] hands over, and [said] what is to be said over the page.
+ */
+data class DocumentSend(
+    val turn: Long = 0,
+    val opened: Long = 0,
+    val place: String = "",
+    val step: SendStep = SendStep.Closed,
+    val heading: String = "",
+    val reading: Boolean = false,
+    val problem: String? = null,
+    val sentence: String = "",
+    val text: String? = null,
+    val act: SendAct? = null,
+    val actSaid: String = "",
+    val ready: Boolean = false,
+    val cancel: String = "",
+    val url: String? = null,
+    val title: String = "",
+    val document: String = "",
+    val said: SendSaid? = null,
+)
+
+/** A `project`, a `ticket` or a `pull` found, its [kind], under the heading [group]. */
+data class SendRow(val key: String, val group: String, val kind: String, val title: List<FoundPiece>, val line: String)
+
+/** What is found of what is typed there; [nothing] is said when nothing is. */
+data class SendFound(val rows: List<SendRow> = emptyList(), val nothing: String = "")
 
 /** What a version is read against: nothing (as it was), the one before it, or the one its agent handed before it. */
 enum class DocumentAgainst { Nothing, Before, Handed }
 
 /** A version of a document against the version [from], or as it was when that is null; [said] is what it changed. */
-data class DocumentCompared(val from: Long?, val to: Long, val said: String, val passages: List<DocumentPassage>)
+data class DocumentCompared(val from: Long?, val to: Long, val said: String, val passages: List<DocumentPassage>, val origin: String = "")
 
 /**
  * What a document's page draws and holds under a finger. [kind] is `title`, `item`, `table` or
@@ -837,6 +892,42 @@ interface Phone {
 
     /** Whether [machine], which answers, has no document [document] any more. */
     fun documentIsGone(machine: String, document: String): Boolean
+
+    /** The document [quote], a passage of a message of [agent], was quoted from; none when it was of none. */
+    fun quotedDocument(machine: String, agent: String, quote: String): QuotedDocument?
+
+    /** Which of the passages drawn of a document that says [text] hold [passage], quoted from it; none when it changed since. */
+    fun quotedAt(text: String, passage: String): IntRange?
+
+    /** The sheet that sends a document to a ticket or a pull request, as it is now. */
+    val documentSending: DocumentSend
+
+    /** The same, each time it changes. */
+    fun documentSendings(): Flow<DocumentSend>
+
+    /** Asks where [read], a document of [machine], goes: in its project, or in the one chosen first when it is a bot's. */
+    fun sendDocument(machine: String, read: DocumentText)
+
+    /** What [query] finds of what the sheet asks: the projects, or the tickets and pull requests of one. */
+    fun sendFound(query: String): SendFound
+
+    /** A row found is chosen. */
+    fun sendChoose(key: String)
+
+    /** The user confirmed the text shown: it goes, once, however often this is asked. */
+    fun sendPost()
+
+    /** What could not be read is read again. */
+    fun sendAgain()
+
+    /** The step before, or the sheet closed from the first. */
+    fun sendBack()
+
+    /** The sheet is closed; a comment on its way goes on. */
+    fun sendClose()
+
+    /** [DocumentSend.said] was said. */
+    fun sendHeard()
 
     /** Removes the document [document] of [machine] for good, with its versions: a machine that is off refuses. */
     suspend fun removeDocument(machine: String, document: String)

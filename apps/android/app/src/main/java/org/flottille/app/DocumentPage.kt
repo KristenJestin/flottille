@@ -58,6 +58,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -76,6 +77,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -146,7 +148,12 @@ internal sealed interface Look {
 }
 
 /** The document open over the page, and what it is open on. */
-internal data class Reading(val document: String, val look: Look = Look.Text) {
+internal data class Reading(
+    val document: String,
+    val look: Look = Look.Text,
+    /** A passage quoted from it, which its page goes to. */
+    val sought: String? = null,
+) {
     companion object {
         /** The page made again (the phone turned) opens it on its text. */
         val Kept = Saver<Reading?, String>(
@@ -165,6 +172,12 @@ internal data class Alone(val machine: String, val agent: String, val reading: R
         )
     }
 }
+
+/** What is said of a passage quoted that is no longer there as it was: the window's words. */
+internal const val PASSAGE_CHANGED = "That passage changed since. The document says something else there now."
+
+/** How long a passage shown from its quote stays lit: a message's. */
+private const val LIT = 1_600L
 
 /** What a tap on a table says. */
 internal const val TABLE_IN_WINDOW = "A table is corrected in the window"
@@ -468,6 +481,28 @@ internal fun DocumentPage(
     var choosingVersion by remember(document) { mutableStateOf(false) }
     var sharing by remember(document) { mutableStateOf(false) }
     val reader = rememberLazyListState()
+    // The passage quoted that led here: once it is read, the text goes to it and lights it a moment.
+    var lit by remember(document) { mutableStateOf(IntRange.EMPTY) }
+    LaunchedEffect(document, reading.sought, read != null) {
+        val sought = reading.sought ?: return@LaunchedEffect
+        val text = read ?: return@LaunchedEffect
+        val at = phone.quotedAt(text.text, sought)
+        if (at == null) {
+            onDone(PASSAGE_CHANGED)
+        } else {
+            // In the page's scope: this effect ends as it is no longer sought.
+            scope.launch {
+                lit = at
+                withFrameNanos { }
+                reader.animateScrollToItem(at.first)
+            }
+            scope.launch {
+                delay(LIT)
+                if (lit == at) lit = IntRange.EMPTY
+            }
+        }
+        onLook(Look.Text)
+    }
     // Back closes the field first, with what is typed in it.
     BackHandler(enabled = open) { if (correcting != null) close(keep = true) else onClose() }
     // It takes every tap: none falls to the conversation under it.
@@ -509,7 +544,7 @@ internal fun DocumentPage(
                     when (shown) {
                         null -> NotRead(refused) { again += 1 }
                         Look.Text -> read?.let { text ->
-                            Passages(text.passages, reader) { passage, modifier, scroll ->
+                            Passages(text.passages, reader, lit) { passage, modifier, scroll ->
                                 val field = correcting?.takeIf { passage.corrected && it.passage.place == passage.place }
                                 InPlace(field, modifier, { words -> PassageField(passage, words, reader, ::type) }) {
                                     PassageView(
@@ -548,9 +583,19 @@ internal fun DocumentPage(
             }
             Folding(correcting != null) { CorrectBar(enabled = !keeping, { close(keep = false) }, { close(keep = true) }) }
         }
-        PassageSheet(held, whom, { held = null }, onDone, onQuote?.let { quote -> { words: String -> quote(words); onClose() } })
+        // What is quoted ends with the line that names its document, and the version that is shown.
+        val origin = (if (drawn == Look.Text) read?.origin else compared?.second?.origin).orEmpty()
+        PassageSheet(held, whom, { held = null }, onDone, onQuote?.let { quote -> { words: String -> quote("$words\n\n$origin".trim()); onClose() } })
         VersionSheet(choosingVersion, phone, unreachable, read, zone, now, { choosingVersion = false }, onLook)
-        ShareSheet(sharing, read, { sharing = false }, onDone)
+        ShareSheet(
+            sharing,
+            read,
+            // A session's goes by its machine, where its project is; a bot's by that of the project.
+            off = unreachable.takeIf { !online && read?.project?.isNotEmpty() == true },
+            onSend = if (readOnly) null else ({ phone.sendDocument(machine, it) }),
+            { sharing = false },
+            onDone,
+        )
         Sheet(acting, "Document actions", "document-actions", { acting = false }) {
             Column(Modifier.padding(horizontal = 5.dp)) {
                 SheetRow("Remove document…", null, "document-remove", first = true) {
@@ -836,7 +881,7 @@ private fun NotRead(refused: String?, onAgain: () -> Unit) {
 
 /** The passages, those in sight alone composed: one that comes fades in, one that goes fades out, the others slide. */
 @Composable
-private fun Passages(passages: List<DocumentPassage>, state: LazyListState, row: @Composable (DocumentPassage, Modifier, ScrollState) -> Unit) {
+private fun Passages(passages: List<DocumentPassage>, state: LazyListState, lit: IntRange = IntRange.EMPTY, row: @Composable (DocumentPassage, Modifier, ScrollState) -> Unit) {
     // A passage is the same row as long as it says the same, wherever it goes.
     val keys = remember(passages) {
         val seen = mutableMapOf<Int, Int>()
@@ -845,6 +890,7 @@ private fun Passages(passages: List<DocumentPassage>, state: LazyListState, row:
             "$said:${seen.merge(said, 1, Int::plus)}"
         }
     }
+    val shine = LocalPalette.current.acc
     // The parts of a table move sideways together: which table each passage is, or follows.
     val tables = remember(passages) { passages.runningFold(0) { at, passage -> if (passage.goesOn) at else at + 1 }.drop(1) }
     val scrolls = remember { mutableMapOf<Int, ScrollState>() }
@@ -854,13 +900,17 @@ private fun Passages(passages: List<DocumentPassage>, state: LazyListState, row:
         contentPadding = PaddingValues(top = 14.dp, bottom = 40.dp),
     ) {
         itemsIndexed(passages, key = { at, _ -> keys[at] }, contentType = { _, passage -> passage.kind }) { at, passage ->
+            val light = animateFloatAsState(if (at in lit) 1f else 0f, Motion.spec(Motion.PANEL), label = "passage lit")
             row(
                 passage,
                 Modifier.animateItem(
                     fadeInSpec = Motion.spec(Motion.ENTER),
                     placementSpec = Motion.spec(Motion.PANEL),
                     fadeOutSpec = Motion.spec(Motion.HOVER),
-                ),
+                )
+                    .drawBehind { if (light.value > 0f) drawRect(shine.copy(alpha = 0.14f * light.value)) }
+                    .then(if (at in lit) Modifier.semantics { selected = true } else Modifier)
+                    .testTag("passage-at:$at"),
                 scrolls.getOrPut(tables[at]) { ScrollState(0) },
             )
         }
@@ -1037,8 +1087,8 @@ private fun ChoiceCard(choice: DocumentChoice, enabled: Boolean, onLink: (String
 
 /** A row of the sheets below: what it does or shows, a line under it, and whether it leads somewhere. */
 @Composable
-private fun SheetRow(says: String, under: String?, tag: String, first: Boolean = false, leads: Boolean = false, onClick: () -> Unit) {
-    GroupRow(Modifier.testTag(tag), first, onClick, end = { if (leads) Leads() }) {
+private fun SheetRow(says: String, under: String?, tag: String, first: Boolean = false, leads: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    GroupRow(Modifier.testTag(tag), first, onClick, enabled, end = { if (leads) Leads() }) {
         Label(says, style = RowType.Main)
         if (under != null) Label(under, style = RowType.Under, color = LocalPalette.current.mute)
     }
@@ -1150,9 +1200,16 @@ private fun versionLine(version: DocumentVersion, mine: Boolean, author: String,
     }
 }
 
-/** The whole text, copied or handed to the phone's own sheet. */
+/** The whole text, copied, handed to the phone's own sheet, or sent to a ticket: not while the machine that sends it is [off]. */
 @Composable
-private fun ShareSheet(visible: Boolean, read: DocumentText?, onClose: () -> Unit, onDone: (String) -> Unit) {
+private fun ShareSheet(
+    visible: Boolean,
+    read: DocumentText?,
+    off: String?,
+    onSend: ((DocumentText) -> Unit)?,
+    onClose: () -> Unit,
+    onDone: (String) -> Unit,
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     Sheet(visible, "Share", "share-sheet", onClose) {
@@ -1165,16 +1222,22 @@ private fun ShareSheet(visible: Boolean, read: DocumentText?, onClose: () -> Uni
             }
             SheetRow("Share…", "Its Markdown, by your phone", "share-system") {
                 onClose()
-                share(context, text)
+                share(context, text.title, text.text)
+            }
+            if (onSend != null) {
+                SheetRow(SEND_ENTRY, off?.let { "$it: it is sent from there" }, "share-send", enabled = off == null) {
+                    onClose()
+                    onSend(text)
+                }
             }
         }
     }
 }
 
-private fun share(context: Context, read: DocumentText) {
+internal fun share(context: Context, title: String, text: String) {
     val send = Intent(Intent.ACTION_SEND)
         .setType("text/plain")
-        .putExtra(Intent.EXTRA_SUBJECT, read.title)
-        .putExtra(Intent.EXTRA_TEXT, read.text)
+        .putExtra(Intent.EXTRA_SUBJECT, title)
+        .putExtra(Intent.EXTRA_TEXT, text)
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

@@ -30,6 +30,7 @@ import org.flottille.core.ffi.limitBarSaid as limitBarSaidIn
 import org.flottille.core.ffi.limitSaid as limitSaidIn
 import org.flottille.core.ffi.limitsSaid as limitsSaidIn
 import org.flottille.core.ffi.listenSaid as listenSaidIn
+import org.flottille.core.ffi.quotedAt as quotedAtIn
 import org.flottille.core.ffi.timeBetween as timeBetweenIn
 import org.flottille.core.ffi.timeSaid as timeSaidIn
 
@@ -192,6 +193,31 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** Whether `machine`, which answers, has no such document any more. */
     fun documentIsGone(machine: String, document: String): Boolean = core.documentIsGone(machine, document)
 
+    /** The document a passage was quoted from, among those the page followed knows. */
+    fun quotedDocument(machine: String, agent: String, quote: String) = core.quotedDocument(machine, agent, quote)
+
+    /** A document on its way to a ticket or a pull request (`items.comment`), a step after the other. */
+    val sending: org.flottille.core.ffi.SendView get() = core.sendView()
+
+    suspend fun sendingAfter(turn: ULong) = core.sendChanged(turn)
+
+    fun sendDocument(machine: String, project: String, title: String, version: Long, text: String) =
+        core.sendDocument(machine, project, title, version.toULong(), text)
+
+    fun sendFound(query: String) = core.sendFound(query)
+
+    fun sendChoose(key: String) = core.sendChoose(key)
+
+    fun sendPost() = core.sendPost()
+
+    fun sendAgain() = core.sendAgain()
+
+    fun sendBack() = core.sendBack()
+
+    fun sendClose() = core.sendClose()
+
+    fun sendHeard() = core.sendHeard()
+
     /** Removes a document and its versions (`document.remove`). */
     suspend fun removeDocument(machine: String, document: String) = core.removeDocument(machine, document)
 
@@ -275,6 +301,10 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
 
         /** Whether an address names the machine it is read on (so that it opens through a tunnel). */
         fun isLocal(url: String): Boolean = addressIsLocalIn(url)
+
+        /** Which passages drawn of a document that says `text` hold a passage quoted from it. */
+        fun quotedAt(text: String, passage: String): IntRange? =
+            quotedAtIn(text, passage)?.let { it.first.toInt() until (it.first + it.count).toInt() }
 
         private fun moment(ms: Long, zone: ZoneId) = Moment(ms.toULong(), zone.rules.getOffset(Instant.ofEpochMilli(ms)).totalSeconds)
 

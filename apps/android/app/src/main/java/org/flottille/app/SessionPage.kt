@@ -163,6 +163,7 @@ import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
 import org.flottille.core.Picture
 import org.flottille.core.Quote
+import org.flottille.core.QuotedDocument
 import org.flottille.core.Reply
 import org.flottille.core.Request
 
@@ -651,7 +652,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, messagePictures, bot?.showWork == true, zone, at, opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onDocument = { reading = it }, onOlder = {
+                    ConversationList(phone, key, page, messagePictures, bot?.showWork == true, zone, at, opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onFailed = onToast, onOpenSession = onOpenSession, onDocument = { reading = it }, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -1118,6 +1119,7 @@ private fun ConversationList(
     onCopied: () -> Unit,
     onQuote: ((Entry, String) -> Unit)?,
     onQuotedGone: () -> Unit,
+    onFailed: (String) -> Unit,
     onOpenSession: (String, String) -> Unit,
     onDocument: (Reading) -> Unit,
     onOlder: suspend () -> Unit,
@@ -1243,11 +1245,18 @@ private fun ConversationList(
     val soughtFrom = remember(key) { arrayOf<Any?>(null) }
     val onPassage: (Part) -> Unit = { part ->
         soughtFrom[0] = null
-        when (part.agent) {
-            key.agent -> sought = part
-            // Written in the conversation of one of its agents: shown there.
-            in page.children.map { it.agent } -> onOpenSession(key.machine, part.agent)
-            else -> onQuotedGone()
+        // Of a document, it opens where it is written, or says that it is gone.
+        val quoted = if (part.ofDocument) phone.quotedDocument(key.machine, key.agent, part.quote) else null
+        if (quoted != null) sought = null
+        when (quoted) {
+            is QuotedDocument.There -> onDocument(Reading(quoted.document, sought = quoted.passage))
+            is QuotedDocument.Gone -> onFailed(quoted.why)
+            null -> when (part.agent) {
+                key.agent -> sought = part
+                // Written in the conversation of one of its agents: shown there.
+                in page.children.map { it.agent } -> onOpenSession(key.machine, part.agent)
+                else -> onQuotedGone()
+            }
         }
     }
     LaunchedEffect(dragged) { if (dragged) sought = null }

@@ -118,7 +118,7 @@ private fun SentQuote(part: Part, onPassage: ((Part) -> Unit)?) {
     val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(6.dp)
     // Where it was written is not said by every message.
-    val tap = if (onPassage == null || part.agent.isEmpty()) Modifier else Modifier.clickable(
+    val tap = if (onPassage == null || (part.agent.isEmpty() && !part.ofDocument)) Modifier else Modifier.clickable(
         interactionSource = source,
         indication = null,
         onClickLabel = SHOW_QUOTED,

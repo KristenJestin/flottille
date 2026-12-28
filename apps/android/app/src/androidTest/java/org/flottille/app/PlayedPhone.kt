@@ -276,6 +276,30 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override fun documentIsGone(machine: String, document: String) = false
 
+    override fun quotedDocument(machine: String, agent: String, quote: String): org.flottille.core.QuotedDocument? = null
+
+    override fun quotedAt(text: String, passage: String): IntRange? = null
+
+    override val documentSending = org.flottille.core.DocumentSend()
+
+    override fun documentSendings(): Flow<org.flottille.core.DocumentSend> = MutableStateFlow(documentSending)
+
+    override fun sendDocument(machine: String, read: org.flottille.core.DocumentText) = Unit
+
+    override fun sendFound(query: String) = org.flottille.core.SendFound()
+
+    override fun sendChoose(key: String) = Unit
+
+    override fun sendPost() = Unit
+
+    override fun sendAgain() = Unit
+
+    override fun sendBack() = Unit
+
+    override fun sendClose() = Unit
+
+    override fun sendHeard() = Unit
+
     override suspend fun removeDocument(machine: String, document: String) = throw PhoneException("no document is handed on the played phone")
 
     override suspend fun documentVersion(machine: String, document: String, number: Long, against: org.flottille.core.DocumentAgainst): org.flottille.core.DocumentCompared =

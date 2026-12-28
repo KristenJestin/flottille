@@ -315,6 +315,56 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
 
     override fun documentIsGone(machine: String, document: String) = document in goneDocuments
 
+    /** The sheet that sends a document, as the tests move it; what is found there; and what was asked of it, in order. */
+    val sendingNow = MutableStateFlow(org.flottille.core.DocumentSend())
+    var sendFinds: (String) -> org.flottille.core.SendFound = { org.flottille.core.SendFound() }
+    val sendAsked = mutableListOf<String>()
+
+    /** The next state of the sheet. */
+    fun sends(change: (org.flottille.core.DocumentSend) -> org.flottille.core.DocumentSend) {
+        sendingNow.value = change(sendingNow.value).copy(turn = sendingNow.value.turn + 1)
+    }
+
+    override val documentSending get() = sendingNow.value
+
+    override fun documentSendings(): Flow<org.flottille.core.DocumentSend> = sendingNow
+
+    override fun sendDocument(machine: String, read: DocumentText) {
+        sendAsked += "document $machine:${read.project}:${read.title}:${read.version}"
+    }
+
+    override fun sendFound(query: String) = sendFinds(query)
+
+    override fun sendChoose(key: String) {
+        sendAsked += "choose $key"
+    }
+
+    override fun sendPost() {
+        sendAsked += "post"
+    }
+
+    override fun sendAgain() {
+        sendAsked += "again"
+    }
+
+    override fun sendBack() {
+        sendAsked += "back"
+    }
+
+    override fun sendClose() {
+        sendAsked += "close"
+        sends { org.flottille.core.DocumentSend(said = it.said) }
+    }
+
+    override fun sendHeard() = sends { it.copy(said = null) }
+
+    /** The documents a passage was quoted from, by the passage's text; the core's own search in a text. */
+    val quotedFrom = mutableMapOf<String, org.flottille.core.QuotedDocument>()
+
+    override fun quotedDocument(machine: String, agent: String, quote: String) = quotedFrom[quote]
+
+    override fun quotedAt(text: String, passage: String): IntRange? = FlottilleCore.quotedAt(text, passage)
+
     /** The document leaves the lists before its removal is answered, as the core's view does. */
     override suspend fun removeDocument(machine: String, document: String) {
         refuse("removeDocument")

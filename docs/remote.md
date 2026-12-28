@@ -2258,7 +2258,8 @@ recreated.
   **What a card or a form refuses is said the same way** (#2601, `Said`): at once, once, by the app's one
   region, and by no toast too. A machine that goes while a session is being started, a warning and the
   banner of a shared picture wait their turn, and so does what comes of what the user does with no toast:
-  a search that finds nothing, a correction saved, why a document cannot be removed, a usage limit and
+  a search that finds nothing, a correction saved, why a document cannot be removed, the question over
+  the exact text of a comment (why it cannot go is a refusal, at once), a usage limit and
   what they choose for it (near the limit, nothing); what moves often (`Working`, how many wait for the user,
   whom a session waits for, `Offline since`, `Reconnecting to your hub…`) is not said.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
@@ -2401,7 +2402,9 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
 - **A document's motion**: its page slides in over the conversation, which goes back a little
   (`PANEL`); a card folds to its line as a newer version comes; its text and what changed cross-fade,
   the bars above them unfold; a passage that comes or goes fades, the others slide, the line in the
-  margin grows, and what both wrote folds away once chosen.
+  margin grows, what both wrote folds away once chosen, and a passage its quote leads to is lit, then
+  fades. The sheet that sends it cross-fades its title and its steps, its height following (`PANEL`);
+  what is found fades in and out and slides, and why something does not go unfolds.
 - **Motion**: a bot's row comes and goes with `animateItem`, its state's words and its mark
   cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the rail's sheet rises and
   falls, its sections unfold and fold under their headings, **Listens to** unfolding whole with the

@@ -92,6 +92,7 @@ class DocumentsTest {
             DocumentPassage("text", markdown = "We keep it.", mine = true, choices = listOf(choice), corrected = true, place = 4, written = "We keep it."),
         ),
         versions = listOf(DocumentVersion(1, false, "First version", now - 900_000), DocumentVersion(2, false, "Numbers added", now - 300_000)),
+        origin = "From the document «The week», version 2.",
     )
 
     private val changed = DocumentCompared(
@@ -733,7 +734,8 @@ class DocumentsTest {
         rule.onNodeWithTag("document-page").assertDoesNotExist()
         rule.onNodeWithText("Quote 1").assertExists()
         tap("send")
-        assertEquals(listOf(Quote("Eleven merged.", "", "", 0)), phone.sentToBots.single().quotes)
+        // Its last line leads back to it, on every client.
+        assertEquals(listOf(Quote("Eleven merged.\n\nFrom the document «The week», version 2.", "", "", 0)), phone.sentToBots.single().quotes)
         assertEquals("[Quote 1]", phone.sentToBots.single().text)
     }
 

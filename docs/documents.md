@@ -9,8 +9,8 @@ and keeps, each version of it kept too (#2248, decided with the maintainer on a 
 the documents of the user's other machines; in the window (#2424, #2418, #2578) the card, the
 document read and corrected beside its conversation, its versions, the last copy of one whose machine
 is off, and out of it (#2554, #2588) copied, saved, sent to a ticket or a pull request, quoted, found
-and removed; and on the phone (#2555, #2569, #2589) all of it read, corrected, chosen, shared, found
-and removed. **Not yet**: Share as PDF (#2597).
+and removed; and on the phone (#2555, #2569, #2589, #2607) all of it read, corrected, chosen, shared,
+sent, quoted, found and removed. **Not yet**: Share as PDF (#2597).
 
 ## Where it is
 
@@ -262,8 +262,23 @@ As the maintainer validated it on a prototype (2026-12-27).
   changed since the one before, on the first, what it said. The bar above says so, with
   **Restore**, which puts back the version compared from, or the one shown as it was.
 - **A passage held** is quoted to the bot with the next message, or copied. A quote of a document
-  names no message it was written in. **Share** copies the whole as Markdown, or hands it to the
-  phone's own sheet.
+  names no message it was written in: it ends with the line that names the document and its version,
+  as the window's does. **A tap on its chip** in the message sent opens the document on the passage,
+  lit a moment, whichever client quoted it; changed or gone since, it says so in the window's words.
+- **Share** copies the whole as Markdown, or hands it to the phone's own sheet.
+- **Sent to a ticket or a pull request**, from Share, as the window does it and in its words
+  (`flottille_protocol::document_send`), in one sheet, a step after the other: the project when a bot
+  handed it, the ticket or the pull request, then the exact text over **Send the comment**. Android's
+  Back is the step before. A viewer has none of it.
+  - The projects are those of the machines that are on, once each: two of a name whose trackers or
+    forges differ are both there, each with its machine.
+  - One too long is said to be, and Share… hands the document to the phone's own sheet in place of the
+    window's Save as Markdown….
+  - **It goes once**: the core holds the sheet and the comment on its way, so a second tap, the phone
+    turned or the sheet closed and opened again send nothing more. The app put aside cuts its links:
+    what became of a comment sent just before is not known, and is said so when the user is back, or
+    at the next start when the app was killed (`sending.json`, the item's number alone).
+  - What could not be read (the items, the exact text) has **Try again**.
 - **Its machine does not answer**: the phone waits 3 seconds for a link just lost, then reads the
   newest of the copies the user's other machines keep and of what it read itself, held in memory
   alone, and says from when it is and what is known of the machine (`laptop is offline since

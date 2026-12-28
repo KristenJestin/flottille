@@ -414,6 +414,7 @@ fun FlottilleApp(
                     BackHandler { updating = false }
                     if (updates != null) UpdatePage(updates, view.machines, onBack = { updating = false })
                 }
+                DocumentSendSheet(phone, onLink = tunnels::browse, onToast = { toast = Toast(it) }, onDone = { toast = Toast(it, failed = false) })
             }
             AsideSheet(phone, view.asides, onToast = { toast = Toast(it) }, onDone = { toast = Toast(it, failed = false) })
             // A result, as a toast: it comes in and goes out, and goes by itself.

@@ -169,6 +169,46 @@ class RealPhone(
 
     override fun documentIsGone(machine: String, document: String): Boolean = core.documentIsGone(machine, document)
 
+    override fun quotedDocument(machine: String, agent: String, quote: String): QuotedDocument? =
+        when (val found = core.quotedDocument(machine, agent, quote)) {
+            is org.flottille.core.ffi.QuotedDocument.There -> QuotedDocument.There(found.document, found.passage)
+            is org.flottille.core.ffi.QuotedDocument.Gone -> QuotedDocument.Gone(found.why)
+            null -> null
+        }
+
+    override fun quotedAt(text: String, passage: String): IntRange? = FlottilleCore.quotedAt(text, passage)
+
+    override val documentSending: DocumentSend get() = core.sending.toSending()
+
+    override fun documentSendings(): Flow<DocumentSend> = flow {
+        var now = core.sending
+        while (true) {
+            emit(now.toSending())
+            now = core.sendingAfter(now.turn)
+        }
+    }
+
+    override fun sendDocument(machine: String, read: DocumentText) = core.sendDocument(machine, read.project, read.title, read.version, read.text)
+
+    override fun sendFound(query: String): SendFound = core.sendFound(query).let { found ->
+        SendFound(
+            found.rows.map { row -> SendRow(row.key, row.group, row.kind, row.title.map { FoundPiece(it.words, it.typed) }, row.line) },
+            found.nothing,
+        )
+    }
+
+    override fun sendChoose(key: String) = core.sendChoose(key)
+
+    override fun sendPost() = core.sendPost()
+
+    override fun sendAgain() = core.sendAgain()
+
+    override fun sendBack() = core.sendBack()
+
+    override fun sendClose() = core.sendClose()
+
+    override fun sendHeard() = core.sendHeard()
+
     override suspend fun removeDocument(machine: String, document: String) = guarded { core.removeDocument(machine, document) }
 
     override suspend fun documentTypedIn(machine: String, document: String, from: String): DocumentText =
@@ -195,7 +235,7 @@ class RealPhone(
             DocumentAgainst.Handed -> org.flottille.core.ffi.DocumentAgainst.HANDED
         }
         return guarded { core.documentVersion(machine, document, number, other) }.let { read ->
-            DocumentCompared(read.from?.toLong(), read.to.toLong(), read.said, read.passages.map { it.toPassage() })
+            DocumentCompared(read.from?.toLong(), read.to.toLong(), read.said, read.passages.map { it.toPassage() }, read.origin)
         }
     }
 
@@ -387,7 +427,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                         entry.task.toLong(), entry.work, entry.ledTo.toLong(), entry.at.toLong(),
                         entry.given.map { GivenLine(it.kind, it.text, it.about) },
-                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong(), it.picture, it.name) },
+                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong(), it.picture, it.name, it.ofDocument) },
                         entry.document?.let { DocumentCard(it.document, it.title, it.kind, it.version.toLong(), it.line, it.said, it.newer, it.corrected) },
                         entry.limit?.let { LimitKept(it.at.toLong(), it.ended?.toLong(), it.resumed, it.refused, it.sentence) },
                         entry.waits,
@@ -459,7 +499,26 @@ private fun org.flottille.core.ffi.KnownDocument.toKnown() = KnownDocument(machi
 
 private fun org.flottille.core.ffi.DocumentText.toText() = DocumentText(
     title, author, version.toLong(), byUser, at.toLong(), text, passages.map { it.toPassage() },
-    versions.map { DocumentVersion(it.number.toLong(), it.byUser, it.said, it.at.toLong()) }, lastCopy,
+    versions.map { DocumentVersion(it.number.toLong(), it.byUser, it.said, it.at.toLong()) }, lastCopy, project, origin,
+)
+
+private fun org.flottille.core.ffi.SendView.toSending() = DocumentSend(
+    turn.toLong(), opened.toLong(), place,
+    when (step) {
+        org.flottille.core.ffi.SendStep.CLOSED -> SendStep.Closed
+        org.flottille.core.ffi.SendStep.PROJECT -> SendStep.Project
+        org.flottille.core.ffi.SendStep.ITEM -> SendStep.Item
+        org.flottille.core.ffi.SendStep.TEXT -> SendStep.Text
+    },
+    heading, reading, problem, sentence, text,
+    when (act) {
+        org.flottille.core.ffi.SendAct.SEND -> SendAct.Send
+        org.flottille.core.ffi.SendAct.OPEN -> SendAct.Open
+        org.flottille.core.ffi.SendAct.SHARE -> SendAct.Share
+        org.flottille.core.ffi.SendAct.AGAIN -> SendAct.Again
+        null -> null
+    },
+    actSaid, ready, cancel, url, title, document, said?.let { SendSaid(it.words, it.failed) },
 )
 
 private fun org.flottille.core.ffi.DocumentWords.toWords() = DocumentWords(words, change)

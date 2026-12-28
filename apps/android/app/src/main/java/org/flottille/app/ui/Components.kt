@@ -438,7 +438,10 @@ fun Sheet(
                     Modifier.fillMaxWidth().padding(start = Space.Xl - Space.Xs, end = Space.Sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Label(title, style = Type.Body.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
+                    // A sheet of several steps says each in its turn.
+                    Crossfade(title, Modifier.weight(1f), Motion.spec(Motion.HOVER), label = "sheet title") {
+                        Label(it, style = Type.Body.copy(fontWeight = FontWeight.SemiBold))
+                    }
                     if (aside != null) Label(aside, style = Type.Small, color = palette.faint)
                     IconButton(Icons.Close, "Close", onClose)
                 }

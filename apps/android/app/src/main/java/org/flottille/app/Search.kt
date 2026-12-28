@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +55,7 @@ import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.Found
+import org.flottille.core.FoundPiece
 import org.flottille.core.KnownDocument
 import org.flottille.core.Phone
 import org.flottille.core.PhoneView
@@ -155,6 +157,15 @@ internal fun SearchResults(phone: Phone, view: PhoneView, query: String, now: ()
     }
 }
 
+/** A title found, what was typed of it marked. */
+@Composable
+internal fun foundTitle(pieces: List<FoundPiece>): AnnotatedString {
+    val typed = SpanStyle(color = LocalPalette.current.acc, fontWeight = FontWeight.Medium)
+    return buildAnnotatedString {
+        pieces.forEach { piece -> if (piece.typed) withStyle(typed) { append(piece.words) } else append(piece.words) }
+    }
+}
+
 @Composable
 private fun FoundRow(phone: Phone, view: PhoneView, line: ResultLine.Result, now: Long, modifier: Modifier, onOpen: () -> Unit) {
     val palette = LocalPalette.current
@@ -180,12 +191,7 @@ private fun FoundRow(phone: Phone, view: PhoneView, line: ResultLine.Result, now
             }
         }
         Column(Modifier.weight(1f)) {
-            val title = buildAnnotatedString {
-                found.title.forEach { piece ->
-                    if (piece.typed) withStyle(SpanStyle(color = palette.acc, fontWeight = FontWeight.Medium)) { append(piece.words) } else append(piece.words)
-                }
-            }
-            BasicText(title, style = Type.Body.copy(color = palette.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            BasicText(foundTitle(found.title), style = Type.Body.copy(color = palette.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
             val said = found.line + if (found.at > 0) " · ${since(found.at, now)}" else ""
             Crossfade(said, animationSpec = Motion.spec(Motion.HOVER), label = "found line") {
                 Label(it, style = Type.Small, color = palette.mute)
