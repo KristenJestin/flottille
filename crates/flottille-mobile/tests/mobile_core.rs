@@ -7936,8 +7936,14 @@ async fn a_bot_s_document_asks_for_its_project_first() {
     phone.send_back();
     assert_eq!(phone.send_view().step, SendStep::Project);
 
-    // One whose machines are all off is not offered.
+    // One whose machines are all off is not offered; chosen just before, it says why.
+    phone.send_back();
+    send();
     turned_off(&phone, &laptop).await;
+    phone.send_choose("project-laptop-tools".into());
+    let shown = sending(&phone, |now| now.problem.is_some()).await;
+    let why = shown.problem.unwrap();
+    assert!(why.starts_with("laptop is not linked"), "{why}");
     send();
     assert_eq!(
         found_to_send(&phone, ""),

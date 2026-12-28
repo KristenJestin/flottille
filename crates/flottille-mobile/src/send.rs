@@ -342,7 +342,9 @@ impl Held {
         };
         let answer = match answer {
             Answer::Done(answer) => Ok(answer),
-            Answer::Refused(why) | Answer::Unknown(why) => Err(capital(&why)),
+            Answer::Refused(why) | Answer::Unknown(why) => {
+                Err(as_said(why, open.at.as_ref().map(|at| at.machine.as_str())))
+            }
         };
         let Some(draft) = &mut open.draft else {
             open.items = Some(answer.map(|listed| {
@@ -371,9 +373,9 @@ impl Held {
         }
     }
 
-    /// What became of the comment `number` to `label`: said in the sheet that waits for it, else
-    /// over the page.
-    fn posted(&mut self, number: u64, label: &str, of: &str, answer: Answer) {
+    /// What became of the comment `number` to `label` of `machine`: said in the sheet that waits for
+    /// it, else over the page.
+    fn posted(&mut self, number: u64, machine: &str, label: &str, of: &str, answer: Answer) {
         let (why, unknown) = match answer {
             Answer::Done(_) => {
                 if self.waiting(number).is_some() {
@@ -383,7 +385,7 @@ impl Held {
                 let failed = false;
                 return self.said.push(SendSaid { words, failed });
             }
-            Answer::Refused(why) => (capital(&why), false),
+            Answer::Refused(why) => (as_said(why, Some(machine)), false),
             Answer::Unknown(_) => (words::lost(label), true),
         };
         match self.waiting(number).and_then(|open| open.draft.as_mut()) {
@@ -553,6 +555,14 @@ impl Open {
             place.filter(|_| several),
         ];
         said.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+}
+
+/// Why, as a sentence starts: with the name of `machine` as it is.
+fn as_said(why: String, machine: Option<&str>) -> String {
+    match machine.is_some_and(|machine| why.starts_with(machine)) {
+        true => why,
+        false => capital(&why),
     }
 }
 
@@ -786,7 +796,7 @@ impl Core {
                     *machine != ask.machine || *params != ask.params
                 });
                 sending.keep(held);
-                held.posted(ask.number, &label, &of, answer);
+                held.posted(ask.number, &ask.machine, &label, &of, answer);
             });
         });
     }

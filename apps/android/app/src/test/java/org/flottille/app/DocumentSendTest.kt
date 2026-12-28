@@ -64,11 +64,11 @@ class DocumentSendTest {
     private val origin = "From the document «The week», version 2."
     private val lines = (1..40).map { "Line $it of the week." }
 
-    private fun phone(role: String = "controller", project: String = "", laptop: MachineState = MachineState.Online): FakePhone {
+    private fun phone(role: String = "controller", project: String = ""): FakePhone {
         val phone = FakePhone(
             PhoneView(
                 role = role, name = "pixel",
-                machines = listOf(Machine("laptop", laptop, now)),
+                machines = listOf(Machine("laptop", MachineState.Online, now)),
                 bots = listOf(Bot("laptop", "b1", "Ada", colour = "#4f8cf7", default = true)),
             ),
         )
@@ -133,6 +133,12 @@ class DocumentSendTest {
     private fun shares() {
         tap("document-open:d1")
         tap("document-share")
+    }
+
+    /** The laptop goes off while its document is open. */
+    private fun off(phone: FakePhone) {
+        rule.runOnIdle { phone.state.value = phone.state.value.copy(machines = listOf(Machine("laptop", MachineState.Offline, now))) }
+        rule.waitForIdle()
     }
 
     private val items = DocumentSend(opened = 1, step = SendStep.Item, place = "project-laptop-app", heading = "Send to a ticket or a pull request", cancel = "Cancel", title = "The week", document = "Its text")
@@ -230,8 +236,10 @@ class DocumentSendTest {
     @Test
     fun a_bot_s_document_asks_for_its_project_first() {
         // Another machine may send it: that of the bot is off.
-        val phone = start(phone(laptop = MachineState.Offline))
-        shares()
+        val phone = start(phone())
+        tap("document-open:d1")
+        off(phone)
+        tap("document-share")
         rule.onNodeWithTag("share-send").assertIsEnabled()
         tap("share-send")
         assertEquals(listOf("document laptop::The week:2"), phone.sendAsked)
@@ -241,8 +249,8 @@ class DocumentSendTest {
         tap("send:project-laptop-app")
         assertEquals("choose project-laptop-app", phone.sendAsked.last())
         // What could not be read is asked again.
-        phone.now { items.copy(problem = "Laptop is not linked: its link ended") }
-        rule.onNodeWithTag("send-refused").assertTextEquals("Laptop is not linked: its link ended")
+        phone.now { items.copy(problem = "laptop is not linked: its link ended") }
+        rule.onNodeWithTag("send-refused").assertTextEquals("laptop is not linked: its link ended")
         tap("send-again")
         assertEquals("again", phone.sendAsked.last())
     }
@@ -265,8 +273,10 @@ class DocumentSendTest {
 
     @Test
     fun a_document_whose_machine_is_off_is_not_sent_and_says_so() {
-        val phone = start(phone(project = "app", laptop = MachineState.Offline))
-        shares()
+        val phone = start(phone(project = "app"))
+        tap("document-open:d1")
+        off(phone)
+        tap("document-share")
         rule.onNodeWithTag("share-send").assertIsNotEnabled().assertTextContains("laptop is offline since 14:15: it is sent from there")
         assertTrue(phone.sendAsked.isEmpty())
     }
