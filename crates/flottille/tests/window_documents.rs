@@ -1821,7 +1821,16 @@ fn a_document_of_a_session_whose_machine_is_off_opens_from_its_card(cx: &mut Tes
 
     until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
     is_a_copy(&shell, cx, "server is offline since ");
-    assert!(present(cx, row_id(&there.id)) || width(cx, "session-rail") == 0.);
+    // The line is still once it is there: nothing is drawn, nor asked.
+    for _ in 0..200 {
+        step(&shell, cx);
+    }
+    cx.update(|window, _| window.reset_layout_stats());
+    for _ in 0..200 {
+        step(&shell, cx);
+    }
+    let drawn = cx.update(|window, _| window.layout_stats().frames);
+    assert_eq!(drawn, 0, "frames at rest");
     written_after(&shell, cx, 1, " Or Monday.");
     until(&shell, cx, "it waits", |cx| {
         label(cx, page::STATUS).as_deref() == Some(KEPT)
