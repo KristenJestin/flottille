@@ -350,6 +350,9 @@ pub struct ConversationView {
     /// Where the session may go on, as its menus offer it (`Core::go_on`): empty while there is no
     /// choice, for a bot, and for a machine of before.
     pub rooms: Vec<RoomView>,
+    /// Where the session runs, `Claude · work`, and once another was chosen `Claude · home with its next
+    /// turn`: none while there is no choice.
+    pub runs_on: Option<String>,
 }
 
 /// An account or a provider a session may run on.
@@ -2537,6 +2540,7 @@ impl View {
                         .then(|| words::READ_ONCE_TIDIED.to_owned()),
                     limit: self.bar_of(followed),
                     rooms: rooms_of(followed),
+                    runs_on: usage_limits::runs_said(&followed.rooms),
                 }
             }),
             requests: self

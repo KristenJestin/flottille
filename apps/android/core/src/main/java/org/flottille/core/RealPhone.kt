@@ -362,6 +362,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 deaf = page.deaf,
                 limit = page.limit,
                 rooms = page.rooms.map(FlottilleCore::room),
+                runsOn = page.runsOn,
             )
         },
         requests = requests.map {

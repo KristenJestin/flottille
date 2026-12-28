@@ -2212,7 +2212,7 @@ recreated.
 - **A root session's menu** (#1977): **Session actions** in the page's top bar opens a panel with
   the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
   result is a toast, and an entry for each account and provider the session can go on on
-  (`Continue on Claude · home`, `agent.account`, `design.md` §5.9); a child's page, and a viewer's, have no menu. A pinned session's row has the
+  (`Continue on Claude · home`, `agent.account`, `design.md` §5.9), under where it runs (`Runs on Claude`); a child's page, and a viewer's, have no menu. A pinned session's row has the
   pin after its words.
 - **At a usage limit** (#2575, `design.md` §5.9), a bar unfolds from the composer of a session and of a
   bot, in the window's words and its states (`limit_bar_said`, over `flottille_protocol::limit_bar`, on

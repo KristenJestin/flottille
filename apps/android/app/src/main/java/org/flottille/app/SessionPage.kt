@@ -741,6 +741,11 @@ fun SessionPage(
         ListenRemoval(listening)
         Sheet(visible = menuOpen && menu, title = "Session actions", tag = "session-menu", onClose = { menuOpen = false }) {
             SwitchRow(PIN_ENTRY, on = row?.pinned == true, onChange = { pin(it) }, tag = "pin")
+            page?.runsOn?.let {
+                Crossfade(it, animationSpec = Motion.spec(Motion.HOVER), label = "runs on") { said ->
+                    Label("Runs on $said", Modifier.padding(horizontal = Space.Xl - Space.Xs, vertical = Space.Sm).testTag("session-runs-on"), style = Type.Small, color = palette.mute)
+                }
+            }
             Rooms(page?.rooms.orEmpty(), tag = "session-room") { goOn(it) }
         }
         Sheet(visible = placesOpen && menu, title = "Usage limit reached", tag = "limit-menu", onClose = { placesOpen = false }) {

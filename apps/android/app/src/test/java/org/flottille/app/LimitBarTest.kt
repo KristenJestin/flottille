@@ -354,10 +354,11 @@ class LimitBarTest {
     @Test
     fun a_session_s_own_menu_changes_its_account_with_its_next_turn() {
         val phone = start()
-        update(phone) { it.copy(rooms = listOf(home.copy(detail = "With its next turn · 38% used"))) }
+        update(phone) { it.copy(rooms = listOf(home.copy(detail = "With its next turn · 38% used")), runsOn = "Claude") }
         phone.goesOnSaid = "Continues on Claude · home with its next turn"
         tagged("open-session-menu").performClick()
         rule.waitForIdle()
+        tagged("session-runs-on").assertTextEquals("Runs on Claude")
         rule.onNodeWithTag("session-room:claude:home").assertTextContains("With its next turn · 38% used").performClick()
         rule.waitForIdle()
         assertEquals(listOf("server:a1" to "Claude · home"), phone.wentOn)

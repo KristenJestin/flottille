@@ -349,6 +349,8 @@ data class Conversation(
     val limit: String? = null,
     /** Where the session may go on ([Phone.goOn]); empty while there is no choice, and for a bot. */
     val rooms: List<Room> = emptyList(),
+    /** Where the session runs, and goes with its next turn, in words; none while there is no choice. */
+    val runsOn: String? = null,
 )
 
 /**

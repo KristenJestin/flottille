@@ -6427,6 +6427,8 @@ async fn a_session_goes_on_on_another_account_from_the_phone() {
     let rooms = |phone: &Core| phone.view().conversation.unwrap().rooms;
     let home = rooms(&phone).remove(0);
     assert_eq!(rooms(&phone).len(), 1, "not the one it is on");
+    let runs_on = |view: &ViewState| view.conversation.as_ref().unwrap().runs_on.clone();
+    assert_eq!(runs_on(&phone.view()).as_deref(), Some("Claude"));
     assert_eq!(
         (home.label.as_str(), home.detail.as_str()),
         ("Continue on Claude · home", "38% used")
@@ -6479,11 +6481,15 @@ async fn a_session_goes_on_on_another_account_from_the_phone() {
         "agent.account_pending",
         json!({"agent": "a1", "on": "Claude · home"}),
     );
-    until(&phone, "its way back", |view| {
+    let view = until(&phone, "its way back", |view| {
         let rooms = &view.conversation.as_ref().unwrap().rooms;
         rooms.iter().any(|room| room.label == "Stay on Claude")
     })
     .await;
+    assert_eq!(
+        runs_on(&view).as_deref(),
+        Some("Claude · home with its next turn")
+    );
 
     place.runner.refuse("agent.account", "agent a1 ended");
     let why = go(&home).await.unwrap_err();
