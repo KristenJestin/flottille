@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use flottille_core::question;
 use flottille_protocol::talk::{self, Talk};
+use flottille_protocol::usage_limits;
 use flottille_protocol::work::{self, Row};
 use flottille_protocol::{Event, memory_given};
 use serde_json::Value;
@@ -158,6 +159,12 @@ pub enum Block {
         refused: bool,
         at: u64,
         over: Option<(u64, bool)>,
+    },
+    /// Its work went on in the session `session`, or it goes on with that one's: the words around
+    /// those that open it.
+    WentOn {
+        words: [String; 3],
+        session: String,
     },
     /// Under a message the user wrote while the limit held: it was refused and waits, until the wait
     /// is `over`; so it is from the start, while nobody knows.
@@ -821,6 +828,7 @@ pub fn in_sight(block: &Block) -> bool {
         | Block::Links { .. }
         | Block::TaskCard { .. }
         | Block::Limit { .. }
+        | Block::WentOn { .. }
         | Block::MessageWaits { .. }
         | Block::Compacting { .. } => true,
         Block::Notice { kind, .. } => {
@@ -1446,7 +1454,10 @@ impl Conversation {
         (0..page.blocks.len()).any(|at| {
             let own = matches!(
                 page.blocks[at],
-                Block::Notice { .. } | Block::Limit { .. } | Block::MessageWaits { .. }
+                Block::Notice { .. }
+                    | Block::Limit { .. }
+                    | Block::WentOn { .. }
+                    | Block::MessageWaits { .. }
             );
             !page.is_work(at) && !own
         })
@@ -2173,6 +2184,16 @@ impl Conversation {
             "agent.quota" if data["limited"] == true => {
                 self.limited(data["again_at"].is_u64(), event.at)
             }
+            // It is not over: its line keeps no end, the next one says where the work went.
+            "agent.quota" if data["why"] == "went on elsewhere" => Vec::new(),
+            "agent.went_on" => self.push(Block::WentOn {
+                words: usage_limits::went_on(&text("on")),
+                session: text("to"),
+            }),
+            "agent.went_on_from" => self.push(Block::WentOn {
+                words: usage_limits::went_on_from(data["summary"] == true),
+                session: text("from"),
+            }),
             "agent.quota" => self.limit_over(event.at, data["why"] != "the quota reset"),
             // One line, its summary folded under it: in the row of the step that ran, if any.
             "agent.compacted" => self.end_compaction(Block::Notice {

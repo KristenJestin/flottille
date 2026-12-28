@@ -66,6 +66,7 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "agent.ended",
             "agent.failed",
             "agent.moved",
+            "agent.went_on",
             "agent.replaced",
             "agent.resumed",
             "bot.created",
@@ -118,6 +119,8 @@ const TOUCHES: &[(Lists, &[&str])] = &[
     ),
     // A bot's row says its wait as a session's does.
     (AGENTS.and(BOTS), &["agent.quota"]),
+    // Its work is about to go on elsewhere, or cannot.
+    (AGENTS, &["agent.continue_failed", "agent.continuing"]),
     // A run of a routine is an agent.
     (
         AGENTS.and(ROUTINES),
@@ -238,6 +241,7 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "agent.tools_changed",
             "agent.tools_outdated",
             "agent.tools_reload",
+            "agent.went_on_from",
             "agent.usage",
             "agent.user_message",
             "agent.went_quiet",

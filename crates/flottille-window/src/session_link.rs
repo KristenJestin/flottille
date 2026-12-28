@@ -829,6 +829,10 @@ const TREE_EVENTS: &[&str] = &[
     "agent.compacted",
     // The session waits for its quota's reset, or no longer does.
     "agent.quota",
+    // Its work is about to go on in another session, did, or cannot.
+    "agent.continuing",
+    "agent.went_on",
+    "agent.continue_failed",
     "agent.compaction_failed",
     // A bot tidies its memory, or no longer does: its composer says it.
     "bot.tidying",

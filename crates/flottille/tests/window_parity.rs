@@ -189,6 +189,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("agent stop", Window(&["agent.stop"])),
     ("agent reload-tools", Window(&["agent.reload_tools"])),
     ("agent compact", Window(&["agent.compact"])),
+    ("agent continue", Window(&["agent.continue"])),
+    ("agent waiting", Window(&["agent.waiting"])),
     ("agent resume", Window(&["agent.resume"])),
     ("agent rename", Window(&["agent.rename"])),
     // "Stays open: never closed for inactivity" in the session's menus.

@@ -944,6 +944,17 @@ pub enum Command {
     QuotaTry {
         session: String,
     },
+    /// The work of the session, at its usage limit, goes on in a new one on `account` of `provider`
+    /// (`agent.continue`; no account for a provider that has one).
+    Continue {
+        session: String,
+        provider: String,
+        account: String,
+    },
+    /// What came for the session while it waits at its limit (`agent.waiting`).
+    Waiting {
+        session: String,
+    },
     /// Puts the session in Ask, Auto or Full (`ask`, `auto`, `full`): the user's alone to change.
     SetMode {
         session: String,
@@ -1999,6 +2010,16 @@ pub enum Outcome {
     QuotaTried {
         session: String,
         refused: Option<String>,
+    },
+    /// The session's work is about to go on elsewhere, or the daemon refused with why.
+    Continuing {
+        session: String,
+        refused: Option<String>,
+    },
+    /// What waits for the session, or why it was not read.
+    WaitingRead {
+        session: String,
+        read: Result<Vec<flottille_protocol::usage_limits::Waiting>, String>,
     },
     /// The session's mode was changed, or the daemon refused with why.
     ModeSet {
@@ -5350,6 +5371,34 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::QuotaTried { session, refused }
+        }
+        Command::Continue {
+            session,
+            provider,
+            account,
+        } => {
+            let mut asked = json!({"agent": session, "provider": provider});
+            if !account.is_empty() {
+                asked["account"] = json!(account);
+            }
+            let refused = match ask_alone(connect, "agent.continue", asked, bounds.quick) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::Continuing { session, refused }
+        }
+        Command::Waiting { session } => {
+            let read = ask_alone(
+                connect,
+                "agent.waiting",
+                json!({"agent": session}),
+                bounds.quick,
+            );
+            let read = read.and_then(|answer| answer);
+            Outcome::WaitingRead {
+                session,
+                read: read.map(|answer| flottille_protocol::usage_limits::Waiting::list(&answer)),
+            }
         }
         Command::SetMode { session, mode } => {
             let refused = match ask_alone(

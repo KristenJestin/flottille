@@ -8,19 +8,20 @@ use crate::glyphs;
 use crate::sight::in_sight;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
+use std::f32::consts::FRAC_PI_2;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, PANEL};
 use gpui_design_system::{
-    Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, ReorderGroup, Reorderable,
-    TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette, presence, presence_of,
-    section_label, space, tipped, tipped_when_cut, tree_children,
+    Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, Progress, ReorderGroup,
+    Reorderable, TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette, presence,
+    presence_of, section_label, space, tipped, tipped_when_cut, tree_children, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, TestSupportExt as _, WeakEntity, Window, div, px,
+    Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 
 use crate::end_led::{self, LedEnd};
@@ -603,6 +604,8 @@ pub struct Sidebar {
     /// The usage limits several wait on, each one line for them all.
     limits: Vec<AccountLine>,
     limit_list: Listing<AccountLine>,
+    /// The lines unfolded to the usage of every account, by their key.
+    limits_open: HashSet<String>,
 }
 
 impl Sidebar {
@@ -629,6 +632,7 @@ impl Sidebar {
             loading: true,
             limits: Vec::new(),
             limit_list: Listing::default(),
+            limits_open: HashSet::new(),
         }
     }
 
@@ -637,21 +641,29 @@ impl Sidebar {
     }
 
     pub fn set_limits(&mut self, limits: Vec<AccountLine>, cx: &mut Context<Self>) {
+        self.limits_open
+            .retain(|key| limits.iter().any(|line| &line.key == key));
         self.limits = limits;
         cx.notify();
     }
 
     /// The lines of the usage limits several wait on, each unfolding as a second one waits and
     /// folding away as they go.
-    fn limit_lines(&mut self, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
+    fn limit_lines(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui_kit::AnyElement> {
         let now = cx.background_executor().now();
         let lines = self.limits.iter();
         let lines = lines.map(|line| (line.key.clone(), line.clone()));
         self.limit_list
             .sync(lines.collect::<Vec<_>>(), now, cx.reduce_motion());
         let p = palette(cx);
-        let rows = self.limit_list.rows().map(|row| {
+        let mut drawn = Vec::new();
+        for row in self.limit_list.rows() {
             let line = &row.value;
+            let open = self.limits_open.contains(row.key);
             let part =
                 |part: &str| ElementId::Name(format!("limit-line-{part}-{}", row.key).into());
             let said = format!("{}: {}, {}", line.title, line.who, line.when);
@@ -671,8 +683,55 @@ impl Sidebar {
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(SharedString::from(line.title.clone()));
+            // Where there is room left: one line and its bar for each account.
+            let rooms = line.rooms.iter().map(|room| {
+                let of = format!("{}-{}", room.provider, room.account);
+                let used = room.used_said();
+                div()
+                    .id(part(&format!("room-{of}")))
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .text_size(px(12.))
+                    .text_color(p.mute)
+                    .reads(format!("{}: {used}", room.title))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap(space::SM)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(room.title.clone())),
+                            )
+                            .child(div().flex_none().child(SharedString::from(used))),
+                    )
+                    .children(room.used.map(|used| {
+                        Progress::new(part(&format!("used-{of}")), used as f32 / 100.)
+                            .label(format!("{} used", room.title))
+                    }))
+                    .test_support()
+            });
+            let rooms = presence(
+                part("rooms"),
+                open,
+                div()
+                    .pt(space::SM)
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .children(rooms),
+            );
+            let turned = turning(part("chevron"), open, window, cx);
+            let key = row.key.to_owned();
             let card = div()
                 .id(part("card"))
+                .cursor_pointer()
+                .aria_expanded(open)
                 .px(space::MD)
                 .py(space::SM)
                 .flex()
@@ -680,8 +739,13 @@ impl Sidebar {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(mix(p.line, p.pend, 0.3))
-                .bg(mix(p.side, p.pend, 0.07))
-                .reads(said)
+                .aria_label(SharedString::from(said))
+                .presses(cx.listener(move |this, _, _, cx| {
+                    if !this.limits_open.remove(&key) {
+                        this.limits_open.insert(key.clone());
+                    }
+                    cx.notify();
+                }))
                 .child(
                     div().flex_none().h(px(20.)).flex().items_center().child(
                         gpui_design_system::icon(Icon::Clock)
@@ -693,16 +757,33 @@ impl Sidebar {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(title)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(space::SM)
+                                .child(title.min_w_0())
+                                .child(
+                                    gpui_design_system::icon(Icon::Chevron)
+                                        .size(px(12.))
+                                        .flex_none()
+                                        .text_color(p.faint)
+                                        .with_transformation(Transformation::rotate(radians(
+                                            -FRAC_PI_2 * turned,
+                                        ))),
+                                ),
+                        )
                         .child(small(part("who"), &line.who))
-                        .child(small(part("when"), &line.when)),
-                )
-                .test_support();
+                        .child(small(part("when"), &line.when))
+                        .child(rooms),
+                );
+            let card = hoverable(card, move |d, t| d.bg(mix(p.side, p.pend, 0.07 + 0.05 * t)));
             // The space under it folds away with it.
             let card = div().pb(space::SM).child(card);
-            Item::new(part("item"), row.placement, card).into_any_element()
-        });
-        rows.collect()
+            drawn.push(Item::new(part("item"), row.placement, card).into_any_element());
+        }
+        drawn
     }
 
     /// The projects' rows as the user arranged them.
@@ -1158,7 +1239,7 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         // Shown by machine, the projects' list folds away and the machines' sections come in, and
         // back.
@@ -1168,7 +1249,7 @@ impl Render for Sidebar {
             false => &[],
         };
         let sections = framed(&mut self.section_list, sectioned, "tree-machine", cx);
-        let limits = self.limit_lines(cx);
+        let limits = self.limit_lines(window, cx);
         let arrange = self.arrange.clone();
         let shell = self.shell.clone();
         let adds = self.shell.clone();

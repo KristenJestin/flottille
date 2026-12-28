@@ -2,7 +2,8 @@
 //! daemon whose agent is the fake ACP agent answering with Claude's words: the bar over the
 //! composer with its whole date and the user's choice, a session's and a bot's; the row, short; one
 //! line for the account once several wait; the moment kept in the conversation; the line of a limit
-//! near, closed once; and the setting of Settings, Agents. Each unfolds and folds away, and the
+//! near, closed once; the setting of Settings, Agents; and the session's work going on elsewhere
+//! from the bar, what waits for it and the usage of the other accounts unfolded. Each unfolds and folds away, and the
 //! page rests. No window opens on a screen.
 
 use crate::common;
@@ -30,6 +31,7 @@ fn limit(message: &str) -> Value {
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
+        {"when": "You take it over", "do": [{"say": "I go on."}]},
         {"when": "hello", "do": [
             limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
         {"when": "funds", "do": [limit("Your org is out of usage · add funds to continue")]},
@@ -694,5 +696,213 @@ fn the_app_setting_is_on_by_default_and_the_bar_follows_it(cx: &mut TestAppConte
     let page = open_session(&shell, &id, cx);
     until(&shell, cx, "the bar follows it", |cx| {
         offer(&page, cx) == Some(false)
+    });
+}
+
+/// Another Claude account of the user's, signed in: its sign-in file is there, never read.
+fn account(user: &User, name: &str) {
+    let folder = user.path(&format!("claude-{name}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".credentials.json"), "not even JSON").unwrap();
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": name, "folder": folder}),
+    )
+    .unwrap();
+}
+
+/// Opens the bar's menu and picks its entry `id`.
+fn pick(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    settle(cx);
+    cx.update(|window, cx| window.click("limit-more", cx));
+    until(shell, cx, "the entry", |cx| visible(cx, id));
+    settle(cx);
+    cx.update(|window, cx| window.click(id.to_owned(), cx));
+}
+
+/// The session's page once its work went on in the one of `user`, which opens by itself.
+fn gone_on(
+    user: &User,
+    shell: &Entity<Shell>,
+    id: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<SessionPage> {
+    let next = |user: &User| {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["went_on_in"].as_str().map(str::to_owned)
+    };
+    until(shell, cx, "the new session opens", |cx| {
+        let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
+        let shown = page.map(|page| page.read_with(cx, |page, _| page.id().to_owned()));
+        shown.is_some() && shown == next(user)
+    });
+    session_page(shell, cx)
+}
+
+/// The words of the conversation that say where its work went, or comes from.
+fn went_said(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |page, cx| {
+        let conversation = page.conversation().read(cx);
+        conversation.blocks().iter().find_map(|block| match block {
+            flottille_window::conversation::Block::WentOn { words, .. } => Some(words.concat()),
+            _ => None,
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn the_bar_s_menu_has_the_work_go_on_on_another_account(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, _) = spent(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = open_session(&shell, &id, cx);
+    until(&shell, cx, "the bar", |cx| bar(&page, cx).is_some());
+    settle(cx);
+    // One account: nowhere to go.
+    cx.update(|window, cx| window.click("limit-more", cx));
+    until(&shell, cx, "the menu", |cx| visible(cx, "limit-settings"));
+    assert!(!present(cx, "limit-continue-claude-home"));
+    cx.update(|window, cx| window.click("limit-more", cx));
+    settle(cx);
+
+    account(&user, "home");
+    user.call("agent.quota_resume", json!({"agent": id, "resume": false}))
+        .unwrap();
+    until(&shell, cx, "the choice is read", |cx| {
+        offer(&page, cx) == Some(false)
+    });
+    pick(&shell, cx, "limit-continue-claude-home");
+
+    let next = gone_on(&user, &shell, &id, cx);
+    until(&shell, cx, "it says where it comes from", |cx| {
+        went_said(&next, cx).is_some_and(|said| said.starts_with("Goes on from the first session"))
+    });
+    // Its first message is Flottille's: nobody said it.
+    let said = next.read_with(cx, |page, cx| {
+        format!("{:?}", page.conversation().read(cx).blocks())
+    });
+    assert!(!said.contains("You take it over"), "{said}");
+
+    // The old one says where the work went, and its words open it.
+    let old = open_session(&shell, &id, cx);
+    until(&shell, cx, "the old one says it", |cx| {
+        went_said(&old, cx).as_deref() == Some("Goes on in a new session on Claude · home")
+    });
+    settle(cx);
+    assert!(bar(&old, cx).is_none(), "it waits for nothing");
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn the_work_of_a_session_of_another_machine_goes_on_there(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(user()), user());
+    account(&server.user, "home");
+    let (id, _) = spent(&server.user);
+    let (shell, cx) = window_signing(&pc, cx);
+    let row = flottille_window::model::elsewhere_id("server", &id);
+    until(&shell, cx, "its row", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().elsewhere(&row).is_some())
+    });
+    shell.update_in(cx, |s, window, cx| {
+        s.open(flottille_window::shell::Selection::Session(row), window, cx)
+    });
+    until(&shell, cx, "its bar", |cx| {
+        let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
+        page.is_some_and(|page| bar(&page, cx).is_some())
+    });
+
+    pick(&shell, cx, "limit-continue-claude-home");
+
+    let next = |user: &User| {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["went_on_in"].as_str().map(str::to_owned)
+    };
+    until(&shell, cx, "its machine takes it", |_| {
+        next(&server.user).is_some()
+    });
+    let row = flottille_window::model::elsewhere_id("server", &next(&server.user).unwrap());
+    until(&shell, cx, "the new session is listed here", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().elsewhere(&row).is_some())
+    });
+    gone_on(&server.user, &shell, &id, cx);
+}
+
+#[gpui_kit::test]
+fn what_waits_for_a_limited_session_unfolds(cx: &mut TestAppContext) {
+    let user = user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (id, _) = spent(&user);
+    let (url, authorization) = common::mcp::server_of(&user, 0);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    let wake = mcp.call("wake", json!({"minutes": 20, "why": "look at the export"}));
+    assert!(!wake.error, "{}", wake.text);
+    user.call("test.advance", json!({"ms": 21 * 60_000}))
+        .unwrap();
+    eventually("it waits", || quota(&user, &id)["waiting"] == 1);
+    let (shell, cx) = window(&user, cx);
+    let _page = open_session(&shell, &id, cx);
+    until(&shell, cx, "it is counted", |cx| {
+        label(cx, "limit-waiting").as_deref() == Some("1 thing waits for it")
+    });
+    settle(cx);
+    assert!(!present(cx, "limit-waiting-list"), "folded");
+
+    cx.update(|window, cx| window.click("limit-waiting", cx));
+
+    until(&shell, cx, "the list", |cx| {
+        present(cx, "limit-waiting-list")
+    });
+    settle(cx);
+    let key = user.call("agent.waiting", json!({"agent": id})).unwrap()["waiting"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let row = label(cx, &format!("limit-waiting-row-{key}")).unwrap();
+    assert!(
+        row.starts_with("News: the timer: look at the export"),
+        "{row}"
+    );
+    cx.update(|window, cx| window.click("limit-waiting", cx));
+    until(&shell, cx, "it folds away", |cx| {
+        one_frame(cx);
+        !present(cx, "limit-waiting-list")
+    });
+}
+
+#[gpui_kit::test]
+fn the_other_accounts_usage_is_said_under_the_limited_one(cx: &mut TestAppContext) {
+    let user = user();
+    account(&user, "home");
+    let (id, _) = spent(&user);
+    let other = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for id in [&id, &other] {
+        eventually("the wait", || quota(&user, id).is_object());
+    }
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the account's line", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().limits.len() == 1)
+    });
+    settle(cx);
+    let key = shell.read_with(cx, |s, _| s.snapshot().limits[0].key.clone());
+    let room = |account: &str| format!("limit-line-room-claude-{account}-{key}");
+    assert!(!present(cx, &room("home")), "folded");
+
+    cx.update(|window, cx| window.click(format!("limit-line-card-{key}"), cx));
+    settle(cx);
+
+    assert_eq!(label(cx, &room("Default")).as_deref(), Some("Claude: 100%"));
+    // Nobody ran on it since Flottille started: said, never guessed.
+    assert_eq!(
+        label(cx, &room("home")).as_deref(),
+        Some("Claude · home: not known yet")
+    );
+    cx.update(|window, cx| window.click(format!("limit-line-card-{key}"), cx));
+    until(&shell, cx, "it folds away", |cx| {
+        one_frame(cx);
+        !present(cx, &room("home"))
     });
 }

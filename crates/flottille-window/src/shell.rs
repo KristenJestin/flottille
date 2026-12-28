@@ -2006,6 +2006,8 @@ impl Shell {
                 self.show(merged, window, cx);
             }
         }
+        // A session just made on another machine is in what was read of it.
+        self.reopen_now(window, cx);
     }
 
     /// The machines whose ended sessions are not listed, in one line of "Ended".
@@ -5756,6 +5758,18 @@ impl Shell {
                     limit.update(cx, |limit, cx| limit.tried(refused, cx));
                 }
             }
+            Outcome::Continuing { session, refused } => {
+                if let Some(reply) = self.replies.get(&self.row_answered(&session)) {
+                    let limit = reply.read(cx).limit().clone();
+                    limit.update(cx, |limit, cx| limit.continuing(refused, cx));
+                }
+            }
+            Outcome::WaitingRead { session, read } => {
+                if let Some(reply) = self.replies.get(&self.row_answered(&session)) {
+                    let limit = reply.read(cx).limit().clone();
+                    limit.update(cx, |limit, cx| limit.waiting_read(read, cx));
+                }
+            }
             Outcome::ModeSet { session, refused } => {
                 if let Some(reply) = self.replies.get(&self.row_answered(&session)) {
                     let mode = reply.read(cx).mode.clone();
@@ -7566,6 +7580,24 @@ impl Shell {
             None => id.to_owned(),
         };
         self.show_session(&row, window, cx);
+    }
+
+    /// Shows the session `id` of `machine`, just made, for what says so with no window at hand: now
+    /// when it is listed already, else once the daemon's next read has it.
+    pub fn show_made(&mut self, id: &str, machine: Option<&str>, cx: &mut Context<Self>) {
+        let row = match machine {
+            Some(machine) => crate::model::elsewhere_id(machine, id),
+            None => id.to_owned(),
+        };
+        self.reopen = Some((Selection::Session(row), None));
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, cx| {
+                    this.update(cx, |shell, cx| shell.reopen_now(window, cx))
+                });
+            }
+        });
     }
 
     /// The page shown, named for [`Shell::reopen`]: `session:<id>`, `project:<name>`,

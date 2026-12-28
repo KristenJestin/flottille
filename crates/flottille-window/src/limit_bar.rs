@@ -5,28 +5,33 @@
 //!
 //! What moves: the bar unfolds from the composer and folds back into it, its last words with it;
 //! its ground, its edge and its icon's ink go from one state to another, and its words and its
-//! button fade in as they change. What waits is one line over it, which comes and goes the same.
+//! button fade in as they change. What waits is one line over it, which comes and goes the same, and
+//! unfolds to the list of it, whose rows come and go one by one.
+//!
+//! Its menu names each account and each provider the session's work can go on in (#2573): chosen, the
+//! bar says so while the summary is written, then the new session opens.
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
 use std::rc::Rc;
 use std::time::Duration;
 
 use flottille_protocol::Event;
 use flottille_protocol::usage_limits::{
-    self, Clock, DONT_RESUME, LIFTED, Near, RESET, RESUME, RESUMING, TRY_NOW, Wait,
+    self, Clock, DONT_RESUME, LIFTED, Near, RESET, RESUME, RESUMING, Room, TRY_NOW, Wait, Waiting,
 };
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Icon, Menu, Toast, Type as _, changing, fade, icon, palette, presence, presence_of,
-    space, tipped_when_cut, toast,
+    Button, Icon, Item, Listing, Menu, Toast, Type as _, changing, fade, hoverable, icon, palette,
+    presence, presence_of, space, tipped_when_cut, toast, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Task,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 
 use crate::a11y::Told as _;
@@ -38,6 +43,14 @@ use crate::state::{AgentState, StateIcon, Status};
 
 /// How long the bar says that the limit is over.
 const OVER: Duration = Duration::from_millis(1700);
+/// The icon of each place its work can go on in, each its own; one past them has none.
+const PLACES: [Icon; 5] = [
+    Icon::Change,
+    Icon::Lucide("circle-user-round"),
+    Icon::Lucide("arrow-right-left"),
+    Icon::Lucide("users-round"),
+    Icon::Lucide("route"),
+];
 /// Narrower than this, what follows the title goes under it.
 const NARROW: f32 = 560.;
 
@@ -108,6 +121,14 @@ pub struct LimitBar {
     /// What was last drawn, which folds away with the bar.
     last: Option<Line>,
     menu: Entity<Menu>,
+    /// The places the menu names, as it was last made.
+    offered: Vec<Room>,
+    /// The place asked, until the work went on there or could not.
+    going: Option<String>,
+    /// What waits is unfolded, what of it was read, and how many there were then.
+    unfolded: bool,
+    waiting: Listing<Waiting>,
+    read: Option<u64>,
     spinner: Entity<StateIcon>,
     folding: Option<Task<()>>,
 }
@@ -120,21 +141,7 @@ impl LimitBar {
         width: Rc<Cell<Pixels>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = shell.clone();
-        let menu = cx.new(|cx| {
-            Menu::new("limit-more", "More", cx).entry(
-                "limit-settings",
-                "Usage limit settings",
-                Some(Icon::Settings),
-                move |window, cx| {
-                    settings
-                        .update(cx, |shell, cx| {
-                            shell.open_settings_at(Reveal::Sessions, window, cx)
-                        })
-                        .ok();
-                },
-            )
-        });
+        let menu = Self::menu_of(&[], &shell, cx);
         let status = cx.new(|_| Status::new(AgentState::Running));
         Self {
             asks,
@@ -150,9 +157,184 @@ impl LimitBar {
             asked: None,
             last: None,
             menu,
+            offered: Vec::new(),
+            going: None,
+            unfolded: false,
+            waiting: Listing::default(),
+            read: None,
             spinner: cx.new(|cx| StateIcon::new(status, cx)),
             folding: None,
         }
+    }
+
+    /// The bar's menu: a place each for the session's work to go on in, then its settings.
+    fn menu_of(
+        offered: &[Room],
+        shell: &WeakEntity<Shell>,
+        cx: &mut Context<Self>,
+    ) -> Entity<Menu> {
+        let this = cx.entity().downgrade();
+        let settings = shell.clone();
+        cx.new(|cx| {
+            let mut menu = Menu::new("limit-more", "More", cx);
+            for (at, room) in offered.iter().enumerate() {
+                let (label, detail) = room.entry();
+                let id = format!("limit-continue-{}-{}", room.provider, room.account);
+                let (this, room) = (this.clone(), room.clone());
+                menu = menu
+                    .entry(
+                        SharedString::from(id),
+                        label,
+                        PLACES.get(at).copied(),
+                        move |_, cx| {
+                            this.update(cx, |this, cx| this.go_on(&room, cx)).ok();
+                        },
+                    )
+                    .detail(detail);
+            }
+            menu.entry(
+                "limit-settings",
+                "Usage limit settings",
+                Some(Icon::Settings),
+                move |window, cx| {
+                    settings
+                        .update(cx, |shell, cx| {
+                            shell.open_settings_at(Reveal::Sessions, window, cx)
+                        })
+                        .ok();
+                },
+            )
+        })
+    }
+
+    fn go_on(&mut self, room: &Room, cx: &mut Context<Self>) {
+        if self.going.is_some() {
+            return;
+        }
+        self.going = Some(room.title.clone());
+        self.asks.send(Command::Continue {
+            session: self.session.clone(),
+            provider: room.provider.clone(),
+            account: room.account.clone(),
+        });
+        cx.notify();
+    }
+
+    /// The daemon's answer: its events say what comes of it, unless it refused.
+    pub fn continuing(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
+        if let Some(why) = refused {
+            self.not_continued(why, cx);
+        }
+    }
+
+    fn not_continued(&mut self, why: String, cx: &mut Context<Self>) {
+        self.going = None;
+        toast(Toast::failure("Not continued elsewhere").detail(why), cx);
+        cx.notify();
+    }
+
+    /// Whether the work that just went on elsewhere was asked from here: said once.
+    pub(crate) fn take_asked(&mut self) -> bool {
+        self.going.take().is_some()
+    }
+
+    fn unfold(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.unfolded = open;
+        self.read = None;
+        self.read_waiting();
+        cx.notify();
+    }
+
+    /// Reads what waits, while it is unfolded and is not what was read.
+    fn read_waiting(&mut self) {
+        let now = self.wait.as_ref().map(|wait| wait.waiting);
+        if self.unfolded && now.is_some_and(|now| now > 0) && now != self.read {
+            self.read = now;
+            self.asks.send(Command::Waiting {
+                session: self.session.clone(),
+            });
+        }
+    }
+
+    /// What waits, as the daemon lists it.
+    pub fn waiting_read(&mut self, read: Result<Vec<Waiting>, String>, cx: &mut Context<Self>) {
+        match read {
+            Ok(things) => {
+                let now = cx.background_executor().now();
+                let things = things.into_iter().map(|thing| (thing.id.clone(), thing));
+                self.waiting.sync(things, now, cx.reduce_motion());
+            }
+            Err(why) => {
+                self.unfolded = false;
+                self.read = None;
+                toast(Toast::failure("What waits was not read").detail(why), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// What waits, unfolded: who or what each thing is from, its first words and when it came.
+    fn waiting_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let clock = clock_now();
+        let mut rows = Vec::new();
+        for row in self.waiting.rows() {
+            let thing = &row.value;
+            let part = |part: &str| {
+                gpui_kit::ElementId::Name(format!("limit-waiting-{part}-{}", row.key).into())
+            };
+            let when = thing.when(&clock);
+            let said = SharedString::from(thing.said.clone());
+            let line = div()
+                .id(part("row"))
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .py(space::XS)
+                .text_size(px(12.5))
+                .reads(format!("{}: {}, {when}", thing.who, thing.said))
+                .child(
+                    div()
+                        .flex_none()
+                        .medium()
+                        .text_color(p.text)
+                        .child(SharedString::from(thing.who.clone())),
+                )
+                .child(tipped_when_cut(
+                    div()
+                        .id(part("said"))
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(p.mute)
+                        .child(said.clone()),
+                    said,
+                    window,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(p.faint)
+                        .child(SharedString::from(when)),
+                )
+                .test_support();
+            rows.push(Item::new(part("item"), row.placement, line));
+        }
+        div()
+            .id("limit-waiting-list")
+            .w_full()
+            .px(space::MD)
+            .py(space::XS)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.card)
+            .children(rows)
+            .test_support()
+            .into_any_element()
     }
 
     /// It is a bot's: what came waits for it by its name.
@@ -188,8 +370,19 @@ impl LimitBar {
         if wait.is_some() {
             self.kept = wait.clone();
         }
+        let offered: Vec<Room> = wait
+            .iter()
+            .flat_map(|wait| wait.accounts.iter().filter(|room| room.continues))
+            .cloned()
+            .collect();
+        // Never under the pointer: an open menu keeps the places it opened with.
+        if offered != self.offered && !self.menu.read(cx).is_open() {
+            self.menu = Self::menu_of(&offered, &self.shell, cx);
+            self.offered = offered;
+        }
         self.wait = wait;
         self.near = near;
+        self.read_waiting();
         if (self.wait.clone(), self.near.clone(), self.news) != before {
             cx.notify();
         }
@@ -217,8 +410,17 @@ impl LimitBar {
                 Some("resumed") if unsure => self.tries(cx),
                 Some("resumed") => self.over(early, true, cx),
                 Some("a turn ran" | "the quota reset") => self.over(early, false, cx),
+                // Its work goes on in another session: nothing is over, and nothing is left to say.
+                Some("went on elsewhere") => {
+                    (self.wait, self.kept, self.news) = (None, None, None);
+                    cx.notify();
+                }
                 _ => {}
             },
+            "agent.continue_failed" if self.going.is_some() => {
+                let why = data["reason"].as_str().unwrap_or_default().to_owned();
+                self.not_continued(why, cx);
+            }
             "agent.message" | "agent.thought" | "agent.tool_call" if trying => {
                 self.over(early, false, cx);
             }
@@ -365,6 +567,13 @@ impl LimitBar {
             None => {}
         }
         if let Some(wait) = &self.wait {
+            // Asked here, or from another window.
+            if let Some(there) = self.going.as_ref().or(wait.continuing.as_ref()) {
+                return Some(Line {
+                    trying: true,
+                    ..plain(wait.title().to_owned(), wait.continuing(there))
+                });
+            }
             let mut wait = wait.clone();
             wait.resume = self.choice().unwrap_or(wait.resume);
             let ends = match self.choice() {
@@ -522,7 +731,12 @@ impl Render for LimitBar {
             .as_ref()
             .and_then(|wait| wait.waiting_said(&self.whom))
             .map(SharedString::from);
-        let ink = palette(cx).mute;
+        let (ink, lit) = (palette(cx).mute, palette(cx).text);
+        let unfolded = self.unfolded;
+        let turned = turning("limit-waiting-chevron", unfolded, window, cx);
+        let listed = unfolded && waiting.is_some() && !self.waiting.is_empty();
+        let list = self.waiting_list(window, cx);
+        let this = cx.entity().downgrade();
         let drawn = match self.last.clone() {
             Some(line) => self.drawn(&line, window, cx),
             None => div().into_any_element(),
@@ -535,18 +749,38 @@ impl Render for LimitBar {
                     .pb(space::SM)
                     .flex()
                     .justify_center()
-                    .text_size(px(12.5))
-                    .text_color(ink)
-                    .child(changing("limit-waiting-words", said, |said| {
-                        div()
+                    .child(changing("limit-waiting-words", said, move |said| {
+                        let line = div()
                             .id("limit-waiting")
-                            .reads(said.clone())
+                            .aria_label(said.clone())
+                            .aria_expanded(unfolded)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(space::XS)
+                            .text_size(px(12.5))
                             .child(said)
-                            .test_support()
+                            .child(
+                                icon(Icon::Chevron)
+                                    .size(px(12.))
+                                    .text_color(ink)
+                                    .with_transformation(Transformation::rotate(radians(
+                                        -FRAC_PI_2 * turned,
+                                    ))),
+                            )
+                            .presses(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.unfold(!unfolded, cx)).ok();
+                            });
+                        hoverable(line, move |d, t| d.text_color(mix(ink, lit, t)))
                             .into_any_element()
                     }))
                     .into_any_element()
             }))
+            .child(presence(
+                "limit-waiting-block",
+                listed,
+                div().pb(space::SM).child(list),
+            ))
             .child(presence("limit-bar-block", shown, drawn))
     }
 }

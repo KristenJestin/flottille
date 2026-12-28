@@ -3411,6 +3411,22 @@ impl SessionPage {
                     if event.data["agent"].as_str() == Some(reply.session()) {
                         let limit = reply.limit().clone();
                         limit.update(cx, |limit, cx| limit.hear(&event, cx));
+                        // Asked from this page, which the user still looks at: it opens.
+                        if event.name == "agent.went_on"
+                            && limit.update(cx, |limit, _| limit.take_asked())
+                            && let Some(made) = event.data["to"].as_str()
+                        {
+                            let (shell, machine) = (self.shell.clone(), self.machine.clone());
+                            let made = made.to_owned();
+                            // The shell may be the one that hands this event.
+                            cx.defer(move |cx| {
+                                shell
+                                    .update(cx, |shell, cx| {
+                                        shell.show_made(&made, machine.as_deref(), cx)
+                                    })
+                                    .ok();
+                            });
+                        }
                     }
                 }
                 let (conversation, this) = (self.conversation.clone(), &*self);
@@ -12369,6 +12385,52 @@ impl Row {
                     .child(changing(id("limit-said"), said, |said| {
                         div().child(said).into_any_element()
                     }))
+                    .child(rule())
+                    .test_support()
+                    .into_any_element()
+            }
+            Block::WentOn { words, session } => {
+                let said = SharedString::from(words.concat());
+                let rule = || div().flex_1().h(px(1.)).bg(p.line);
+                let page = self.page.upgrade();
+                let session = session.clone();
+                let link = hoverable(
+                    div()
+                        .id(id("went-on-link"))
+                        .cursor_pointer()
+                        .underline()
+                        .aria_label(SharedString::from(words[1].clone()))
+                        .child(SharedString::from(words[1].clone()))
+                        .presses(move |_, window, cx| {
+                            let Some(page) = &page else { return };
+                            let (shell, machine) = {
+                                let page = page.read(cx);
+                                (page.shell.clone(), page.machine.clone())
+                            };
+                            shell
+                                .update(cx, |shell, cx| {
+                                    shell.show_session_on(&session, machine.as_deref(), window, cx)
+                                })
+                                .ok();
+                        }),
+                    move |d, t| d.text_color(mix(p.mute, p.text, t)),
+                );
+                div()
+                    .id(id("went-on"))
+                    .flex()
+                    .items_center()
+                    .gap(space::MD)
+                    .text_size(px(12.))
+                    .text_color(p.faint)
+                    .reads(said)
+                    .child(rule())
+                    .child(
+                        div()
+                            .flex()
+                            .child(div().child(SharedString::from(words[0].clone())))
+                            .child(link)
+                            .child(div().child(SharedString::from(words[2].clone()))),
+                    )
                     .child(rule())
                     .test_support()
                     .into_any_element()

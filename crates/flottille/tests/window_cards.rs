@@ -530,6 +530,7 @@ fn waits_for_the_user(block: &Block) -> bool {
         | Block::TaskCard { .. }
         | Block::GivenAnswers { .. }
         | Block::Limit { .. }
+        | Block::WentOn { .. }
         | Block::MessageWaits { .. }
         | Block::Answered { .. } => false,
     }
