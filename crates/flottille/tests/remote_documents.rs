@@ -1185,18 +1185,21 @@ fn a_correction_just_made_there_is_in_the_copy_before_its_text_is_back() {
     let mine = PLAN.replace("on Friday", "on Thursday");
     let params = json!({"document": id, "from": PLAN, "text": mine});
 
-    let answer = pc.raw(&signed(
-        &pc.device(),
-        "1",
-        "server",
-        "document.edit",
-        params,
-    ));
+    let line = signed(&pc.device(), "1", "server", "document.edit", params);
+
+    let answer = pc.raw(&line);
 
     assert!(answer["result"]["waits"].is_null(), "{answer}");
     assert_eq!(text(&pc, &id).as_deref(), Some(mine.as_str()));
     let on_its_way = |document: &Value| (document["waiting"].clone(), document["taken"].clone());
     assert_eq!(on_its_way(&listed(&pc)[0]), (json!(1), json!(1)));
+    // By the number of its request too, which a phone looks for.
+    let request: flottille_link::Request = serde_json::from_str(&line).unwrap();
+    let number: String = (request.signed.nonce.0.iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let shown = pc.user.call("document.show", json!({"document": id}));
+    assert_eq!(shown.unwrap()["holds"], json!([number]));
     // The machine goes off before its text came: the copy still says it.
     hub.stop();
     pc.wait_for("server", "offline");
