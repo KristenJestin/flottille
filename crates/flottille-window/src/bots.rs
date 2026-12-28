@@ -2937,7 +2937,7 @@ impl BotSettings {
         Some(
             Field::new("bot-settings-account-field", "Account", select)
                 .trailing(used)
-                .hint("It goes on there at once, or once its turn ended.")
+                .hint("It goes on there with its next turn, at once when something waits.")
                 .into_any_element(),
         )
     }

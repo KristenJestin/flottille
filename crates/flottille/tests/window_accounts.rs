@@ -450,4 +450,24 @@ fn a_late_answer_does_not_close_an_account_form_opened_since(cx: &mut TestAppCon
         toasts(&shell, cx).contains(&"New sessions start on Work".to_owned())
     });
     assert_eq!(held(cx), kept);
+    // The bots that name no account follow the active one: said when there is one.
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+    )
+    .unwrap();
+    until(&shell, cx, "Work is the active one", |cx| {
+        section.read_with(cx, |s, _| {
+            let listed = s.accounts().unwrap_or_default();
+            listed.iter().any(|one| one.name == "Work" && one.active)
+        })
+    });
+    section.update(cx, |s, cx| s.choose("Default", cx));
+    until(&shell, cx, "the bots that follow are said", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let toasts = s.toasts().read(cx);
+            let mut lines = toasts.toasts().filter_map(|toast| toast.second_line());
+            lines.any(|line| line.contains("bots on the active one follow"))
+        })
+    });
 }

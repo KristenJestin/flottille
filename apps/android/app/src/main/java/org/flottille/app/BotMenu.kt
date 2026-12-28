@@ -550,7 +550,7 @@ private fun BotSettingsSheet(
                     }
                 }
                 if (settings.accounts.isNotEmpty()) {
-                    Section("Account", "It goes on there at once, or once its turn ended.", Modifier.testTag("bot-settings-account")) {
+                    Section("Account", "It goes on there with its next turn, at once when something waits.", Modifier.testTag("bot-settings-account")) {
                         ChoiceRows(settings.accounts, 1, ::accountSaid, { it.name == asked.account }, { asked.account = it.name }, enabled = enabled)
                     }
                 }
