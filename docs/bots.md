@@ -527,7 +527,13 @@ task, but a note, a memory or a routine.
 - **Its card**: the first change that starts work on it (a state past `to do`, a session
   attached) posts the task's card in the bot's conversation (`bot.task_card`); the card is drawn
   from the task as it is now, so it updates in place. **A drop is said** in the conversation, one
-  line: `Dropped "Add the export": the ticket was closed as a duplicate` (`bot.task_dropped`).
+  quiet line (`bot.task_dropped`, #2642): `Removed from the tasks: Add the export`, the task's short
+  title, which a click unfolds to the reason, the task's tickets and pull requests in their short
+  form and the button **Put it back**. That sends the bot a message of the user's, `Put the task
+  "<title>" back in your tasks.`, by the way the composer sends one (to the bot's machine); the bot
+  reopens it (`bot_task` `reopen`) and takes up its watches again. Once the task is open again, or
+  done since, the line says `Back in the tasks: …` or `Done since: …` and has no button; one whose
+  task is no longer known has its reason and no button. The event's `line` stays for older clients.
 - **`bot.tasks`** reads them, on the bot's machine: the open ones and the history;
   `bot_task.changed` says each change (`docs/events.md`).
 

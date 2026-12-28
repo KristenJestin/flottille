@@ -416,15 +416,242 @@ fn a_task_dropped_is_said_in_one_line_and_leaves_the_rail(cx: &mut TestAppContex
     until(&shell, cx, "the line saying the drop", |cx| {
         cx.update(|window, _| {
             window
-                .try_find_by_label(
-                    "Dropped \"Add the export\": the ticket was closed as a duplicate",
-                )
+                .try_find_by_label("Removed from the tasks: Add the export")
                 .is_some()
         })
     });
     // Neither is in the rail's open tasks: the conversation is their history.
     assert!(!present(cx, task_line_id(done)));
     assert!(!present(cx, task_line_id(dropped)));
+}
+
+/// The number of the row that holds the line of a dropped task, once it is drawn.
+fn dropped_row(cx: &mut VisualTestContext) -> Option<usize> {
+    (0..80).find(|at| present(cx, format!("row-{at}-dropped-toggle")))
+}
+
+/// The id of a part of the line of a dropped task.
+fn dropped(cx: &mut VisualTestContext, part: &str) -> String {
+    let at = dropped_row(cx).expect("the line of a dropped task");
+    format!("row-{at}-dropped-{part}")
+}
+
+/// A bot with its task "SHOP-179 – Alert when the API is down" dropped, the reason `On hold until
+/// March, asked by Noor`: the task's number.
+fn dropped_ticket_task(mcp: &Mcp) -> u64 {
+    let id = add(mcp, "SHOP-179 – Alert when the API is down");
+    update(mcp, id, json!({"ticket": "SHOP-179"}));
+    update(
+        mcp,
+        id,
+        json!({"state": "dropped", "reason": "On hold until March, asked by Noor"}),
+    );
+    id
+}
+
+fn prompts_saying(user: &User, bot: &str, said: &str) -> usize {
+    user.call("agent.show", json!({"agent": bot})).unwrap()["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["name"] == "agent.prompted")
+        .filter(|event| {
+            event["data"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(said))
+        })
+        .count()
+}
+
+const PUT_BACK: &str = "Put the task \"SHOP-179 – Alert when the API is down\" back in your tasks.";
+
+#[gpui_kit::test]
+fn a_dropped_task_is_one_line_with_its_short_title_folded_at_first(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    dropped_ticket_task(&mcp);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "the line saying the drop", |cx| {
+        dropped_row(cx).is_some()
+    });
+    settle(&shell, cx);
+    let line = dropped(cx, "toggle");
+    assert_eq!(
+        label(cx, line).as_deref(),
+        Some("Removed from the tasks: Alert when the API is down")
+    );
+    // Folded: neither its reason nor its button, and nothing of the line it was.
+    let (why, button) = (dropped(cx, "why"), dropped(cx, "put-back"));
+    assert!(!present(cx, why));
+    assert!(!present(cx, button));
+    assert!(cx.update(|window, _| window.try_find_by_label("Dropped \"SHOP-179").is_none()));
+}
+
+#[gpui_kit::test]
+fn a_click_unfolds_the_reason_and_the_references_of_a_dropped_task_and_a_second_folds_them(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let task = dropped_ticket_task(&mcp);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "the line saying the drop", |cx| {
+        dropped_row(cx).is_some()
+    });
+    settle(&shell, cx);
+    let toggle = dropped(cx, "toggle");
+    click(&shell, cx, toggle.clone());
+    let why = dropped(cx, "why");
+    until(&shell, cx, "its reason", |cx| present(cx, why.clone()));
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, why.clone()).as_deref(),
+        Some("On hold until March, asked by Noor · SHOP-179")
+    );
+    assert!(present(
+        cx,
+        flottille_window::bot_tasks::dropped_ref_id(task, "SHOP-179")
+    ));
+    let button = dropped(cx, "put-back");
+    assert_eq!(label(cx, button.clone()).as_deref(), Some("Put it back"));
+
+    click(&shell, cx, toggle);
+    until(&shell, cx, "it folds away", |cx| !present(cx, why.clone()));
+    assert!(!present(cx, button));
+}
+
+#[gpui_kit::test]
+fn put_it_back_sends_the_bot_the_message_once_a_double_click_included(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, mcp) = bot(&user);
+    let task = dropped_ticket_task(&mcp);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "the line saying the drop", |cx| {
+        dropped_row(cx).is_some()
+    });
+    let toggle = dropped(cx, "toggle");
+    click(&shell, cx, toggle);
+    let button = dropped(cx, "put-back");
+    until(&shell, cx, "its button", |cx| present(cx, button.clone()));
+    cx.update(|window, cx| {
+        window.double_click(button.clone(), cx);
+    });
+    settle(&shell, cx);
+    eventually("the message reaches the bot", || {
+        prompts_saying(&user, &id, PUT_BACK) > 0
+    });
+    settle(&shell, cx);
+    assert_eq!(prompts_saying(&user, &id, PUT_BACK), 1);
+
+    // The bot reopens it (`bot_task reopen`): the line says so.
+    let reopened = mcp.call("bot_task", json!({"action": "reopen", "task": task}));
+    assert!(!reopened.error, "{}", reopened.text);
+    until(&shell, cx, "the task back", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find_by_label("Back in the tasks: Alert when the API is down")
+                .is_some()
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_task_open_again_says_back_in_the_tasks_with_no_button_and_done_since_once_done(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let task = dropped_ticket_task(&mcp);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "the line saying the drop", |cx| {
+        dropped_row(cx).is_some()
+    });
+    let toggle = dropped(cx, "toggle");
+    click(&shell, cx, toggle);
+    let button = dropped(cx, "put-back");
+    until(&shell, cx, "its button", |cx| present(cx, button.clone()));
+
+    let reopened = mcp.call("bot_task", json!({"action": "reopen", "task": task}));
+    assert!(!reopened.error, "{}", reopened.text);
+    let line = dropped(cx, "toggle");
+    until(&shell, cx, "it says it is back, with no reload", |cx| {
+        label(cx, line.clone()).as_deref() == Some("Back in the tasks: Alert when the API is down")
+    });
+    until(&shell, cx, "its button folds away", |cx| {
+        !present(cx, button.clone())
+    });
+    // Its reason and its references stay under the click.
+    let why = dropped(cx, "why");
+    assert!(present(cx, why));
+
+    update(
+        &mcp,
+        task,
+        json!({"state": "done", "proof": "https://forge.example/app/pull/7"}),
+    );
+    until(&shell, cx, "it says it is done since", |cx| {
+        label(cx, line.clone()).as_deref() == Some("Done since: Alert when the API is down")
+    });
+    assert!(!present(cx, button.clone()));
+}
+
+#[gpui_kit::test]
+fn a_dropped_task_of_a_bot_on_another_machine_is_the_same_line_and_the_message_goes_there(
+    cx: &mut TestAppContext,
+) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let server_user = User::with_fake_agent();
+    server_user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(User::with_fake_agent()), server_user);
+    std::fs::write(pc.user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let folder = server.user.path("work/app");
+    server.user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    server.user.git(&folder, &["add", "README.md"]);
+    server
+        .user
+        .git(&folder, &["commit", "--quiet", "-m", "start"]);
+    server
+        .user
+        .call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let (id, mcp) = bot(&server.user);
+    let (shell, cx) = crate::window_bot_conversation::window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot", |cx| {
+        shell.read_with(cx, |shell, _| {
+            shell
+                .snapshot()
+                .bots
+                .iter()
+                .any(|bot| bot.id == id && bot.machine.as_deref() == Some("server"))
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&id, window, cx));
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    dropped_ticket_task(&mcp);
+    until(&shell, cx, "the line saying the drop", |cx| {
+        dropped_row(cx).is_some()
+    });
+    let line = dropped(cx, "toggle");
+    assert_eq!(
+        label(cx, line.clone()).as_deref(),
+        Some("Removed from the tasks: Alert when the API is down")
+    );
+    click(&shell, cx, line);
+    let button = dropped(cx, "put-back");
+    until(&shell, cx, "its button", |cx| present(cx, button.clone()));
+    click(&shell, cx, button);
+    // The message reaches the bot where it runs, once.
+    eventually("the message reaches the bot of the other machine", || {
+        prompts_saying(&server.user, &id, PUT_BACK) > 0
+    });
+    assert_eq!(prompts_saying(&server.user, &id, PUT_BACK), 1);
 }
 
 /// The fades of `ids` over the frames from now, each frame's.

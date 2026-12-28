@@ -62,7 +62,10 @@ data class Entry(
     val summary: String = "",
     /** The paths of files an `agent` entry writes that its machine said are of the session's place: links. */
     val files: List<FileLink> = emptyList(),
-    /** The task a bot's `task` entry (its card, drawn from the task as it is now) or `dropped` line is of; 0 for the rest. */
+    /**
+     * The task a bot's `task` entry (its card, drawn from the task as it is now) or `dropped` line is of; 0 for the rest.
+     * A `dropped` entry says its one line in [summary] (what its task is now) and its reason in [text].
+     */
     val task: Long = 0,
     /** A bot's work, as the window decides it: its page draws it only with "Show its work" on. */
     val work: Boolean = false,
@@ -186,6 +189,8 @@ data class Task(
     val waitsFor: Blocked? = null,
     /** The page of each of [tickets] and [pulls] that is known, by its words. */
     val pages: Map<String, String> = emptyMap(),
+    /** What Put it back of its dropped line says to its bot (`Put the task "<title>" back in your tasks.`). */
+    val putBack: String = "",
 )
 
 /**

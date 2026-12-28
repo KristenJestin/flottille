@@ -325,11 +325,89 @@ class BotsTest {
         rule.onNodeWithTag("task:3").assertDoesNotExist()
     }
 
+    private val gone = export.copy(
+        title = "SHOP-179 – Add the export", state = "dropped", said = "Dropped", open = false, tickets = listOf("SHOP-179"),
+        putBack = "Put the task \"SHOP-179 – Add the export\" back in your tasks.",
+    )
+    private val goneLine = Entry(6, "dropped", "On hold until March, asked by Noor", summary = "Removed from the tasks: Add the export", task = 3)
+    private val dropped = listOf(Entry(1, "user", "Ship the export"), goneLine)
+
+    private fun stateOf(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
+
     @Test
-    fun a_dropped_task_is_said_in_one_line() {
-        val entries = listOf(Entry(1, "user", "Ship the export"), Entry(6, "dropped", "Dropped \"Add the export\": a duplicate", task = 3))
-        start(phone(page = adaPage(entries = entries)))
-        rule.onNodeWithTag("dropped:3").assertTextContains("Dropped \"Add the export\": a duplicate")
+    fun a_dropped_task_is_one_line_with_its_short_title_folded_at_first() {
+        start(phone(page = adaPage(entries = dropped, tasks = listOf(gone))))
+        rule.onNodeWithTag("dropped-line:3").assertContentDescriptionEquals("Removed from the tasks: Add the export")
+        assertEquals("Folded", stateOf("dropped-line:3"))
+        rule.onNodeWithTag("dropped-why:3").assertDoesNotExist()
+        rule.onNodeWithTag("dropped-put-back:3").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_tap_unfolds_the_reason_and_the_references_of_a_dropped_task_and_a_second_folds_them() {
+        start(phone(page = adaPage(entries = dropped, tasks = listOf(gone))))
+        rule.onNodeWithTag("dropped-line:3").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("dropped-why:3").assertIsDisplayed()
+        rule.onNodeWithText("On hold until March, asked by Noor").assertIsDisplayed()
+        rule.onNodeWithTag("dropped-ref:3:SHOP-179").assertIsDisplayed()
+        rule.onNodeWithTag("dropped-put-back:3").assertIsDisplayed()
+        // Said by a screen reader with whether it is open.
+        assertEquals("Unfolded", stateOf("dropped-line:3"))
+
+        rule.onNodeWithTag("dropped-line:3").performClick()
+        rule.waitForIdle()
+        assertEquals("Folded", stateOf("dropped-line:3"))
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithTag("dropped-put-back:3").assertDoesNotExist()
+    }
+
+    @Test
+    fun put_it_back_sends_the_bot_the_message_once_a_double_tap_included() {
+        val phone = phone(page = adaPage(entries = dropped, tasks = listOf(gone)))
+        start(phone)
+        rule.onNodeWithTag("dropped-line:3").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("dropped-put-back:3").performClick()
+        rule.onNodeWithTag("dropped-put-back:3").performClick()
+        rule.waitForIdle()
+        assertEquals(
+            listOf("Put the task \"SHOP-179 – Add the export\" back in your tasks."),
+            phone.sentToBots.map { it.text },
+        )
+        assertEquals("server" to "b1", phone.sentToBots.single().machine to phone.sentToBots.single().agent)
+    }
+
+    @Test
+    fun a_task_open_again_says_back_in_the_tasks_with_no_button_and_done_since_once_done() {
+        val phone = phone(page = adaPage(entries = dropped, tasks = listOf(gone)))
+        start(phone)
+        rule.onNodeWithTag("dropped-line:3").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("dropped-put-back:3").assertIsDisplayed()
+
+        val back = goneLine.copy(summary = "Back in the tasks: Add the export")
+        phone.state.value = phone.state.value.copy(conversation = adaPage(entries = listOf(dropped[0], back), tasks = listOf(gone.copy(state = "to_do", said = "To do", open = true))))
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithTag("dropped-line:3").assertContentDescriptionEquals("Back in the tasks: Add the export")
+        rule.onNodeWithTag("dropped-put-back:3").assertDoesNotExist()
+
+        val done = goneLine.copy(summary = "Done since: Add the export")
+        phone.state.value = phone.state.value.copy(conversation = adaPage(entries = listOf(dropped[0], done), tasks = listOf(gone.copy(state = "done", said = "Done", open = false))))
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithTag("dropped-line:3").assertContentDescriptionEquals("Done since: Add the export")
+        rule.onNodeWithTag("dropped-put-back:3").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_dropped_task_no_longer_known_has_its_reason_and_no_button() {
+        start(phone(page = adaPage(entries = dropped, tasks = emptyList())))
+        rule.onNodeWithTag("dropped-line:3").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("On hold until March, asked by Noor").assertIsDisplayed()
+        rule.onNodeWithTag("dropped-put-back:3").assertDoesNotExist()
     }
 
     @Test

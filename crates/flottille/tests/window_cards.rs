@@ -528,6 +528,7 @@ fn waits_for_the_user(block: &Block) -> bool {
         | Block::Command(_)
         | Block::Asked { .. }
         | Block::TaskCard { .. }
+        | Block::TaskDropped { .. }
         | Block::GivenAnswers { .. }
         | Block::Limit { .. }
         | Block::MessageWaits { .. }

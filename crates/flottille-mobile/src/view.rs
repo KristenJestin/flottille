@@ -290,6 +290,10 @@ pub struct TaskView {
     /// Whom it waits for, other than the user (#2614); none from a daemon of before.
     #[uniffi(default = None)]
     pub waits_for: Option<BlockedView>,
+    /// What Put it back says to its bot when its line in the conversation is of a dropped task:
+    /// `Put the task "<title>" back in your tasks.` (#2642).
+    #[uniffi(default = "")]
+    pub put_back: String,
 }
 
 /// A session attached to a task, as its machine last said it: its page opens on [`machine`].
@@ -378,7 +382,8 @@ pub struct Entry {
     /// page makes them links, a Markdown link it refused saying why on a tap.
     pub files: Vec<FileLink>,
     /// The task a bot's `task` entry (its card, drawn from the task as it is now) or `dropped`
-    /// entry (the line that says why, its `text`) is of; 0 for the rest.
+    /// entry (its one line, `summary`, which says what its task is now; its `text` is the reason,
+    /// folded under it) is of; 0 for the rest.
     pub task: u64,
     /// Whether it is a bot's work, which its page shows only with "Show its work" on: as the
     /// window decides it (`flottille_protocol::work`). Never on a session's page.
@@ -829,12 +834,30 @@ struct Followed {
 impl Followed {
     /// The entries of its page, from the events it holds.
     fn entries(&self) -> Vec<Entry> {
-        entries(
+        let mut entries = entries(
             self.events.values(),
             !self.info["parent"].is_null(),
             &self.children,
             self.bot,
-        )
+        );
+        // A task its bot dropped says its short title and what its task is now, as the window's
+        // line does (#2642); one no longer known keeps the title the event gave.
+        for entry in entries.iter_mut().filter(|entry| entry.kind == "dropped") {
+            if entry.summary.is_empty() {
+                continue;
+            }
+            let task = self.tasks.get(&entry.task);
+            let title = match task {
+                Some(task) => {
+                    flottille_protocol::refs::short_title(&entry.summary, &Ref::of_task(task))
+                        .to_owned()
+                }
+                None => entry.summary.clone(),
+            };
+            let lead = words::task_dropped_said(task.and_then(|task| task["state"].as_str()));
+            entry.summary = format!("{lead} {title}");
+        }
+        entries
     }
 }
 
@@ -2534,6 +2557,7 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         reason: text(&task["reason"]),
         stuck_days: task["stuck_days"].as_u64(),
         waits_for,
+        put_back: words::task_put_back_message(&text(&task["title"])),
     }
 }
 
@@ -2660,7 +2684,11 @@ fn entries<'a>(
         };
         let text = match kind {
             "tool" | "task" => text(&data["title"]),
-            "dropped" => text(&data["line"]),
+            // Its reason, under its click; its title, which the line says, goes to `summary`. An
+            // event of before says its line alone.
+            "dropped" => Some(text(&data["reason"]))
+                .filter(|reason| !reason.is_empty() || !text(&data["title"]).is_empty())
+                .unwrap_or_else(|| text(&data["line"])),
             "link" => Some(text(&data["title"]))
                 .filter(|title| !title.is_empty())
                 .or_else(|| Some(text(&data["host"])).filter(|host| !host.is_empty()))
@@ -2697,7 +2725,10 @@ fn entries<'a>(
                     String::new()
                 },
                 delivery: String::new(),
-                summary: String::new(),
+                summary: match kind {
+                    "dropped" => self::text(&data["title"]),
+                    _ => String::new(),
+                },
                 files: shown_file(event, kind),
                 task: data["task"]
                     .as_u64()
@@ -5250,8 +5281,99 @@ mod tests {
         assert_eq!(page.tasks[0].reason, "a duplicate");
         let line = page.entries.last().unwrap();
         assert_eq!(
-            (line.kind.as_str(), line.task, line.text.as_str()),
-            ("dropped", 2, "Dropped \"Add the export\": a duplicate")
+            (
+                line.kind.as_str(),
+                line.task,
+                line.summary.as_str(),
+                line.text.as_str()
+            ),
+            (
+                "dropped",
+                2,
+                "Removed from the tasks: Add the export",
+                "a duplicate"
+            )
+        );
+        assert_eq!(
+            page.tasks[0].put_back,
+            "Put the task \"Add the export\" back in your tasks."
+        );
+    }
+
+    #[test]
+    fn a_dropped_task_s_line_says_its_short_title_and_what_its_task_is_now() {
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.follow("server", "b1");
+        view.shown(
+            "server",
+            "b1",
+            &serde_json::json!({"agent": {"id": "b1", "title": "", "parent": null,
+                "state": "idle"}, "events": [], "more": false}),
+        );
+        let mut held = task(
+            3,
+            "SHOP-179 – Alert when the API is down",
+            "dropped",
+            serde_json::json!([]),
+        );
+        held["tickets"] = serde_json::json!(["SHOP-179"]);
+        held["reason"] = serde_json::json!("On hold until March, asked by Noor");
+        let changed = |view: &mut View, task: &Value, seq: u64| {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": "bot_task.changed", "seq": seq, "at": seq,
+                    "data": {"bot": "b1", "agent": "b1", "task": task}}),
+            )
+        };
+        changed(&mut view, &held, 5);
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.task_dropped", "seq": 6, "at": 6,
+                "data": {"agent": "b1", "task": 3,
+                    "title": "SHOP-179 – Alert when the API is down",
+                    "reason": "On hold until March, asked by Noor",
+                    "line": "Dropped \"SHOP-179 – Alert when the API is down\": On hold until March, asked by Noor"}}),
+        );
+        let said = |view: &View| {
+            let page = view.state().conversation.unwrap();
+            let line = page.entries.last().unwrap().clone();
+            (line.summary, line.text)
+        };
+        let reason = "On hold until March, asked by Noor";
+        assert_eq!(
+            said(&view),
+            (
+                "Removed from the tasks: Alert when the API is down".to_owned(),
+                reason.to_owned()
+            )
+        );
+        // Open again, then done since: the line says so.
+        held["state"] = "to_do".into();
+        changed(&mut view, &held, 7);
+        assert_eq!(
+            said(&view).0,
+            "Back in the tasks: Alert when the API is down"
+        );
+        held["state"] = "done".into();
+        changed(&mut view, &held, 8);
+        assert_eq!(said(&view).0, "Done since: Alert when the API is down");
+        // A task no longer known keeps the title as it was said, and its reason.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.task_dropped", "seq": 9, "at": 9,
+                "data": {"agent": "b1", "task": 99, "title": "Draw the logo",
+                    "reason": "no longer needed", "line": "Dropped \"Draw the logo\": no longer needed"}}),
+        );
+        assert_eq!(
+            said(&view),
+            (
+                "Removed from the tasks: Draw the logo".to_owned(),
+                "no longer needed".to_owned()
+            )
         );
     }
 
