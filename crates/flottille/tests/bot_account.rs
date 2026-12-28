@@ -934,3 +934,37 @@ fn a_bot_whose_accounts_are_both_gone_says_the_one_it_was_to_take() {
             .is_some_and(|why| why.contains("account home is not signed in"))
     });
 }
+
+#[test]
+fn a_bot_whose_new_account_does_not_start_comes_back_by_itself() {
+    let user = user();
+    let work = account(&user, "work");
+    let id = bot(&user, "Ada");
+    answered(&user, &id, "good morning");
+    let file = user.path("fake/script.json");
+    let played = std::fs::read_to_string(&file).unwrap();
+    let mut broken: Value = serde_json::from_str(&played).unwrap();
+    broken["open_error"] = json!("overloaded");
+    std::fs::write(&file, broken.to_string()).unwrap();
+    set(&user, &id, json!("work")).unwrap();
+    send(&user, &id, "good evening");
+    eventually("its face says it", || {
+        show(&user, &id)["state"] == "offline"
+    });
+
+    std::fs::write(&file, &played).unwrap();
+
+    // Nobody writes to it: it tries again.
+    eventually("it is back", || {
+        user.call("test.advance", json!({"ms": 2000})).unwrap();
+        folders(&user).last() == Some(&Some(work.clone())) && show(&user, &id)["state"] == "at_rest"
+    });
+    send(&user, &id, "good night");
+    eventually("it answers", || {
+        prompts(&user)
+            .iter()
+            .any(|prompt| prompt.contains("good night"))
+    });
+    let told = prompts(&user).concat();
+    assert!(told.contains("good morning"), "{told}");
+}

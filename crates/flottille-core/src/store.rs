@@ -2213,8 +2213,11 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- The provider an agent is about to run on with `next_account`, when it is another than its own
     -- (#2573, `docs/agents.md`, "A change of account"): NULL while it keeps its own.
     ALTER TABLE agents ADD COLUMN next_provider TEXT;
-    -- The session it had before it went there, as JSON, until the new one opened: NULL once it did.
+    -- Where it ran before it went there, and the session it had, as JSON, until the new one was told
+    -- what came before: NULL once it was.
     ALTER TABLE agents ADD COLUMN former TEXT;
+    -- The new session has never opened since.
+    ALTER TABLE agents ADD COLUMN unopened INTEGER NOT NULL DEFAULT 0;
 "#,
     ),
 ];
@@ -2349,13 +2352,14 @@ pub struct Next {
     pub account: String,
 }
 
-/// What an agent had where it ran before its last change, whose new session has not opened yet: the
+/// What an agent had where it ran before its last change, whose new session was told nothing yet: the
 /// session it goes back to, as it was.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Former {
     pub provider: String,
     pub account: Option<String>,
-    pub native_id: String,
+    /// `None` when it had none that knew the conversation: it starts there anew.
+    pub native_id: Option<String>,
     agent_version: Option<String>,
     images: Option<bool>,
     chosen: Choices,
@@ -3318,6 +3322,28 @@ impl Store {
                     now
                 ],
             )?;
+            // Ended before its new session was told anything, a root has the one it had again, to be
+            // resumed on. A bot comes back by itself where it was.
+            if changed > 0 && state.is_final() {
+                let session: Option<Option<String>> = transaction
+                    .prepare_cached(&format!(
+                        "SELECT native_id FROM agents WHERE id = ?1 AND parent IS NULL \
+                         AND former IS NOT NULL AND {NOT_A_BOT}"
+                    ))?
+                    .query_row(params![id], |row| row.get(0))
+                    .optional()?;
+                let told = match &session {
+                    Some(Some(native)) => told_in(&transaction, id, native)?,
+                    _ => false,
+                };
+                if session.is_some()
+                    && !told
+                    && let Some(former) = former_in(&transaction, id)?
+                    && former.native_id.is_some()
+                {
+                    return_to_in(&transaction, id, &former)?;
+                }
+            }
             // A child's session is never kept to be resumed (`tree::keeps_session`): its end
             // says so, so that the sweep never finds it among the kept sessions and forgets
             // what its own task forgets.
@@ -8074,9 +8100,11 @@ impl Store {
             return Ok((agent, events));
         }
         let former = former_in(&transaction, id)?;
-        if renewal.to.is_some() {
-            keep_former_in(&transaction, id)?;
-        }
+        // Read before it changes, kept only if it does: one that ended meanwhile keeps its session.
+        let had = match (renewal.to.is_some(), &former) {
+            (true, former) => had_in(&transaction, id, former.is_some())?,
+            (false, _) => None,
+        };
         let mut events = Vec::new();
         events.extend(give_back_in(&transaction, id)?);
         events.extend(supersede_like_in(&transaction, id, renewal.superseded)?);
@@ -8124,6 +8152,10 @@ impl Store {
             )?);
             if let Some(to) = renewal.to {
                 events.extend(take_next_in(&transaction, id, to)?);
+                transaction.execute(
+                    "UPDATE agents SET unopened = 1, former = coalesce(?2, former) WHERE id = ?1",
+                    params![id, had.map(|had| serde_json::to_string(&had)).transpose()?],
+                )?;
             }
             if let Some(former) = former.filter(|_| renewal.back) {
                 return_to_in(&transaction, id, &former)?;
@@ -8155,12 +8187,36 @@ impl Store {
         Ok(self.next(id)?.is_some())
     }
 
-    /// The session the agent had before its last change, while the new one has not opened.
+    /// Whether the session `native` of the agent knows what it was told: it was given a prompt.
+    pub fn told(&self, id: &str, native: &str) -> Result<bool> {
+        told_in(&self.connection, id, native)
+    }
+
+    /// Whether the session of the agent's last change has never opened.
+    pub fn unopened(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .connection
+            .prepare_cached("SELECT unopened FROM agents WHERE id = ?1")?
+            .query_row(params![id], |row| row.get(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// The agent's session opened.
+    pub fn opened(&self, id: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE agents SET unopened = 0 WHERE id = ?1 AND unopened",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    /// What the agent had before its last change, while its new session was told nothing.
     pub fn former(&self, id: &str) -> Result<Option<Former>> {
         former_in(&self.connection, id)
     }
 
-    /// The same, which nothing goes back to any more: its new session opened, or it ended.
+    /// The same, which nothing goes back to any more: its new session was told, or it ended.
     pub fn take_former(&mut self, id: &str) -> Result<Option<Former>> {
         let former = former_in(&self.connection, id)?;
         if former.is_some() {
@@ -9687,18 +9743,23 @@ fn former_in(connection: &Connection, id: &str) -> Result<Option<Former>> {
     })
 }
 
-/// Keeps the session the agent has, about to be replaced somewhere else. One that never opened leaves
-/// the one kept before it.
-fn keep_former_in(connection: &Connection, id: &str) -> Result<()> {
+/// What the agent has now, to go back to: its session when that one knows the conversation; with none
+/// that does, where it runs alone, unless something is `kept` already, which stands.
+fn had_in(connection: &Connection, id: &str, kept: bool) -> Result<Option<Former>> {
     let agent = connection
         .prepare_cached(&format!("SELECT {AGENT_COLUMNS} FROM agents WHERE id = ?1"))?
         .query_row(params![id], agent_row)
         .optional()?
         .transpose()?;
-    let Some((agent, native_id)) = agent.and_then(|a| a.native_id.clone().map(|id| (a, id))) else {
-        return Ok(());
+    let Some(agent) = agent else {
+        return Ok(None);
     };
-    let former = Former {
+    let native_id = match &agent.native_id {
+        Some(native) if told_in(connection, id, native)? => Some(native.clone()),
+        _ if kept => return Ok(None),
+        _ => None,
+    };
+    Ok(Some(Former {
         provider: agent.provider,
         account: agent.account,
         native_id,
@@ -9707,18 +9768,42 @@ fn keep_former_in(connection: &Connection, id: &str) -> Result<()> {
         chosen: agent.chosen,
         taken: agent.taken,
         tools: agent.tools,
+    }))
+}
+
+/// Whether the session `native` of the agent was given a prompt since it opened, and did not give it
+/// back: it knows what the agent was told then.
+fn told_in(connection: &Connection, id: &str, native: &str) -> Result<bool> {
+    let opened: Option<u64> = connection
+        .prepare_cached(
+            "SELECT max(e.seq) FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = 'agent.started' \
+             AND CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.opened') END = 'new' \
+             AND CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.native_id') END = ?2",
+        )?
+        .query_row(params![id, native], |row| row.get(0))?;
+    // Opened before that was written: it is an old one.
+    let Some(opened) = opened else {
+        return Ok(true);
     };
-    connection.execute(
-        "UPDATE agents SET former = ?2 WHERE id = ?1",
-        params![id, serde_json::to_string(&former)?],
-    )?;
-    Ok(())
+    let (given, back): (u64, u64) = connection
+        .prepare_cached(
+            "SELECT count(*) FILTER (WHERE a.name = 'agent.prompted'), \
+             count(*) FILTER (WHERE a.name = 'agent.turn_ended' \
+               AND CASE WHEN json_valid(e.data) \
+                 THEN json_extract(e.data, '$.stop_reason') END = 'failed') \
+             FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.seq > ?2 \
+             AND a.name IN ('agent.prompted', 'agent.turn_ended')",
+        )?
+        .query_row(params![id, opened], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(given > back)
 }
 
 /// The agent has the session `former` again.
 fn return_to_in(connection: &Connection, id: &str, former: &Former) -> Result<()> {
     connection.execute(
-        "UPDATE agents SET former = NULL, provider = ?2, account = ?3, native_id = ?4, \
+        "UPDATE agents SET former = NULL, unopened = 0, provider = ?2, account = ?3, native_id = ?4, \
          agent_version = ?5, images = ?6, chosen_model = ?7, chosen_effort = ?8, chosen_mode = ?9, \
          taken_model = ?10, taken_effort = ?11, taken_mode = ?12, tools = ?13 WHERE id = ?1",
         params![
@@ -13058,6 +13143,41 @@ mod tests {
             reason,
             ..Renewal::default()
         }
+    }
+
+    /// Stopped while its change was prepared, it keeps the session it had (#2573).
+    #[test]
+    fn a_change_of_an_agent_that_ended_keeps_nothing_to_go_back_to() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut agent = an_agent();
+        agent.native_id = Some("session-1".into());
+        store
+            .create_agent(&agent, ("agent.created", json!({})))
+            .unwrap();
+        let next = Next {
+            provider: None,
+            account: "work".into(),
+        };
+        store.ask_next(&agent.id, &next).unwrap();
+        let ended = AgentChange {
+            state: Some(AgentState::Ended),
+            ..AgentChange::default()
+        };
+        store.change_agent(&agent.id, ended, None).unwrap();
+        let to = Move {
+            next: &next,
+            chosen: Choices::default(),
+            tools: Vec::new(),
+            said: None,
+        };
+        let (kept, _) = store
+            .renew_agent(&Renewal {
+                to: Some(&to),
+                ..renewal(&agent.id, "its account was changed")
+            })
+            .unwrap();
+        assert_eq!(kept.native_id.as_deref(), Some("session-1"));
+        assert_eq!(store.former(&agent.id).unwrap(), None);
     }
 
     /// A daemon killed at any point leaves the old account that waits, or the new one with what

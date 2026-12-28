@@ -1899,7 +1899,8 @@ impl Read {
             _ if data["quiet"] == true => {}
             "agent.prompted" => self.entries.push(("to the agent", text("text"))),
             // A message streamed in pieces is one.
-            "agent.message" => match self.entries.last_mut() {
+            // Never with one the last summary holds: a new session's first words are news.
+            "agent.message" => match self.entries[self.since..].last_mut() {
                 Some((who, said)) if *who == "the agent" => said.push_str(&text("text")),
                 _ => self.entries.push(("the agent", text("text"))),
             },

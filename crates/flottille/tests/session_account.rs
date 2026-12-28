@@ -1091,6 +1091,10 @@ fn a_session_stays_where_it_is_when_the_new_place_cannot_run_after_all() {
     let now = show(&user, &id);
     assert_eq!((&now["epoch"], &now["native_id"]), (&json!(0), &native));
     assert!(now["quota"].is_object(), "it waits as before: {now}");
+
+    // Given up, its line says nothing of it any more.
+    go_on(&user, &id, "Default").unwrap();
+    assert_eq!(show(&user, &id)["state_reason"], Value::Null);
 }
 
 #[test]
@@ -1195,4 +1199,143 @@ fn a_change_given_up_while_its_summary_is_written_says_so() {
     on(&user, &id, "away");
     assert_eq!(ended()[1]["reason"], "you chose Claude · away meanwhile");
     assert_eq!(show(&user, &id)["epoch"], 1);
+}
+
+/// Has the session go on with OpenCode.
+fn to_opencode(user: &User, id: &str) {
+    let asked = json!({"agent": id, "provider": "opencode"});
+    user.call("agent.account", asked).unwrap();
+}
+
+/// The script of the fake agent of Claude, `slow` ms to open.
+fn claude_opens_in(user: &User, slow: u64) {
+    let file = user.path("fake-claude/script.json");
+    let text = std::fs::read_to_string(file).unwrap();
+    let mut played: Value = serde_json::from_str(&text).unwrap();
+    played["init_wait"] = json!(slow);
+    user.provider_script("claude", played);
+}
+
+#[test]
+fn a_change_right_after_a_compaction_ends_nothing_when_the_new_place_does_not_start() {
+    let user = user_of_providers("");
+    let opened = std::fs::read_to_string(user.path("fake-opencode/script.json")).unwrap();
+    user.provider_script("opencode", json!({"open_error": "no such model"}));
+    let compactor = "[compactor]\nprovider = \"claude\"\n";
+    let id = at_rest(
+        &user,
+        compactor,
+        json!([
+        {"when": "Write the summary now.", "do": [{"wait": 1500}, {"say": SUMMARY}]}]),
+    );
+    send(&user, &id, DETAILS);
+    turns_ended(&user, &id, 2);
+    user.call("agent.compact", json!({"agent": id})).unwrap();
+
+    // Chosen while the summary is written: it goes there before its new session ever opened.
+    to_opencode(&user, &id);
+
+    did_not_start(&user, &id, "OpenCode");
+    std::fs::write(user.path("fake-opencode/script.json"), &opened).unwrap();
+    send(&user, &id, "good evening");
+    eventually("it is there", || {
+        !prompts_of(&user, "opencode").is_empty() && show(&user, &id)["state"] == "idle"
+    });
+    let given = prompts_of(&user, "opencode").concat();
+    assert!(given.contains("Ship the export."), "{given}");
+    assert!(given.contains(DETAILS), "{given}");
+}
+
+#[test]
+fn a_session_stopped_where_it_did_not_start_is_resumed_on_the_one_it_had() {
+    let user = user_of_providers("");
+    user.provider_script("opencode", json!({"open_error": "no such model"}));
+    let id = limited_on_claude(&user);
+    let native = show(&user, &id)["native_id"].clone();
+    to_opencode(&user, &id);
+    did_not_start(&user, &id, "OpenCode");
+
+    user.call("agent.stop", json!({"agent": id})).unwrap();
+    eventually("it is resumed", || {
+        user.call("agent.resume", json!({"agent": id})).is_ok()
+    });
+
+    let now = show(&user, &id);
+    assert_eq!(
+        (&now["provider"], &now["native_id"]),
+        (&json!("claude"), &native)
+    );
+    send(&user, &id, "good evening");
+    eventually("it goes on", || {
+        prompts_of(&user, "claude")
+            .pop()
+            .unwrap()
+            .contains("good evening")
+    });
+    assert_eq!(asked_of_claude(&user, "session/new").len(), 1);
+}
+
+#[test]
+fn a_restart_starts_an_unopened_session_that_waited_for_something_else() {
+    let user = user_of_providers("");
+    let opened = std::fs::read_to_string(user.path("fake-opencode/script.json")).unwrap();
+    user.provider_script("opencode", json!({"stall": true}));
+    let id = limited_on_claude(&user);
+    to_opencode(&user, &id);
+    eventually("it opens there", || {
+        let now = show(&user, &id);
+        now["provider"] == "opencode" && now["state"] == "starting"
+    });
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    // As its folder that did not answer leaves it.
+    let mut store =
+        flottille_core::store::Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    let change = flottille_core::store::AgentChange {
+        state: Some(flottille_core::agent::AgentState::Idle),
+        state_reason: Some("its folder does not answer".into()),
+        ..Default::default()
+    };
+    store.change_agent(&id, change, None).unwrap();
+    drop(store);
+    std::fs::write(user.path("fake-opencode/script.json"), &opened).unwrap();
+
+    user.status();
+
+    eventually("it starts by itself", || {
+        !prompts_of(&user, "opencode").is_empty() && show(&user, &id)["state"] == "idle"
+    });
+}
+
+#[test]
+fn a_session_never_goes_back_to_one_that_was_told_nothing() {
+    let user = user_of_providers("opencode");
+    let id = at_rest(&user, COMPACTOR, json!([]));
+    send(&user, &id, DETAILS);
+    turns_ended(&user, &id, 2);
+    claude_opens_in(&user, 2500);
+    user.call("agent.compact", json!({"agent": id})).unwrap();
+    eventually("its new session opens", || {
+        let now = show(&user, &id);
+        now["epoch"] == 1 && now["state"] == "starting"
+    });
+    // Before its first prompt, it goes where nothing starts.
+    user.provider_script("opencode", json!({"open_error": "no such model"}));
+    to_opencode(&user, &id);
+    did_not_start(&user, &id, "OpenCode");
+    claude_opens_in(&user, 0);
+
+    go_on(&user, &id, "Default").unwrap();
+    send(&user, &id, "good evening");
+
+    eventually("it goes on", || {
+        prompts_of(&user, "claude")
+            .last()
+            .unwrap()
+            .contains("good evening")
+            && show(&user, &id)["state"] == "idle"
+    });
+    let given = prompts_of(&user, "claude").concat();
+    let after = given.rsplit("started you again").next().unwrap();
+    assert!(after.contains("Ship the export."), "{given}");
+    assert!(after.contains(DETAILS), "{given}");
 }

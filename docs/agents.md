@@ -1442,10 +1442,14 @@ account it runs on, never which one.
   one asked before it always quotes the question.
 - **Its new place is looked at for real** (its program's version asked, its sign-in) before its summary is asked for, and again just
   before the write: when it cannot run, the agent stays where it is, its line saying why.
-- **The session it had is kept until the new one opened** (`agents.former`), its record with it. A first start that
-  fails there, for whatever reason, ends nothing: the agent is at rest, its line says `it did not start on OpenCode: …`, what
-  waited is kept, and it starts again once the user writes to it, or goes on elsewhere. Gone back to the
-  account it had, limited or not, it has that very session again, resumed, with its model, and is given only what waited.
+- **The session it had is kept until the new one was told what came before** (`agents.former`): until its first prompt
+  was taken, not only until it opened. One that was itself told nothing (a compaction's, just opened) is never kept: the one before it is, else
+  the agent starts anew there, with the summary. A first start that fails (`agents.unopened`), for whatever reason, ends nothing, whether there was a session
+  to keep or not: the agent is at rest, its line says `it did not start on OpenCode: …`, what
+  waited is kept, and it starts again once the user writes to it, or goes on elsewhere. That line alone holds it: after a restart of
+  Flottille in the middle of that start it starts by itself. Gone back to the
+  account it had, limited or not, it has that very session again, resumed, with its model, and is given only what waited. Stopped then, it is resumed
+  on it too. **A bot** rests for nobody: it fails, its face says so, and it comes back by itself as from any failure, what it had kept meanwhile.
 - **Its summary** is the compactor's, as a replacement's. When the compactor's own account is at its usage
   limit, it is asked where the agent goes. When none is set, it fails, or nothing was said since the last
   summary (which none is asked for then), **the last one stands**: a compactor's or the agent's own handoff, with the latest
