@@ -379,8 +379,8 @@ that `acli` replaces a description by that empty document.
 
 ### Subscribing to a ticket
 
-A session may be subscribed to its workspace's ticket without asking, when the user set its events
-(`docs/extensions.md`, "Automatic subscriptions"; none by default).
+Nothing subscribes a session to its workspace's ticket but itself (`docs/extensions.md`, "What the
+settings of the automatic subscriptions left").
 
 **`subscribe {ticket?, workspace?, events, from?, minutes?}`**: each of `events` of the ticket
 (the one named, or the workspace's) wakes the agent, as a `subscription` delivery

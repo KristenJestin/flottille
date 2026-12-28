@@ -1,8 +1,7 @@
 //! The scenarios of #1461 and #1525 in the window: the guidance and the rest of "Shared,
 //! personal" on All machines and on a machine (`docs/remote.md`, "Settings for all machines"). On
 //! All machines the rules for every project, the judge's, the compaction's and Review's guidance,
-//! the limits of long tool results, the shade and the automatic subscriptions are values
-//! every machine uses, a change signed with the device key; where none is shared yet, All machines
+//! the limits of long tool results and the shade are values every machine uses, a change signed with the device key; where none is shared yet, All machines
 //! shows Flottille's default and says so. On a machine a value changed there is its own ("Changed
 //! on server" and Use all machines' value). Each of these moves. On GPUI's test platform in front
 //! of real daemons, each with its own temporary HOME and XDG folders and no keyring, a hub served
@@ -30,13 +29,12 @@ use serde_json::{Value, json};
 const RULES: &str = "Small commits, tests first.";
 
 /// The sections this part adds to All machines.
-const SECTIONS: [&str; 6] = [
+const SECTIONS: [&str; 5] = [
     "all-rules",
     "all-guidance",
     "all-review",
     "all-tool-results",
     "all-appearance",
-    "all-subscriptions",
 ];
 
 /// How this test's window signs, as the device of `machine`.
@@ -136,7 +134,7 @@ fn all_machines(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     settings(shell, "general", cx);
     choose(shell, "all", cx);
     until(shell, cx, "All machines' sections are shown", |cx| {
-        present(cx, "all-subscriptions-title")
+        present(cx, "all-appearance-title")
     });
     let all = all_settings(shell, cx);
     until(shell, cx, "the values are read", |cx| {
@@ -227,10 +225,11 @@ fn all_machines_offers_the_guidance_and_the_rest(cx: &mut TestAppContext) {
         "all-tool_results-outline-false",
         "all-tool_results-filters-false",
         "all-appearance-shade-light",
-        "all-autosubscriptions-ticket-closed",
     ] {
         assert!(present(cx, control), "{control}");
     }
+    // What a session is subscribed to by itself is no setting (#2630).
+    assert!(!present(cx, "all-subscriptions-title"));
 }
 
 #[gpui_kit::test]

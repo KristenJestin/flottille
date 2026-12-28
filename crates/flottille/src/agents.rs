@@ -1833,7 +1833,7 @@ pub fn write_new(daemon: &Arc<Daemon>, agent: &Agent) -> Result<(), Failure> {
         {
             return Ok((Some(why), None));
         }
-        let event = store.create_agent(agent, ("agent.created", data.clone()))?;
+        let event = store.create_agent(agent, ("agent.created", data))?;
         if let Some(bound) = &bound {
             store.lend(&agent.id, &json!(bound).to_string())?;
         }
@@ -1842,7 +1842,6 @@ pub fn write_new(daemon: &Arc<Daemon>, agent: &Agent) -> Result<(), Failure> {
     if let Some(why) = refused {
         return Err(Failure::refused(why));
     }
-    crate::extensions::heard(daemon, &[("agent.created", data)]);
     Ok(())
 }
 

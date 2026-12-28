@@ -49,7 +49,8 @@ pub const MOST_VALUES: usize = 64;
 /// The names of the values of all machines: the hub keeps no other, so that a member's machine
 /// cannot take its places with names of its own. A setting shared later adds its name here, and
 /// one removed keeps it: the hub still serves the machines of a release that has it (the specs',
-/// `review.spec_model`, `review.guidance.spec` and `specs.*`).
+/// `review.spec_model`, `review.guidance.spec` and `specs.*`; the automatic subscriptions',
+/// `autosubscriptions.*`).
 pub const SHARED_NAMES: &[&str] = &[
     "about.name",
     "about.pronouns",

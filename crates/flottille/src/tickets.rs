@@ -982,14 +982,10 @@ pub async fn link(daemon: Arc<Daemon>, params: Value) -> Result<Value, Failure> 
         "ticket": ticket,
     });
     daemon.write(|store| {
-        let event = store.set_ticket(
-            workspace.id,
-            ticket.as_deref(),
-            ("workspace.ticket", event.clone()),
-        )?;
+        let event =
+            store.set_ticket(workspace.id, ticket.as_deref(), ("workspace.ticket", event))?;
         Ok(((), event))
     })?;
-    crate::extensions::heard(&daemon, &[("workspace.ticket", event)]);
     let workspace = find(&daemon, &asked.project, &asked.name)?;
     Ok(state_of(&daemon, &workspace).await)
 }

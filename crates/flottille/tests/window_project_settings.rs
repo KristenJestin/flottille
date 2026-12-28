@@ -239,17 +239,6 @@ fn turn(user: &User, name: &str, enabled: bool, project: Option<&str>) {
     .unwrap();
 }
 
-/// What `extension.list` says of `name`.
-fn listed(user: &User, name: &str) -> Value {
-    user.call("extension.list", json!({})).unwrap()["extensions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["name"] == name)
-        .cloned()
-        .unwrap()
-}
-
 /// Whether a project's settings modal is drawn open.
 fn project_modal_open(cx: &mut VisualTestContext) -> bool {
     cx.update(|window, _| {
@@ -815,37 +804,39 @@ fn open_features(
 fn a_project_feature_page_says_its_switch_and_its_usage_line(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
-    turn(&user, "autosubscriptions", true, None);
+    turn(&user, "review", true, None);
     let (shell, cx) = window(&user, cx);
     open_features(&user, &shell, cx);
-    until(&shell, cx, "the subscriptions are a row", |cx| {
-        visible(cx, "project-features-autosubscriptions")
+    until(&shell, cx, "Review is a row", |cx| {
+        visible(cx, "project-features-review")
     });
-    click(cx, "project-features-autosubscriptions");
+    // What a session is subscribed to by itself is no line of a project's settings (#2630).
+    assert!(!present(cx, "project-features-autosubscriptions"));
+    click(cx, "project-features-review");
     until(&shell, cx, "its page is in", |cx| {
-        visible(cx, "project-autosubscriptions-switch")
+        visible(cx, "project-review-switch")
     });
     settle(cx);
 
     assert_eq!(
         label(cx, "project-features-path").as_deref(),
-        Some("Features / Automatic subscriptions")
+        Some("Features / Review")
     );
     // The global switch's label, its hint says it is on everywhere until turned off here.
     assert_eq!(
-        label(cx, "project-autosubscriptions-switch-label").as_deref(),
-        Some("Subscribe sessions automatically")
+        label(cx, "project-review-switch-label").as_deref(),
+        Some("Review changes")
     );
     assert_eq!(
-        label(cx, "project-autosubscriptions-switch-hint").as_deref(),
+        label(cx, "project-review-switch-hint").as_deref(),
         Some("On in every project unless you turn it off here.")
     );
     assert!(
-        label(cx, "project-autosubscriptions-usage").is_some_and(|usage| usage.contains("Cancel")),
+        label(cx, "project-review-usage").is_some_and(|usage| usage.contains("/review")),
         "the same usage line"
     );
     assert!(
-        !present(cx, "project-autosubscriptions-setting-ticket-set"),
+        !present(cx, "project-review-door-agents_start-set"),
         "nothing is set here yet"
     );
 }
@@ -854,57 +845,35 @@ fn a_project_feature_page_says_its_switch_and_its_usage_line(cx: &mut TestAppCon
 fn a_feature_off_globally_is_a_faded_row_with_a_link(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
-    turn(&user, "review", true, None);
-    turn(&user, "autosubscriptions", false, None);
+    turn(&user, "review", false, None);
     let (shell, cx) = window(&user, cx);
     open_features(&user, &shell, cx);
-    until(&shell, cx, "both rows are drawn", |cx| {
-        visible(cx, "project-features-autosubscriptions") && visible(cx, "project-features-review")
+    until(&shell, cx, "the row is drawn", |cx| {
+        visible(cx, "project-features-review")
     });
 
     assert_eq!(
-        label(cx, "project-features-autosubscriptions-off").as_deref(),
+        label(cx, "project-features-review-off").as_deref(),
         Some("Off in Settings")
     );
     assert_eq!(
-        faded_by(cx, "project-features-autosubscriptions-off"),
+        faded_by(cx, "project-features-review-off"),
         Some(1.0),
         "the row is faded"
     );
-    assert!(
-        !present(cx, "project-features-review-off"),
-        "a feature on in Settings is no faded row"
-    );
-    // In the order the daemon lists them, not under the others.
-    let order: Vec<String> = user.call("extension.list", json!({})).unwrap()["extensions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|e| e["name"].as_str())
-        .filter(|name| ["review", "autosubscriptions"].contains(name))
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(order.len(), 2);
-    assert!(
-        top(cx, &format!("project-features-{}", order[0]))
-            < top(cx, &format!("project-features-{}", order[1])),
-        "in their declared order: {order:?}"
-    );
     // It opens nothing of the project.
-    click(cx, "project-features-autosubscriptions");
+    click(cx, "project-features-review");
     assert!(
         !present(cx, "project-features-path"),
         "no page of the project"
     );
     // The faded row opens nothing of the project: its link opens the feature's page in Settings.
-    click(cx, "project-features-autosubscriptions-off");
+    click(cx, "project-features-review-off");
     until(&shell, cx, "Settings opens on the page", |cx| {
         shell
             .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())
             .is_some_and(|page: Entity<SettingsPage>| {
-                page.read_with(cx, |page, _| {
-                    page.open_feature() == Some("autosubscriptions")
-                })
+                page.read_with(cx, |page, _| page.open_feature() == Some("review"))
             })
     });
 }
@@ -914,37 +883,37 @@ fn the_global_page_names_a_project_that_turns_it_off(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "notes-app");
     project(&user, "shop");
-    turn(&user, "autosubscriptions", true, None);
+    turn(&user, "review", true, None);
     let (shell, cx) = window(&user, cx);
     shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
     until(&shell, cx, "the features are listed", |cx| {
         present(cx, "settings-tabs-features")
     });
     click(cx, "settings-tabs-features");
-    until(&shell, cx, "the subscriptions are a row", |cx| {
-        present(cx, "features-autosubscriptions")
+    until(&shell, cx, "Review is a row", |cx| {
+        present(cx, "features-review")
     });
-    click(cx, "features-autosubscriptions");
+    click(cx, "features-review");
     until(&shell, cx, "its page is in", |cx| {
-        visible(cx, "autosubscriptions-switch")
+        visible(cx, "review-switch")
     });
     settle(cx);
     assert!(
-        !present(cx, "autosubscriptions-projects"),
+        !present(cx, "review-projects"),
         "no line while every project follows"
     );
 
-    turn(&user, "autosubscriptions", false, Some("notes-app"));
+    turn(&user, "review", false, Some("notes-app"));
     until(&shell, cx, "the line names the project", |cx| {
         settle(cx);
-        label(cx, "autosubscriptions-projects").is_some()
+        label(cx, "review-projects").is_some()
     });
     assert_eq!(
-        label(cx, "autosubscriptions-projects").as_deref(),
+        label(cx, "review-projects").as_deref(),
         Some("notes-app turns it off")
     );
     // The project is a link: its Settings open on the feature's page.
-    click(cx, "autosubscriptions-projects-notes-app");
+    click(cx, "review-projects-notes-app");
     until(&shell, cx, "the project's settings open on it", |cx| {
         shell
             .read_with(cx, |s, cx| {
@@ -954,7 +923,7 @@ fn the_global_page_names_a_project_that_turns_it_off(cx: &mut TestAppContext) {
                 page.read_with(cx, |page, _| {
                     page.name() == "notes-app"
                         && TABS[page.tab()] == "features"
-                        && page.open_feature() == Some("autosubscriptions")
+                        && page.open_feature() == Some("review")
                 })
             })
     });
@@ -965,47 +934,39 @@ fn a_feature_that_turns_off_in_settings_fades_in_its_place_and_back(cx: &mut Tes
     let user = user();
     project(&user, "app");
     turn(&user, "review", true, None);
-    turn(&user, "autosubscriptions", true, None);
     let (shell, cx) = window(&user, cx);
     open_features(&user, &shell, cx);
-    until(&shell, cx, "both rows are drawn", |cx| {
-        visible(cx, "project-features-autosubscriptions") && visible(cx, "project-features-review")
+    until(&shell, cx, "the row is drawn", |cx| {
+        visible(cx, "project-features-review")
     });
     settle(cx);
-    let (review, subscriptions) = (
-        top(cx, "project-features-review"),
-        top(cx, "project-features-autosubscriptions"),
-    );
-    assert!(!present(cx, "project-features-autosubscriptions-off"));
+    let review = top(cx, "project-features-review");
+    assert!(!present(cx, "project-features-review-off"));
 
-    turn(&user, "autosubscriptions", false, None);
-    until(&shell, cx, "the subscriptions begin to fade", |cx| {
-        faded_by(cx, "project-features-autosubscriptions-off").is_some()
+    turn(&user, "review", false, None);
+    until(&shell, cx, "Review begins to fade", |cx| {
+        faded_by(cx, "project-features-review-off").is_some()
     });
     run_for(Duration::from_millis(100), cx);
-    let part = faded_by(cx, "project-features-autosubscriptions-off");
+    let part = faded_by(cx, "project-features-review-off");
     assert!(
         part.is_some_and(|part| 0.0 < part && part < 1.0),
         "the fade is on its way: {part:?}"
     );
     settle(cx);
+    assert_eq!(faded_by(cx, "project-features-review-off"), Some(1.0));
     assert_eq!(
-        faded_by(cx, "project-features-autosubscriptions-off"),
-        Some(1.0)
-    );
-    assert_eq!(top(cx, "project-features-review"), review);
-    assert_eq!(
-        top(cx, "project-features-autosubscriptions"),
-        subscriptions,
-        "no card moved"
+        top(cx, "project-features-review"),
+        review,
+        "it did not move"
     );
 
-    turn(&user, "autosubscriptions", true, None);
-    until(&shell, cx, "the subscriptions are on again", |cx| {
+    turn(&user, "review", true, None);
+    until(&shell, cx, "Review is on again", |cx| {
         settle(cx);
-        !present(cx, "project-features-autosubscriptions-off")
+        !present(cx, "project-features-review-off")
     });
-    assert_eq!(top(cx, "project-features-autosubscriptions"), subscriptions);
+    assert_eq!(top(cx, "project-features-review"), review);
 }
 
 #[gpui_kit::test]
@@ -1191,65 +1152,6 @@ fn a_project_s_rules_show_no_save_at_rest_and_one_once_they_are_changed(cx: &mut
     assert!(
         !present(cx, "rules-save-app"),
         "and folds away once set back"
-    );
-}
-
-#[gpui_kit::test]
-fn a_project_overrides_a_subject_and_goes_back_to_settings(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    open_features(&user, &shell, cx);
-    until(&shell, cx, "the automatic subscriptions are a row", |cx| {
-        visible(cx, "project-features-autosubscriptions")
-    });
-    click(cx, "project-features-autosubscriptions");
-    until(&shell, cx, "its page is in", |cx| {
-        visible(cx, "project-autosubscriptions-setting-ticket-commented")
-    });
-    settle(cx);
-    assert!(!present(cx, "project-autosubscriptions-setting-ticket-set"));
-
-    // The project's own events, said set here.
-    click(cx, "project-autosubscriptions-setting-ticket-commented");
-    until(&shell, cx, "the project has its own events", |_| {
-        listed(&user, "autosubscriptions")["projects"][0]["settings"]["ticket"]
-            == json!(["commented"])
-    });
-    until(&shell, cx, "the dot is shown", |cx| {
-        settle(cx);
-        visible(cx, "project-autosubscriptions-setting-ticket-set")
-    });
-    assert_eq!(
-        label(cx, "project-autosubscriptions-setting-ticket-set").as_deref(),
-        Some("set here")
-    );
-    // Settings keep theirs.
-    assert!(
-        listed(&user, "autosubscriptions")["settings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["key"] == "ticket" && s["value"] == json!([]) && s["set"] == false)
-    );
-
-    // And back to Settings' value, the dot fading away.
-    click(cx, "project-autosubscriptions-setting-ticket-reset");
-    until(&shell, cx, "the project goes back to Settings", |_| {
-        listed(&user, "autosubscriptions")["projects"][0]["settings"]
-            .get("ticket")
-            .is_none_or(Value::is_null)
-    });
-    until(&shell, cx, "the dot goes", |cx| {
-        settle(cx);
-        !present(cx, "project-autosubscriptions-setting-ticket-set")
-            && !present(cx, "project-autosubscriptions-setting-ticket-reset")
-    });
-    settle(cx);
-    assert_eq!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "nothing moves at rest"
     );
 }
 

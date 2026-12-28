@@ -1321,6 +1321,38 @@ fn an_older_machine_that_asks_for_a_spec_is_told_there_are_none_any_more() {
     assert!(listed["result"]["projects"].is_array(), "{listed}");
 }
 
+/// The same of what a session is subscribed to by itself, set no more (#2630): `extension.set` of it
+/// names what there is.
+#[test]
+fn an_older_machine_that_asks_for_the_automatic_subscriptions_is_told_there_is_nothing_to_set() {
+    const GONE: &str = "Flottille has no setting for the automatic subscriptions any more on this \
+                        machine: a session is always subscribed to its own pull request";
+    let (_hub, pc, server) = pc_and("server", "runner");
+    let params = json!({"project": "app"});
+    let asked = signed(
+        &server.device(),
+        "1",
+        "server",
+        "autosubscriptions.events",
+        params.clone(),
+    );
+    assert_eq!(error_of(&server.raw(&asked)), format!("refused: {GONE}"));
+    let (code, why) = server
+        .user
+        .call("autosubscriptions.events", params)
+        .unwrap_err();
+    assert_eq!((code.as_str(), why.as_str()), ("refused", GONE));
+    let set = json!({"name": "autosubscriptions", "enabled": false});
+    let (_, why) = server.user.call("extension.set", set).unwrap_err();
+    assert_eq!(
+        why,
+        "autosubscriptions: unknown extension: the extensions are review, connections"
+    );
+    let asked = signed(&pc.device(), "2", "server", "project.list", json!({}));
+    let listed = pc.raw(&asked);
+    assert!(listed["result"]["projects"].is_array(), "{listed}");
+}
+
 #[test]
 fn a_review_aimed_at_a_controller_is_refused() {
     refused_on_a_controller("review.start", json!({"agent": "a1"}));

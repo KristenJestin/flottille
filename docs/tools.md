@@ -1158,8 +1158,8 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   whose `reviewers_add` is for a pull request already open; the tool's schema says so), `labels` (GitHub only: Bitbucket has no labels on pull
   requests, and the call is refused saying so, before anything is opened),
   `subscribe: false` (opened without the automatic subscription a session gets, which its answer
-  says otherwise: `You are subscribed to it until it is merged or closed: …`, `docs/extensions.md`,
-  "Automatic subscriptions"; refused on any other action) and
+  says otherwise: `You are subscribed to it until it is merged or closed: …`, `docs/forges.md`,
+  "The session's own pull request"; refused on any other action) and
   `delete_branch_on_merge`. On Bitbucket that one is the pull request's own "close source branch"
   (`bkt pr create --close-source`); GitHub has no such flag per pull request, so Flottille keeps
   the wish for that pull request (the store's `posts`, kind `delete_branch`) and applies it at

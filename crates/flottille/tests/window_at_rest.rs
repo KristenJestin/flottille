@@ -1535,10 +1535,12 @@ fn the_window_draws_no_frame_at_rest_on_a_project_feature_s_page_with_a_value_se
     idle_session(&user);
     user.call(
         "extension.set",
-        json!({"name": "autosubscriptions", "project": "app",
-            "settings": {"created_pull": ["merged"], "ticket": ["closed"]}}),
+        json!({"name": "review", "project": "app",
+            "settings": {"agents_start": false, "auto_on_pull_request": true}}),
     )
     .unwrap();
+    user.call("extension.set", json!({"name": "review", "enabled": true}))
+        .unwrap();
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the project is known", |cx| {
         shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
@@ -1555,19 +1557,15 @@ fn the_window_draws_no_frame_at_rest_on_a_project_feature_s_page_with_a_value_se
         })
     });
     cx.update(|window, cx| window.click("project-settings-tabs-features", cx));
-    until(&shell, cx, "the subscriptions are listed", |cx| {
-        cx.update(|window, _| {
-            window
-                .try_find("project-features-autosubscriptions")
-                .is_some()
-        })
+    until(&shell, cx, "Review is listed", |cx| {
+        cx.update(|window, _| window.try_find("project-features-review").is_some())
     });
-    cx.update(|window, cx| window.click("project-features-autosubscriptions", cx));
+    cx.update(|window, cx| window.click("project-features-review", cx));
     until(&shell, cx, "the values say they are set here", |cx| {
         cx.update(|window, _| {
-            ["created_pull", "ticket"].iter().all(|key| {
+            ["agents_start", "auto_on_pull_request"].iter().all(|key| {
                 window
-                    .try_find(format!("project-autosubscriptions-setting-{key}-set"))
+                    .try_find(format!("project-review-door-{key}-set"))
                     .is_some()
             })
         })
@@ -1743,10 +1741,6 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_settings_and_a_feature_s_pag
     settle(&shell, cx);
     for (row, shown) in [
         ("review", "review-checks"),
-        (
-            "autosubscriptions",
-            "autosubscriptions-setting-ticket-closed",
-        ),
         ("compaction", "compaction-switch"),
         ("web", "web-key-field-label"),
     ] {
@@ -3843,7 +3837,7 @@ fn the_window_draws_no_frame_at_rest_on_the_guidance_of_all_machines(cx: &mut Te
     settle(&shell, cx);
     cx.update(|window, cx| window.click("settings-machine-all", cx));
     until(&shell, cx, "All machines' last section is drawn", |cx| {
-        cx.update(|window, _| window.try_find("all-subscriptions-title").is_some())
+        cx.update(|window, _| window.try_find("all-appearance-title").is_some())
     });
     settle(&shell, cx);
     assert!(cx.update(|window, _| window.try_find("all-appearance-shade-default").is_some()));

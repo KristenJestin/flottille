@@ -3683,7 +3683,6 @@ impl SettingsPage {
             Part::Feature(key) if key == COMPACTION => "compaction",
             Part::Feature(key) if key == connections::NAME => "connections",
             Part::Feature(key) if key == "review" => "review",
-            Part::Feature(key) if key == "autosubscriptions" => "autosubscriptions",
             _ => return drawn,
         };
         let hub = self.has_hub(cx);

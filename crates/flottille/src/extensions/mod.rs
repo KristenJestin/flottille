@@ -3,7 +3,6 @@
 //! daemon that names them, and the frame that keeps their switches, their settings and their
 //! tables.
 
-pub(crate) mod automatic;
 mod command;
 mod connections;
 pub(crate) mod guidance;
@@ -31,7 +30,6 @@ use crate::mcp::{Definition, Grant, Outcome};
 use crate::projects::{self, Failure};
 use crate::providers::{self, Provider};
 
-pub use automatic::pull_sentence;
 pub use command::run;
 
 /// The settings that keep git from running the user's filters on the files of a pull request's
@@ -47,12 +45,6 @@ pub(crate) async fn filters_off(
 /// Whether a review is starting or running (`review::in_progress`).
 pub(crate) fn a_review_goes_on(daemon: &Daemon) -> bool {
     review::in_progress(daemon)
-}
-
-/// The events a pull request a session opens (`forge create`) subscribes it to, as Settings and
-/// the project set them (`docs/extensions.md`, "Automatic subscriptions"): none while that is off.
-pub fn subscribed_on_create(daemon: &Daemon, project: &str) -> Vec<String> {
-    automatic::events(daemon, project, automatic::CREATED_PULL)
 }
 
 /// A browser connection of the user's, named by `web` when a site refuses its reads.
@@ -143,19 +135,16 @@ pub async fn family_call(
     connections::requests::tool(daemon, args, approved, place).await
 }
 
-/// The specs, removed (#2624), and what they left in the files of a released Flottille: their
-/// table, the model of Review's check of them, and that check among its passes. Each is read as
-/// if it were not there, and stays where the user has it.
-const GONE: &str = "specs";
+/// What a released Flottille left in the user's files of the parts removed since: the tables of the
+/// specs (#2624) and of the settings of the automatic subscriptions (#2630), the model of Review's
+/// check of the specs, and that check among its passes. Each is read as if it were not there, and
+/// stays where the user has it.
+const GONE: [&str; 2] = ["specs", "autosubscriptions"];
 const GONE_SETTING: (&str, &str) = ("review", "spec_model");
 const GONE_PASS: &str = "spec";
 
 /// Every extension, in the order of their settings' tabs.
-pub const ALL: &[&Extension] = &[
-    &review::EXTENSION,
-    &automatic::EXTENSION,
-    &connections::EXTENSION,
-];
+pub const ALL: &[&Extension] = &[&review::EXTENSION, &connections::EXTENSION];
 
 /// The command lines of the extensions, beside the frame's own `extension`.
 #[allow(clippy::large_enum_variant)]
@@ -652,7 +641,7 @@ fn parse(text: &str) -> Result<BTreeMap<&'static str, Values>, String> {
         .parse()
         .map_err(|error: toml_edit::TomlError| refuse(error.message().to_owned()))?;
     let mut all = BTreeMap::new();
-    for (name, item) in document.iter().filter(|(name, _)| *name != GONE) {
+    for (name, item) in document.iter().filter(|(name, _)| !GONE.contains(name)) {
         let extension = find(name).map_err(refuse)?;
         let Value::Object(table) = json_of(item, name).map_err(refuse)? else {
             return Err(refuse(format!("{name}: must be a table")));
@@ -1516,7 +1505,11 @@ fn list(daemon: &Daemon) -> Value {
     let all = projects::all(daemon);
     let mut errors: Vec<String> = Vec::new();
     for project in &all {
-        for name in project.extensions.keys().filter(|name| *name != GONE) {
+        for name in project
+            .extensions
+            .keys()
+            .filter(|name| !GONE.contains(&name.as_str()))
+        {
             if let Err(why) = find(name) {
                 errors.push(format!("projects/{}.toml: extensions.{why}", project.name));
             }
@@ -1763,7 +1756,7 @@ mod tests {
         assert_eq!(
             parse("[spexs]\nenabled = true\n").unwrap_err(),
             "extensions.toml: spexs: unknown extension: the extensions are review, \
-             autosubscriptions, connections"
+             connections"
         );
         assert!(
             parse("[review]\nenable = true\n")
@@ -1807,6 +1800,17 @@ mod tests {
             json!({"provider": "claude"})
         );
         assert!(!read["review"].settings.contains_key("spec_model"));
+    }
+
+    #[test]
+    fn the_settings_of_the_automatic_subscriptions_are_read_as_if_they_were_not_there() {
+        let read = parse(
+            "[autosubscriptions]\nenabled = 3\ncreated_pull = \"none\"\nother = [1]\n\n\
+             [review]\nenabled = true\n",
+        )
+        .unwrap();
+        assert_eq!(read.keys().collect::<Vec<_>>(), [&"review"]);
+        assert_eq!(read["review"].enabled, Some(true));
     }
 
     #[test]
@@ -2023,13 +2027,20 @@ mod tests {
 
     #[test]
     fn code_that_names_an_extension_is_found() {
-        let words = words_of(&automatic::EXTENSION);
-        let sample = "use crate::extensions::autosubscriptions;\n\
-                      let ready = AutosubscriptionsStatus::Ready;\n\
-                      fn autosubscriptions_ready() {}\n\
-                      // the autosubscriptions, in a comment\n\
-                      let method = \"autosubscriptions.ready\";\n\
-                      let subscriptions = respects();";
+        let words = words_of(&Extension {
+            name: "handbook",
+            methods: Methods {
+                prefix: "handbook",
+                ..review::EXTENSION.methods
+            },
+            ..review::EXTENSION
+        });
+        let sample = "use crate::extensions::handbook;\n\
+                      let ready = HandbookStatus::Ready;\n\
+                      fn handbook_ready() {}\n\
+                      // the handbook, in a comment\n\
+                      let method = \"handbook.ready\";\n\
+                      let handbooks = respects();";
         let found: Vec<usize> = naming(sample, &words)
             .into_iter()
             .map(|(at, _)| at)

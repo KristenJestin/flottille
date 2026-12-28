@@ -2867,13 +2867,13 @@ by each setting's own loader under the machine's own file:
 | Review's guidance, and each check's | `review.guidance`, `review.guidance.<check>` | `review.md`, `review-<check>.md` |
 | Long tool results | `tool_results.limit`, `tool_results.unchanged`, `tool_results.outline`, `tool_results.filters` | the key of `tool-results.toml` |
 | The shade | `appearance.shade` | `shade` of `appearance.toml` |
-| Automatic subscriptions | `autosubscriptions.created_pull`, `.branch_pull`, `.ticket` | the key under `[autosubscriptions]`, and a project's |
 | What Review checks | `review.passes` | `passes` under `[review]`, and a project's |
 
 - **The hub keeps the values of the specs too** (`specs.language`, `specs.mode`,
   `review.spec_model`, `review.guidance.spec`), removed since (#2624), for the machines of a
   release that has them; this one neither shares nor reads them, and leaves the check `spec` out of
-  a `review.passes` it receives.
+  a `review.passes` it receives. The same of `autosubscriptions.created_pull`, `.branch_pull` and
+  `.ticket` (#2630).
 - **A guidance is free text, and no secret**: one that holds a vault entry's value, a token or a
   key (what masking would change) is refused where it is shared, before it is sealed, and dropped
   by a machine that receives it. Each text keeps its own limit (8,000 characters for the rules,
@@ -2911,8 +2911,8 @@ machines** first, then each machine. All machines shows the sections every machi
 General: About you, New sessions, Models (the judge's, the compactor's and Review's), Sessions,
 Workspaces folder, Updates and Connections (a switch for each of this machine's `https://`
 connections that names no vault entry), then Rules, Guidance (the judge's and the compaction's),
-Review (what it checks, its guidance and each check's), Long tool results, Appearance (the shade)
-and Automatic subscriptions. Where no machine shared a value, All machines shows
+Review (what it checks, its guidance and each check's), Long tool results and Appearance (the
+shade). Where no machine shared a value, All machines shows
 Flottille's default, never this machine's own, and says under it `Flottille's default: nothing is
 shared yet.`, a line that folds away once a value is shared. A change there is signed with the device key and saved for
 all machines, each section by its own Save, drawn once something differs; a model is chosen from
@@ -2921,7 +2921,7 @@ where its value comes from, with the kit's tag: `All machines` while it shows th
 use, `This machine` once this machine changed it (the machine's name on another machine's page, where
 `This machine` would read as the window's own), with **Use all machines' value** beside it (on a machine's page: New sessions, Session titles, Sessions,
 the judge, the compaction, Review, Connections, the workspaces folder, the rules, the judge's
-guidance, Long tool results, Appearance, Automatic subscriptions, and on this machine's
+guidance, Long tool results, Appearance, and on this machine's
 Version), a value it ignores is said under the section's heading, and Appearance and Version say
 what stays the machine's there, with the section's sentence. A block of several settings has one
 mark, at the right of its heading as a field's is at the right of its label (the kit's

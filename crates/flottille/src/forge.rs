@@ -2028,9 +2028,8 @@ pub async fn forge(
     }
 }
 
-/// A pull request the agent just opened subscribes it, a session, to the events Settings and the
-/// project set (`docs/extensions.md`, "Automatic subscriptions"), from people: what its answer
-/// says of it, nothing when no event is set or the agent is no session.
+/// A pull request the agent just opened subscribes it, a session, to all its events, from people
+/// (`docs/design.md` §5.6): what its answer says of it, nothing when the agent is no session.
 async fn created(
     daemon: &Arc<Daemon>,
     agent: &str,
@@ -2044,18 +2043,17 @@ async fn created(
         .flatten()
         // A child an agent of another machine launched has no parent here, and is no session.
         .is_some_and(|agent| agent.parent_here().is_none() && agent.depth == 0);
-    let events = crate::extensions::subscribed_on_create(daemon, &place.project);
-    if !session || events.is_empty() {
+    if !session {
         return String::new();
     }
     let call = json!({"action": "subscribe", "workspace": workspace, "repository": repository,
-        "events": events, "from": "people"});
+        "events": crate::automatic::events(), "from": "people"});
     let asked: ForgeCall = match arguments("forge", call) {
         Ok(asked) => asked,
         Err(_) => return String::new(),
     };
     match forge_subscribe(daemon, agent, place, asked).await {
-        Outcome::Done(_) => format!("\n{}", crate::extensions::pull_sentence(&events, "")),
+        Outcome::Done(_) => format!("\n{}", crate::automatic::pull_sentence("")),
         Outcome::Refused(why) | Outcome::Invalid(why) | Outcome::Failed(why) => format!(
             "\nYou are not subscribed to it: {}; forge subscribe subscribes you.",
             why.trim_start_matches("refused: ")
@@ -2115,8 +2113,8 @@ fn subscriptions_text(daemon: &Daemon, agent: &str) -> String {
 /// The branches an agent's call is reading or opening the pull request of right now, by
 /// (project, repository, branch), each with how many calls hold it: what the rounds see of that
 /// pull request opening meanwhile is that call's, never one opened another way
-/// (`docs/extensions.md`, "Automatic subscriptions"). Held for the call alone: what must outlive
-/// it, across a restart, is `opened_pulls` in the store.
+/// (`docs/forges.md`, "Subscriptions"). Held for the call alone: what must outlive it, across a
+/// restart, is `opened_pulls` in the store.
 static OWN: crate::locks::Lock<std::collections::BTreeMap<(String, String, String), usize>> =
     crate::locks::Lock::named("OWN", std::collections::BTreeMap::new());
 

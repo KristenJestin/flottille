@@ -243,7 +243,6 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `review.show` | read |
 | `review.set` | drive |
 | `review.reset` | drive |
-| `autosubscriptions.events` | read |
 | `appearance.show` | read |
 | `appearance.set` | drive |
 | `tool_results.show` | read |
@@ -915,9 +914,8 @@ reached over `https://`, each `{"name", "about", "url", "only"?, "except"?, "cli
 limit (8,000 characters for the rules, 4,000 for the others); `tool_results.limit` (`"4000"` to
 the largest limit, or `"off"`), `tool_results.unchanged`, `tool_results.outline` and
 `tool_results.filters` (`"true"` or `"false"`), `appearance.shade` (`"light"` or `"dark"`);
-`autosubscriptions.created_pull`, `autosubscriptions.branch_pull`, `autosubscriptions.ticket` and
-`review.passes`, each the JSON text of what `extension.set` takes for it
-(`"[\"merged\"]"`); `new_session_title_rule` (#1889), the title rule of sessions as
+`review.passes`, the JSON text of what `extension.set` takes for it
+(`"[\"bugs\"]"`); `new_session_title_rule` (#1889), the title rule of sessions as
 `provider.set_new_session_title_rule` takes it, one line of at most 500 characters. A guidance,
 and the title rule, is free text: one that holds a secret (a vault entry's value, a token, what
 masking would change) is `refused` ("holds a secret: keep secrets in the vault and name the entry
@@ -1443,10 +1441,6 @@ and the findings it delivers are told to the session (`docs/tools.md`, "Review")
   check's own instructions, which that check's agent reads after the shared guidance, in a block of
   its own. A check's instructions that cannot be read whole fail that check alone: `run_pass`
   refuses it, saying it did not run and naming the file, never its content.
-- `autosubscriptions.events {project}`: `{"project", "subjects": {"created_pull",
-  "branch_pull", "ticket"}}`, the events each subject of the automatic subscriptions subscribes a
-  session of the project to now, Settings' value or the project's own; each empty while they are
-  off there (`docs/extensions.md`, "Automatic subscriptions").
 
 ### The appearance methods
 

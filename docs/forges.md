@@ -1330,10 +1330,9 @@ Nothing is sized by those runs: `forge` `subscribe` without `minutes` has no dea
 ## Subscriptions
 
 The pull requests the daemon keeps up to date are a source of events of the subscriptions
-(`docs/design.md` §5.6). A session may be subscribed without asking, to the pull request it opens
-(`create`, unless `subscribe: false`) and to its own opened another way, with the events the user
-set (`docs/extensions.md`, "Automatic subscriptions"). Each round of the items compares what it read of a pull request with
-what the store holds of it and says what changed as `item.*` events ([`items.md`](items.md),
+(`docs/design.md` §5.6). A session is subscribed without asking to its own pull request ("The
+session's own pull request" below). Each round of the items compares what it read of a pull request
+with what the store holds of it and says what changed as `item.*` events ([`items.md`](items.md),
 "Events"); a subscription to that pull request is offered them once they are stored, as the
 events it names, and wakes the agent at each read that holds some, until the pull request is
 merged or closed: the agent subscribes once, and is never asked to subscribe again. The events of
@@ -1393,6 +1392,38 @@ this is assumed from `gh`'s output, and the maintainer checks it on a real pull 
 Bitbucket author is always taken for a person: what says a bot there is not read. **What
 Flottille posted** is recorded (below), and `from: people` leaves it out, whichever agent posted it:
 the user's own comments, written under the same account, wake the subscription.
+
+### The session's own pull request
+
+An agent hears of what happens outside only when it is subscribed, and one that subscribed on its
+own once did not on the next pull request (#793). So a session is subscribed to its own pull request
+without asking, always: there is no switch and no setting, in Settings nor per project (#2630).
+
+- **Two of them**: the pull request it opens (`forge create`), and its own opened another way (on its
+  workspace's branch, seen opening by the rounds of the items, `item.opened`). To every event
+  above, **from people only** (`from: people`): what a bot or an agent wrote never wakes it.
+- **Until the pull request is merged or closed**, the agent ends, `unsubscribe`, or the user's
+  **Cancel** on the session's list of subscriptions: the rules of every subscription. A `subscribe`
+  of the agent's own to the same pull request replaces it.
+- **Said where it starts**: `forge create`'s answer (`You are subscribed to it until it is merged
+  or closed: checks, approvals, reviews, people's comments. unsubscribe to stop.`), and a delivery
+  `[flottille:autosubscriptions]` for one opened another way. The tool's description says a
+  subscription may be there already (`maybe already`), so that an agent does not subscribe again.
+  `forge create {…, subscribe: false}` opens one without it.
+- **Only a session**: a root, led or handed; never a child, nor an extension's agents (a
+  review's pilot, its passes), which all have a parent.
+- **In its own repository**: one opened on a workspace's branch subscribes that workspace's sessions
+  only when it is in a repository the workspace holds and is not from a fork (GitHub's
+  `isCrossRepository`, a Bitbucket source repository other than the destination): another
+  repository's branch of the same name, or a fork's, subscribes nobody. The review's
+  `auto_on_pull_request` reads it the same way.
+- **A pull request the agent opens is its own**: the round that then sees it open does not take
+  it for one opened another way, whether `create` subscribed or not. `forge create` records it in
+  the store (`opened_pulls`, with the posts' records), so that it survives a restart;
+  a round that sees the pull request open takes the record, once, and a record no round took in
+  half an hour is dropped (a live read stored the pull request first, so no round will see it open),
+  so that it never hides one opened by hand later. A `create` that fails leaves none. While a call
+  reads or opens a pull request, the rounds also leave it to that call.
 
 ### A wake about failed checks is a summary
 

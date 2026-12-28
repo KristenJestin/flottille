@@ -1,7 +1,7 @@
 //! The frame of the extensions (`docs/extensions.md`): the switch in `extensions.toml` and in a
 //! project's file, `extension.list` and `extension.set`, the extensions' tables; and what the
-//! specs, removed (#2624), left on a machine that had them. Temporary XDG folders and throwaway
-//! projects.
+//! specs, removed (#2624), and the settings of the automatic subscriptions (#2630) left on a machine
+//! that had them. Temporary XDG folders and throwaway projects.
 
 use crate::common;
 
@@ -383,7 +383,7 @@ fn an_unknown_extension_in_a_project_file_is_reported_in_extension_list() {
         listed(&user)["errors"],
         json!([
             "projects/app.toml: extensions.notes: unknown extension: the extensions are review, \
-             autosubscriptions, connections"
+             connections"
         ])
     );
     assert_eq!(in_project(&review(&user), "app")["error"], Value::Null);
@@ -466,7 +466,7 @@ fn a_settings_file_and_a_project_file_that_name_the_specs_are_read_without_an_er
         .iter()
         .map(|extension| &extension["name"])
         .collect();
-    assert_eq!(names, ["review", "autosubscriptions", "connections"]);
+    assert_eq!(names, ["review", "connections"]);
     let of_review = review(&user);
     assert_eq!(of_review["error"], Value::Null);
     assert_eq!(of_review["enabled"], true);
@@ -532,4 +532,45 @@ fn a_session_a_spec_started_goes_on_and_ends_as_any_session() {
             .iter()
             .any(|event| event["name"] == "agent.ended")
     });
+}
+
+// ── What the settings of the automatic subscriptions left (#2630) ───────────────────────────────
+
+#[test]
+fn files_that_name_the_automatic_subscriptions_are_read_without_an_error_and_keep_them() {
+    let user = User::new();
+    // Whatever they hold: values of a release that had them, and some none took.
+    let global = "[autosubscriptions]\nenabled = false\ncreated_pull = []\nticket = \"any\"\n";
+    write_extensions(&user, &format!("{global}\n[review]\nenabled = true\n"));
+    project(&user, "app");
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let of_project =
+        "[extensions.autosubscriptions]\nenabled = false\nbranch_pull = [\"review\"]\n";
+    std::fs::write(&file, format!("{text}\n{of_project}")).unwrap();
+
+    let all = listed(&user);
+    assert_eq!(all["errors"], json!([]), "{all}");
+    let names: Vec<&Value> = all["extensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|extension| &extension["name"])
+        .collect();
+    assert_eq!(names, ["review", "connections"]);
+    let of_review = review(&user);
+    assert_eq!(of_review["error"], Value::Null);
+    assert_eq!(of_review["enabled"], true);
+    assert_eq!(in_project(&of_review, "app")["error"], Value::Null);
+
+    // Another setting still changes beside them, and leaves them in both files.
+    turn(&user, false, None);
+    turn(&user, false, Some("app"));
+    let text = std::fs::read_to_string(extensions_file(&user)).unwrap();
+    assert!(text.contains(global.trim_end()), "{text}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains(of_project.trim_end()), "{text}");
+    let off = review(&user);
+    assert_eq!(off["enabled"], false);
+    assert_eq!(in_project(&off, "app")["switch"], false);
 }

@@ -139,13 +139,25 @@ pub struct Listed {
     pub guidance_parts: Vec<String>,
 }
 
-/// What a machine of a release that had the specs (#2624) still lists of them: the feature, and in
-/// Review its model and its check. None is shown.
-const GONE: &str = "specs";
+/// What a machine of a release that had them still lists of the parts removed since: the specs
+/// (#2624), in Review their model and their check, and the settings of the automatic subscriptions
+/// (#2630). None is shown.
+const GONE: [&str; 2] = ["specs", "autosubscriptions"];
 const GONE_SETTING: &str = "spec_model";
 const GONE_CHECK: &str = "spec";
 
 impl Listed {
+    /// Those of an answer of `extension.list` this window shows.
+    fn all(answer: &Value) -> Vec<Self> {
+        answer["extensions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|listed| !GONE.iter().any(|gone| listed["name"] == *gone))
+            .map(Self::of)
+            .collect()
+    }
+
     fn of(value: &Value) -> Self {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         Self {
@@ -523,13 +535,7 @@ impl Registry {
                 self.known = true;
                 match answer {
                     Ok(listed) => {
-                        let list: Vec<Listed> = listed["extensions"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|listed| listed["name"] != GONE)
-                            .map(Listed::of)
-                            .collect();
+                        let list = Listed::all(&listed);
                         self.error = None;
                         if self.list != list {
                             self.list = list;
@@ -1183,7 +1189,6 @@ pub fn icon_named(name: &str) -> Icon {
         "scan-search" => Icon::Lucide("scan-search"),
         "shrink" => Icon::Lucide("shrink"),
         "plug" => Icon::Lucide("plug"),
-        "bell" => Icon::Bell,
         _ => Icon::Lucide("blocks"),
     }
 }
@@ -1318,6 +1323,17 @@ mod tests {
             ["bugs", "standards", "security"]
         );
         assert_eq!(listed.guidance_parts, ["bugs", "standards", "security"]);
+    }
+
+    #[test]
+    fn an_older_machine_s_automatic_subscriptions_are_no_feature() {
+        let listed = Listed::all(&json!({"extensions": [
+            {"name": "review", "title": "Review", "scope": "project"},
+            {"name": "autosubscriptions", "title": "Automatic subscriptions", "scope": "project"},
+            {"name": "connections", "title": "Connections", "scope": "global"}
+        ]}));
+        let names: Vec<&str> = listed.iter().map(|listed| listed.name.as_str()).collect();
+        assert_eq!(names, ["review", "connections"]);
     }
 
     #[test]
