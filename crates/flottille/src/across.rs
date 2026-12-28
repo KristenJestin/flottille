@@ -231,7 +231,7 @@ impl Drop for Sender {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -1404,19 +1404,31 @@ pub(crate) fn keep_write(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let outgoing = Outgoing {
+    let mut outgoing = Outgoing {
         seq: 0,
         id: format!("write-{}-{nonce}", &machine[..machine.len().min(16)]),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
-        message: serde_json::to_value(MachineMessage::Write(Box::new(request))).unwrap_or_default(),
+        message: serde_json::to_value(MachineMessage::Write(Box::new(request.clone())))
+            .unwrap_or_default(),
         back: false,
         at: now_ms(),
     };
     daemon
         .write(|store| {
             let kept = store.outgoing(Some(machine))?;
+            // Under its own number: the machine never takes it for the one whose place it has.
+            if let Some((before, message)) = crate::documents_away::goes_on(&kept, &request) {
+                let both = Outgoing {
+                    message: serde_json::to_value(message)?,
+                    ..outgoing.clone()
+                };
+                if store.take_place_of_outgoing(&before, &both)? {
+                    outgoing = both;
+                    return Ok((Ok(()), None));
+                }
+            }
             if kept.len() >= MOST_KEPT {
                 return Ok((
                     Err(format!("{MOST_KEPT} messages wait for {name} already")),
@@ -1553,7 +1565,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
     let Some(key) = key_of(machine) else {
         return;
     };
-    loop {
+    'kept: loop {
         let mut kept = daemon
             .read(|store| store.outgoing(Some(machine)))
             .unwrap_or_default();
@@ -1592,6 +1604,19 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                         .map(|()| ((), None))
                 });
                 if written.is_err() {
+                    return;
+                }
+            }
+            match crate::documents_away::leaves(daemon, &outgoing) {
+                Ok(true) => {}
+                // Read again: another has its place, before those that follow.
+                Ok(false) => continue 'kept,
+                Err(error) => {
+                    eprintln!(
+                        "flottille daemon: what is written in a document of {name} is sent again \
+                         later: {error}"
+                    );
+                    retry(daemon, machine);
                     return;
                 }
             }
@@ -1676,6 +1701,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                             return;
                         }
                     };
+                    note_dropped(daemon, &outgoing, Some(&reason), words.as_deref());
                     // Told below, as a delivery: its caller waits no more.
                     ANSWERS.lock().unwrap().remove(&outgoing.id);
                     stop_taken(daemon, machine, &outgoing);
@@ -1899,6 +1925,19 @@ fn dropped(
     refused: Option<&str>,
     unkept: Option<&str>,
 ) -> Value {
+    if let Some(mut said) = crate::documents_away::dropped(daemon, outgoing) {
+        for (key, value) in [
+            ("machine", json!(outgoing.name)),
+            ("launch", json!(outgoing.launch)),
+            ("agent", json!("")),
+            ("kept_at", json!(outgoing.at)),
+            ("refused", json!(refused)),
+            ("unkept", json!(unkept)),
+        ] {
+            said[key] = value;
+        }
+        return said;
+    }
     let mut title = None;
     let (kind, agent) = match serde_json::from_value::<MachineMessage>(outgoing.message.clone()) {
         Ok(MachineMessage::Deliver(deliver)) => (deliver.kind, deliver.agent),
@@ -1908,21 +1947,6 @@ fn dropped(
             let agent = params["agent"].as_str().unwrap_or_default().to_owned();
             title = session_title(daemon, &outgoing.machine, &agent);
             ("close".to_owned(), agent)
-        }
-        Ok(MachineMessage::Write(request)) if crate::documents_away::is_document_s(&request) => {
-            let mut said = crate::documents_away::dropped(daemon, &outgoing.machine, &request)
-                .unwrap_or_default();
-            for (key, value) in [
-                ("machine", json!(outgoing.name)),
-                ("launch", json!(outgoing.launch)),
-                ("agent", json!("")),
-                ("kept_at", json!(outgoing.at)),
-                ("refused", json!(refused)),
-                ("unkept", json!(unkept)),
-            ] {
-                said[key] = value;
-            }
-            return said;
         }
         Ok(MachineMessage::Write(request)) => {
             let params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();
@@ -1974,6 +1998,14 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
     }
     let answered = now_ms().saturating_sub(ANSWERS_KEPT.as_millis() as u64);
     let _ = daemon.write(|store| store.forget_served_calls(answered).map(|()| ((), None)));
+    let now = crate::link::wall_now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let _ = daemon.write(|store| {
+        store
+            .forget_served_writes(now.as_millis() as u64)
+            .map(|()| ((), None))
+    });
     // The words of a correction are in a file before it is dropped: kept while they cannot be.
     let mut words = BTreeMap::new();
     let mut but = Vec::new();
@@ -1984,9 +2016,11 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         .filter(|outgoing| outgoing.at < before)
     {
         match crate::documents_away::leave_words(daemon, outgoing) {
-            Ok(None) => {}
-            Ok(Some(file)) => {
-                words.insert(outgoing.id.clone(), file);
+            Ok(file) => {
+                note_dropped(daemon, outgoing, None, file.as_deref());
+                if let Some(file) = file {
+                    words.insert(outgoing.id.clone(), file);
+                }
             }
             Err(error) => {
                 eprintln!(
@@ -2036,6 +2070,21 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         );
         let _ = daemon.emit("remote.delivery_dropped", said);
         unstopped(daemon, outgoing);
+    }
+}
+
+/// `outgoing` is about to be dropped: the clients that show its document learn it with the copy that
+/// no longer has it.
+fn note_dropped(
+    daemon: &Daemon,
+    outgoing: &Outgoing,
+    refused: Option<&str>,
+    file: Option<&std::path::Path>,
+) {
+    let mut said = dropped(daemon, outgoing, refused, None);
+    if said["document"].is_string() {
+        said["file"] = json!(file.map(|file| file.display().to_string()));
+        crate::documents_away::is_dropped(outgoing, dropped_text(&said));
     }
 }
 
@@ -5353,6 +5402,16 @@ fn hold_file(name: &str) -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// Whether the file the variable `name` names exists, in a test build, `<file>.reached` saying it
+/// was looked at.
+pub(crate) fn held_now(name: &str) -> bool {
+    let held = hold_file(name).filter(|file| file.exists());
+    if let Some(file) = &held {
+        let _ = std::fs::write(file.with_extension("reached"), "");
+    }
+    held.is_some()
+}
+
 /// In a test build, waits while the file the variable `name` names exists, `<file>.reached` saying
 /// it does.
 pub(crate) async fn held_while(name: &str) {
@@ -5363,6 +5422,25 @@ pub(crate) async fn held_while(name: &str) {
         while file.exists() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+}
+
+/// [`held_while`], for what a blocking thread does.
+pub(crate) fn held_here(name: &str) {
+    if let Some(file) = hold_file(name)
+        && file.exists()
+    {
+        let _ = std::fs::write(file.with_extension("reached"), "");
+        while file.exists() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// [`held_here`], for the first that comes alone: those after it go on.
+pub(crate) fn held_first(name: &str) {
+    if hold_file(name).is_some_and(|file| !file.with_extension("reached").exists()) {
+        held_here(name);
     }
 }
 

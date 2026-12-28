@@ -172,10 +172,14 @@ impl Correction {
         };
         let document = &self.of.document;
         let (method, params) = match &what {
-            What::Text(text) => (
-                "document.edit",
-                json!({"document": document, "text": text, "from": self.known}),
-            ),
+            What::Text(text) => {
+                let mut params = json!({"document": document, "text": text, "from": self.known});
+                // It may be made there already: while it waits, the next is not gathered with it.
+                if self.unsure.is_some() && self.of.machine.is_some() {
+                    params["apart"] = json!(true);
+                }
+                ("document.edit", params)
+            }
             What::Choice(choice, take) => (
                 "document.choose",
                 json!({"document": document, "choice": choice, "take": take}),

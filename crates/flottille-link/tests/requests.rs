@@ -5,8 +5,9 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flottille_link::{
-    Action, CLOSES_SERVED_MOST, ClosesServed, DeviceKey, Keyring, KeyringError, MemberList,
-    Members, NONCES_PER_DEVICE, Request, Requests, Role, Signature, kept_close, runs_agents,
+    Action, CLOSES_SERVED_MOST, ClosesServed, Corrected, DeviceKey, Keyring, KeyringError,
+    MemberList, Members, NONCES_PER_DEVICE, Request, Requests, Role, Signature, kept_close,
+    runs_agents,
 };
 use flottille_protocol::{Class, METHODS};
 use serde_json::{Value, json};
@@ -688,4 +689,45 @@ fn a_close_kept_while_its_machine_was_off_is_taken_from_a_member_that_may_stop()
         10 * MINUTE,
     ));
     assert!(refusal(&ahead, "pc", 0).contains("ahead"));
+}
+
+#[test]
+fn corrections_that_waited_together_are_of_one_device_and_one_document() {
+    let (pc, laptop, ..) = three();
+    let edit = |key: &DeviceKey, document: &str, from: &str, text: &str| {
+        let params = json!({"document": document, "from": from, "text": text});
+        request_of(&signed(key, "document.edit", params, MINUTE))
+    };
+    let both = |first: &Request, last: &Request| Corrected {
+        first: first.clone(),
+        last: last.clone(),
+    };
+    let first = edit(&pc, "d1", "One.", "Two.");
+    let last = edit(&pc, "d1", "Two.", "Three.");
+
+    let made = both(&first, &last);
+    assert_eq!(made.check(), Ok(()));
+    assert_eq!(
+        made.params(),
+        json!({"document": "d1", "from": "One.", "text": "Three."})
+    );
+
+    let mut changed = first.clone();
+    changed.signed.params = last.signed.params.clone();
+    let mut elsewhere = first.clone();
+    elsewhere.machine = "server".to_owned();
+    let choice = json!({"document": "d1", "choice": 1, "take": true});
+    let choice = request_of(&signed(&pc, "document.choose", choice, MINUTE));
+    let no_from = json!({"document": "d1", "text": "Two."});
+    let no_from = request_of(&signed(&pc, "document.edit", no_from, MINUTE));
+    for (what, first) in [
+        ("another device", edit(&laptop, "d1", "One.", "Two.")),
+        ("another document", edit(&pc, "d2", "One.", "Two.")),
+        ("not as it was signed", changed),
+        ("another machine", elsewhere),
+        ("no correction", choice),
+        ("written from nothing known", no_from),
+    ] {
+        assert!(both(&first, &last).check().is_err(), "{what}");
+    }
 }

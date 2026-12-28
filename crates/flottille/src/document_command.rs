@@ -315,11 +315,14 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
     Ok(())
 }
 
-/// What is said when the document's machine is off: what the user wrote waits here, and is made
-/// there once it is back.
+/// What is said when the document's machine is off, or is taking what was written before: what the
+/// user wrote waits here, and is made there after.
 fn kept(answer: &Value) -> Option<String> {
     let why = answer["waits"].as_str()?;
-    Some(format!("Kept here until its machine is back: {why}."))
+    Some(match answer["queued"] == true {
+        true => format!("Kept here, sent in its turn: {why}."),
+        false => format!("Kept here until its machine is back: {why}."),
+    })
 }
 
 /// Writes the file the user named, and no other: one that is there stays unless they said so.
@@ -432,4 +435,25 @@ fn compared_text(compared: &Value) -> String {
         });
     }
     said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_waits_behind_others_is_not_said_to_wait_for_its_machine() {
+        let off = json!({"waits": "server is offline since 14:05"});
+        assert_eq!(
+            kept(&off).unwrap(),
+            "Kept here until its machine is back: server is offline since 14:05."
+        );
+        let queued = json!({"waits": "server has yet to take what was written before",
+            "queued": true});
+        assert_eq!(
+            kept(&queued).unwrap(),
+            "Kept here, sent in its turn: server has yet to take what was written before."
+        );
+        assert_eq!(kept(&json!({"changed": true})), None);
+    }
 }

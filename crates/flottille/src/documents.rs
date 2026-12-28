@@ -11,8 +11,9 @@ use flottille_core::document::merge::{self, Both, Changed, Choice, Placed};
 use flottille_core::document::{
     self, By, Document, KIND_CHARS, SAID_CHARS, TITLE_CHARS, Text, Version, reading,
 };
+use flottille_core::protocol::Event;
 use flottille_core::secrets;
-use flottille_core::store::now_ms;
+use flottille_core::store::{Store, now_ms};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -88,20 +89,33 @@ fn write(
         characters: text.text.chars().count(),
     };
     document.line = reading::line(&text.text);
-    daemon.write_all(|store| {
-        store.write_document(&document, &text, known)?;
+    still_asked(daemon, |store| {
         let mut events = Vec::new();
         if by == By::Agent {
             let data = json!({"agent": document.agent, "document": document.id,
                 "title": document.title, "kind": document.kind,
                 "version": document.version.number, "said": document.version.said,
                 "line": document.line});
-            events.push(store.append_agent_event(&document.agent, HANDED, data, false)?);
+            events.push((HANDED, data, Some(document.agent.as_str())));
         }
-        events.push(store.append_event(CHANGED, said_changed(&document))?);
-        Ok(((), events))
+        events.push((CHANGED, said_changed(&document), None));
+        store.write_document(&document, &text, known, events)
     })?;
     Ok(document)
+}
+
+/// Writes a change, unless its client was told it did not answer: it may have asked again. Looked
+/// at with the store held, so that a change is written before whoever was told so reads the store,
+/// or never.
+fn still_asked(
+    daemon: &Daemon,
+    write: impl FnOnce(&mut Store) -> flottille_core::Result<Vec<Event>>,
+) -> Result<(), Failure> {
+    crate::across::held_here("FLOTTILLE_TEST_HELD_DOCUMENT_FILE");
+    daemon.write_all(|store| match crate::turn::still_asked() {
+        Ok(()) => Ok((Ok(()), write(store)?)),
+        Err(lost) => Ok((Err(lost), Vec::new())),
+    })?
 }
 
 impl Now {
@@ -408,7 +422,10 @@ fn edit(daemon: &Daemon, asked: Edit) -> Result<Value, Failure> {
     // correction waited for this machine. Merged as the agent's is.
     let made = both.corrected(from.as_deref().unwrap_or(&both.text), &text);
     let mut answer = match made == both {
-        true => json!({"document": now.document.to_json(), "changed": false}),
+        true => marked(
+            daemon,
+            json!({"document": now.document.to_json(), "changed": false}),
+        )?,
         false => {
             let version = correction(daemon, &now, &made.text, asked.apart)?;
             corrected(daemon, now.document, made, version)?
@@ -460,7 +477,17 @@ fn corrected(
         given: None,
     };
     let document = write(daemon, document, version, text, None)?;
-    Ok(json!({"document": document.to_json(), "changed": true, "over": over}))
+    let answer = json!({"document": document.to_json(), "changed": true, "over": over});
+    marked(daemon, answer)
+}
+
+/// `answer`, of what the user wrote of a document, with the mark of what it says from now on: the
+/// machine that carried it here knows by it which copy has it.
+fn marked(daemon: &Daemon, mut answer: Value) -> Result<Value, Failure> {
+    let id = answer["document"]["id"].as_str().unwrap_or_default();
+    let mark = daemon.read(|store| store.document_revision(id))?;
+    answer["mark"] = json!(mark);
+    Ok(answer)
 }
 
 fn choose(daemon: &Daemon, asked: Choose) -> Result<Value, Failure> {
@@ -478,14 +505,14 @@ fn choose(daemon: &Daemon, asked: Choose) -> Result<Value, Failure> {
     }
     if !asked.take {
         now.document.choices.retain(|choice| !there(choice));
-        daemon.write(|store| {
-            store.set_document_choices(&now.document)?;
-            Ok((
-                (),
-                store.append_event(CHANGED, said_changed(&now.document))?,
-            ))
+        still_asked(daemon, |store| {
+            let said = (CHANGED, said_changed(&now.document));
+            Ok(vec![store.set_document_choices(&now.document, said)?])
         })?;
-        return Ok(json!({"document": now.document.to_json(), "changed": false}));
+        return marked(
+            daemon,
+            json!({"document": now.document.to_json(), "changed": false}),
+        );
     }
     let made = now
         .both(daemon)?

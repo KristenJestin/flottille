@@ -67,8 +67,9 @@ pub use memory::{
 pub use offers::{Capabilities, MOST_AGENTS, MOST_PROJECTS, Offered};
 pub use pairing::{PairCode, PairCodeError, PairSecret, Proposed};
 pub use request::{
-    Accepted, CLOSE_LASTS, CLOSES_SERVED_MOST, ClosesServed, KEPT_WRITES, NONCES_PER_DEVICE, Nonce,
-    REQUEST_WINDOW, Request, RequestError, Requests, Signed, kept_close, kept_write, runs_agents,
+    Accepted, CLOSE_LASTS, CLOSES_SERVED_MOST, ClosesServed, Corrected, KEPT_WRITES,
+    NONCES_PER_DEVICE, Nonce, REQUEST_WINDOW, Request, RequestError, Requests, Signed, kept_close,
+    kept_write, runs_agents,
 };
 pub use ring::{Ring, RingAct, RingAction, RingHere, RingSays};
 pub use serial::hidden;

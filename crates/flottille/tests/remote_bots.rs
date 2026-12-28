@@ -6,7 +6,9 @@
 //! is its daemon stopped, then started again on the same folders; throwaway repositories.
 
 use crate::common;
-use crate::remote::{Machine, eventually, json_of, pc_and_server_on, signed};
+use crate::remote::{
+    Held, Machine, TestHub, eventually, holding, json_of, killed_at, pc_and_server_on, signed,
+};
 
 use common::User;
 use common::mcp::{Mcp, server_of};
@@ -239,6 +241,116 @@ fn a_message_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_onc
                 .is_some_and(|ids| ids.iter().any(|id| id == "user-0123456789abcdef"))),
         "{shown}"
     );
+}
+
+/// A bot of the server's, out of pc's reach, and what pc wrote to it meanwhile, each message naming
+/// no delivery, as a client that does not: its id.
+fn written_out_of_reach(messages: &[&str]) -> (TestHub, Machine, Machine, String) {
+    let server = holding(agent_user());
+    let (mut hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server);
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let device = pc.device();
+    for (number, message) in messages.iter().enumerate() {
+        let params = json!({"bot": id, "message": message});
+        let number = number.to_string();
+        let kept = pc.raw(&signed(&device, &number, "server", "bot.send", params));
+        assert!(kept["result"]["waits"].is_string(), "{kept}");
+    }
+    (hub, pc, server, id)
+}
+
+/// What was told to the bot `id` once `last`, the last message kept, reached it; pc said that none
+/// was dropped.
+fn told_up_to(pc: &Machine, server: &Machine, id: &str, last: &str) -> String {
+    let told = || {
+        let shown = server.user.call("agent.show", json!({"agent": id}));
+        said_to(&shown.unwrap())
+    };
+    eventually("the last message reaches the bot", || told().contains(last));
+    let said = pc
+        .user
+        .watch(&["--after", "0"])
+        .within(std::time::Duration::from_secs(2));
+    assert!(
+        !said
+            .iter()
+            .any(|event| event["name"] == "remote.delivery_dropped"),
+        "{said:?}"
+    );
+    told()
+}
+
+#[test]
+fn a_message_to_a_bot_sent_again_after_a_restart_is_told_once() {
+    // The second says when both came.
+    let (mut hub, pc, server, id) = written_out_of_reach(&["hello once", "hello last"]);
+    Held::Done.hold(&server);
+    hub.start_again();
+    // Told and answered: the restart cuts no turn, whose message would be told again.
+    eventually("the first message answered", || {
+        let shown = server.user.call("agent.show", json!({"agent": id}));
+        said(&shown.unwrap()).contains("Hello from the server")
+            && listed(&server, &id).is_some_and(|bot| bot["state"] == "at_rest")
+    });
+    killed_at(Held::Done, &mut hub, &pc, &server);
+
+    hub.start_again();
+
+    let told = told_up_to(&pc, &server, &id, "hello last");
+    assert_eq!(told.matches("hello once").count(), 1, "{told}");
+}
+
+#[test]
+fn a_message_whose_daemon_stopped_before_it_was_told_is_sent_again() {
+    let (mut hub, pc, server, id) = written_out_of_reach(&["hello once"]);
+    Held::Before.hold(&server);
+    hub.start_again();
+    Held::Before.reached(&server);
+
+    // The link stays: the daemon says what it can of it as it stops.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    Held::Before.release(&server);
+    server.user.status();
+
+    let told = told_up_to(&pc, &server, &id, "hello once");
+    assert_eq!(told.matches("hello once").count(), 1, "{told}");
+}
+
+#[test]
+fn a_message_a_busy_store_could_not_take_is_sent_again() {
+    let (mut hub, pc, server, id) = written_out_of_reach(&["hello once"]);
+    Held::Before.hold(&server);
+    hub.start_again();
+    Held::Before.reached(&server);
+    // Another program writes in the store, for longer than the daemon waits.
+    let store =
+        rusqlite::Connection::open(server.user.path("state/flottille/flottille.db")).unwrap();
+    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    Held::Before.release(&server);
+    eventually("the server says later", || {
+        server.log().contains("from another machine is taken later")
+    });
+    store.execute_batch("ROLLBACK").unwrap();
+
+    // At once on a new link, not in half a minute.
+    hub.stop();
+    pc.wait_for("server", "offline");
+    hub.start_again();
+
+    let told = told_up_to(&pc, &server, &id, "hello once");
+    assert_eq!(told.matches("hello once").count(), 1, "{told}");
 }
 
 /// A bot of the server's, which is off since pc listed it, and two messages two commands of pc's

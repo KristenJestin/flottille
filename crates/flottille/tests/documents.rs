@@ -962,3 +962,58 @@ fn the_agent_writes_while_the_user_does_and_both_are_kept() {
     let by_agent = versions.iter().filter(|(_, by, _)| by == "agent").count();
     assert_eq!(by_agent, rounds + 1, "{versions:?}");
 }
+
+#[test]
+fn a_change_whose_client_was_told_it_did_not_answer_is_not_made_afterwards() {
+    let user = user();
+    let held = user.path("held-document");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HELD_DOCUMENT_FILE", held.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_SYSTEM_WAIT_MS", "2000");
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, PLAN);
+    // A passage left to choose.
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    correct(&user, &id, &mine);
+    change(
+        &mcp,
+        &id,
+        &PLAN.replace("on Friday", "on Saturday"),
+        "Later",
+    );
+    let choice = show(&user, &id)["choices"][0]["id"].clone();
+    let edit = |from: &str, text: &str| {
+        let params = json!({"document": id, "from": from, "text": text});
+        user.call("document.edit", params)
+    };
+    let sunday = mine.replace("on Monday", "on Sunday");
+    let tuesday = mine.replace("on Monday", "on Tuesday");
+    let slow = [
+        (
+            "document.edit",
+            json!({"document": id, "from": mine, "text": mine.replace("# Plan", "# Late")}),
+            (&mine, &sunday),
+        ),
+        (
+            "document.choose",
+            json!({"document": id, "choice": choice, "take": false}),
+            (&sunday, &tuesday),
+        ),
+    ];
+    for (method, params, (from, next)) in slow {
+        std::fs::write(&held, "").unwrap();
+        let failed = user.call(method, params).unwrap_err();
+        assert!(
+            format!("{failed:?}").contains("did not answer"),
+            "{failed:?}"
+        );
+        std::fs::remove_file(&held).unwrap();
+        // Made in its turn, after the slow one went on.
+        edit(from, next).unwrap();
+    }
+
+    let shown = show(&user, &id);
+    assert_eq!(shown["text"], tuesday.as_str());
+    assert_eq!(shown["choices"].as_array().unwrap().len(), 1, "{shown}");
+}
