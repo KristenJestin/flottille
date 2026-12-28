@@ -33,6 +33,8 @@ data class SessionRow(
     val blocked: Blocked? = null,
     /** The user keeps it open: never closed for inactivity (`agent.pin`); its row has the pin. */
     val pinned: Boolean = false,
+    /** Its wait for its account's usage limit to be over, which [Phone.limitsSaid] says; none otherwise. */
+    val limit: String? = null,
 )
 
 /**
@@ -76,6 +78,8 @@ data class Entry(
     val parts: List<Part> = emptyList(),
     /** For a `limit` entry, the wait at a usage limit it says ([Phone.limitSaid]). */
     val limit: LimitKept? = null,
+    /** Under a message of the user's refused at a usage limit, that it waits; empty otherwise. */
+    val waits: String = "",
 )
 
 /**
@@ -84,6 +88,40 @@ data class Entry(
  * its provider says to do when there is no reset to wait for.
  */
 data class LimitKept(val at: Long, val ended: Long? = null, val resumed: Boolean = false, val refused: Boolean = false, val sentence: String? = null)
+
+/** What a tap on the button of a usage limit's bar does: its choice for the reset, a try at once, or closing the line of a limit near. */
+enum class LimitAct { Resume, DontResume, Try, Close }
+
+/**
+ * What stands over a composer at a usage limit: its [title], the [detail] after it (empty for none), and what its
+ * [button] does ([act], none for no button; not [enabled] while what it asked is on its way). [quiet]: drawn in no
+ * colour; [over]: the limit is over, said for a moment; [waiting]: what came meanwhile, counted.
+ */
+data class LimitBarSaid(
+    val title: String,
+    val detail: String,
+    val act: LimitAct?,
+    val button: String,
+    val enabled: Boolean = true,
+    val quiet: Boolean = false,
+    val over: Boolean = false,
+    val trying: Boolean = false,
+    val waiting: String? = null,
+) {
+    /** The whole of it in one line. */
+    val words: String get() = if (detail.isEmpty()) title else "$title · $detail"
+}
+
+/** One that waits at a usage limit: its [id], its [wait] as its row gives it, its name when it is a [bot]. */
+data class LimitWaiter(val id: String, val wait: String, val bot: String? = null)
+
+/** The one line of a limit several wait on: whose it is, [who] waits and [until] when. */
+data class LimitLine(val key: String, val title: String, val who: String, val until: String)
+
+/** What the row [id] says of its wait: [said], empty when a [LimitLine] says it for several, and the [whole] of it for its mark. */
+data class LimitRow(val id: String, val said: String, val whole: String)
+
+data class LimitsSaid(val lines: List<LimitLine> = emptyList(), val rows: List<LimitRow> = emptyList())
 
 /**
  * A part of a message that quotes: its [words], or with a [number] the [quote] that stands there and
@@ -146,6 +184,8 @@ data class Bot(
     val expression: String = "awake",
     val unreadSince: Long? = null,
     val reaction: BotReaction? = null,
+    /** Its wait for its usage limit to be over, as a session's ([SessionRow.limit]). */
+    val limit: String? = null,
 )
 
 /** Something of a bot's that went well, or wrong when [error]; [nth] tells it from the one before. */
@@ -272,6 +312,8 @@ data class Conversation(
     val listens: List<Listen> = emptyList(),
     /** What says, under them, that the bot's machine hears no program itself; none otherwise. */
     val deaf: String? = null,
+    /** What stands over its composer at a usage limit or near one, which [Phone.limitBarSaid] says; none otherwise. */
+    val limit: String? = null,
 )
 
 /**
@@ -646,6 +688,15 @@ interface Phone {
     /** Pins the root session (`agent.pin`), never closed for inactivity, or unpins it; a child is refused. */
     suspend fun pin(machine: String, agent: String, pinned: Boolean)
 
+    /** Whether [agent], a session or a bot at its usage limit whose page is followed, goes on by itself at the reset (`agent.quota_resume`). */
+    suspend fun quotaResume(machine: String, agent: String, resume: Boolean)
+
+    /** It tries at once with what waits for it (`agent.quota_try`). */
+    suspend fun quotaTry(machine: String, agent: String)
+
+    /** The line of a limit near is closed, on the page followed: for every session of its account until that reset, on this phone. */
+    fun closeLimit()
+
     /** What a new session in [project] of [machine] can start on, with the window's defaults. */
     suspend fun startChoices(machine: String, project: String): StartChoices
 
@@ -696,6 +747,15 @@ interface Phone {
 
     /** The line of the wait [kept], read as [timeBetween] reads. The window's words. */
     fun limitSaid(kept: LimitKept, now: Long, zone: ZoneId, twelve: Boolean): String
+
+    /**
+     * What the bar [bar] ([Conversation.limit]) says, read as [timeBetween] reads: null for nothing. [whom] is
+     * whom what came waits for, a bot by its name, empty for a session. The window's words.
+     */
+    fun limitBarSaid(bar: String, whom: String, now: Long, zone: ZoneId, twelve: Boolean): LimitBarSaid?
+
+    /** What the list says of the limits [waiters] wait on: one line for each two or more wait on, and what each row says. */
+    fun limitsSaid(waiters: List<LimitWaiter>, now: Long, zone: ZoneId, twelve: Boolean): LimitsSaid
 
     /** What the row of [listen], of the bot named [bot], says at [now], on the clock [timeBetween] reads. */
     fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid

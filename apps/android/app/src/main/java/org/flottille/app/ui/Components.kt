@@ -80,7 +80,8 @@ enum class ButtonKind { Primary, Secondary, Ghost, Danger }
 
 /**
  * A button: its fill and ink fade over [Motion.HOVER] as it is pressed or disabled, and it sinks
- * to [Motion.PRESSED] over [Motion.PRESS]. Its label is always visible.
+ * to [Motion.PRESSED] over [Motion.PRESS]. Its label is always visible. A [compact] one is the size
+ * of a line of small words, for a button inside one.
  */
 @Composable
 fun FButton(
@@ -89,6 +90,7 @@ fun FButton(
     modifier: Modifier = Modifier,
     kind: ButtonKind = ButtonKind.Secondary,
     enabled: Boolean = true,
+    compact: Boolean = false,
 ) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
@@ -113,12 +115,12 @@ fun FButton(
             .alpha(enabledAlpha)
             .background(background, RoundedCornerShape(10.dp))
             .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = Space.Lg, vertical = Space.Md),
+            .then(if (compact) Modifier.heightIn(min = 32.dp).padding(horizontal = Space.Sm) else Modifier.padding(horizontal = Space.Lg, vertical = Space.Md)),
         contentAlignment = Alignment.Center,
     ) {
         // A label that changes (Start, Starting…) cross-fades, never jumps.
         Crossfade(targetState = text, animationSpec = Motion.spec(Motion.HOVER), label = "button label") { shown ->
-            Label(shown, style = Type.Body.copy(fontWeight = FontWeight.Medium), color = inked)
+            Label(shown, style = (if (compact) Type.Label else Type.Body).copy(fontWeight = FontWeight.Medium), color = inked)
         }
     }
 }

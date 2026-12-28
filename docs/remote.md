@@ -2203,6 +2203,20 @@ recreated.
   the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
   result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the
   pin after its words.
+- **At a usage limit** (#2575, `design.md` §5.9), a bar unfolds from the composer of a session and of a
+  bot, in the window's words and its states (`limit_bar_said`, over `flottille_protocol::limit_bar`, on
+  the phone's clock): `Usage limit reached`, under it `Weekly · resumes Sunday 27 December, 13:00`,
+  **Don't resume** or **Resume at the reset** (`agent.quota_resume`), **Try now** with no known reset
+  (`agent.quota_try`), `trying…`, the end of the limit for a moment, and over it what came meanwhile,
+  counted. A button that has no room beside the title goes under the words: at any text size nothing is
+  cut. A machine that is off keeps what was last known, and a tap says that it is off; a viewer reads
+  the bar with no button. Near the limit, one quiet line, closed on this phone alone until that reset
+  (`closed_limits.json`: a window keeps its own on its machine, which no other device reads). The
+  window's "⋯" is not there: the settings it leads to are not on the phone. In **Sessions**, a row says
+  `resumes Sun 27 Dec, 13:00`, with a clock for its mark; two or more on one limit have one line for them
+  all at the top (`limits_said`). A message refused meanwhile says `Waits for the reset` under it. The core
+  reads the line of a session again (`agent.status`) when an event says its wait moved; a page says its
+  dates again at midnight. A machine of before 0.7.7 names neither the limit nor its account.
 - **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Paused`, `Bot saved`) is
   said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
   and everything the core says by itself (`said`), is a failure.
@@ -2230,7 +2244,9 @@ recreated.
   fill and ink move (`PANEL`) and Full's turns to the alarm colour; Send and Stop cross-fade; the
   attached pictures unfold in the composer and fold away; the menu's icon fades and scales in, its
   panel rises, the switch's track and thumb move (`PANEL`) and its row's fill fades when pressed,
-  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); a picture fades in once read; the page
+  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); the bar of a usage limit unfolds
+  from the composer and folds back into it, its ground, its edge and its icon change colour (`PANEL`), its
+  words and its button cross-fade, and what waits, its line in the list and `Waits for the reset` unfold; a picture fades in once read; the page
   and the banner for a shared picture come in and out as Settings does.
 
 **Needs you, as built (#1443).** The bottom bar has its three destinations, each an icon and a

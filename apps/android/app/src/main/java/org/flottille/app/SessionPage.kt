@@ -343,6 +343,8 @@ fun SessionPage(
         }
     }
     val readOnly = view.role == "viewer"
+    // The day that begins while the page is open is read: what says when a usage limit resets says it again.
+    val at = rememberNow(now, zone)
     val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
     // A root's menu, the user's: a child ends with its root, a viewer changes nothing.
     val menu = page != null && !readOnly && !page.child && row != null && bot == null
@@ -605,7 +607,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, bot?.showWork == true, zone, at, opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -660,6 +662,7 @@ fun SessionPage(
             }
 
             if (bot != null) SendingMessages(sending, page?.waits ?: SENDING)
+            LimitBar(phone, key, page?.limit, bot?.name.orEmpty(), readOnly, if (online) null else offlineSentence(key.machine, machine, zone), at, zone, onToast)
             when {
                 page == null || readOnly || page.child -> Unit
                 page.ended -> Row(
@@ -1418,6 +1421,41 @@ private fun MessageView(
         Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id").then(actions), onCopied, onLink, entry.files, opening.file, quote, offered)
         return
     }
+    Column(Modifier.fillMaxWidth()) {
+        Bubble(phone, key, entry, id, onCopied, onLink, quote, onPassage)
+        MessageWaits(entry.waits, id)
+    }
+}
+
+/** Under a message of the user's refused at a usage limit, that it waits: it unfolds, and folds away once it goes. */
+@Composable
+private fun MessageWaits(said: String, id: String) {
+    var shown by remember { mutableStateOf(said) }
+    if (said.isNotEmpty()) shown = said
+    AnimatedVisibility(
+        visible = said.isNotEmpty(),
+        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+    ) {
+        Box(Modifier.fillMaxWidth().padding(top = Space.Xs, end = Space.Xs), contentAlignment = Alignment.CenterEnd) {
+            Label(shown, Modifier.testTag("message-waits:$id"), style = Type.Small, color = LocalPalette.current.faint)
+        }
+    }
+}
+
+/** The user's message in its bubble. */
+@Composable
+private fun Bubble(
+    phone: Phone,
+    key: SessionKey,
+    entry: Entry,
+    id: String,
+    onCopied: () -> Unit,
+    onLink: (String) -> Unit,
+    quote: ((String) -> Unit)?,
+    onPassage: (Part) -> Unit,
+) {
+    val palette = LocalPalette.current
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Box(Modifier.fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
             Column(

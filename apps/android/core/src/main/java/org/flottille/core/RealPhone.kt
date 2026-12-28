@@ -175,6 +175,13 @@ class RealPhone(
     override suspend fun pin(machine: String, agent: String, pinned: Boolean) =
         guarded { core.pin(machine, agent, pinned) }
 
+    override suspend fun quotaResume(machine: String, agent: String, resume: Boolean) =
+        guarded { core.quotaResume(machine, agent, resume) }
+
+    override suspend fun quotaTry(machine: String, agent: String) = guarded { core.quotaTry(machine, agent) }
+
+    override fun closeLimit() = core.closeLimit()
+
     override suspend fun startChoices(machine: String, project: String): StartChoices =
         guarded { core.startChoices(machine, project) }.let { choices ->
             StartChoices(
@@ -226,6 +233,12 @@ class RealPhone(
 
     override fun limitSaid(kept: LimitKept, now: Long, zone: ZoneId, twelve: Boolean): String =
         FlottilleCore.limitSaid(kept, now, zone, twelve)
+
+    override fun limitBarSaid(bar: String, whom: String, now: Long, zone: ZoneId, twelve: Boolean): LimitBarSaid? =
+        FlottilleCore.limitBarSaid(bar, whom, now, zone, twelve)
+
+    override fun limitsSaid(waiters: List<LimitWaiter>, now: Long, zone: ZoneId, twelve: Boolean): LimitsSaid =
+        FlottilleCore.limitsSaid(waiters, now, zone, twelve)
 
     override fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid =
         FlottilleCore.listenSaid(listen, bot, now, zone, twelve)
@@ -289,13 +302,14 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         renamed = it.renamed,
                         blocked = it.blocked?.let { wait -> Blocked(wait.by, wait.why, wait.since.toLong()) },
                         pinned = it.pinned,
+                        limit = it.limit,
                     )
                 },
                 routines = project.routines,
             )
         },
         bots = bots.map {
-            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.face?.let(FaceLife::look), it.showWork, it.expression, it.unreadSince?.toLong(), it.reaction?.let { said -> BotReaction(said.error, said.nth.toLong()) })
+            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.face?.let(FaceLife::look), it.showWork, it.expression, it.unreadSince?.toLong(), it.reaction?.let { said -> BotReaction(said.error, said.nth.toLong()) }, it.limit)
         },
         listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
@@ -319,6 +333,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         entry.given.map { GivenLine(it.kind, it.text, it.about) },
                         entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong()) },
                         entry.limit?.let { LimitKept(it.at.toLong(), it.ended?.toLong(), it.resumed, it.refused, it.sentence) },
+                        entry.waits,
                     )
                 },
                 children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt(), it.led, it.parent) },
@@ -338,6 +353,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 waits = page.waits,
                 listens = page.listens.map { Listen(it.id.toLong(), it.title, it.paused, it.kept) },
                 deaf = page.deaf,
+                limit = page.limit,
             )
         },
         requests = requests.map {

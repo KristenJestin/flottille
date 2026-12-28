@@ -771,9 +771,9 @@ do. A try is said while it runs (`trying…`); once the limit is over the bar sa
 it for a moment (`The limit has reset`, `Limit lifted early`), then folds away. Over it, what came
 meanwhile is counted (`3 things wait for it`).
 
-Where there is no bar, it is said too: `agent show`, and the end of a turn `agent send --follow` and
-`agent run` print, in the bar's words; the phone's conversation, by the line below, with the provider's
-sentence when there is no reset. What is shown says `tomorrow` on the reader's day: the window says it
+The phone has the same bar (#2575, `docs/remote.md`, "The Android app"): what it says and when is decided
+once (`flottille_protocol::limit_bar`). Where there is no bar, it is said too: `agent show`, and the end of
+a turn `agent send --follow` and `agent run` print, in the bar's words. What is shown says `tomorrow` on the reader's day: the window says it
 again when its day changes. What is stored (the notification) has the whole date.
 
 The provider's own sentence is not shown as the agent's words. The conversation keeps the moment,
@@ -783,7 +783,8 @@ a message of the user's refused meanwhile says under it `Waits for the reset`. T
 the top of the sidebar (`Claude · weekly limit`, `6 sessions and Ada resume`, `Sunday 27 December,
 13:00`), and each row keeps its mark alone. From 90% of a window used, one quiet line says it over the
 composer (`92% of the weekly limit used · resets …`, `limit_near`); closed, it is for every session of
-the account until that reset (another account of the same name, on another machine, has another). The words are `flottille_protocol::usage_limits`', the same for
+the account until that reset (another account of the same name, on another machine, has another), in
+the windows of that machine; the phone keeps its own. The words are `flottille_protocol::usage_limits`', the same for
 every client.
 
 ### 5.10 Routines
