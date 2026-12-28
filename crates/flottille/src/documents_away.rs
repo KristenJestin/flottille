@@ -10,11 +10,11 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use flottille_core::document::merge::{Both, Choice};
+use flottille_core::document::merge::{self, Both, Choice};
 use flottille_core::store::{DocumentCopy, Outgoing, TakenWrite};
 use flottille_link::{
-    DocumentNews, DocumentsAsk, Link, MOST_DOCUMENT_BYTES, MOST_DOCUMENTS, MachineMessage, Message,
-    PublicKey, Received, Request, Role, Streamed,
+    Corrected, DocumentNews, DocumentsAsk, Link, MOST_DOCUMENT_BYTES, MOST_DOCUMENTS,
+    MachineMessage, Message, PublicKey, Received, Request, Role, Streamed,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -431,7 +431,7 @@ pub fn copies(daemon: &Daemon, id: Option<&str>) -> Vec<Away> {
             .filter_map(|key| Some((crate::link::hex_of(key), remote.name_of(key)?)))
             .collect(),
     };
-    let waiting: Vec<(String, Request)> = waiting
+    let waiting: Vec<(String, Waits)> = waiting
         .into_iter()
         .filter_map(|outgoing| Some((outgoing.machine.clone(), write_of(&outgoing)?)))
         .collect();
@@ -444,10 +444,9 @@ pub fn copies(daemon: &Daemon, id: Option<&str>) -> Vec<Away> {
                 .iter()
                 .map(|write| (write.method.clone(), write.params.clone()))
                 .collect();
-            for (key, request) in &waiting {
-                let params = params_of(request);
-                if *key == copy.machine && params["document"] == copy.id.as_str() {
-                    writes.push((request.signed.method.clone(), params));
+            for (key, waits) in &waiting {
+                if *key == copy.machine && waits.params["document"] == copy.id.as_str() {
+                    writes.push((waits.request.signed.method.clone(), waits.params.clone()));
                 }
             }
             if id.is_none() && !writes.is_empty() {
@@ -497,12 +496,74 @@ pub fn show(daemon: &Daemon, id: &str, version: Option<u64>) -> Option<Result<Va
 
 // What the user writes there, which waits here.
 
+/// A write of a document as it waits for its machine.
+struct Waits {
+    /// The one it is served as.
+    request: Request,
+    /// What it asks: of several corrections, the one they make.
+    params: Value,
+    /// The first of them, or itself.
+    first: Request,
+}
+
 /// The write of a document kept for its machine as `outgoing`; none for any other message.
-fn write_of(outgoing: &Outgoing) -> Option<Request> {
+fn write_of(outgoing: &Outgoing) -> Option<Waits> {
     match serde_json::from_value(outgoing.message.clone()).ok()? {
-        MachineMessage::Write(request) if is_document_s(&request) => Some(*request),
+        MachineMessage::Write(request) if is_document_s(&request) => Some(Waits {
+            params: params_of(&request),
+            first: (*request).clone(),
+            request: *request,
+        }),
+        MachineMessage::Corrected(both) => Some(Waits {
+            params: both.params(),
+            first: both.first,
+            request: both.last,
+        }),
         _ => None,
     }
+}
+
+/// The message among those `kept` for a machine, in order, whose place the correction `request`
+/// takes, and what is kept there: what the user goes on writing while it is off is one version
+/// there, as it is on one machine (`documents::correction`). Only of the last thing they wrote in
+/// that document, when it is a correction and this one is written from it; not of one asked apart,
+/// nor of one whose words it drops most of.
+pub(crate) fn goes_on(kept: &[Outgoing], request: &Request) -> Option<(String, MachineMessage)> {
+    if request.signed.method != "document.edit" {
+        return None;
+    }
+    let params = params_of(request);
+    let (id, waits) = kept.iter().rev().find_map(|outgoing| {
+        let waits = write_of(outgoing)?;
+        (waits.params["document"] == params["document"]).then_some((&outgoing.id, waits))
+    })?;
+    let text = |params: &Value, key: &str| params[key].as_str().map(crate::documents::of_user);
+    // A choice and a version restored have no text.
+    let before = text(&waits.params, "text")?;
+    if params["apart"] == true
+        || text(&params, "from")? != before
+        || merge::drops_most(&before, &text(&params, "text")?)
+    {
+        return None;
+    }
+    let both = Corrected {
+        first: waits.first,
+        last: request.clone(),
+    };
+    both.check().ok()?;
+    let message = MachineMessage::Corrected(Box::new(both));
+    // Past what a frame holds it would never be sent.
+    let bytes = serde_json::to_vec(&message).ok()?.len();
+    (bytes <= FRAME_BYTES).then(|| (id.clone(), message))
+}
+
+/// Whether `outgoing` is still to be sent, now that it leaves: a correction may have taken the
+/// place of one of a document since it was read, and none does from now on.
+pub(crate) fn leaves(daemon: &Daemon, outgoing: &Outgoing) -> flottille_core::Result<bool> {
+    if write_of(outgoing).is_none() {
+        return Ok(true);
+    }
+    daemon.write(|store| store.outgoing_leaves(&outgoing.id).map(|kept| (kept, None)))
 }
 
 /// Whether `request` is what the user writes in a document.
@@ -544,10 +605,9 @@ pub(crate) fn may_wait(
 
 /// `outgoing` waits, or no longer does: says how the document it writes in reads, if it does.
 pub(crate) fn say(daemon: &Arc<Daemon>, outgoing: &Outgoing) {
-    let Some(id) = write_of(outgoing).and_then(|request| {
-        let id = params_of(&request)["document"].as_str()?.to_owned();
-        Some(id)
-    }) else {
+    let Some(id) =
+        write_of(outgoing).and_then(|waits| waits.params["document"].as_str().map(str::to_owned))
+    else {
         return;
     };
     let daemon = daemon.clone();
@@ -569,13 +629,13 @@ fn say_now(daemon: &Daemon, id: &str) {
 /// The machine of `outgoing` took it, and answered `answer`: a write of a document stays beside the
 /// copy until one that has it comes. Whether it was one: it is forgotten then.
 pub(crate) fn taken(daemon: &Daemon, outgoing: &Outgoing, answer: &Value) -> bool {
-    let (Some(request), Some(mark)) = (write_of(outgoing), answer["mark"].as_u64()) else {
+    let (Some(waits), Some(mark)) = (write_of(outgoing), answer["mark"].as_u64()) else {
         return false;
     };
-    let params = params_of(&request);
+    let params = waits.params;
     let id = params["document"].as_str().unwrap_or_default().to_owned();
     let write = TakenWrite {
-        method: request.signed.method,
+        method: waits.request.signed.method,
         params,
         mark,
     };
@@ -594,10 +654,12 @@ pub(crate) fn leave_words(
     daemon: &Daemon,
     outgoing: &Outgoing,
 ) -> std::io::Result<Option<PathBuf>> {
-    let Some(request) = write_of(outgoing) else {
+    let Some(Waits {
+        request, params, ..
+    }) = write_of(outgoing)
+    else {
         return Ok(None);
     };
-    let params = params_of(&request);
     let Some(text) = params["text"].as_str() else {
         return Ok(None);
     };
@@ -635,18 +697,20 @@ pub(crate) fn leave_words(
     Ok(Some(file))
 }
 
-/// What the notice says of `request`, a write of a document of the machine of key `machine`, once
-/// it is dropped: what it was, the document and its title.
-pub(crate) fn dropped(daemon: &Daemon, machine: &str, request: &Request) -> Option<Value> {
+/// What the notice says of `outgoing`, a write of a document, once it is dropped: what it was, the
+/// document and its title. None for any other message.
+pub(crate) fn dropped(daemon: &Daemon, outgoing: &Outgoing) -> Option<Value> {
+    let Waits {
+        request, params, ..
+    } = write_of(outgoing)?;
     let kind = match request.signed.method.as_str() {
         "document.edit" => "correction",
         "document.choose" => "choice",
         "document.restore" => "restored version",
         _ => return None,
     };
-    let params = params_of(request);
     Some(json!({"kind": kind, "document": params["document"],
-        "title": title(daemon, machine, &params)}))
+        "title": title(daemon, &outgoing.machine, &params)}))
 }
 
 /// The title of the document a write of `params` is of, as its copy here says it; once there is
