@@ -8113,7 +8113,10 @@ async fn a_message_kept_by_a_machine_no_longer_the_user_s_is_taken_back_and_says
         .served
         .with_hub(|hub| hub.remove("server").map(drop))
         .unwrap();
-    until(&phone, "the server gone", |view| view.machines.len() == 1).await;
+    until(&phone, "the server gone, the laptop back", |view| {
+        view.machines.len() == 1 && view.messages.iter().all(|it| it.why.is_some())
+    })
+    .await;
     let view = phone.view();
     assert_eq!(view.messages.len(), 1, "{view:#?}");
     let message = view.messages[0].id;
