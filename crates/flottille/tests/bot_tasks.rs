@@ -1426,6 +1426,8 @@ fn a_task_s_pull_request_reads_as_its_number_whatever_was_given() {
     std::fs::write(web.join("README.md"), "web\n").unwrap();
     user.git(&web, &["add", "."]);
     user.git(&web, &["commit", "--quiet", "-m", "start"]);
+    let origin = "git@github.com:acme/web.git";
+    user.git(&web, &["remote", "add", "origin", origin]);
     user.call(
         "project.add_repository",
         json!({"name": "app", "path": "web"}),

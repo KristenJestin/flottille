@@ -3172,6 +3172,13 @@ fn a_bot_s_task_opens_its_session_on_another_machine_from_its_line_and_its_card(
     until(&shell, cx, "the bot's rail", |cx| {
         present(cx, flottille_window::bot_tasks::TASKS_HEADING.into())
     });
+    // Under what is to do, folded at first.
+    let group = flottille_window::bot_tasks::group_heading(3);
+    until(&shell, cx, "its group", |cx| {
+        present(cx, group.clone().into())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(group, cx));
     until(&shell, cx, "the bot's task", |cx| {
         present(cx, task_line_id(task))
     });
