@@ -114,7 +114,9 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
   - Its removal, and the older versions, are asked there: refused until that machine is back.
 - **What a phone writes** is served once too, by the same memory (`served_writes`), whoever brings it.
   A phone holds no outbox of a daemon's: what it writes for a machine that is off, another machine
-  takes from it on its own link and keeps as what is written there.
+  takes from it on its own link and keeps as what is written there, each correction as it is: the
+  phone may bring it itself, under its own number, so it is never made one with another. One refused
+  is refused again with the same words, whichever way it comes.
 - **A correction dropped is never lost**: its document was removed there meanwhile, that machine did
   not link for 30 days, or refused it. Its text is left as a Markdown file in Flottille's data
   (`$XDG_DATA_HOME/flottille/corrections/`, the user's only), and the notice names the document and
@@ -207,17 +209,20 @@ As the maintainer validated it on a prototype (2026-12-27).
   header says `Saving…`, then `Saved`. A table is corrected in the window, as a tap on it says.
 - **Nothing typed there is lost, nor put back over newer words.** The page keeps the text a field was
   opened in until it closes, whatever version comes, and the correction is written from that text
-  (`from`). What is typed is a draft of the app's from the first key, as a message is: the field opens
-  again with it, in that text, once the document is. Done, it is in the core's own folder before
-  anything is sent, and the page reads with it at once: the app killed, a link cut or an answer lost
-  only make it wait. It goes to its machine whatever page is open, the first written first.
+  (`from`). What is typed is a draft of the app's at each pause and as the page goes, as a message is:
+  the field opens again with it, in that text, once the document is. Done, it is in the core's own
+  folder before anything is sent, and the page reads with it at once: the app killed, a link cut or an
+  answer lost only make it wait. It goes to its machine whatever page is open, the first written first.
 - **For a machine that is off** it is also left with another machine of the user's that is linked and
-  takes it, by the way above: it reaches the document whichever of the two sees its machine first. It
-  stays on the phone until that machine itself has it. The line of the last copy says that it goes
+  takes it, by the way above: it reaches the document whichever of the two sees its machine first. All
+  that waits of one document goes to one machine, in its order; what that one does not take waits on
+  the phone with what follows it. It stays on the phone until the document's machine itself has it,
+  and is a version of its own there. The line of the last copy says that it goes
   there once it is back.
 - **Words that no machine takes** (the document was removed, its machine refused them or is no longer
   the user's, the phone was removed from the hub), typed or Done, are shown in a sheet with the
-  reason, to copy, at each start until the user lets them go.
+  reason, to copy, at each start until the user lets them go. A choice or a version put back that
+  waited and is refused is said, with the reason.
 
 What is merged, compared, cut in passages and typed of one is `flottille_protocol::document`, one code for the
 daemon, the window and the phone's core.
