@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -22,14 +21,9 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import kotlin.math.max
 
@@ -81,24 +75,8 @@ fun ToastOver(words: String?, failed: Boolean) {
                 .padding(horizontal = Space.Lg)
                 .onSizeChanged { place.height = it.height },
         ) { Message(words, tag = "toast", failed = failed) }
-        Said(words, failed)
+        Said(words, atOnce = failed)
     }
-}
-
-/**
- * What a screen reader says of the toast as it comes (#2594): a failure at once, a success after what
- * is being said. It is always there, as only a change of a region already there is announced; and
- * apart from the toast, as one that unfolds, folds away or moves would be announced again each time.
- */
-@Composable
-private fun Said(words: String?, failed: Boolean) {
-    Box(
-        // Nothing is drawn, but a region with no size is no region.
-        Modifier.size(1.dp).semantics {
-            liveRegion = if (words != null && failed) LiveRegionMode.Assertive else LiveRegionMode.Polite
-            if (words != null) contentDescription = words
-        },
-    )
 }
 
 /**
