@@ -2191,6 +2191,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     CREATE INDEX agents_to_change_account ON agents (id) WHERE next_account IS NOT NULL;
 "#,
     ),
+    (
+        "session_provider",
+        r#"
+    -- The provider an agent is about to run on with `next_account`, when it is another than its own
+    -- (#2573, `docs/agents.md`, "A change of account"): NULL while it keeps its own.
+    ALTER TABLE agents ADD COLUMN next_provider TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2302,13 +2310,33 @@ pub struct Renewal<'a> {
     pub counted: bool,
     /// Its open questions stay open (a bot's compaction): the new session waits on them.
     pub keeps_questions: bool,
-    /// The account it runs on from now on, when that is what changes: it then waits no more for the
-    /// limit of the one it had.
-    pub account: Option<&'a str>,
+    /// Where it runs from now on, when that is what changes: it then waits no more for the limit of
+    /// the account it had.
+    pub to: Option<&'a Move<'a>>,
     /// The starts of the ids of what its old sessions were still to be given.
     pub superseded: &'a [&'a str],
     /// What the new session starts from, in order.
     pub given: &'a [Delivery],
+}
+
+/// Where the user has an agent run next (`docs/agents.md`, "A change of account").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Next {
+    /// Another provider than its own; `None` while it keeps it.
+    pub provider: Option<String>,
+    /// The account, by its name; empty for a provider that has one.
+    pub account: String,
+}
+
+/// An agent runs somewhere else from now on ([`Renewal::to`], [`Store::take_next`]).
+#[derive(Clone, Debug)]
+pub struct Move<'a> {
+    pub next: &'a Next,
+    /// With another provider: what it runs on there, and its tools by that provider's names.
+    pub chosen: Choices,
+    pub tools: Vec<String>,
+    /// The data of its `agent.account_changed`, for an agent whose conversation says it.
+    pub said: Option<Value>,
 }
 
 /// An agent waiting for its account's usage limit to be over (`docs/design.md` §5.9).
@@ -3767,7 +3795,8 @@ impl Store {
                  WHERE a.agent = tree.id \
                  AND a.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
                    'agent.released', 'agent.requests_said', 'agent.questions_said', \
-                   'agent.reports_said', 'agent.pinned', 'agent.quota') \
+                   'agent.reports_said', 'agent.pinned', 'agent.quota', \
+                   'agent.account_pending', 'agent.account_changed') \
                  ORDER BY a.seq DESC LIMIT 1) FROM tree \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \
@@ -7999,8 +8028,8 @@ impl Store {
         let now = now_ms();
         // The user chose another account since, or the one it had: this one is not taken. What was
         // taken for the session it had waits again.
-        if let Some(account) = renewal.account
-            && next_account_in(&transaction, id)?.as_deref() != Some(account)
+        if let Some(to) = renewal.to
+            && next_in(&transaction, id)?.as_ref() != Some(to.next)
         {
             let events = give_back_in(&transaction, id)?.into_iter().collect();
             transaction.commit()?;
@@ -8042,8 +8071,11 @@ impl Store {
             if renewal.keeps_questions {
                 data["questions_kept"] = true.into();
             }
-            if let Some(account) = renewal.account {
-                data["account"] = account.into();
+            if let Some(to) = renewal.to {
+                data["account"] = to.next.account.as_str().into();
+                if let Some(provider) = &to.next.provider {
+                    data["provider"] = provider.as_str().into();
+                }
             }
             events.push(append_agent_event(
                 &transaction,
@@ -8051,8 +8083,8 @@ impl Store {
                 "agent.replaced",
                 data,
             )?);
-            if let Some(account) = renewal.account {
-                events.extend(take_account_in(&transaction, id, account)?);
+            if let Some(to) = renewal.to {
+                events.extend(take_next_in(&transaction, id, to)?);
             }
             for delivery in renewal.given {
                 events.extend(deliver_in(&transaction, delivery)?);
@@ -8065,23 +8097,28 @@ impl Store {
         Ok((agent, events))
     }
 
-    /// Asks that the agent run on `account` once its turn ended, or no other than its own any more
-    /// when it is on that one: whether it is to change.
-    pub fn ask_account(&mut self, id: &str, account: &str) -> Result<bool> {
+    /// Asks that the agent run on `next` once its turn ended, or nowhere else any more when it is
+    /// there: whether it is to change. `next.provider` names another provider than its own.
+    pub fn ask_next(&mut self, id: &str, next: &Next) -> Result<bool> {
         self.connection.execute(
-            "UPDATE agents SET next_account = CASE WHEN coalesce(account, ?3) = ?2 THEN NULL \
-             ELSE ?2 END WHERE id = ?1",
-            params![id, account, crate::provider::DEFAULT_ACCOUNT],
+            "UPDATE agents SET next_provider = ?4, next_account = CASE WHEN ?4 IS NULL \
+             AND (?2 = '' OR coalesce(account, ?3) = ?2) THEN NULL ELSE ?2 END WHERE id = ?1",
+            params![
+                id,
+                next.account,
+                crate::provider::DEFAULT_ACCOUNT,
+                next.provider
+            ],
         )?;
-        Ok(self.next_account(id)?.is_some())
+        Ok(self.next(id)?.is_some())
     }
 
-    /// The account the agent is about to run on, once its turn ended.
-    pub fn next_account(&self, id: &str) -> Result<Option<String>> {
-        next_account_in(&self.connection, id)
+    /// Where the agent is about to run, once its turn ended.
+    pub fn next(&self, id: &str) -> Result<Option<Next>> {
+        next_in(&self.connection, id)
     }
 
-    /// The agents about to run on another account.
+    /// The agents about to run somewhere else.
     pub fn to_change_account(&self) -> Result<Vec<String>> {
         let mut statement = self
             .connection
@@ -8090,18 +8127,18 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The agent, which said nothing yet, runs on `account` from now on: no session of its is to
-    /// be replaced. What a process that never took it was given waits again.
-    pub fn take_account(&mut self, id: &str, account: &str) -> Result<Vec<Event>> {
+    /// The agent, which said nothing yet, runs on `to` from now on: no session of its is to be
+    /// replaced. What a process that never took it was given waits again.
+    pub fn take_next(&mut self, id: &str, to: &Move) -> Result<Vec<Event>> {
         let transaction = self.connection.transaction()?;
         let mut events = Vec::new();
         events.extend(give_back_in(&transaction, id)?);
-        if next_account_in(&transaction, id)?.as_deref() == Some(account) {
+        if next_in(&transaction, id)?.as_ref() == Some(to.next) {
             transaction.execute(
                 "UPDATE agents SET state_reason = NULL WHERE id = ?1 AND state = 'idle'",
                 params![id],
             )?;
-            events.extend(take_account_in(&transaction, id, account)?);
+            events.extend(take_next_in(&transaction, id, to)?);
         }
         transaction.commit()?;
         Ok(events)
@@ -9581,32 +9618,64 @@ fn deliver_in(connection: &Connection, delivery: &Delivery) -> Result<Option<Eve
     )?))
 }
 
-fn next_account_in(connection: &Connection, id: &str) -> Result<Option<String>> {
+fn next_in(connection: &Connection, id: &str) -> Result<Option<Next>> {
     let next = connection
-        .prepare_cached("SELECT next_account FROM agents WHERE id = ?1")?
-        .query_row(params![id], |row| row.get(0))
+        .prepare_cached("SELECT next_provider, next_account FROM agents WHERE id = ?1")?
+        .query_row(params![id], |row| {
+            let account: Option<String> = row.get(1)?;
+            let provider = row.get(0)?;
+            Ok(account.map(|account| Next { provider, account }))
+        })
         .optional()?;
     Ok(next.flatten())
 }
 
-/// The agent runs on `account` from now on: it no longer waits for the limit of the one it had. The
-/// `agent.quota` event of that wait's end, when it waited.
-fn take_account_in(connection: &Connection, id: &str, account: &str) -> Result<Option<Event>> {
+/// The agent runs on `to` from now on: it no longer waits for the limit of the account it had. With
+/// another provider nothing of the old one's session is left in it: its model, its version, the
+/// pictures it takes are the new one's to say. A provider that has one account leaves the agent the
+/// name of its Claude account, which those it starts take. The events of it.
+fn take_next_in(connection: &Connection, id: &str, to: &Move) -> Result<Vec<Event>> {
     connection.execute(
-        "UPDATE agents SET account = ?2, next_account = NULL WHERE id = ?1",
-        params![id, account],
+        "UPDATE agents SET account = CASE WHEN ?2 = '' THEN account ELSE ?2 END, \
+         next_account = NULL, next_provider = NULL WHERE id = ?1",
+        params![id, to.next.account],
     )?;
+    if let Some(provider) = &to.next.provider {
+        connection.execute(
+            "UPDATE agents SET provider = ?2, chosen_model = ?3, chosen_effort = ?4, \
+             chosen_mode = ?5, taken_model = NULL, taken_effort = NULL, taken_mode = NULL, \
+             pending_model = NULL, pending_effort = NULL, native_id = NULL, \
+             agent_version = NULL, images = NULL, tools = ?6 WHERE id = ?1",
+            params![
+                id,
+                provider,
+                to.chosen.model,
+                to.chosen.effort,
+                to.chosen.mode,
+                serde_json::to_string(&to.tools)?
+            ],
+        )?;
+    }
     let waited = quota_wait_in(connection, id)?.is_some_and(|wait| wait.waits());
     connection.execute("DELETE FROM quota_waits WHERE agent = ?1", params![id])?;
-    if !waited {
-        return Ok(None);
+    let mut events = Vec::new();
+    if waited {
+        events.push(append_agent_event(
+            connection,
+            id,
+            "agent.quota",
+            json!({"agent": id, "limited": false, "why": "its account changed"}),
+        )?);
     }
-    Ok(Some(append_agent_event(
-        connection,
-        id,
-        "agent.quota",
-        json!({"agent": id, "limited": false, "why": "its account changed"}),
-    )?))
+    if let Some(said) = &to.said {
+        events.push(append_agent_event(
+            connection,
+            id,
+            "agent.account_changed",
+            said.clone(),
+        )?);
+    }
+    Ok(events)
 }
 
 fn quota_wait_in(connection: &Connection, agent: &str) -> Result<Option<QuotaWait>> {
@@ -12897,10 +12966,22 @@ mod tests {
         store
             .deliver(&a_delivery("child-1", "child-report"))
             .unwrap();
-        assert!(store.ask_account(&agent.id, "work").unwrap());
+        let on = |account: &str| Next {
+            provider: None,
+            account: account.into(),
+        };
+        let to = |next| Move {
+            next,
+            chosen: Choices::default(),
+            tools: Vec::new(),
+            said: None,
+        };
+        let (work, home) = (on("work"), on("home"));
+        let (to_work, to_home) = (to(&work), to(&home));
+        assert!(store.ask_next(&agent.id, &work).unwrap());
         let given = [a_delivery("resume-1", "resume")];
         let change = Renewal {
-            account: Some("work"),
+            to: Some(&to_work),
             given: &given,
             ..renewal(&agent.id, "its account was changed")
         };
@@ -12918,10 +12999,7 @@ mod tests {
         assert_eq!((left.epoch, left.account), (0, agent.account.clone()));
         assert_eq!(left.native_id, agent.native_id);
         assert!(store.quota_wait(&agent.id).unwrap().unwrap().waits());
-        assert_eq!(
-            store.next_account(&agent.id).unwrap().as_deref(),
-            Some("work")
-        );
+        assert_eq!(store.next(&agent.id).unwrap().as_ref(), Some(&work));
 
         store
             .connection
@@ -12930,14 +13008,14 @@ mod tests {
         let (moved, _) = store.renew_agent(&change).unwrap();
         assert_eq!((moved.epoch, moved.account.as_deref()), (1, Some("work")));
         assert_eq!(store.quota_wait(&agent.id).unwrap(), None);
-        assert_eq!(store.next_account(&agent.id).unwrap(), None);
+        assert_eq!(store.next(&agent.id).unwrap(), None);
         let queued = store.deliveries(&agent.id, "queued").unwrap();
         let ids: Vec<&str> = queued.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids, ["child-1", "resume-1"]);
         // Asked for the account it is on, nothing is to change; nor is one no longer asked taken.
-        assert!(!store.ask_account(&agent.id, "work").unwrap());
+        assert!(!store.ask_next(&agent.id, &work).unwrap());
         let late = Renewal {
-            account: Some("home"),
+            to: Some(&to_home),
             ..change
         };
         store
@@ -12955,6 +13033,36 @@ mod tests {
         let names: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
         assert_eq!(names, ["delivery.given_back"]);
         assert_eq!(store.delivery("child-1").unwrap().unwrap().state, "queued");
+
+        // With another provider, nothing of the session it had is left in its record.
+        let codex = Next {
+            provider: Some("codex".into()),
+            account: String::new(),
+        };
+        let to_codex = Move {
+            next: &codex,
+            chosen: Choices {
+                model: Some("large".into()),
+                ..Choices::default()
+            },
+            tools: vec!["run".into()],
+            said: Some(json!({"agent": agent.id, "provider": "codex"})),
+        };
+        assert!(store.ask_next(&agent.id, &codex).unwrap());
+        let (moved, events) = store
+            .renew_agent(&Renewal {
+                to: Some(&to_codex),
+                ..renewal(&agent.id, "its provider was changed")
+            })
+            .unwrap();
+        assert_eq!(moved.provider, "codex");
+        assert_eq!(moved.chosen, to_codex.chosen);
+        assert_eq!((moved.taken, moved.pending), Default::default());
+        assert_eq!(moved.tools, ["run"]);
+        assert_eq!(moved.account.as_deref(), Some("work"), "its children's");
+        assert_eq!(events.last().unwrap().name, "agent.account_changed");
+        // Back to where it is, which has no account to name.
+        assert!(store.ask_next(&agent.id, &work).is_ok_and(|asked| !asked));
     }
 
     #[test]

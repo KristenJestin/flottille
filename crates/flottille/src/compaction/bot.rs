@@ -203,7 +203,7 @@ fn may_run(daemon: &Daemon, agent: &str) -> bool {
         .ok()
         .flatten()
         .is_some_and(|found| !found.state.is_final() && !crate::quota::limited(daemon, &found))
-        && crate::agents::account_to_come(daemon, agent).is_none()
+        && crate::agents::to_come(daemon, agent).is_none()
 }
 
 /// Whether the bot compacts now, whatever waits for it: compaction automatic, its context past the

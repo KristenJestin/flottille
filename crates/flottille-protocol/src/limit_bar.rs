@@ -103,6 +103,9 @@ pub struct Bar {
     ran: bool,
     /// The choice asked, until the daemon answers.
     asked: Option<bool>,
+    /// Where the user has it go on, until the daemon answers.
+    #[serde(default)]
+    going: Option<String>,
 }
 
 impl Bar {
@@ -239,6 +242,22 @@ impl Bar {
         }
     }
 
+    /// The user has it go on on `there`: whether the daemon is to be asked (`agent.account`).
+    pub fn go_on(&mut self, there: &str) -> bool {
+        let asks = self.going.is_none();
+        if asks {
+            self.going = Some(there.to_owned());
+        }
+        asks
+    }
+
+    /// The daemon's answer to it: `taken`, its machine says it next; refused, it waits as before.
+    pub fn went_on(&mut self, taken: bool) {
+        if let (Some(wait), Some(there), true) = (&mut self.wait, self.going.take(), taken) {
+            wait.continuing = Some(there);
+        }
+    }
+
     /// The user tries now: what it asks of the client when the daemon is to be asked
     /// (`agent.quota_try`), `None` while something else is said.
     pub fn try_now(&mut self) -> Option<Moved> {
@@ -286,6 +305,13 @@ impl Bar {
             None => {}
         }
         if let Some(wait) = &self.wait {
+            // Asked here, or on another of the user's clients.
+            if let Some(there) = self.going.as_ref().or(wait.continuing.as_ref()) {
+                return Some(Line {
+                    trying: true,
+                    ..plain(wait.title().to_owned(), wait.going_on(there))
+                });
+            }
             let mut wait = wait.clone();
             wait.resume = self.choice().unwrap_or(wait.resume);
             let ends = match self.choice() {
@@ -401,6 +427,29 @@ mod tests {
         let _ = bar.hear("agent.quota", &wrote, NOW);
         assert_eq!(said(&bar).unwrap(), "Usage limit reached · trying…");
         assert_eq!(ends(&bar), Ends::Nothing);
+    }
+
+    #[test]
+    fn a_session_that_goes_on_elsewhere_says_so_until_it_is_there() {
+        let going = "Usage limit reached · continuing on Claude · home…";
+        let mut bar = at(Some(NOW + 60_000));
+        assert!(bar.go_on("Claude · home"));
+        assert!(!bar.go_on("Codex"), "one at a time");
+        assert_eq!(said(&bar).unwrap(), going);
+        let mut refused = bar.clone();
+        refused.went_on(false);
+        assert!(said(&refused).unwrap().contains("resumes"));
+        bar.went_on(true);
+        assert_eq!(said(&bar).unwrap(), going);
+        // A daemon started again meanwhile says it too, then that it waits no more.
+        let mut read = wait(Some(NOW + 60_000), 1).unwrap();
+        let _ = bar.set(Some(read.clone()), None, false);
+        assert!(said(&bar).unwrap().contains("resumes"), "it gave it up");
+        read.continuing = Some("Claude · home".into());
+        let _ = bar.set(Some(read), None, false);
+        assert_eq!(said(&bar).unwrap(), going);
+        let _ = bar.set(None, None, true);
+        assert_eq!(said(&bar), None);
     }
 
     #[test]

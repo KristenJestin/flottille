@@ -24,7 +24,7 @@ pub enum AgentAction {
         /// The workspace it works in (default: the project folder itself)
         #[arg(long)]
         workspace: Option<String>,
-        /// The provider it runs on, for life (default: the project's)
+        /// The provider it runs on (default: the project's)
         #[arg(long)]
         provider: Option<String>,
         /// The model (default: the project's, else the provider's); never replaced by another
@@ -171,6 +171,26 @@ pub enum AgentAction {
         #[arg(long)]
         json: bool,
     },
+    /// Have a session go on on another account, or with another provider: at once when it waits at
+    /// its usage limit, with what waited, else with its next turn. It stays the same session
+    /// (`docs/agents.md`, "A change of account"). `agent show` says where it can go
+    Account {
+        agent: String,
+        /// The provider it goes on with (claude, opencode, codex); its own by default
+        #[arg(long)]
+        provider: Option<String>,
+        /// The provider's account, by its name: named, never chosen for you
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What came for a session while it waits at its usage limit, the oldest first
+    Waiting {
+        agent: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Set a session's mode: in ask, every call to judge comes to you; in auto, the judge you
     /// chose in Settings decides it; in full, nothing is asked: every call the gate would hold
     /// passes, what it refuses stays refused, and a command it runs is unconfined, as yours
@@ -183,7 +203,7 @@ pub enum AgentAction {
         json: bool,
     },
     /// Change a session's model and effort between turns: set before its next prompt (the
-    /// provider never changes; a model or an effort it does not offer is refused)
+    /// provider is changed by `agent account`; a model or an effort it does not offer is refused)
     Options {
         agent: String,
         #[arg(long)]
@@ -213,7 +233,7 @@ pub enum AgentAction {
         /// The workspace it works in (default: the project folder itself)
         #[arg(long)]
         workspace: Option<String>,
-        /// The provider it runs on, for life (default: the project's)
+        /// The provider it runs on (default: the project's)
         #[arg(long)]
         provider: Option<String>,
         /// The model (default: the project's, else the provider's); never replaced by another
@@ -558,6 +578,62 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                     "Compacting agent {} {when}: `flottille watch` says agent.compacted when its \
                      new session is ready, or agent.compaction_failed and why.",
                     text(&asked["agent"], "id")
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        AgentAction::Account {
+            agent,
+            provider,
+            account,
+            json,
+        } => {
+            let mut client = Client::connect_or_start(paths)?;
+            let provider = match provider {
+                Some(provider) => provider,
+                None => {
+                    let shown =
+                        client.request("agent.show", serde_json::json!({"agent": agent}))?;
+                    text(&shown["agent"], "provider").to_owned()
+                }
+            };
+            let mut asked = serde_json::json!({"agent": agent, "provider": provider});
+            if let Some(account) = account {
+                asked["account"] = account.into();
+            }
+            let answer = client.request("agent.account", asked)?;
+            let on = text(&answer, "on");
+            match (json, answer["changes"] == true) {
+                (true, _) => println!("{answer}"),
+                (false, true) => println!(
+                    "Agent {agent} continues on {on}: at once when it waits at its usage limit, \
+                     else with its next turn."
+                ),
+                (false, false) => println!("Agent {agent} stays on {on}."),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        AgentAction::Waiting { agent, json } => {
+            let answer = Client::connect_or_start(paths)?
+                .request("agent.waiting", serde_json::json!({"agent": agent}))?;
+            if json {
+                println!("{answer}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let things = flottille_protocol::usage_limits::Waiting::list(&answer);
+            if things.is_empty() {
+                println!("Nothing waits for agent {agent}.");
+            }
+            for thing in things {
+                let when = flottille_core::provider::on_this_clock(
+                    flottille_core::store::now_ms(),
+                    |clock| thing.when(clock),
+                );
+                println!(
+                    "{}  {}: {}",
+                    when.unwrap_or_default(),
+                    thing.who,
+                    thing.said
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -1174,6 +1250,26 @@ fn show_text(shown: &Value) -> String {
         out.push_str(&format!(
             "  pending: {} (set before its next prompt)\n",
             pending_text(agent)
+        ));
+    }
+    let places = flottille_protocol::usage_limits::Room::list(agent);
+    if let Some(runs) = flottille_protocol::usage_limits::runs_said(&places) {
+        out.push_str(&format!("  account: {runs}\n"));
+    }
+    for place in places.iter().filter(|place| place.continues) {
+        let account = match place.account.as_str() {
+            "" => String::new(),
+            account => format!(" --account \"{account}\""),
+        };
+        out.push_str(&format!(
+            "  can go on on {} ({}): flottille agent account {} --provider {}{account}\n",
+            place.title,
+            match place.used {
+                Some(used) => format!("{used}% used"),
+                None => "usage not known yet".to_owned(),
+            },
+            text(agent, "id"),
+            place.provider
         ));
     }
     if let Some(parent) = parent_afar(agent) {

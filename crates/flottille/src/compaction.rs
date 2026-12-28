@@ -26,7 +26,7 @@ use std::time::Duration;
 use flottille_core::agent::{Agent, AgentState};
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
-use flottille_core::store::now_ms;
+use flottille_core::store::{Next, now_ms};
 use serde_json::{Value, json};
 
 use crate::agents::{self, Order};
@@ -1608,7 +1608,7 @@ async fn run(daemon: Arc<Daemon>, agent: String) {
     let started = std::time::Instant::now();
     let used = usage(&daemon, &agent).map(|(used, _)| used);
     say_started(&daemon, &agent, "compactor", used.unwrap_or(0));
-    let outcome = match tokio::time::timeout(timeout(), compact(&daemon, &agent)).await {
+    let outcome = match tokio::time::timeout(timeout(), compact(&daemon, &agent, None)).await {
         Ok(outcome) => outcome,
         Err(_) => Err(format!(
             "the compaction model did not answer within {} seconds",
@@ -1669,9 +1669,15 @@ pub fn take_over(daemon: &Daemon, agent: &str) -> bool {
 
 /// The summary of the agent's conversation for the new session `take_over` started a compaction
 /// for, masked; None when the compactor failed, which is said and ends the compaction.
-pub async fn summary(daemon: &Arc<Daemon>, agent: &str) -> Option<Compacted> {
+/// Written where the agent goes (`to`), with what masks the secrets of its place, when the
+/// compactor's own account is at its usage limit.
+pub async fn summary(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    to: Option<(&Next, &crate::mcp::Masks)>,
+) -> Option<Compacted> {
     let used = usage(daemon, agent).map(|(used, _)| used);
-    let failed = match tokio::time::timeout(timeout(), compact(daemon, agent)).await {
+    let failed = match tokio::time::timeout(timeout(), compact(daemon, agent, to)).await {
         Ok(Ok(mut compacted)) => {
             let summary = compacted.summary.take().unwrap_or_default();
             compacted.summary = Some(flottille_core::secrets::mask(
@@ -1697,6 +1703,20 @@ pub async fn summary(daemon: &Arc<Daemon>, agent: &str) -> Option<Compacted> {
     None
 }
 
+/// The new session a summary was written for (`agents::fresh`) was not started: the user chose another
+/// account meanwhile, for which another is written.
+pub fn unused(daemon: &Daemon, agent: &str) {
+    over(daemon, agent);
+    agents::record(
+        daemon,
+        agent,
+        "agent.compaction_failed",
+        json!({"reason": "another account was chosen meanwhile",
+            "used": usage(daemon, agent).map(|(used, _)| used)}),
+        false,
+    );
+}
+
 /// The new session a summary was written for (`agents::fresh`) started from `body`: the
 /// compaction is over, said with what it came to.
 pub fn renewed(daemon: &Daemon, agent: &str, compacted: &Compacted, body: &str) {
@@ -1713,8 +1733,14 @@ pub fn renewed(daemon: &Daemon, agent: &str, compacted: &Compacted, body: &str) 
 }
 
 /// The summary: the compactor given the transcript since the last compaction, the previous
-/// summary and what only Flottille knows, then checked.
-async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String> {
+/// summary and what only Flottille knows, then checked. For an agent that goes somewhere else
+/// (`to`), masked of the secrets of its place, and asked there when the compactor's own account has
+/// no room.
+async fn compact(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    to: Option<(&Next, &crate::mcp::Masks)>,
+) -> Result<Compacted, String> {
     let settings = settings(daemon).map_err(|failure| failure.message)?;
     let compactor = settings
         .compactor
@@ -1728,12 +1754,28 @@ async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String>
     let transcript = read.transcript();
     let before = usage(daemon, agent).map_or(0, |(used, _)| used);
     let previous = read.previous.as_deref();
-    let prompt = prompt(previous, &state(daemon, &found, true), &transcript);
-    let model = Model {
+    let mut prompt = prompt(previous, &state(daemon, &found, true), &transcript);
+    let mut model = Model {
         provider: &compactor.provider,
         model: compactor.model.as_deref(),
         effort: compactor.effort.as_deref(),
+        account: None,
     };
+    if let Some((next, masks)) = to {
+        prompt = masks.text(&prompt);
+        let own = crate::accounts::counted(
+            &compactor.provider,
+            crate::accounts::active_name().as_deref(),
+        );
+        if crate::quota::spent(daemon, &compactor.provider, &own, compactor.model.as_ref()) {
+            let there = next.provider.as_deref().unwrap_or(&found.provider);
+            // Its model is its provider's alone.
+            if there != compactor.provider {
+                (model.provider, model.model, model.effort) = (there, None, None);
+            }
+            model.account = Some(next.account.as_str()).filter(|account| !account.is_empty());
+        }
+    }
     let session = crate::tree::root_of(daemon, &found.id);
     let review = judge::review_of(daemon, &found.id);
     let counted = judge::Counted {

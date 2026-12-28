@@ -79,6 +79,8 @@ mod routines;
 mod runs;
 #[path = "../runs_after_restart.rs"]
 mod runs_after_restart;
+#[path = "../session_account.rs"]
+mod session_account;
 #[path = "../session_blocked.rs"]
 mod session_blocked;
 #[path = "../session_end.rs"]

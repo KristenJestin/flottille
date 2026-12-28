@@ -17,6 +17,7 @@
 //! What came before or after a limit is told by the numbers of the events, never by the clock,
 //! which may be set back. Every time is read from the store's (`test.advance` moves it).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -262,7 +263,7 @@ fn took(agent: &Agent) -> Option<&String> {
     agent.taken.model.as_ref().or(agent.chosen.model.as_ref())
 }
 
-fn of_model(limit: &QuotaLimit, model: Option<&String>) -> bool {
+pub fn of_model(limit: &QuotaLimit, model: Option<&String>) -> bool {
     limit.model.is_empty() || model.is_some_and(|model| model.to_lowercase().contains(&limit.model))
 }
 
@@ -275,7 +276,7 @@ fn limit_of<'a>(limits: &'a [QuotaLimit], agent: &Agent) -> Option<&'a QuotaLimi
 }
 
 /// The limits reached now.
-fn limits(daemon: &Daemon) -> Vec<QuotaLimit> {
+pub fn limits(daemon: &Daemon) -> Vec<QuotaLimit> {
     let mut limits = daemon.read(Store::quota_limits).unwrap_or_default();
     limits.retain(|limit| limit.over_at.is_none());
     limits
@@ -368,7 +369,7 @@ pub fn limited(daemon: &Daemon, agent: &Agent) -> bool {
         .is_ok_and(|wait| wait.is_some_and(|wait| !wait.going))
         || limit_of(&limits(daemon), agent).is_some()
             // About to run on another account, it is not at the limit of this one.
-            && crate::agents::account_to_come(daemon, &agent.id).is_none()
+            && crate::agents::to_come(daemon, &agent.id).is_none()
 }
 
 /// What the parent of `child`, stopped by its usage limit, is told of it: once, not at each try.
@@ -518,11 +519,23 @@ pub fn reset_of(
         .max()
 }
 
-/// Whether the whole of `provider`'s `account` is at its usage limit, its reset known or not.
-pub fn spent(daemon: &Daemon, provider: &str, account: &str) -> bool {
-    limits(daemon).iter().any(|limit| {
-        limit.provider == provider && limit.account == account && limit.model.is_empty()
-    })
+/// Whether a limit reached stops an agent of `provider` on `account` and `model`, its reset known or
+/// not: the whole account's alone with no model.
+pub fn spent(daemon: &Daemon, provider: &str, account: &str, model: Option<&String>) -> bool {
+    full_accounts(daemon).contains(&(provider.to_owned(), account.to_owned()))
+        || limits(daemon).iter().any(|limit| {
+            limit.provider == provider && limit.account == account && of_model(limit, model)
+        })
+}
+
+/// The accounts, each with its provider, one of whose windows is full now.
+pub fn full_accounts(daemon: &Daemon) -> HashSet<(String, String)> {
+    let now = now_ms();
+    let read = daemon.provider_limits.lock().unwrap();
+    read.iter()
+        .filter(|(_, windows)| full(windows, now))
+        .map(|((provider, account), _)| (provider.to_string(), account.clone()))
+        .collect()
 }
 
 /// What `agent.list` and the tree say of a session's wait: `null` when it does not wait.
@@ -559,6 +572,10 @@ pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Val
                 "account": shown_account(agent),
                 "tried_at": (wait.tries > 0).then_some(wait.limited_at),
                 "again_at": wait.again_at, "waiting": waiting(daemon, agent),
+                "continuing": crate::agents::to_come(daemon, &agent.id).map(|next| {
+                    let provider = next.provider.as_deref().unwrap_or(&agent.provider);
+                    account_said(provider, &next.account)
+                }),
                 // A bot's is chosen in its settings.
                 "other_accounts": crate::accounts::several(&daemon.paths, &agent.provider)
                     && crate::bots::is_bot(daemon, &agent.id)})
@@ -603,29 +620,63 @@ fn capitalised(word: &str) -> String {
     format!("{}{}", word[..1].to_uppercase(), &word[1..])
 }
 
-/// The account `agent` runs on as the user reads it: `Claude`, `Claude · work` for one that is not
-/// the first.
+/// The account `agent` runs on as the user reads it.
 fn shown_account(agent: &Agent) -> String {
-    let provider = crate::providers::get(&agent.provider).map_or(&*agent.provider, |p| p.title);
-    match account_of(agent).as_str() {
+    account_said(&agent.provider, &account_of(agent))
+}
+
+/// `account` of `provider` as the user reads it: `Claude`, `Claude · work` for one that is not the
+/// first.
+pub fn account_said(provider: &str, account: &str) -> String {
+    let provider = crate::providers::get(provider).map_or(provider, |p| p.title);
+    match account {
         "" | flottille_core::provider::DEFAULT_ACCOUNT => provider.to_owned(),
         account => format!("{provider} · {account}"),
     }
 }
 
-/// How many things came for `agent` while it waits: what would have woken it, neither the user's
-/// own message, which is said where it was written, nor what Flottille tells one that does nothing.
+/// How many things came for `agent` while it waits.
 fn waiting(daemon: &Daemon, agent: &Agent) -> usize {
+    came_for(daemon, agent).len()
+}
+
+/// What came for `agent` while it waits, the oldest first: what would have woken it, neither the
+/// user's own message, which is said where it was written, nor what Flottille tells one that does
+/// nothing.
+fn came_for(daemon: &Daemon, agent: &Agent) -> Vec<Delivery> {
     let queued = daemon.read(|store| store.deliveries(&agent.id, "queued"));
-    let came = |delivery: &&Delivery| {
+    let mut queued = queued.unwrap_or_default();
+    queued.retain(|delivery| {
         delivery.kind != approval::USER
             && delivery.kind != KIND
             // The provider refused its turn: nothing it had to tell is late.
             && delivery.kind != crate::bot_tell::REMINDER
             && !NUDGES.contains(&delivery.kind.as_str())
             && !deliveries::rings_nobody(&delivery.kind, &delivery.id)
-    };
-    queued.unwrap_or_default().iter().filter(came).count()
+    });
+    queued
+}
+
+/// How many of the things that wait are listed, and how much of each, in characters.
+const LISTED: usize = 50;
+const LISTED_CHARS: usize = 600;
+
+/// `agent.waiting`: what came for the agent while it waits at its usage limit, the oldest first,
+/// the last [`LISTED`]: its kind, its first words and when it came. Masked of the secrets of its
+/// place, as whatever of an agent is shown.
+pub async fn listed(daemon: &Daemon, agent: &Agent) -> Result<Value, Failure> {
+    let unread = |why: String| Failure::new("unavailable", why);
+    let place = crate::mcp::grant_of(daemon, agent).map_err(unread)?.place;
+    let masks = crate::mcp::Masks::read(&place).await.map_err(unread)?;
+    let came = came_for(daemon, agent);
+    let shown = came[came.len().saturating_sub(LISTED)..].iter();
+    let shown: Vec<Value> = shown
+        .map(|delivery| {
+            json!({"id": delivery.id, "kind": delivery.kind, "at": delivery.created_at,
+                "text": masks.cut(&delivery.body, LISTED_CHARS)})
+        })
+        .collect();
+    Ok(json!({"waiting": shown, "more": came.len().saturating_sub(LISTED)}))
 }
 
 /// The limit of its account `agent` comes near, as its row says it (`limit_near`): the window used
@@ -645,7 +696,7 @@ pub fn near(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Value {
         .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
         .max_by_key(|window| used(window));
     // About to run on another account, this one's says nothing of it.
-    let near = near.filter(|_| crate::agents::account_to_come(daemon, &agent.id).is_none());
+    let near = near.filter(|_| crate::agents::to_come(daemon, &agent.id).is_none());
     near.map_or(Value::Null, |window| {
         json!({"limit": flottille_protocol::words::limit_name(window["minutes"].as_u64()),
             "used": window["used_percent"], "reset_at": window["resets_at"],
@@ -1138,7 +1189,9 @@ pub fn check(daemon: &Arc<Daemon>) {
         .filter(|wait| wait.waits() && wait.again_at.is_none_or(|at| due(at, now)))
         .filter_map(|wait| {
             let agent = daemon.read(|store| store.agent(&wait.agent)).ok()??;
-            (agent.state == AgentState::Idle).then_some((agent, wait))
+            // About to run on another account, in a new session, it neither tries nor goes on here.
+            let stays = crate::agents::to_come(daemon, &agent.id).is_none();
+            (agent.state == AgentState::Idle && stays).then_some((agent, wait))
         })
         .collect();
     for limit in &limits {

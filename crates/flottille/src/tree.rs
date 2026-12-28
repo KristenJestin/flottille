@@ -2565,6 +2565,10 @@ pub(crate) async fn told_to_an_agent(daemon: &Daemon, mut answer: Value) -> Resu
     let values: Vec<String> = shown.0.values().flatten().flatten().cloned().collect();
     let known = secrets::Secrets::new(&std::env::vars_os().collect(), &values);
     for (part, agent) in parts.into_iter().zip(&agents) {
+        // Only the user chooses where a session runs.
+        if let Some(agent) = part["agent"].as_object_mut() {
+            agent.remove("places");
+        }
         let place = match agent {
             Some(agent) => shown.values(agent).map(drop),
             None => Err("cannot be shown: it is gone".to_owned()),
@@ -4597,6 +4601,8 @@ pub(crate) struct Known {
     launches: HashMap<String, flottille_core::store::Launch>,
     /// The sessions that wait for their quota's reset.
     quota: HashMap<String, flottille_core::store::QuotaWait>,
+    /// Where a session may run on this machine, read when one of the agents may choose.
+    places: Option<crate::places::Places>,
     /// The models each provider of the agents listed last.
     models: HashMap<String, Vec<Value>>,
     /// The title each that is a session is shown with (`titles::shown`).
@@ -4637,7 +4643,9 @@ impl Known {
                 models.insert(agent.provider.clone(), listed);
             }
         }
+        let chooses = |agent: &Agent| !agent.is_child() && !agent.state.is_final();
         Ok(Known {
+            places: (agents.iter().any(chooses)).then(|| crate::places::Places::read(daemon)),
             models,
             titles: crate::titles::shown(daemon, agents)?,
             agents: agents
@@ -4805,6 +4813,11 @@ pub(crate) fn summary_known(
     // alone, a child's is its `title`.
     if let Some(title) = known.titles.get(&agent.id) {
         said["shown_title"] = title.as_str().into();
+    }
+    // Where it may run, when there is a choice.
+    let places = known.places.as_ref().map(|all| all.shown(daemon, agent));
+    if let Some(places) = places.filter(|places| !places.is_null()) {
+        said["places"] = places;
     }
     // The limit of its account it comes near, which its page says once: only then, as below.
     let near = crate::quota::near(daemon, agent, known.quota.get(&agent.id));

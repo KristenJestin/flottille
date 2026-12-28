@@ -1235,7 +1235,7 @@ local child's work; nothing moves your branch.*
   are refused for it too, each in the same words as for a child here and naming its parent's
   machine: `agent.unqueue` and `agent.send_now` (a message its parent queued is its parent's to
   take back or send now), `agent.cancel`, `agent.rename`, `agent.quota_resume`,
-  `agent.quota_try`,
+  `agent.quota_try`, `agent.account`,
   `agent.reload_tools`, `agent.resume` (its session is not kept for the user), and `agent.mode`
   (its mode is its session's, set on the machine of its parent's session: no switch here sets it
   apart from its tree). `agent.pin` is refused for it in the same words as a child here (`only a
@@ -2201,7 +2201,8 @@ recreated.
   Stop; an ended session says it has ended in place of the composer.
 - **A root session's menu** (#1977): **Session actions** in the page's top bar opens a panel with
   the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
-  result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the
+  result is a toast, and an entry for each account and provider the session can go on on
+  (`Continue on Claude · home`, `agent.account`, `design.md` §5.9); a child's page, and a viewer's, have no menu. A pinned session's row has the
   pin after its words.
 - **At a usage limit** (#2575, `design.md` §5.9), a bar unfolds from the composer of a session and of a
   bot, in the window's words and its states (`limit_bar_said`, over `flottille_protocol::limit_bar`, on
@@ -2211,10 +2212,11 @@ recreated.
   counted. A button that has no room beside the title goes under the words: at any text size nothing is
   cut. A machine that is off keeps what was last known, and a tap says that it is off; a viewer reads
   the bar with no button. Near the limit, one quiet line, closed on this phone alone until that reset
-  (`closed_limits.json`: a window keeps its own on its machine, which no other device reads). The
-  window's "⋯" is not there: the settings it leads to are not on the phone. In **Sessions**, a row says
+  (`closed_limits.json`: a window keeps its own on its machine, which no other device reads). Its
+  "⋯" opens where else the session can go on (#2573), while there is a place, without the window's entry for the settings, which are not on
+  the phone; what waits unfolds to its list (`agent.waiting`). In **Sessions**, a row says
   `resumes Sun 27 Dec, 13:00`, with a clock for its mark; two or more on one limit have one line for them
-  all at the top (`limits_said`). A message refused meanwhile says `Waits for the reset` under it. The core
+  all at the top (`limits_said`), which a tap unfolds to the usage of each account and provider. A message refused meanwhile says `Waits for the reset` under it. The core
   reads the line of a session again (`agent.status`) when an event says its wait moved; a page says its
   dates again at midnight. A machine of before 0.7.7 names neither the limit nor its account, and is
   offered no **Try now**. A read lost with its link is asked by the next link, never while the machine is off.
@@ -3815,7 +3817,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   it in the table of `protocol.md`, "The classes", which a test holds to the catalogue.
 - A launch is a method that may start an agent's process, marked in the catalogue
   (`flottille_protocol::LAUNCHES`): `agent.start` (and its old name `agent.run`), `agent.resume`,
-  `agent.quota_resume`, `agent.quota_try`, `spec.new` (which starts a writer when given an idea), `spec.from_ticket`,
+  `agent.quota_resume`, `agent.quota_try`, `agent.account`, `spec.new` (which starts a writer when given an idea), `spec.from_ticket`,
   `spec.develop` and `review.start`. Aimed at a machine whose member is a `controller` or a
   `viewer`, it is refused by the machine that would carry it and by that machine itself
   (`refused: tablet is a controller: it runs no agent, a runner does`), in one check of

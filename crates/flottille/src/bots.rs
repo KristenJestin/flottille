@@ -16,7 +16,7 @@ use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
 use flottille_core::bot::{self, Bot, BotState, FaceStyle, Look, Models, Scope};
 use flottille_core::project::Project;
 use flottille_core::provider::WITH_ACCOUNTS;
-use flottille_core::store::{AgentChange, now_ms};
+use flottille_core::store::{AgentChange, Next, now_ms};
 
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
@@ -768,7 +768,11 @@ fn on_its_account(daemon: &Arc<Daemon>, bot: &Bot) -> Result<bool, Failure> {
         Some(account) => account.clone(),
         None => crate::accounts::active(&daemon.paths)?,
     };
-    crate::agents::change_account(daemon, &bot.id, &account)
+    let next = Next {
+        provider: None,
+        account,
+    };
+    crate::agents::change_place(daemon, &bot.id, &next)
 }
 
 /// The active account may be another one: the bots that name none run on it from now on. How many

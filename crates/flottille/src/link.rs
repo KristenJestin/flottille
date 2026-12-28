@@ -2055,6 +2055,7 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
                 "browsers",
                 "pinned",
                 "quota",
+                "places",
             ],
         );
         // How its machine titles it, unless it was named since the ghost was read.
