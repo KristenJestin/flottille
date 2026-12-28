@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.app.ui.Palette
@@ -149,6 +150,32 @@ class WaitingMessagesTest {
         assertEquals(listOf(1L, 2L), phone.takenBack)
         rule.onNodeWithTag("composer").assertTextContains("Then sleep.\nAnd rest.")
         rule.onNodeWithTag("waiting:2").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_message_edited_leaves_once_what_is_quoted_in_the_composer() {
+        val phone = start("a1", machines = off)
+        send("Ship it.")
+        // A passage quoted from the conversation, and what is typed with it.
+        returned(phone, "Not now\n[Quote 1] done already", Quote("Run the migration first", "", "a1", 4))
+        rule.onNodeWithTag("composer").performTextReplacement("Wait")
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("waiting-edit:1").performClick()
+        rule.waitForIdle()
+        assertEquals("Ship it.\nWait", typed())
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertEquals("Ship it.\nWait\n[Quote 1] done already", phone.sent.last().text)
+        assertEquals(1, phone.sent.last().quotes.size)
+    }
+
+    /** A message that waits is edited: the composer has its quote. */
+    private fun returned(phone: FakePhone, text: String, quote: Quote) {
+        kotlinx.coroutines.runBlocking { phone.send("server", "a1", text, emptyList(), listOf(quote)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("waiting-edit:2").performClick()
+        rule.waitForIdle()
     }
 
     @Test

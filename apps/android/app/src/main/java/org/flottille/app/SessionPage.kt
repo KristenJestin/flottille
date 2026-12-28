@@ -411,7 +411,7 @@ fun SessionPage(
                     val (words, quoted) = typedOf(taken)
                     val typed = drafts[draft]
                     fun over(words: String) = listOf(words, typed).filter { it.isNotBlank() }.joinToString("\n")
-                    returned[key] = Returned(over(words), quoted, taken.pictures)
+                    returned[key] = Returned(words, over(words), quoted, taken.pictures)
                     drafts[draft] = over(taken.whole)
                 }
                 taken.said?.let(onDone)
@@ -2089,11 +2089,14 @@ private fun Composer(
         quoted[0] = kept.isNotEmpty()
     }
     val back = returned[key]
+    val reopened = remember(key) { booleanArrayOf(back != null) }
     LaunchedEffect(back) {
         if (back == null) return@LaunchedEffect
-        text = back.words
+        // An open one has the words of its field, its chips beside: not the draft, where they are text.
+        text = if (reopened[0]) back.over else listOf(back.words, text).filter { it.isNotBlank() }.joinToString("\n")
         onReturned(back.quotes)
         attached += back.pictures.map(::Attachment)
+        reopened[0] = false
         returned -= key
     }
     val uncut = LocalUncut.current
@@ -2545,8 +2548,11 @@ private val TypedMarker = Regex("""\[(Quote \d+])""")
 
 fun typed(text: String): String = TypedMarker.replace(text, "[\u2060$1")
 
-/** A message taken back, for the composer of its page, open or opened again: over what was typed there. */
-private class Returned(val words: String, val quotes: List<Pair<Quote, String>>, val pictures: List<Picture>)
+/**
+ * A message taken back, for the composer of its page: its [words], and [over] the draft there was, for a
+ * page opened again, which has nothing else.
+ */
+private class Returned(val words: String, val over: String, val quotes: List<Pair<Quote, String>>, val pictures: List<Picture>)
 
 private val returned = mutableStateMapOf<SessionKey, Returned>()
 
