@@ -10,7 +10,7 @@
 //! that a new link misses nothing and repeats nothing. The events go to the view state in
 //! batches: what arrives together is drawn together.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -181,6 +181,8 @@ pub(crate) struct State {
     /// The agents whose line is being read for what it says of their usage limit, by machine and
     /// id, and whether it is to be read once more after ([`Inner::read_limit`]).
     reading: HashMap<(String, String), bool>,
+    /// Those whose read was lost with the link of their machine: its next link reads them.
+    lost: BTreeSet<(String, String)>,
 }
 
 impl Core {
@@ -348,6 +350,7 @@ impl Core {
                 seen,
                 noticed,
                 reading: HashMap::new(),
+                lost: BTreeSet::new(),
             }),
             ids: AtomicU64::new(1),
             connections: AtomicU64::new(1),
@@ -2099,7 +2102,8 @@ impl Inner {
 
     /// Reads the line of `agent` of `machine` again, for what it says of its usage limit: one read
     /// at a time, and once more when it was asked again meanwhile, so that the last one read is the
-    /// newest.
+    /// newest. One lost with its link is asked again by the next link ([`Inner::lost`]), never
+    /// before: the machine may be off for days.
     fn read_limit(self: &Arc<Self>, machine: &str, agent: String) {
         let key = (machine.to_owned(), agent);
         if let Some(again) = self.state().reading.get_mut(&key) {
@@ -2112,9 +2116,9 @@ impl Inner {
             loop {
                 let (machine, agent) = key.clone();
                 let asked = json!({"agent": agent});
-                let read = inner.linked_call(&machine, "agent.status", asked).await;
-                // The link ended on the way: over the next one.
-                let lost = matches!(read, Err(MobileError::Unanswered { .. }));
+                let read = inner.call(&machine, "agent.status", asked).await;
+                // An agent that is gone has nothing to read.
+                let lost = matches!(&read, Err(why) if !matches!(why, MobileError::Gone { .. }));
                 if let Ok(read) = read
                     && let line = read["agent"].clone()
                     && line.is_object()
@@ -2127,14 +2131,27 @@ impl Inner {
                 }
                 let mut state = inner.state();
                 match state.reading.get_mut(&key) {
-                    Some(again) if *again || lost => *again = false,
+                    Some(again) if *again && !lost => *again = false,
                     _ => {
                         state.reading.remove(&key);
+                        if lost {
+                            state.lost.insert(key);
+                        }
                         return;
                     }
                 }
             }
         });
+    }
+
+    /// The agents of `machine` whose read was lost with a link: each is given once.
+    fn lost(&self, machine: &str) -> Vec<String> {
+        let mut state = self.state();
+        let lost = std::mem::take(&mut state.lost);
+        let (its, others) = lost.into_iter().partition(|(of, _)| of == machine);
+        state.lost = others;
+        let its: BTreeSet<(String, String)> = its;
+        its.into_iter().map(|(_, agent)| agent).collect()
     }
 
     /// The line of a limit near of the page followed is closed, and kept so on the phone.
@@ -2211,8 +2228,14 @@ async fn keep_linked(inner: Arc<Inner>, name: String, machine: PublicKey) {
         match link::dial(&endpoint, machine, &name).await {
             Ok(linked) => {
                 inner.online(&name, machine, Some(linked.clone()), PeerState::Online, "");
+                let lost = inner.lost(&name);
                 if !loaded {
                     loaded = inner.load(&name, &linked).await.is_ok();
+                } else {
+                    // Its list is read once: what was being read as the link ended is not in it.
+                    for agent in lost {
+                        inner.read_limit(&name, agent);
+                    }
                 }
                 let watched = tokio::time::Instant::now();
                 inner.watch(&name, machine, &linked).await;
@@ -2401,4 +2424,41 @@ fn write_json(file: &Path, value: &impl serde::Serialize) -> Result<(), MobileEr
     let bytes = serde_json::to_vec(value).expect("a state is JSON");
     write_private(file, &bytes)
         .map_err(|error| MobileError::new(format!("{}: {error}", file.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Plain;
+
+    impl Sealer for Plain {
+        fn seal(&self, plain: Vec<u8>) -> Result<Vec<u8>, MobileError> {
+            Ok(plain)
+        }
+
+        fn open(&self, sealed: Vec<u8>) -> Result<Vec<u8>, MobileError> {
+            Ok(sealed)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_limit_is_not_asked_of_a_machine_that_is_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_string_lossy().into_owned();
+        let core = Core::new(path, Arc::new(Plain)).unwrap();
+        core.inner.read_limit("server", "a1".to_owned());
+        // It gives up at once, where it looked for a link for as long as there was none.
+        for _ in 0..100 {
+            if core.inner.state().reading.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(core.inner.state().reading.is_empty(), "nothing is asked");
+        // The next link asks it, once.
+        assert!(core.inner.lost("laptop").is_empty());
+        assert_eq!(core.inner.lost("server"), ["a1"]);
+        assert!(core.inner.lost("server").is_empty());
+    }
 }
