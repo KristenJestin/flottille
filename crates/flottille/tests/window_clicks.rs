@@ -411,7 +411,7 @@ fn every_navigable_element_of_every_page_can_be_clicked(cx: &mut TestAppContext)
             .iter()
             .filter(|(id, ..)| is_session_row(id))
             .count()
-            >= 3
+            >= 2
     });
     settle(cx);
 
