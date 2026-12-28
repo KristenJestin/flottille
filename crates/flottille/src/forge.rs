@@ -1563,6 +1563,8 @@ pub(crate) struct ForgeCall {
     run: Option<u64>,
     /// run_logs, step: a step's (a job's) name or id.
     step: Option<String>,
+    /// run_logs: a text to find in the log, case aside, instead of the whole log.
+    find: Option<String>,
     /// step: `start` or `rerun`.
     #[serde(rename = "do")]
     verb: Option<String>,
