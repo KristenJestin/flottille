@@ -109,8 +109,16 @@ class RealPhone(
 
     override suspend fun takeMessageBack(message: Long): MessageTakenBack =
         guarded { core.takeMessageBack(message) }.let { taken ->
-            MessageTakenBack(taken.text, taken.quotes.map { Quote(it.text, it.answer, it.agent, it.seq.toLong()) })
+            MessageTakenBack(
+                taken.text,
+                taken.quotes.map { Quote(it.text, it.answer, it.agent, it.seq.toLong()) },
+                taken.whole,
+                taken.pictures.map { Picture(it.mime, it.data) } + taken.files.map { Picture("", it.data, it.name, file = true) },
+                taken.said,
+            )
         }
+
+    override suspend fun waitingPicture(message: Long, at: Int): ByteArray = guarded { core.waitingPicture(message, at) }
 
     override fun waitsSaid(why: String): String = FlottilleCore.waitsSaid(why)
 
@@ -359,8 +367,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
         members = members.map { Member(it.name, it.role, it.icon, it.colour, it.you, it.addedBy) },
         said = said,
-        asides = asides.map { DocumentAside(it.id.toLong(), it.title, it.why, it.words, it.message) },
-        messages = messages.map { MessageWaiting(it.id.toLong(), it.machine, it.agent, it.text, it.parts.map { part -> part.toPart() }) },
+        asides = asides.map { DocumentAside(it.id.toLong(), it.title, it.why, it.words, it.message, it.unsure) },
+        messages = messages.map { MessageWaiting(it.id.toLong(), it.machine, it.agent, it.text, it.parts.map { part -> part.toPart() }, it.why, it.pictures.toInt(), it.files) },
         conversation = conversation?.let { page ->
             Conversation(
                 machine = page.machine,

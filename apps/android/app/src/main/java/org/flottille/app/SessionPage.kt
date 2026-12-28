@@ -397,12 +397,10 @@ fun SessionPage(
     // The passages quoted into the composer, in the order they were added; one removed folds away first.
     val quotes = remember(key) { mutableStateListOf<Quoting>() }
     var quoted by remember(key) { mutableStateOf(0L) }
-    // A message that waited, taken back to be changed: the composer takes it.
-    var returned by remember(key) { mutableStateOf<MessageTakenBack?>(null) }
     val taking = remember(key) { mutableStateListOf<Long>() }
     fun takeBack(message: Long, edit: Boolean) {
         taking += message
-        // Left meanwhile, the page finds its words in the draft.
+        // Left meanwhile, the page takes it as it opens again; the app gone, all its words are in the draft.
         sends.launch {
             try {
                 back += message
@@ -410,9 +408,13 @@ fun SessionPage(
                 if (edit) {
                     val drafts = Drafts(context)
                     val draft = Drafts.message(key)
-                    drafts[draft] = listOf(typedOf(taken).first, drafts[draft]).filter { it.isNotBlank() }.joinToString("\n")
-                    returned = taken
+                    val (words, quoted) = typedOf(taken)
+                    val typed = drafts[draft]
+                    fun over(words: String) = listOf(words, typed).filter { it.isNotBlank() }.joinToString("\n")
+                    returned[key] = Returned(over(words), quoted, taken.pictures)
+                    drafts[draft] = over(taken.whole)
                 }
+                taken.said?.let(onDone)
             } catch (refused: PhoneException) {
                 back -= message
                 onToast(refused.why)
@@ -421,7 +423,8 @@ fun SessionPage(
             }
         }
     }
-    // The words of the composer are kept (`Drafts`); the pictures, the files and the quotes are not.
+    // The words of the composer are kept (`Drafts`); the pictures and the files are not, and a quote is
+    // text there.
     Holding(Until.Written) { attached.isNotEmpty() || quotes.any { !it.removed } }
     val composing = page != null && !readOnly && !page.child && !page.ended
     LaunchedEffect(key) { if (carried.isNotEmpty()) onCarried() }
@@ -751,10 +754,11 @@ fun SessionPage(
             }
 
             SendingMessages(
+                phone,
                 sending,
                 waits,
                 said = page?.waits ?: SENDING,
-                off = off?.let(phone::waitsSaid),
+                off = off,
                 taking = taking,
                 onTakeBack = if (readOnly) null else ::takeBack,
             )
@@ -779,10 +783,8 @@ fun SessionPage(
                     toBot = bot != null,
                     placeholder = if (bot != null) "Write to ${bot.name}…" else "Write to the agent",
                     // The asks whose card is in sight as the message is sent, which it answers (#2219).
-                    returned = returned,
                     onReturned = { quoting ->
                         quoting.forEach { (quote, answer) -> quotes += Quoting(quoted++, quote.text, quote.agent, quote.seq).apply { this.answer = answer } }
-                        returned = null
                     },
                     inSight = {
                         val drawn = docked.layoutInfo.visibleItemsInfo.map { it.key }
@@ -1931,11 +1933,12 @@ private data class Sending(val id: Int, val parts: List<Part>, val after: Long) 
  * The user's messages their machine does not have, [waits], then those sent to a bot and not read
  * yet, above the composer: each drawn as the user's message, saying only [said]: "Sending…" (a bot is
  * never queued, #2118), or that the bot tidies its memory and reads it right after (#2436), the one
- * fading into the other. One whose machine is off says so ([off]) and is taken back from there. Each
- * unfolds in, and folds away once it is gone.
+ * fading into the other. One whose machine is off, or does not take it for now, says so ([off]) and is
+ * taken back from there. Each unfolds in, and folds away once it is gone.
  */
 @Composable
 private fun SendingMessages(
+    phone: Phone,
     sending: List<Sending>,
     waits: List<MessageWaiting>,
     said: String,
@@ -1955,9 +1958,11 @@ private fun SendingMessages(
     }
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp).padding(horizontal = Space.Lg), state = state) {
         items(waits, key = { "waiting:${it.id}" }) { message ->
-            SentBubble("waiting:${message.id}", message.parts.ifEmpty { listOf(Part(message.text)) }, off ?: SENDING, Modifier.rowMotion(this)) {
+            val held = off ?: message.why
+            val parts = message.parts.ifEmpty { listOf(Part(message.text)).filter { it.words.isNotEmpty() } }
+            SentBubble("waiting:${message.id}", parts, held?.let(phone::waitsSaid) ?: SENDING, Modifier.rowMotion(this), over = { WaitingFiles(phone, message) }) {
                 // On its way, it is taken back no more.
-                Folding(off != null && onTakeBack != null) {
+                Folding(held != null && onTakeBack != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(Space.Xs)) {
                         val idle = message.id !in taking
                         FButton("Edit", { onTakeBack?.invoke(message.id, true) }, Modifier.testTag("waiting-edit:${message.id}"), ButtonKind.Ghost, idle, compact = true)
@@ -1980,9 +1985,41 @@ private fun Modifier.rowMotion(row: LazyItemScope): Modifier = with(row) {
     )
 }
 
-/** A message of the user's not in the conversation yet: its [parts], and what is [said] of it, over [under]. */
+/** The pictures of a message that waits, each fading in once read, and the names of its files. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SentBubble(tag: String, parts: List<Part>, said: String, modifier: Modifier, under: @Composable () -> Unit = {}) {
+private fun WaitingFiles(phone: Phone, message: MessageWaiting) {
+    if (message.pictures == 0 && message.files.isEmpty()) return
+    val palette = LocalPalette.current
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
+        repeat(message.pictures) { at ->
+            var look by remember(message.id) { mutableStateOf<ImageBitmap?>(null) }
+            LaunchedEffect(message.id) {
+                val bytes = try {
+                    phone.waitingPicture(message.id, at)
+                } catch (_: PhoneException) {
+                    return@LaunchedEffect
+                }
+                look = withContext(Dispatchers.Default) { runCatching { decode(bytes, 256) }.getOrNull() }
+            }
+            Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(palette.card).semantics { contentDescription = "Image ${at + 1}" }.testTag("waiting-picture:${message.id}:$at")) {
+                Crossfade(look, animationSpec = Motion.spec(Motion.ENTER), label = "waiting picture") {
+                    if (it != null) Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                }
+            }
+        }
+        message.files.forEach { name ->
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.Xs), verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Icons.File, palette.mute, size = 14.dp)
+                Label(name, style = Type.Small, color = palette.mute)
+            }
+        }
+    }
+}
+
+/** A message of the user's not in the conversation yet: its [parts], and what is [said] of it, between [over] and [under]. */
+@Composable
+private fun SentBubble(tag: String, parts: List<Part>, said: String, modifier: Modifier, over: @Composable () -> Unit = {}, under: @Composable () -> Unit = {}) {
     val palette = LocalPalette.current
     Row(modifier.fillMaxWidth().padding(bottom = Space.Sm), horizontalArrangement = Arrangement.End) {
         Box(Modifier.fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
@@ -1994,6 +2031,7 @@ private fun SentBubble(tag: String, parts: List<Part>, said: String, modifier: M
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                over()
                 when {
                     parts.any { it.number != 0 } -> QuotedText(parts)
                     parts.isNotEmpty() -> Label(parts.single().words)
@@ -2028,8 +2066,7 @@ private fun Composer(
     placeholder: String,
     inSight: () -> List<Long> = { emptyList() },
     onSent: (List<Part>) -> Unit = {},
-    /** A message taken back to be changed, its words in the draft already; [onReturned] takes its quotes. */
-    returned: MessageTakenBack? = null,
+    /** Takes the quotes of a message taken back to be changed. */
     onReturned: (List<Pair<Quote, String>>) -> Unit = {},
 ) {
     val palette = LocalPalette.current
@@ -2040,16 +2077,25 @@ private fun Composer(
     val draft = Drafts.message(key)
     var text by remember(key) { mutableStateOf(drafts[draft]) }
     var sending by remember(key) { mutableStateOf(false) }
+    val kept = quotes.filter { !it.removed }
     val write = { words: String ->
         text = words
-        if (!sending) drafts[draft] = words
+        if (!sending) drafts[draft] = plain(words, kept)
     }
-    LaunchedEffect(returned) {
-        if (returned == null) return@LaunchedEffect
-        text = drafts[draft]
-        onReturned(typedOf(returned).second)
+    // What is typed after a quote is kept as the words are.
+    val quoted = remember(key) { booleanArrayOf(false) }
+    LaunchedEffect(kept.map { it.text to it.answer }) {
+        if ((kept.isNotEmpty() || quoted[0]) && !sending) drafts[draft] = plain(text, kept)
+        quoted[0] = kept.isNotEmpty()
     }
-    val kept = quotes.filter { !it.removed }
+    val back = returned[key]
+    LaunchedEffect(back) {
+        if (back == null) return@LaunchedEffect
+        text = back.words
+        onReturned(back.quotes)
+        attached += back.pictures.map(::Attachment)
+        returned -= key
+    }
     val uncut = LocalUncut.current
     Writing(text)
     val canSend = (text.isNotBlank() || attached.isNotEmpty() || kept.isNotEmpty()) && !sending
@@ -2064,11 +2110,6 @@ private fun Composer(
     }
 
     fun send() {
-        // A message to a machine that is off waits for it, but its pictures, which travel before it.
-        if (offline != null && attached.isNotEmpty()) {
-            onToast("$offline: a message with pictures or files cannot wait for it")
-            return
-        }
         sending = true
         // What this message holds: a picture attached while it goes is the next one's.
         val going = attached.toList()
@@ -2090,8 +2131,10 @@ private fun Composer(
                 kept.forEach { it.remove() }
             } catch (refused: PhoneException) {
                 // The page may have been left, and opened again with something else written since.
-                if (drafts[draft].isEmpty()) drafts[draft] = text
-                onToast(if (refused.unanswered) "${refused.why}. It may have been sent: look at the conversation first." else refused.why)
+                if (drafts[draft].isEmpty()) drafts[draft] = plain(text, kept)
+                // One whose pictures are too large to wait with it: the window's words.
+                val unsent = if (going.isNotEmpty()) offline else null
+                onToast(unsent ?: if (refused.unanswered) "${refused.why}. It may have been sent: look at the conversation first." else refused.why)
             } finally {
                 sending = false
             }
@@ -2501,6 +2544,21 @@ fun written(text: String, quotes: List<Quoting>): String =
 private val TypedMarker = Regex("""\[(Quote \d+])""")
 
 fun typed(text: String): String = TypedMarker.replace(text, "[\u2060$1")
+
+/** A message taken back, for the composer of its page, open or opened again: over what was typed there. */
+private class Returned(val words: String, val quotes: List<Pair<Quote, String>>, val pictures: List<Picture>)
+
+private val returned = mutableStateMapOf<SessionKey, Returned>()
+
+/** All that is written, as text: a passage quoted as the agent reads it, then what was typed after its chip. */
+fun plain(text: String, quotes: List<Quoting>): String =
+    if (quotes.isEmpty()) {
+        text
+    } else {
+        (listOf(text) + quotes.flatMap { quoting -> listOf(quoting.text.lines().joinToString("\n") { "> $it".trimEnd() }, quoting.answer) })
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n") { it.trim('\n') }
+    }
 
 /** A message as it was sent, back as it was typed: its words, then each quote with what was typed after its chip. */
 fun typedOf(taken: MessageTakenBack): Pair<String, List<Pair<Quote, String>>> {

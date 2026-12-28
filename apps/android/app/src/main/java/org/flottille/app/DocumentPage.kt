@@ -703,6 +703,13 @@ internal suspend fun setAside(phone: Phone, drafts: Drafts, typed: Typed, why: S
     }
 }
 
+/** The title of the words that no machine took. */
+private fun notSent(aside: DocumentAside?): String = when {
+    aside?.unsure == true -> "Your message may have been read"
+    aside?.message == true -> "Your message was not sent"
+    else -> "Your words were not saved"
+}
+
 /** Words the user wrote, in a document or as a message, that no machine took, one after the other: theirs to copy, and to let go. */
 @Composable
 internal fun AsideSheet(phone: Phone, asides: List<DocumentAside>, onToast: (String) -> Unit, onDone: (String) -> Unit) {
@@ -714,7 +721,7 @@ internal fun AsideSheet(phone: Phone, asides: List<DocumentAside>, onToast: (Str
     // Its words stay while it goes down.
     var last by remember { mutableStateOf(aside) }
     if (aside != null) last = aside
-    Sheet(aside != null, if (last?.message == true) "Your message was not sent" else "Your words were not saved", "aside-sheet", { aside?.let { later = later + it.id } }) {
+    Sheet(aside != null, notSent(last), "aside-sheet", { aside?.let { later = later + it.id } }) {
         val shown = last ?: return@Sheet
         Label(
             "What you wrote ${if (shown.message) "to" else "in"} “${shown.title}”. ${shown.why}",

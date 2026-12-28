@@ -171,19 +171,20 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         sending?.await()
         refuse("send")
         sent += Sent(machine, agent, text, pictures, quotes, seen)
-        return went(machine, agent, text, quotes)
+        return went(machine, agent, text, quotes, pictures)
     }
 
-    /** As the core: a message for a machine that is not linked waits. */
-    private fun went(machine: String, agent: String, text: String, quotes: List<Quote>): Boolean {
+    /** As the core: a message for a machine that is not linked waits, but one past a frame of the link. */
+    private fun went(machine: String, agent: String, text: String, quotes: List<Quote>, pictures: List<Picture>): Boolean {
         if (state.value.machines.none { it.name == machine && it.state != org.flottille.core.MachineState.Online }) return true
-        waited += org.flottille.core.MessageTakenBack(text, quotes)
+        if (pictures.sumOf { it.bytes.size } > 700_000) throw PhoneException("$machine is not linked: its link ended")
+        waited += org.flottille.core.MessageTakenBack(text, quotes, "$text (whole)", pictures)
         val chip = Regex("""\[Quote (\d+)]""")
         val parts = text.split(Regex("""(?=\[Quote \d+])|(?<=\d])""")).filter { it.isNotEmpty() }.map { piece ->
             val number = chip.matchEntire(piece)?.groupValues?.get(1)?.toInt()
             if (number == null) org.flottille.core.Part(piece) else org.flottille.core.Part("", number, quotes[number - 1].text)
         }
-        val waiting = org.flottille.core.MessageWaiting(waited.size.toLong(), machine, agent, text, if (quotes.isEmpty()) emptyList() else parts)
+        val waiting = org.flottille.core.MessageWaiting(waited.size.toLong(), machine, agent, text, if (quotes.isEmpty()) emptyList() else parts, null, pictures.count { !it.file }, pictures.filter { it.file }.map { it.name })
         state.value = state.value.copy(messages = state.value.messages + waiting)
         return false
     }
@@ -192,12 +193,18 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     private val waited = mutableListOf<org.flottille.core.MessageTakenBack>()
     val takenBack = mutableListOf<Long>()
 
+    /** Holds the taking back of a message until it is completed. */
+    var takingBack: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun takeMessageBack(message: Long): org.flottille.core.MessageTakenBack {
+        takingBack?.await()
         refuse("takeMessageBack")
         takenBack += message
         state.value = state.value.copy(messages = state.value.messages.filter { it.id != message })
         return waited[message.toInt() - 1]
     }
+
+    override suspend fun waitingPicture(message: Long, at: Int): ByteArray = waited[message.toInt() - 1].pictures.filter { !it.file }[at].bytes
 
     /** The core's own words. */
     override fun waitsSaid(why: String): String = FlottilleCore.waitsSaid(why)
@@ -211,7 +218,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>): Boolean {
         refuse("sendBot")
         sentToBots += Sent(machine, bot, text, pictures, quotes)
-        return went(machine, bot, text, quotes)
+        return went(machine, bot, text, quotes, pictures)
     }
 
     override suspend fun botPicture(machine: String, bot: String): ByteArray =

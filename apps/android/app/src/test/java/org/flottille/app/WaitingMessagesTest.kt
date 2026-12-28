@@ -52,6 +52,10 @@ class WaitingMessagesTest {
     private val on = listOf(Machine("server", MachineState.Online, since))
     private val off = listOf(Machine("server", MachineState.Offline, since))
     private val pictures = FakePictures()
+    private lateinit var context: android.content.Context
+
+    /** A picture of one pixel. */
+    private val PNG = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 
     private fun page(vararg entries: Entry, agent: String = "a1") = Conversation(
         "server", agent, if (agent == "b1") "Ada" else "Fix the login", "ask", working = false, child = false, ended = false, more = false,
@@ -72,6 +76,7 @@ class WaitingMessagesTest {
         )
         phone.pages[agent] = page
         rule.setContent {
+            context = androidx.compose.ui.platform.LocalContext.current
             FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { since }, pictures = pictures, open = SessionKey("server", agent))
         }
         rule.waitForIdle()
@@ -172,17 +177,73 @@ class WaitingMessagesTest {
     }
 
     @Test
-    fun a_message_with_a_picture_does_not_wait_and_stays_in_the_composer() {
+    fun a_message_edited_as_its_page_is_left_loses_nothing() {
         val phone = start("a1", machines = off)
-        pictures.gallery = listOf(Picture("image/png", ByteArray(3)))
+        val quotes = listOf(Quote("Run the migration first", "", "a1", 4))
+        kotlinx.coroutines.runBlocking { phone.send("server", "a1", "Not now\n[Quote 1] done already", listOf(Picture("image/png", PNG)), quotes) }
+        rule.waitForIdle()
+        phone.takingBack = kotlinx.coroutines.CompletableDeferred()
+        rule.onNodeWithTag("waiting-edit:1").performClick()
+        rule.onNodeWithTag("page-back").performClick()
+        rule.waitForIdle()
+        phone.takingBack!!.complete(Unit)
+        rule.waitForIdle()
+        // The app gone now, all its words are in the draft.
+        assertEquals("Not now\n[Quote 1] done already (whole)", Drafts(context)[Drafts.message(SessionKey("server", "a1"))])
+
+        rule.onNodeWithTag("tab:sessions").performClick()
+        rule.onNodeWithTag("session:server:a1").performClick()
+        rule.waitForIdle()
+        assertEquals("Not now", typed())
+        rule.onNodeWithText("done already").assertIsDisplayed()
+        rule.onNodeWithTag("attachments").assertIsDisplayed()
+        assertEquals("Not now\n\n> Run the migration first\n\ndone already", Drafts(context)[Drafts.message(SessionKey("server", "a1"))])
+    }
+
+    @Test
+    fun a_message_with_a_small_picture_waits_with_it_and_a_large_one_stays_in_the_composer() {
+        val phone = start("a1", machines = off)
+        pictures.gallery = listOf(Picture("image/png", PNG))
         rule.onNodeWithContentDescription("Gallery").performClick()
         rule.waitForIdle()
         send("Look at this")
+        waiting(1, "Look at this").assertIsDisplayed()
+        rule.onNodeWithTag("waiting-picture:1:0", useUnmergedTree = true).assertIsDisplayed()
 
-        assertTrue(phone.sent.isEmpty())
-        rule.assertToast("server is offline since 22:14: a message with pictures or files cannot wait for it", Palette.Light, failed = true)
-        rule.onNodeWithTag("composer").assertTextContains("Look at this")
+        pictures.gallery = listOf(Picture("image/png", ByteArray(2_000_000)))
+        rule.onNodeWithContentDescription("Gallery").performClick()
+        rule.waitForIdle()
+        send("And this")
+        assertEquals(1, phone.state.value.messages.size)
+        rule.assertToast("server is offline since 22:14", Palette.Light, failed = true)
+        assertEquals("And this", typed())
         rule.onNodeWithTag("attachments").assertIsDisplayed()
+    }
+
+    @Test
+    fun a_message_its_machine_does_not_take_for_now_says_why_and_is_taken_back() {
+        val phone = start("a1", machines = off)
+        send("/review")
+        turn(phone, on)
+        val held = phone.state.value.messages.map { it.copy(why = "server: app has 8 agents already") }
+        phone.state.value = phone.state.value.copy(messages = held)
+        rule.waitForIdle()
+        waiting(1, "Queued · server: app has 8 agents already").assertIsDisplayed()
+        rule.onNodeWithTag("waiting-edit:1").assertIsDisplayed()
+        rule.onNodeWithTag("waiting-cancel:1").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(1L), phone.takenBack)
+    }
+
+    @Test
+    fun a_message_that_may_have_been_read_is_not_said_unsent() {
+        val phone = start("a1", machines = off)
+        phone.state.value = phone.state.value.copy(
+            asides = listOf(DocumentAside(1, "Fix the login", "This session is no longer there. It may have been read all the same.", "Ship it.", message = true, unsure = true)),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithText("Your message may have been read").assertIsDisplayed()
+        rule.onNodeWithText("Your message was not sent").assertDoesNotExist()
     }
 
     @Test

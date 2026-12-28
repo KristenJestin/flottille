@@ -16,7 +16,7 @@ data class Typed(val machine: String, val agent: String, val document: String, v
 /**
  * The words the user wrote and did not send (a message, the first one of a new session, an answer),
  * kept on the phone until they are: an update ends the app, as Android does when it wants. Its
- * pictures and its quotes are not kept, and what was left for a month goes, but what was typed in a
+ * quotes are kept as text, its pictures are not, and what was left for a month goes, but what was typed in a
  * document, which is said first ([Typed]).
  */
 class Drafts(context: Context, private val now: () -> Long = System::currentTimeMillis) {

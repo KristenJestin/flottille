@@ -457,15 +457,38 @@ sealed interface DocumentSettled {
 
 /**
  * Words the user wrote in the document [title] that no machine took, and [why]: shown until they let
- * them go. A [message]'s are those written to [title], and its [id] is the [MessageWaiting]'s.
+ * them go. A [message]'s are those written to [title], and its [id] is the [MessageWaiting]'s;
+ * [unsure], it may have been read all the same.
  */
-data class DocumentAside(val id: Long, val title: String, val why: String, val words: String, val message: Boolean = false)
+data class DocumentAside(val id: Long, val title: String, val why: String, val words: String, val message: Boolean = false, val unsure: Boolean = false)
 
-/** A message of the user's to [agent] that its machine does not have yet: on its way while that one is online. */
-data class MessageWaiting(val id: Long, val machine: String, val agent: String, val text: String, val parts: List<Part> = emptyList())
+/**
+ * A message of the user's to [agent] that its machine does not have yet: on its way while that one is
+ * online, unless it does not take it for now, [why]. It has so many [pictures] ([Phone.waitingPicture])
+ * and the [files] of these names.
+ */
+data class MessageWaiting(
+    val id: Long,
+    val machine: String,
+    val agent: String,
+    val text: String,
+    val parts: List<Part> = emptyList(),
+    val why: String? = null,
+    val pictures: Int = 0,
+    val files: List<String> = emptyList(),
+)
 
-/** A message taken back, as it was sent: each quote's marker in its [text]. */
-data class MessageTakenBack(val text: String, val quotes: List<Quote> = emptyList())
+/**
+ * A message taken back, as it was sent: each quote's marker in its [text], its [pictures] and files;
+ * [whole] is all of its words as text, the passages with them, and [said] what is still to say of it.
+ */
+data class MessageTakenBack(
+    val text: String,
+    val quotes: List<Quote> = emptyList(),
+    val whole: String = text,
+    val pictures: List<Picture> = emptyList(),
+    val said: String? = null,
+)
 
 /** A passage of the other words of a choice: its [mark] and its [markdown], under [level] items. */
 data class DocumentPiece(val markdown: String, val level: Int = 0, val mark: String = "")
@@ -765,7 +788,8 @@ interface Phone {
 
     /**
      * A message of the user, with pictures and the passages it quotes in order, as the window's composer
-     * sends it: whether its machine has it. One without pictures waits else, in [PhoneView.messages].
+     * sends it: whether its machine has it. It waits else, in [PhoneView.messages], but one whose
+     * pictures are too large to go with it, which is refused.
      */
     suspend fun send(
         machine: String,
@@ -781,6 +805,9 @@ interface Phone {
 
     /** Takes back the [message] that waits; refused, saying why, when it may be read all the same. */
     suspend fun takeMessageBack(message: Long): MessageTakenBack
+
+    /** The picture [at] of the [message] that waits. */
+    suspend fun waitingPicture(message: Long, at: Int): ByteArray
 
     /** What a message says while its machine is off, for [why]. The window's words. */
     fun waitsSaid(why: String): String

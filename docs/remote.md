@@ -897,7 +897,9 @@ to update rather than refuse each other's frames without saying why.
   (`Remote::kept_by`), checked as one of an outbox is: signed by a member that may write, within the
   thirty days. Whoever brings a message first, the session reads it once, by the delivery it names: one
   known already is answered as taken, its session ended since or not. The user takes it back from the
-  phone (`remote.take_back`), unless it left the machine that keeps it. A message whose pictures travel before it (an upload) cannot
+  phone (`remote.take_back`), unless it left the machine that keeps it. That machine says nothing of
+  what becomes of it, which its device does, and forgets it once that device is no member. What is
+  written in a conversation of which something waits there waits behind it, linked or not. A message whose pictures travel before it (an upload) cannot
   wait and is refused, as anything else the user sends there is (an answer to a request, a new
   session), with since when. **The close of a session** ("One list of every machine") is kept the
   same way.
@@ -2099,7 +2101,7 @@ library, and nothing of the core.
 - **What an update keeps**: the pairing (the device key opens under the same Keystore key), the
   settings, and the words written and not sent (`Drafts.kt`): a message, the first one of a new session,
   an answer to a question, a passage of a document (`docs/documents.md`, "On the phone", which says when
-  it goes); not the pictures, nor the quotes. A message's go as Send is tapped, and
+  it goes), a quote as the text the agent reads; not the pictures. A message's go as Send is tapped, and
   come back only if the machine refuses it, or does not answer one with pictures, the page left meanwhile too; what was left for a month goes, and all of it when the
   phone leaves its hub. A message its machine does not have yet is the core's, below.
 - **What an installed app holds for ever**: the address of the releases, the tag (`v…`), the APK's name
@@ -2234,12 +2236,19 @@ recreated.
   machine is back. The core keeps it in its folder before anything is sent, with the row of whom it is
   to, so that an app killed shows it again (`corrections.rs`, `messages.rs`: what brings the
   corrections of a document), and leaves the same signed request with one other machine that is on;
-  those of one conversation go in their order. **Edit** and **Cancel** take it back, from the
-  machine that keeps it first (`remote.take_back`). It is not said taken back when it may still be
-  read: it was sent and not answered, it left that machine, or that machine is off. What its machine
-  refuses once it is back, what waited thirty days, and what waits as the phone or the machine leaves
-  the hub is in a sheet with its words, until the user lets them go. One with pictures or files does
-  not wait: refused, saying why, it stays in the composer. A child's page has no composer.
+  those of one conversation go in their order. Its pictures and files wait with it when they fit in it
+  (`flottille_link::fits_with`); past that they would travel before it, and it is refused, in the
+  window's words, and stays in the composer. A child's page has no composer.
+  - **Not taken for now**: a machine that answers that it cannot (`unavailable`) is asked again every
+    half minute, and one whose clock refuses what the phone signs sooner; the line says why. A message
+    whose page still waits for its answer is refused there at once instead, its words in the composer.
+  - **Edit** and **Cancel** take it back, from the machines that were given it first
+    (`remote.take_back`). It is not said taken back when it may still be read: it was sent and not
+    answered, it left the machine that kept it, or that machine is off.
+  - **What nobody takes** is in a sheet with its words, until the user lets them go: refused once its
+    machine is back, thirty days old, or the phone or a machine gone from the hub. `Your message was
+    not sent` is said once those that were given it gave it back; `Your message may have been read`
+    when one sent it, or cannot be asked.
 - **A root session's menu** (#1977): **Session actions** in the page's top bar opens a panel with
   the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
   result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the

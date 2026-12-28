@@ -154,6 +154,9 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** The message that waits is the user's again (`Core::take_message_back`). */
     suspend fun takeMessageBack(message: Long) = core.takeMessageBack(message.toULong())
 
+    /** A picture of a message that waits. */
+    suspend fun waitingPicture(message: Long, at: Int): ByteArray = core.waitingPicture(message.toULong(), at.toUInt())
+
     /** The picture of a bot whose look is one. */
     suspend fun botPicture(machine: String, bot: String): ByteArray = core.botPicture(machine, bot)
 

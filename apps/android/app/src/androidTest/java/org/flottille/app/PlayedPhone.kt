@@ -109,6 +109,8 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun takeMessageBack(message: Long) = throw PhoneException("not played")
 
+    override suspend fun waitingPicture(message: Long, at: Int) = throw PhoneException("not played")
+
     override fun waitsSaid(why: String): String = why
 
     /** What the user wrote to a bot, the question's answers and the notifications read, in order. */
