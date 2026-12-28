@@ -499,7 +499,8 @@ fn a_hidden_project_is_back_in_the_sidebar_while_a_session_of_it_needs_the_user(
     // Answered, it is hidden again.
     user.call("approval.deny", json!({"number": number}))
         .unwrap();
-    notified::until(&shell, cx, "its row leaves", |cx| {
+    notified::until(&shell, cx, "its row folds away", |cx| {
+        notified::settle(cx);
         !notified::has(project_id("app"), cx)
     });
 }

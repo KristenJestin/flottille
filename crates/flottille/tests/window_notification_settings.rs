@@ -707,6 +707,7 @@ fn settings_turns_do_not_disturb_on_for_an_hour_and_off_and_the_ring_follows_at_
 ) {
     let user = user();
     let played = desktop::with_fake_audio(&user);
+    project(&user);
     let (_, mcp) = session(&user, "hello");
     let (shell, cx) = window(&user, cx);
     let page = open_tab(&shell, cx);

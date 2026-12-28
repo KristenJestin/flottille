@@ -8634,20 +8634,25 @@ impl Shell {
             let shell = cx.entity().downgrade();
             // A routine's run is read on its result page, not in the conversation.
             let routine = (rang.kind == "routine" && machine.is_none())
-                .then(|| self.snapshot.session(&session))
-                .flatten()
-                .map(|found| (found.project.clone(), session.clone(), rang.title));
+                .then(|| (session.clone(), rang.title));
             let opens = match bot {
                 Some(bot) => Selection::Bot(bot),
                 None => Selection::Session(session),
             };
             toast = toast.on_open(move |window, cx| {
                 shell
-                    .update(cx, |shell, cx| match &routine {
-                        Some((project, session, name)) => {
-                            shell.open_routine_notified(project, session, name, window, cx)
+                    .update(cx, |shell, cx| {
+                        // Its session may be read after the toast came: looked for at the click.
+                        let found = routine.as_ref().and_then(|(session, name)| {
+                            let project = shell.snapshot.session(session)?.project.clone();
+                            Some((project, session, name))
+                        });
+                        match found {
+                            Some((project, session, name)) => {
+                                shell.open_routine_notified(&project, session, name, window, cx)
+                            }
+                            None => shell.open(opens.clone(), window, cx),
                         }
-                        None => shell.open(opens.clone(), window, cx),
                     })
                     .ok();
             });
