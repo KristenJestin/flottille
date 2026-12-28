@@ -538,8 +538,8 @@ closed`, `until closed` for a ticket, or the deadline the agent gave; when a wak
 title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
 and how many are open; a click unfolds it, kept with the page as the rail's other folds are; every
 section of the rail folds so by its heading, each heading's chevron and name at the same edge, the
-others open at first, #1690; a bot's rail has Tasks and Agents alone, both open at first and
-sharing its height so that every heading is in sight, what the user folds kept for the bot, #2251,
+others open at first, #1690; a bot's rail has Tasks, Agents, Documents and, while it listens to something, Listens to alone, all
+open at first and sharing its height so that every heading is in sight, what the user folds kept for the bot, #2251,
 `docs/bots.md`, "Its rail"), and
 its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
 stay in sight. The following of a session an agent started, `Following <title>`, since

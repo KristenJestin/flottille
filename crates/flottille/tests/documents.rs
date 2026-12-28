@@ -242,6 +242,44 @@ fn a_correction_survives_the_next_version() {
 }
 
 #[test]
+fn a_version_says_what_the_document_is_about_and_where_each_change_is() {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let id = handed(&user, &mcp, PLAN);
+    let next = "# Plan\n\nWe build it on **Tuesday**.\n\nWe test it.\n";
+    change(&mcp, &id, next, "Tuesday, and no date");
+
+    let events = user.call("agent.show", json!({"agent": bot})).unwrap()["events"].clone();
+    let lines: Vec<&Value> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["name"] == "agent.document_handed")
+        .map(|event| &event["data"]["line"])
+        .collect();
+    let said = [
+        json!("We build it on Monday."),
+        json!("We build it on Tuesday."),
+    ];
+    assert_eq!(lines, [&said[0], &said[1]]);
+
+    let compared = user
+        .call("document.compare", json!({"document": id}))
+        .unwrap();
+    let places: Vec<(u64, u64)> = compared["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| {
+            let of = |key: &str| change[key].as_u64().unwrap();
+            assert_eq!(of("passages") == 0, change["after"].is_null(), "{change}");
+            (of("at"), of("passages"))
+        })
+        .collect();
+    assert_eq!(places[0], (1, 1), "{compared}");
+}
+
+#[test]
 fn both_wrote_the_same_passage_nothing_is_lost() {
     let user = user();
     let (_, mcp) = bot(&user);

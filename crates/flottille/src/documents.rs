@@ -6,9 +6,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flottille_core::agent::{Agent, new_id};
-use flottille_core::document::merge::{self, Both, Changed, Choice};
+use flottille_core::document::merge::{self, Both, Changed, Choice, Placed};
 use flottille_core::document::{
-    self, By, Document, KIND_CHARS, SAID_CHARS, TITLE_CHARS, Text, Version,
+    self, By, Document, KIND_CHARS, SAID_CHARS, TITLE_CHARS, Text, Version, reading,
 };
 use flottille_core::protocol::Event;
 use flottille_core::secrets;
@@ -92,7 +92,8 @@ fn write(
         if by == By::Agent {
             let data = json!({"agent": document.agent, "document": document.id,
                 "title": document.title, "kind": document.kind,
-                "version": document.version.number, "said": document.version.said});
+                "version": document.version.number, "said": document.version.said,
+                "line": reading::line(&text.text)});
             events.push((HANDED, data, Some(document.agent.as_str())));
         }
         events.push((CHANGED, said_changed(&document), None));
@@ -365,9 +366,9 @@ fn compare(daemon: &Daemon, asked: Compare) -> Result<Value, Failure> {
         Some(from) => version(daemon, &asked.document, from)?.text,
         None => String::new(),
     };
-    let changes: Vec<Value> = merge::changes(&before, &after)
+    let changes: Vec<Value> = merge::placed(&before, &after)
         .iter()
-        .map(Changed::to_json)
+        .map(Placed::to_json)
         .collect();
     Ok(json!({"document": now.document.to_json(), "from": from, "to": to, "changes": changes}))
 }

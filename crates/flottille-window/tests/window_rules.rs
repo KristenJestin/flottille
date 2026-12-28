@@ -1280,7 +1280,19 @@ const CLICKED: &str = "the user's own click";
 
 /// The functions that close by hand and may: the file, the function, the code, and why. Another
 /// line of the same function is refused.
-const CLOSED_BY_HAND: [(&str, &str, &str, &str); 42] = [
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 44] = [
+    (
+        "document_page.rs",
+        "answered",
+        "self.close(cx);",
+        "compares the document and the number of the read",
+    ),
+    (
+        "document_page.rs",
+        "set",
+        "return self.close(cx);",
+        "the document itself is gone",
+    ),
     (
         "extensions/connection_request.rs",
         "answered",

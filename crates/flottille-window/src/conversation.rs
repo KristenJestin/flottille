@@ -11,6 +11,7 @@ use flottille_protocol::work::{self, Row};
 use flottille_protocol::{Event, memory_given};
 use serde_json::Value;
 
+use crate::documents::Handed;
 use crate::runs::CommandRow;
 
 /// Who sent the user's messages: a role, never drawn (the bubble says it).
@@ -152,6 +153,9 @@ pub enum Block {
         task: u64,
         title: String,
     },
+    /// A version of a document the agent handed (`agent.document_handed`), until a newer one
+    /// folds its card.
+    Document(Handed),
 }
 
 /// A request for a vault entry, as its card shows it: never a secret.
@@ -808,6 +812,7 @@ pub fn in_sight(block: &Block) -> bool {
         | Block::SubAgents
         | Block::Links { .. }
         | Block::TaskCard { .. }
+        | Block::Document(_)
         | Block::Compacting { .. } => true,
         Block::Notice { kind, .. } => {
             matches!(
@@ -1901,6 +1906,21 @@ impl Conversation {
                     task: data["task"].as_u64().unwrap_or_default(),
                     title: text("title"),
                 }));
+                changes
+            }
+            "agent.document_handed" => {
+                let mut changes = self.close(Some(event.at));
+                let handed = Handed::of(data);
+                for (at, block) in self.blocks.iter_mut().enumerate() {
+                    if let Block::Document(before) = block
+                        && before.document == handed.document
+                        && !before.newer
+                    {
+                        before.newer = true;
+                        changes.push(Change::Changed(at));
+                    }
+                }
+                changes.extend(self.push(Block::Document(handed)));
                 changes
             }
             "bot.created_by" => {
