@@ -221,6 +221,23 @@ pub(super) struct Before {
     pub(super) aliases: Vec<(String, String)>,
 }
 
+impl Before {
+    /// `tabs` as a look before the action listed them.
+    fn of(tabs: Vec<Seen>) -> Before {
+        Before {
+            current: tabs
+                .iter()
+                .find(|tab| tab.current)
+                .map(|tab| tab.id.clone()),
+            aliases: tabs
+                .iter()
+                .filter_map(|tab| Some((tab.alias.clone()?, tab.id.clone())))
+                .collect(),
+            ids: tabs.into_iter().map(|tab| tab.id).collect(),
+        }
+    }
+}
+
 /// A tab as a look lists it: its id, its address, and whether it is the one actions go to.
 pub(super) struct Seen {
     pub(super) id: String,
@@ -2221,11 +2238,14 @@ pub async fn call(
     }
     let opened = match (adapter.is_some(), agent_browser) {
         (true, true) if action != super::agent_browser::CLOSE => {
-            tabs_before(daemon, (name, &key), running, place.as_deref(), true).await
+            match tabs_before(daemon, name, &server, running, place.as_deref(), grant).await {
+                Ok(before) => before,
+                Err(why) => return Outcome::Failed(why),
+            }
         }
         (true, false) if action != super::adapters::CLOSE && started => Some(Before::default()),
         (true, false) if action != super::adapters::CLOSE => {
-            tabs_before(daemon, (name, &key), running, None, false).await
+            marks_before(daemon, &key, running).await
         }
         _ => None,
     };
@@ -2268,10 +2288,12 @@ pub async fn call(
             let new = matches!(route, Route::New);
             match routed(running, agent_browser, place.as_deref(), &before, route).await {
                 // The tab it opened is read with the others: the current one, its own.
-                Ok(_) if new => {
-                    let place = place.as_deref();
-                    tabs_before(daemon, (name, &key), running, place, agent_browser).await
-                }
+                Ok(_) if new => match agent_browser {
+                    true => agent_browser::tabs_read(running, place.as_deref())
+                        .await
+                        .map(Before::of),
+                    false => marks_before(daemon, &key, running).await,
+                },
                 Ok(before) => Some(before),
                 Err(why) => return Outcome::Failed(why),
             }
@@ -3647,7 +3669,8 @@ async fn refreshed(
         .map(|vault| super::adapters::output(vault.path()));
     // Only a browser that runs is asked: Playwright starts one again at its next call, so a look
     // at one the user closed would reopen it.
-    let live = browser_state(daemon, &key, running.leader).await == super::adapters::Session::Open;
+    let state = browser_state(daemon, &key, running.leader).await;
+    let live = state == super::adapters::Session::Open;
     let before = output.as_deref().map(entries).unwrap_or_default();
     // After an agent's action, the picture once the page painted: its load done and a quiet
     // moment after (#1799). Never on the window's refresh, which comes every two seconds.
@@ -3748,10 +3771,10 @@ async fn refreshed(
     }
     // The look after an agent's action failed: what it acted in is kept for it all the same
     // (#1846), the tab it went to now, every tab of the next look then.
-    // Only while the browser runs: a look at none finds nothing it acted in; and an agent is kept
-    // pending only when the browser listed tabs, which its marks did not match.
+    // Only while the browser runs, or may run: a look at none finds nothing it acted in; and an
+    // agent is kept pending only when the browser listed tabs, which its marks did not match.
     if !recorded
-        && live
+        && (live || state == super::adapters::Session::Unknown)
         && let Some(grant) = by
     {
         let server = server_of(daemon, &key);
@@ -3891,32 +3914,32 @@ async fn refreshed(
     }
 }
 
-/// The tabs open now in the browser `key` of the connection `name` (agent-browser's session
-/// `place`), before an agent's action: by agent-browser's ids, or by the daemon's marks on
-/// Playwright's pages (`marks_before`).
+/// The tabs open now in agent-browser's session `place` of the connection `name`, before an
+/// action of `grant`'s agent: those of a Chrome that ended are forgotten, which the action starts
+/// again, the next one giving its ids again; only one seen ended is, never one that did not
+/// answer (`agent_browser::tabs_reached`). `None` when they cannot be read.
 async fn tabs_before(
     daemon: &Daemon,
-    (name, key): (&str, &str),
+    name: &str,
+    server: &Server,
     running: &Running,
     place: Option<&str>,
-    agent_browser: bool,
-) -> Option<Before> {
-    if !agent_browser {
-        return marks_before(daemon, key, running).await;
-    }
-    agent_browser::tabs_now(daemon, name, running, place, true)
-        .await
-        .map(|tabs| Before {
-            current: tabs
-                .iter()
-                .find(|tab| tab.current)
-                .map(|tab| tab.id.clone()),
-            aliases: tabs
-                .iter()
-                .filter_map(|tab| Some((tab.alias.clone()?, tab.id.clone())))
-                .collect(),
-            ids: tabs.into_iter().map(|tab| tab.id).collect(),
-        })
+    grant: &Grant,
+) -> Result<Option<Before>, String> {
+    use agent_browser::Tabs;
+    let tabs = match agent_browser::tabs_now(daemon, name, running, place).await {
+        Tabs::Listed(tabs) => Some(tabs),
+        Tabs::Unread => None,
+        Tabs::Ended => {
+            let session = place.unwrap_or(agent_browser::SERVER_SESSION);
+            server.owners.lock().unwrap().forget(session);
+            Some(Vec::new())
+        }
+        Tabs::Unanswered => {
+            agent_browser::tabs_reached(server, running, place, &grant.agent).await?
+        }
+    };
+    Ok(tabs.map(Before::of))
 }
 
 /// Where an agent's action goes (#1937): the tab the browser has current, its own tab selected,
@@ -4262,11 +4285,16 @@ async fn routed(
 /// The marks of the tabs of the browser `key` now (`MARKED`), before an agent's action: none
 /// when no browser runs, which the action starts, so that each tab it opens is the agent's (the
 /// tabs of a browser that ended are forgotten: the next one marks its own from 1). `None` when
-/// they could not be read: what the action opens is then no one's.
+/// they could not be read, or when whether it runs cannot be told, which forgets none (#2606).
 async fn marks_before(daemon: &Daemon, key: &str, running: &Running) -> Option<Before> {
-    if browser_state(daemon, key, running.leader).await != super::adapters::Session::Open {
-        server_of(daemon, key).owners.lock().unwrap().forget("");
-        return Some(Before::default());
+    use super::adapters::Session;
+    match browser_state(daemon, key, running.leader).await {
+        Session::Open => {}
+        Session::Unknown => return None,
+        Session::Closed | Session::Gone => {
+            server_of(daemon, key).owners.lock().unwrap().forget("");
+            return Some(Before::default());
+        }
     }
     let marks = own_call(
         running,
@@ -4440,7 +4468,10 @@ pub fn close_tabs_of(daemon: &Arc<Daemon>, agent: &str) {
         .collect();
     for server in servers {
         let (daemon, agent) = (daemon.clone(), agent.to_owned());
-        tokio::spawn(async move { tabs_closed(&daemon, &server, &agent).await });
+        tokio::spawn(async move {
+            agent_browser::answering(&server).await;
+            tabs_closed(&daemon, &server, &agent).await;
+        });
     }
 }
 
@@ -4547,10 +4578,13 @@ async fn tabs_closed(daemon: &Arc<Daemon>, server: &Arc<Server>, agent: &str) {
 }
 
 /// The pages of Playwright's browser `key` marked `ids` closed: what is left, `None` when its
-/// browser does not run.
+/// browser does not run, `Left::Unknown` when that cannot be told.
 async fn pages_closed(daemon: &Daemon, key: &str, running: &Running, ids: &[u64]) -> Option<Left> {
-    if browser_state(daemon, key, running.leader).await != super::adapters::Session::Open {
-        return None;
+    use super::adapters::Session;
+    match browser_state(daemon, key, running.leader).await {
+        Session::Open => {}
+        Session::Unknown => return Some(Left::Unknown),
+        Session::Closed | Session::Gone => return None,
     }
     let left = own_call(
         running,
