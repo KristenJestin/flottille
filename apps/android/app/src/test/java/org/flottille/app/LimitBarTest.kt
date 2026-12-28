@@ -280,6 +280,14 @@ class LimitBarTest {
     }
 
     @Test
+    fun the_line_of_the_conversation_is_in_its_middle() {
+        start()
+        val line = tagged("limit:3").fetchSemanticsNode().boundsInRoot
+        val page = tagged("conversation").fetchSemanticsNode().boundsInRoot
+        assertEquals(page.center.x, line.center.x, 2f)
+    }
+
+    @Test
     fun past_midnight_the_bar_says_its_day_again() {
         now = Instant.parse("2026-12-26T23:59:58Z").toEpochMilli()
         start(bar(limited()))

@@ -109,6 +109,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -1367,8 +1368,9 @@ private fun LimitLine(said: String, seq: Long) {
     ) {
         rule(Modifier.weight(1f))
         // Its end comes after its words.
-        Crossfade(targetState = said, modifier = Modifier.weight(4f, fill = false), animationSpec = Motion.spec(Motion.HOVER), label = "limit") {
-            Label(it, Modifier.testTag("limit:$seq"), style = Type.Small, color = palette.faint)
+        // As wide as they are, so that the hairlines share the rest; long ones wrap between them.
+        Crossfade(targetState = said, modifier = Modifier.widthIn(max = 260.dp), animationSpec = Motion.spec(Motion.HOVER), label = "limit") {
+            Label(it, Modifier.testTag("limit:$seq"), style = Type.Small.copy(textAlign = TextAlign.Center), color = palette.faint)
         }
         rule(Modifier.weight(1f))
     }
