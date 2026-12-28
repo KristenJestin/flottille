@@ -7876,11 +7876,20 @@ async fn a_message_with_a_picture_waits_for_no_machine_and_goes_after_those_that
     assert!(phone.view().messages.is_empty());
 
     write(&phone, "Ship it.", vec![]).await.unwrap();
+    // Back, and busy for a while: what waits is not taken at once.
+    laptop.refuse_as("agent.send", "unavailable", "it is starting");
     back(&phone, &laptop, members).await;
-    assert!(pictured().await.unwrap());
-    let sent: Vec<Value> = (laptop.taken("agent.send").iter())
+    eventually(|| !laptop.taken("agent.send").is_empty()).await;
+    let ready = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        laptop.refusals.lock().unwrap().clear();
+    };
+    let (sent, ()) = tokio::join!(pictured(), ready);
+    assert!(sent.unwrap());
+    let mut sent: Vec<Value> = (laptop.taken("agent.send").iter())
         .map(|took| params_of(took)["message"].clone())
         .collect();
+    sent.dedup();
     assert_eq!(sent, ["Ship it.", "Look."]);
     place.served.stop().await;
 }
