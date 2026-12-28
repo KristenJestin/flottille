@@ -268,6 +268,16 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
     override suspend fun document(machine: String, document: String): org.flottille.core.DocumentText =
         throw PhoneException("no document is handed on the played phone")
 
+    override fun find(query: String): List<org.flottille.core.Found> = emptyList()
+
+    override fun closedDocuments(project: String): List<org.flottille.core.KnownDocument> = emptyList()
+
+    override fun knownDocument(machine: String, document: String): org.flottille.core.KnownDocument? = null
+
+    override fun documentIsGone(machine: String, document: String) = false
+
+    override suspend fun removeDocument(machine: String, document: String) = throw PhoneException("no document is handed on the played phone")
+
     override suspend fun documentVersion(machine: String, document: String, number: Long, against: org.flottille.core.DocumentAgainst): org.flottille.core.DocumentCompared =
         throw PhoneException("no document is handed on the played phone")
 

@@ -9,8 +9,8 @@ and keeps, each version of it kept too (#2248, decided with the maintainer on a 
 the documents of the user's other machines; in the window (#2424, #2418, #2578) the card, the
 document read and corrected beside its conversation, its versions, the last copy of one whose machine
 is off, and out of it (#2554) copied, saved, quoted, found and removed; and on the phone (#2555,
-#2569) all of it read, corrected, chosen and shared. **Not yet**: in the window, Share to a ticket, to
-a pull request or as PDF; on the phone, the search, a project's list and Remove.
+#2569, #2589) all of it read, corrected, chosen, shared, found and removed. **Not yet**: in the window,
+Share to a ticket, to a pull request or as PDF.
 
 ## Where it is
 
@@ -270,6 +270,18 @@ As the maintainer validated it on a prototype (2026-12-27).
   the phone with what follows it. It stays on the phone until the document's machine itself has it,
   and is a version of its own there. The line of the last copy says that it goes
   there once it is back.
+- **The search** is a field over the list of **Sessions**, whose results take the list's place: the
+  documents of every machine, those of one that is off included, then the sessions and the bots, found
+  and ordered as the window's `Ctrl K` does (`crates/flottille-mobile/src/search.rs`). A project is no
+  result, for the phone has no page of one: its name finds its documents and its sessions. A document
+  opens over the page of who handed it, or over the list when its session is closed or not known.
+- **A project lists the documents of its closed sessions** under its sessions, folded under how many
+  they are, whether it has a session left or not. One opens over the list, with nobody to quote it to.
+- **Each machine is asked for its list** as it is linked, and says what changes of it from then on. One
+  that is off is listed from the last copies the others keep and what it said itself; a document is
+  listed once.
+- **Removed** from the "⋯" of its page, with the window's confirmation. Its machine off, the dialog says
+  so and its button does nothing. What was typed in it and not saved is shown in the sheet below.
 - **Words that no machine takes** (the document was removed, its machine refused them or is no longer
   the user's, the phone was removed from the hub), typed or Done, are shown in a sheet with the
   reason, to copy, at each start until the user lets them go. A choice or a version put back that

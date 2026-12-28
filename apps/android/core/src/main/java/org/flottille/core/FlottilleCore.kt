@@ -180,6 +180,21 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** A document as it says now (`document.show`), or its last copy. */
     suspend fun document(machine: String, document: String) = core.document(machine, document)
 
+    /** What a search finds, in the window's order. */
+    fun find(query: String) = core.find(query)
+
+    /** The documents the closed sessions of `project` handed, on every machine. */
+    fun closedDocuments(project: String) = core.closedDocuments(project)
+
+    /** A document as the lists of the machines say it; none once it is removed. */
+    fun knownDocument(machine: String, document: String) = core.knownDocument(machine, document)
+
+    /** Whether `machine`, which answers, has no such document any more. */
+    fun documentIsGone(machine: String, document: String): Boolean = core.documentIsGone(machine, document)
+
+    /** Removes a document and its versions (`document.remove`). */
+    suspend fun removeDocument(machine: String, document: String) = core.removeDocument(machine, document)
+
     /** A version of a document against another (`document.compare`). */
     suspend fun documentVersion(machine: String, document: String, number: Long, against: org.flottille.core.ffi.DocumentAgainst) =
         core.documentVersion(machine, document, number.toULong(), against)

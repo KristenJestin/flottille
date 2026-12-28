@@ -102,6 +102,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.flottille.app.ui.ButtonKind
+import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.GroupRow
@@ -117,6 +118,8 @@ import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
+import org.flottille.app.ui.Unfolding
+import org.flottille.app.ui.toastOver
 import org.flottille.core.Document
 import org.flottille.core.DocumentAgainst
 import org.flottille.core.DocumentAside
@@ -150,6 +153,16 @@ internal data class Reading(val document: String, val look: Look = Look.Text) {
         val Kept = Saver<Reading?, String>(
             save = { it?.document.orEmpty() },
             restore = { id -> if (id.isEmpty()) null else Reading(id) },
+        )
+    }
+}
+
+/** A document open over the first page: that of a closed session, or whose session is not known. */
+internal data class Alone(val machine: String, val agent: String, val reading: Reading) {
+    companion object {
+        val Saver = androidx.compose.runtime.saveable.listSaver<Alone?, String>(
+            save = { if (it == null) emptyList() else listOf(it.machine, it.agent, it.reading.document) },
+            restore = { if (it.size == 3) Alone(it[0], it[1], Reading(it[2])) else null },
         )
     }
 }
@@ -247,6 +260,7 @@ internal fun DocumentPage(
             read = before.copy(lastCopy = got.lastCopy, at = got.at)
         }
     }
+    var removing by remember(document) { mutableStateOf(false) }
     LaunchedEffect(document, listed, online, again, readOnly) {
         val settled = chosen.toSet()
         try {
@@ -270,6 +284,8 @@ internal fun DocumentPage(
             chosen -= settled
         } catch (why: PhoneException) {
             if (why.gone) {
+                // The user removes it here: what follows is said there.
+                if (removing) return@LaunchedEffect
                 onToast("This document was removed")
                 keep()
                 drafts.typed(machine, document)?.let { setAside(phone, drafts, it, REMOVED) }
@@ -425,6 +441,29 @@ internal fun DocumentPage(
         }
     }
 
+    var acting by remember(document) { mutableStateOf(false) }
+    var asking by remember(document) { mutableStateOf(false) }
+    fun remove() {
+        asking = false
+        removing = true
+        scope.launch {
+            try {
+                phone.removeDocument(machine, document)
+                // A field opened meanwhile: its words have nowhere to go.
+                keep()
+                drafts.typed(machine, document)?.let { setAside(phone, drafts, it, REMOVED) }
+                correcting = null
+                onDone("Removed ${quotedTitle(read?.title.orEmpty())}")
+                onClose()
+            } catch (why: PhoneException) {
+                onToast("Not removed: ${why.why}")
+                removing = false
+                // Its answer lost, it may be gone.
+                again += 1
+            }
+        }
+    }
+
     var held by remember(document) { mutableStateOf<DocumentPassage?>(null) }
     var choosingVersion by remember(document) { mutableStateOf(false) }
     var sharing by remember(document) { mutableStateOf(false) }
@@ -448,6 +487,9 @@ internal fun DocumentPage(
                 }
                 read?.let { VersionButton(versionSaid(drawn, compared?.second, it)) { close(keep = true) { choosingVersion = true } } }
                 IconButton(Icons.Share, "Share", { close(keep = true) { sharing = true } }, Modifier.testTag("document-share"), enabled = read != null)
+                if (!readOnly) {
+                    IconButton(Icons.More, "Document actions", { close(keep = true) { acting = true } }, Modifier.testTag("document-more"), enabled = read != null && !removing)
+                }
             }
             Hair()
             Folding(read?.lastCopy == true) { CopyLine(phone, unreachable, read, zone, now, corrects = !readOnly) }
@@ -462,7 +504,7 @@ internal fun DocumentPage(
                     onClose = { onLook(Look.Text) },
                 )
             }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth().toastOver(shown = open)) {
                 Crossfade(look, animationSpec = Motion.spec(Motion.PANEL), label = "document look") { shown ->
                     when (shown) {
                         null -> NotRead(refused) { again += 1 }
@@ -509,11 +551,46 @@ internal fun DocumentPage(
         PassageSheet(held, whom, { held = null }, onDone, onQuote?.let { quote -> { words: String -> quote(words); onClose() } })
         VersionSheet(choosingVersion, phone, unreachable, read, zone, now, { choosingVersion = false }, onLook)
         ShareSheet(sharing, read, { sharing = false }, onDone)
+        Sheet(acting, "Document actions", "document-actions", { acting = false }) {
+            Column(Modifier.padding(horizontal = 5.dp)) {
+                SheetRow("Remove document…", null, "document-remove", first = true) {
+                    acting = false
+                    asking = true
+                }
+            }
+        }
+        DocumentRemoval(asking, read, if (online) null else unreachable, { asking = false }, ::remove)
     }
 }
 
 @Composable
 private fun Hair() = Box(Modifier.fillMaxWidth().height(1.dp).background(LocalPalette.current.line))
+
+/** The window's confirmation, word for word. Its machine removes it: off, it says so, and the button does nothing. */
+@Composable
+private fun DocumentRemoval(visible: Boolean, read: DocumentText?, off: String?, onCancel: () -> Unit, onRemove: () -> Unit) {
+    val goes = if ((read?.version ?: 0) > 1) "Its text and all its versions go" else "Its text goes"
+    Confirm(
+        visible = visible,
+        title = "Remove ${quotedTitle(read?.title.orEmpty())}?",
+        body = "$goes, for good. Its card in the conversation stays, and no longer opens.",
+        confirm = "Remove document",
+        onConfirm = onRemove,
+        onCancel = onCancel,
+        enabled = off == null,
+    ) {
+        Unfolding(off) {
+            Label("$it: it is removed there.", Modifier.testTag("document-remove-off").semantics { liveRegion = LiveRegionMode.Polite }, color = LocalPalette.current.fail)
+        }
+    }
+}
+
+/** A title in a sentence, as the window quotes it: its first line, cut at 40 characters. */
+private fun quotedTitle(title: String): String {
+    val line = title.lineSequence().first().trim()
+    val cut = line.take(40)
+    return if (cut.length < line.length || title.trim().lines().size > 1) "${cut.trimEnd()}…" else cut
+}
 
 /** `Version 2`, or `1 → 2` against another. */
 private fun versionSaid(look: Look?, compared: DocumentCompared?, read: DocumentText): String =

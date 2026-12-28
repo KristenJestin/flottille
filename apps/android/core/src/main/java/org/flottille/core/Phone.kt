@@ -388,6 +388,31 @@ data class Document(
     val choices: Int = 0,
 )
 
+/**
+ * A document of any machine, on [machine], which [agent] handed: [said] is its kind and who that was
+ * (`Summary · Ada`).
+ */
+data class KnownDocument(val machine: String, val agent: String, val said: String, val document: Document)
+
+/** A piece of the title of a [Found], [typed] when it is what was searched. */
+data class FoundPiece(val words: String, val typed: Boolean = false)
+
+/**
+ * What the search found, under its heading [group]: the page of [agent] on [machine], or the
+ * [document] it handed (none for a session or a bot). [page] says whether that page is there to
+ * open: the session of a document may be closed. [at] is when it changed or was active, 0 for a bot.
+ */
+data class Found(
+    val group: String,
+    val machine: String,
+    val agent: String,
+    val title: List<FoundPiece>,
+    val line: String,
+    val at: Long = 0,
+    val document: String = "",
+    val page: Boolean = true,
+)
+
 /** One version of a document: what it changed in one line. */
 data class DocumentVersion(val number: Long, val byUser: Boolean, val said: String, val at: Long)
 
@@ -562,9 +587,10 @@ data class Reply(val choices: List<String>, val text: String)
 /**
  * The sessions of every machine under a project's name: one group, whichever machine runs them.
  * [routines] says what its routines hold (`Routines · 1 running · 1 result`), empty when nothing
- * runs and every result was opened: a routine's run is no row of [sessions] (#1893).
+ * runs and every result was opened: a routine's run is no row of [sessions] (#1893). [documents]
+ * counts what its closed sessions handed, which [Phone.closedDocuments] lists.
  */
-data class Project(val name: String, val sessions: List<SessionRow>, val routines: String = "")
+data class Project(val name: String, val sessions: List<SessionRow>, val routines: String = "", val documents: Int = 0)
 
 /**
  * A project of a machine, where a new session can start: [last] is when its latest session there
@@ -699,6 +725,8 @@ data class PhoneView(
     val said: List<String> = emptyList(),
     /** What the user wrote in documents and no machine took, the first set aside first. */
     val asides: List<DocumentAside> = emptyList(),
+    /** Moves with what the machines list of the documents: what [Phone] says of them is asked again. */
+    val documentsChanged: Long = 0,
     /** The conversation the page on screen follows, none when no page is. */
     val conversation: Conversation? = null,
     /** What waits for the user's Allow or Deny, and the questions that wait for an answer. */
@@ -797,6 +825,21 @@ interface Phone {
 
     /** The document [document] of [machine] as it says now, or its last copy while that machine does not answer. */
     suspend fun document(machine: String, document: String): DocumentText
+
+    /** What [query] finds of the documents, the sessions and the bots of every machine, in the window's order. */
+    fun find(query: String): List<Found>
+
+    /** The documents the closed sessions of [project] handed, on every machine, the last changed first. */
+    fun closedDocuments(project: String): List<KnownDocument>
+
+    /** The document [document] of [machine] as the machines list it; none once it is removed. */
+    fun knownDocument(machine: String, document: String): KnownDocument?
+
+    /** Whether [machine], which answers, has no document [document] any more. */
+    fun documentIsGone(machine: String, document: String): Boolean
+
+    /** Removes the document [document] of [machine] for good, with its versions: a machine that is off refuses. */
+    suspend fun removeDocument(machine: String, document: String)
 
     /** The version [number] of a document [against] another, what changed marked in it. */
     suspend fun documentVersion(machine: String, document: String, number: Long, against: DocumentAgainst): DocumentCompared

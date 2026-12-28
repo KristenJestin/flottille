@@ -74,6 +74,7 @@ import org.flottille.app.ui.Space
 import org.flottille.app.ui.ToastOver
 import org.flottille.app.ui.ToastPlace
 import org.flottille.app.ui.Type
+import org.flottille.core.MachineState
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.Picture
@@ -134,12 +135,18 @@ fun FlottilleApp(
         var page by rememberSaveable(stateSaver = SessionKey.Saver) { mutableStateOf(open) }
         var shownPage by remember { mutableStateOf(page) }
         if (page != null) shownPage = page
+        // The document of a closed session, over the first page; and the one the page on screen is to open.
+        var alone by rememberSaveable(stateSaver = Alone.Saver) { mutableStateOf<Alone?>(null) }
+        var shownAlone by remember { mutableStateOf(alone) }
+        if (alone != null) shownAlone = alone
+        var asked by remember { mutableStateOf<String?>(null) }
         // What each page last drew while it was shown: a page leaving is drawn from it, still.
         val stillViews = remember { mutableMapOf<SessionKey, org.flottille.core.PhoneView>() }
         // A notification's session comes over whatever was open.
         LaunchedEffect(open) {
             if (open != null) {
                 page = open
+                alone = null
                 settings = false
                 updating = false
                 viewer.close()
@@ -186,6 +193,14 @@ fun FlottilleApp(
                 drafts.typed().filter { it.machine !in machines }.forEach { setAside(phone, drafts, it, "${it.machine} is no longer one of your machines.") }
             }
         }
+        // Nor what was typed in a document removed since, whose session's page may never be open again.
+        LaunchedEffect(view.documentsChanged, machines, page, alone) {
+            val drafts = Drafts(context)
+            drafts.typed()
+                .filter { SessionKey(it.machine, it.agent) != page && it.document != alone?.reading?.document }
+                .filter { phone.documentIsGone(it.machine, it.document) }
+                .forEach { setAside(phone, drafts, it, REMOVED) }
+        }
         // What of a share could not be taken is said once, as the other results are.
         LaunchedEffect(sharedNote) { if (sharedNote != null) toast = Toast(sharedNote) }
         // What the core says is on the join screen until the phone is joined, then a toast, each
@@ -217,7 +232,7 @@ fun FlottilleApp(
                 )
             } else {
                 // Under a page that came in whole, nothing is in sight.
-                val underPage = covered(page != null)
+                val underPage = covered(page != null || alone != null)
                 val underSettings = covered(settings || (updating && updates != null))
                 CompositionLocalProvider(LocalInSight provides !(underPage || underSettings)) {
                     Main(
@@ -241,7 +256,66 @@ fun FlottilleApp(
                         onToast = { toast = Toast(it) },
                         updates = updates,
                         onUpdate = { updating = true },
+                        onDocument = { machine, agent, document, over ->
+                            if (over) {
+                                onOpenSession(machine, agent)
+                                asked = document
+                                page = SessionKey(machine, agent)
+                            } else {
+                                alone = Alone(machine, agent, Reading(document))
+                            }
+                        },
                     )
+                }
+                AnimatedVisibility(
+                    visible = alone != null,
+                    enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it },
+                    exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it },
+                ) {
+                    shownAlone?.let { shown ->
+                        val machine = view.machines.firstOrNull { it.name == shown.machine }
+                        val document = shown.reading.document
+                        val opening = Opening(
+                            readOnly = view.role == "viewer",
+                            busy = emptySet(),
+                            isLocal = phone::isLocal,
+                            open = { _, run, url, _ ->
+                                if (!phone.isLocal(url)) {
+                                    tunnels.browse(url)
+                                } else {
+                                    scope.launch {
+                                        try {
+                                            tunnels.keepForBrowser(phone.openAddress(shown.machine, run, url, true))
+                                        } catch (refused: PhoneException) {
+                                            toast = Toast("Not opened: ${refused.why}")
+                                        }
+                                    }
+                                }
+                            },
+                            close = {},
+                            file = { toast = Toast("Not opened: ${it.refused}") },
+                        )
+                        DocumentPage(
+                            phone = phone,
+                            machine = shown.machine,
+                            reading = shown.reading,
+                            listed = remember(document, view.documentsChanged) { phone.knownDocument(shown.machine, document)?.document },
+                            open = alone != null,
+                            online = machine?.state == MachineState.Online,
+                            readOnly = view.role == "viewer",
+                            zone = zone,
+                            now = now,
+                            unreachable = if (view.hub.isEmpty()) offlineSentence(shown.machine, machine, zone) else "${shown.machine} is not reachable",
+                            whom = "Sessions",
+                            agent = shown.agent,
+                            onLook = { look -> alone = alone?.copy(reading = Reading(document, look)) },
+                            onQuote = null,
+                            onLink = { url -> opening.follow("document:$url", url) },
+                            onToast = { toast = Toast(it) },
+                            onDone = { toast = Toast(it, failed = false) },
+                            onClose = { alone = null },
+                        )
+                    }
                 }
                 NewSessionSheet(
                     visible = newSession && view.role != "viewer",
@@ -297,6 +371,8 @@ fun FlottilleApp(
                                     page = SessionKey(machine, agent)
                                 },
                                 follows = shown,
+                                document = asked.takeIf { shown },
+                                onDocumentOpened = { asked = null },
                             )
                         }
                     }
@@ -383,6 +459,7 @@ private fun Main(
     onToast: (String) -> Unit,
     updates: UpdateModel?,
     onUpdate: () -> Unit,
+    onDocument: (machine: String, agent: String, document: String, page: Boolean) -> Unit,
 ) {
     val palette = LocalPalette.current
     Column(Modifier.fillMaxSize()) {
@@ -425,7 +502,7 @@ private fun Main(
             ) { shown ->
                 when (shown) {
                     Tab.NeedsYou -> NeedsYouScreen(phone, view, onOpenSession, onToast)
-                    Tab.Sessions -> SessionsScreen(view, zone, now, onOpenSession, onNewSession.takeIf { view.role != "viewer" }, phone)
+                    Tab.Sessions -> SessionsScreen(view, zone, now, onOpenSession, onNewSession.takeIf { view.role != "viewer" }, phone, onDocument)
                     Tab.Machines -> MachinesScreen(view, zone)
                 }
             }
