@@ -204,7 +204,7 @@ no agent is told of the accounts nor can change one (bare mode does not move).
 - **Machines are one**: each machine has its own folders, and an account is known by its name. A
   session started on another machine runs there on the account of that name.
 - Each turn records its account (`docs/usage.md`); the usage page splits by it.
-- The Auto judge, the compactor and the reading of the models run on the active account, and the
+- The Auto judge, the compactor (but for a session whose work goes on elsewhere at its usage limit, when its own has no room: `docs/design.md` §5.9) and the reading of the models run on the active account, and the
   sign-in a provider's row and `flottille doctor` look for is the active account's: a user signed
   in to work accounts only gets a judge that works.
 - **An API key overrides every account**: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or

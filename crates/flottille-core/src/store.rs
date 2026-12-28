@@ -2179,6 +2179,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "quota_went_to",
+        r#"
+    -- The session the work of one at its usage limit went on in (#2573, `docs/design.md` §5.9):
+    -- the old one never goes on by itself, and what comes for it goes there.
+    ALTER TABLE quota_waits ADD COLUMN went_to TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2301,6 +2309,9 @@ pub struct QuotaWait {
     pub again_at: Option<u64>,
     /// The limit is over and it is not resumed: the deliveries that wait for something new.
     pub held: Option<Vec<String>>,
+    /// The session the user had its work go on in: this one never goes on by itself, and what comes
+    /// for it goes there, until the user writes to it.
+    pub went_to: Option<String>,
 }
 
 impl QuotaWait {
@@ -2316,12 +2327,14 @@ impl QuotaWait {
             tries: row.get(6)?,
             again_at: row.get(7)?,
             held: held.map(|held| serde_json::from_str(&held).unwrap_or_default()),
+            went_to: row.get(9)?,
         })
     }
 
-    /// Whether it waits, as it is said: not one let go, nor one whose limit is over.
+    /// Whether it waits, as it is said: not one let go, nor one whose limit is over or whose work
+    /// went on elsewhere.
     pub fn waits(&self) -> bool {
-        !self.going && self.held.is_none()
+        !self.going && self.held.is_none() && self.went_to.is_none()
     }
 
     pub fn to_json(&self) -> Value {
@@ -2961,72 +2974,7 @@ impl Store {
     /// Writes a new agent with its event, in one transaction.
     pub fn create_agent(&mut self, agent: &Agent, event: (&str, Value)) -> Result<Event> {
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            &format!(
-                "INSERT INTO agents ({AGENT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
-                 ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, \
-                 ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, \
-                 ?41, ?42, ?43)"
-            ),
-            params![
-                agent.id,
-                agent.provider,
-                agent.role,
-                agent.project,
-                agent.workspace,
-                path_text(&agent.folder)?,
-                agent.state.as_str(),
-                agent.state_reason,
-                agent.created_at,
-                agent.updated_at,
-                agent.active_at,
-                agent.ended_at,
-                agent.chosen.model,
-                agent.chosen.effort,
-                agent.chosen.mode,
-                agent.taken.model,
-                agent.taken.effort,
-                agent.taken.mode,
-                agent.native_id,
-                agent.agent_version,
-                agent.instructions,
-                serde_json::to_string(&agent.tools)?,
-                agent.parent,
-                agent.depth,
-                agent.epoch,
-                agent.title,
-                agent.brief,
-                agent.reported_at,
-                agent.quiet_turns,
-                agent.waiting_on_answer,
-                agent.reopens,
-                agent.images,
-                agent.gate_mode.as_str(),
-                agent.launched_by,
-                agent.pending.model,
-                agent.pending.effort,
-                agent.exchanged_at,
-                agent.led,
-                agent.detached_from,
-                agent.titled_by,
-                agent.account,
-                agent.routine,
-                agent.pinned,
-            ],
-        )?;
-        // A child of a session that may write nothing may write nothing either, whatever becomes
-        // of its parent (a detach): the flag is its own.
-        transaction.execute(
-            "UPDATE agents SET read_only = 1 WHERE id = ?1 \
-             AND (SELECT read_only FROM agents WHERE id = ?2) = 1",
-            params![agent.id, agent.parent],
-        )?;
-        transaction.execute(
-            "UPDATE agents SET routine_run = 1 WHERE id = ?1 \
-             AND (SELECT routine_run FROM agents WHERE id = ?2) = 1",
-            params![agent.id, agent.parent],
-        )?;
-        let event = append_agent_event(&transaction, &agent.id, event.0, event.1)?;
+        let event = create_agent_in(&transaction, agent, event)?;
         transaction.commit()?;
         Ok(event)
     }
@@ -3722,7 +3670,7 @@ impl Store {
     /// The latest sign of activity of these agents, from what is recorded: their events (but
     /// those the daemon says on its own, `agent.tools_outdated`, `agent.tools_reload`,
     /// `agent.released`, `agent.requests_said`, `agent.questions_said` and `agent.reports_said`,
-    /// `agent.quota`, and the user's pin, `agent.pinned`), their
+    /// `agent.quota` and those of its going on elsewhere, and the user's pin, `agent.pinned`), their
     /// deliveries made and sent, their runs started and ended, their requests asked and decided,
     /// and the agents' own `created_at`, `active_at` and `exchanged_at`. `None` for no agent.
     /// Of each agent's events, the last one written is read: a conversation of any length is
@@ -3737,7 +3685,8 @@ impl Store {
                  WHERE a.agent = tree.id \
                  AND a.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
                    'agent.released', 'agent.requests_said', 'agent.questions_said', \
-                   'agent.reports_said', 'agent.pinned', 'agent.quota') \
+                   'agent.reports_said', 'agent.pinned', 'agent.quota', 'agent.went_on', \
+                   'agent.continuing', 'agent.continue_failed') \
                  ORDER BY a.seq DESC LIMIT 1) FROM tree \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \
@@ -4828,43 +4777,118 @@ impl Store {
 
     /// Stores a delivery, queued, with its `delivery.queued` event; `None` when one of its id
     /// was stored already, or its agent ended (nothing would ever send it).
+    /// What comes for a session whose work went on elsewhere is that one's ([`Store::went_on_in`]).
     pub fn deliver(&mut self, delivery: &Delivery) -> Result<Option<Event>> {
         let transaction = self.connection.transaction()?;
-        let stored = transaction.execute(
-            "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, urgency, state, created_at, \
-             images, typed, commands, quotes, seen) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, \
-             ?8, ?9, ?10, ?11 WHERE \
-             EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND state NOT IN ('ended', 'failed'))",
-            params![
-                delivery.id,
-                delivery.agent,
-                delivery.kind,
-                delivery.body,
-                delivery.urgency,
-                now_ms(),
-                serde_json::to_string(&delivery.images)?,
-                delivery.typed,
-                serde_json::to_string(&delivery.commands)?,
-                serde_json::to_string(&delivery.quotes)?,
-                match &delivery.seen {
-                    Seen::Before => None,
-                    Seen::Unknown => Some("null".to_owned()),
-                    Seen::Asks(asks) => Some(serde_json::to_string(asks)?),
-                }
-            ],
+        let event = deliver_in(&transaction, delivery)?;
+        transaction.commit()?;
+        Ok(event)
+    }
+
+    /// The session the work of `agent` went on in, followed to the last one; `None` when it did
+    /// not, or the user wrote to it since.
+    pub fn went_on_in(&self, agent: &str) -> Result<Option<String>> {
+        went_on_in(&self.connection, agent)
+    }
+
+    /// The work of the session `gone.from`, which waits at its usage limit, goes on in the new session
+    /// `gone.agent`, in one write (#2573): the new one is written, with its first message, and takes
+    /// what waited for the old one, the agents it leads, its watches and its place with whoever leads
+    /// it; the old one is marked, so that nothing resumes it. `None`, and nothing is written, when
+    /// the old one no longer waits or runs a turn.
+    pub fn go_on_in(&mut self, gone: &GoneOn) -> Result<Option<Vec<Event>>> {
+        let (from, agent) = (gone.from, gone.agent);
+        let transaction = self.connection.transaction()?;
+        let waits = quota_wait_in(&transaction, from)?.is_some_and(|wait| wait.waits());
+        let idle: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND state = 'idle')",
+            params![from],
+            |row| row.get(0),
         )?;
-        if stored == 0 {
+        if !waits || !idle {
             return Ok(None);
         }
-        let event = append_agent_event(
+        let mut events = vec![create_agent_in(
             &transaction,
-            &delivery.agent,
-            "delivery.queued",
-            json!({"agent": delivery.agent, "delivery": delivery.id, "kind": delivery.kind,
-                "urgency": delivery.urgency}),
+            agent,
+            ("agent.created", gone.created.clone()),
+        )?];
+        let change =
+            |sql: &str| -> Result<usize> { Ok(transaction.execute(sql, params![from, agent.id])?) };
+        // What it may not do, the one that takes its work may not either.
+        change(
+            "UPDATE agents SET (read_only, routine_run) = \
+             (SELECT read_only, routine_run FROM agents WHERE id = ?1) WHERE id = ?2",
         )?;
+        let of_the_session: Vec<String> = OF_THE_SESSION
+            .iter()
+            .map(|kind| format!("'{kind}'"))
+            .collect();
+        let took = change(&format!(
+            "UPDATE deliveries SET agent = ?2 WHERE agent = ?1 AND state = 'queued' \
+             AND kind NOT IN ({}) AND substr(id, 1, length('brief-' || ?1)) != 'brief-' || ?1",
+            of_the_session.join(", ")
+        ))?;
+        change(
+            "UPDATE agents SET parent = ?2 WHERE parent = ?1 AND state NOT IN ('ended', 'failed')",
+        )?;
+        change("UPDATE agents SET launched_by = ?2 WHERE launched_by = ?1")?;
+        // Whoever led it leads the new one: nobody waits for this one any more.
+        change("UPDATE agents SET led = 0 WHERE id = ?1 AND ?2 = ?2")?;
+        change(
+            "UPDATE approval_requests SET held_by = ?2 WHERE held_by = ?1 AND state = 'pending'",
+        )?;
+        // What it leads on another machine is known there by its own id, and tells it: what comes
+        // of it goes to the new one as anything does.
+        change(
+            "UPDATE subscriptions SET agent = ?2 WHERE agent = ?1 \
+             AND json_extract(target, '$.machine') IS NULL",
+        )?;
+        change(
+            "UPDATE subscriptions SET target = json_set(target, '$.session', ?2) \
+             WHERE source = 'session' AND json_extract(target, '$.session') = ?1",
+        )?;
+        change("UPDATE launches SET agent = ?2 WHERE way = 'in' AND agent = ?1")?;
+        change(
+            "UPDATE bot_tasks SET sessions = replace(sessions, '\"' || ?1 || '\"', \
+             '\"' || ?2 || '\"') WHERE instr(sessions, '\"' || ?1 || '\"') > 0",
+        )?;
+        change(
+            "UPDATE quota_waits SET went_to = ?2, resume = 0, again_at = NULL WHERE agent = ?1",
+        )?;
+        // Each to whom it is for, whatever was just marked.
+        for delivery in [&gone.first, &gone.told] {
+            events.extend(store_delivery_in(&transaction, delivery)?);
+        }
+        events.push(append_agent_event(
+            &transaction,
+            from,
+            "agent.quota",
+            json!({"agent": from, "limited": false, "why": "went on elsewhere"}),
+        )?);
+        events.push(append_agent_event(
+            &transaction,
+            from,
+            "agent.went_on",
+            json!({"agent": from, "to": agent.id, "on": gone.on, "took": took,
+                "summary": gone.summary}),
+        )?);
+        events.push(append_agent_event(
+            &transaction,
+            &agent.id,
+            "agent.went_on_from",
+            json!({"agent": agent.id, "from": from, "on": gone.on, "took": took,
+                "summary": gone.summary}),
+        )?);
         transaction.commit()?;
-        Ok(Some(event))
+        Ok(Some(events))
+    }
+
+    /// The session whose work `agent` goes on with, when it was started for that.
+    pub fn went_on_from(&self, agent: &str) -> Result<Option<String>> {
+        let told = self.last_agent_events(agent, "agent.went_on_from", 1)?;
+        let from = told.first().and_then(|event| event.data["from"].as_str());
+        Ok(from.map(str::to_owned))
     }
 
     /// Takes `id` for `command`, typed as a message and run by an extension: a delivery that no
@@ -5604,9 +5628,10 @@ impl Store {
         match &after {
             Some(wait) => transaction.execute(
                 "INSERT INTO quota_waits (agent, reset_at, resume, limited_at, stopped, going, \
-                 tries, again_at, held) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+                 tries, again_at, held, went_to) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
                  ON CONFLICT (agent) DO UPDATE SET reset_at = ?2, resume = ?3, limited_at = ?4, \
-                 stopped = ?5, going = ?6, tries = ?7, again_at = ?8, held = ?9",
+                 stopped = ?5, going = ?6, tries = ?7, again_at = ?8, held = ?9, went_to = ?10",
                 params![
                     agent,
                     wait.reset_at,
@@ -5616,7 +5641,8 @@ impl Store {
                     wait.going,
                     wait.tries,
                     wait.again_at,
-                    wait.held.as_ref().map(|held| json!(held).to_string())
+                    wait.held.as_ref().map(|held| json!(held).to_string()),
+                    wait.went_to
                 ],
             )?,
             None => {
@@ -5648,8 +5674,8 @@ impl Store {
     /// Every wait for a usage limit, the first stopped first.
     pub fn quota_waits(&self) -> Result<Vec<QuotaWait>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT agent, reset_at, resume, limited_at, stopped, going, tries, again_at, held \
-             FROM quota_waits ORDER BY rowid",
+            "SELECT agent, reset_at, resume, limited_at, stopped, going, tries, again_at, held, \
+             went_to FROM quota_waits ORDER BY rowid",
         )?;
         let rows = statement.query_map([], QuotaWait::of_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -9470,11 +9496,186 @@ fn path_text(path: &Path) -> Result<&str> {
     })
 }
 
+/// Writes a new agent with its event.
+fn create_agent_in(connection: &Connection, agent: &Agent, event: (&str, Value)) -> Result<Event> {
+    connection.execute(
+        &format!(
+            "INSERT INTO agents ({AGENT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+                 ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, \
+                 ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, \
+                 ?41, ?42, ?43)"
+        ),
+        params![
+            agent.id,
+            agent.provider,
+            agent.role,
+            agent.project,
+            agent.workspace,
+            path_text(&agent.folder)?,
+            agent.state.as_str(),
+            agent.state_reason,
+            agent.created_at,
+            agent.updated_at,
+            agent.active_at,
+            agent.ended_at,
+            agent.chosen.model,
+            agent.chosen.effort,
+            agent.chosen.mode,
+            agent.taken.model,
+            agent.taken.effort,
+            agent.taken.mode,
+            agent.native_id,
+            agent.agent_version,
+            agent.instructions,
+            serde_json::to_string(&agent.tools)?,
+            agent.parent,
+            agent.depth,
+            agent.epoch,
+            agent.title,
+            agent.brief,
+            agent.reported_at,
+            agent.quiet_turns,
+            agent.waiting_on_answer,
+            agent.reopens,
+            agent.images,
+            agent.gate_mode.as_str(),
+            agent.launched_by,
+            agent.pending.model,
+            agent.pending.effort,
+            agent.exchanged_at,
+            agent.led,
+            agent.detached_from,
+            agent.titled_by,
+            agent.account,
+            agent.routine,
+            agent.pinned,
+        ],
+    )?;
+    // A child of a session that may write nothing may write nothing either, whatever becomes
+    // of its parent (a detach): the flag is its own.
+    connection.execute(
+        "UPDATE agents SET read_only = 1 WHERE id = ?1 \
+             AND (SELECT read_only FROM agents WHERE id = ?2) = 1",
+        params![agent.id, agent.parent],
+    )?;
+    connection.execute(
+        "UPDATE agents SET routine_run = 1 WHERE id = ?1 \
+             AND (SELECT routine_run FROM agents WHERE id = ?2) = 1",
+        params![agent.id, agent.parent],
+    )?;
+    append_agent_event(connection, &agent.id, event.0, event.1)
+}
+
+/// What is said of a session itself, not of its work: it stays with it when that work goes on
+/// elsewhere (#2573).
+const OF_THE_SESSION: [&str; 14] = [
+    "instructions",
+    "memory",
+    "mode",
+    "tools",
+    "browser",
+    "notebook",
+    "resume",
+    "reminder",
+    "children-status",
+    "unanswered",
+    "handoff",
+    "remember",
+    "quota-reset",
+    "went-on",
+];
+
+/// The work of a session at its usage limit goes on in another ([`Store::go_on_in`]).
+pub struct GoneOn<'a> {
+    pub from: &'a str,
+    /// The new session, and the data of its `agent.created`.
+    pub agent: &'a Agent,
+    pub created: Value,
+    /// Its first message.
+    pub first: Delivery,
+    /// What the old one is told, read with what the user writes to it, if they do.
+    pub told: Delivery,
+    /// The account or the provider it goes on, as the user reads it.
+    pub on: &'a str,
+    /// Its first message has a summary.
+    pub summary: bool,
+}
+
+fn went_on_in(connection: &Connection, agent: &str) -> Result<Option<String>> {
+    let mut last = None;
+    let mut at = agent.to_owned();
+    // No session goes on in one that is older: no loop, and never this many.
+    for _ in 0..100 {
+        let next: Option<Option<String>> = connection
+            .prepare_cached("SELECT went_to FROM quota_waits WHERE agent = ?1")?
+            .query_row(params![at], |row| row.get(0))
+            .optional()?;
+        let Some(Some(next)) = next else { break };
+        at.clone_from(&next);
+        last = Some(next);
+    }
+    Ok(last)
+}
+
+/// Stores a delivery where it goes: the user's own message, and what is said of the session itself,
+/// to its agent; anything else to the session its work went on in, when it did.
+fn deliver_in(connection: &Connection, delivery: &Delivery) -> Result<Option<Event>> {
+    let stays =
+        delivery.kind == crate::approval::USER || OF_THE_SESSION.contains(&delivery.kind.as_str());
+    match went_on_in(connection, &delivery.agent)?.filter(|_| !stays) {
+        Some(agent) => store_delivery_in(
+            connection,
+            &Delivery {
+                agent,
+                ..delivery.clone()
+            },
+        ),
+        None => store_delivery_in(connection, delivery),
+    }
+}
+
+fn store_delivery_in(connection: &Connection, delivery: &Delivery) -> Result<Option<Event>> {
+    let stored = connection.execute(
+        "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, urgency, state, created_at, \
+         images, typed, commands, quotes, seen) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, \
+         ?8, ?9, ?10, ?11 WHERE \
+         EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND state NOT IN ('ended', 'failed'))",
+        params![
+            delivery.id,
+            delivery.agent,
+            delivery.kind,
+            delivery.body,
+            delivery.urgency,
+            now_ms(),
+            serde_json::to_string(&delivery.images)?,
+            delivery.typed,
+            serde_json::to_string(&delivery.commands)?,
+            serde_json::to_string(&delivery.quotes)?,
+            match &delivery.seen {
+                Seen::Before => None,
+                Seen::Unknown => Some("null".to_owned()),
+                Seen::Asks(asks) => Some(serde_json::to_string(asks)?),
+            }
+        ],
+    )?;
+    if stored == 0 {
+        return Ok(None);
+    }
+    append_agent_event(
+        connection,
+        &delivery.agent,
+        "delivery.queued",
+        json!({"agent": delivery.agent, "delivery": delivery.id, "kind": delivery.kind,
+            "urgency": delivery.urgency}),
+    )
+    .map(Some)
+}
+
 fn quota_wait_in(connection: &Connection, agent: &str) -> Result<Option<QuotaWait>> {
     Ok(connection
         .query_row(
-            "SELECT agent, reset_at, resume, limited_at, stopped, going, tries, again_at, held \
-             FROM quota_waits WHERE agent = ?1",
+            "SELECT agent, reset_at, resume, limited_at, stopped, going, tries, again_at, held, \
+             went_to FROM quota_waits WHERE agent = ?1",
             params![agent],
             QuotaWait::of_row,
         )

@@ -771,6 +771,40 @@ do. A try is said while it runs (`trying…`); once the limit is over the bar sa
 it for a moment (`The limit has reset`, `Limit lifted early`), then folds away. Over it, what came
 meanwhile is counted (`3 things wait for it`).
 
+**Its work can go on elsewhere** (#2573), a session's, never a bot's (its account is changed in its
+settings). The bar's "⋯" names each account and each provider of its machine that can run now
+(enabled, ready, signed in, its own limit not reached), with how much of it is used when a session on it said so:
+`Continue on Claude · home`, `New session from its summary · 38% used`. None, no entry; and none is ever
+taken for the user (`agent.continue`, `flottille agent continue`). A new session starts there, in the
+same place, in the same mode, by the hand-over a session that cannot go on has (`docs/agents.md`, "Replacement"): its first message, a summary, what Flottille
+holds of it, and its latest messages word for word, the one the provider refused among them. The
+summary is the compactor's, asked where the compactor runs while that has room, else where the work goes
+on; with no compactor, or when it fails, the latest messages stand alone, and the conversation says
+so. The bar says `continuing on Claude · home…` meanwhile, and the new session opens.
+
+**Nothing is done twice.** One write makes the new session, gives it what waited, and marks the old one:
+nothing resumes it any more, neither the reset, nor the sweep, nor a restart, nor `Try now`.
+Before that write nothing changed: Flottille stopped while the summary is written leaves a session that waits, and one
+that went on by itself meanwhile is left to it. In the same write:
+
+- the sub-agents it leads go under the new one, and the sessions it leads are led by it;
+- its watches and its timer are the new one's; its place with whoever leads it too (a bot's
+  task, an agent of this machine or of another), who is told;
+- its commands go on, and the new one reads them and hears their end;
+- a request it made that waits for the user stays, and its answer goes to the new one;
+- its open questions close: the new one knows them, and asks again what it needs.
+
+What comes for the old one later goes to the new one. The workspace is the new one's to write in, since the
+old one starts no turn; only the user's own message has it work again, and it is told then where its work went.
+The agents it launched on another machine know it by its own id: what they say goes to the new one, which
+cannot write to them. The two conversations say it, each opening the other: `Goes on in a new session on Claude ·
+home`, `Goes on from the first session, with its summary`.
+
+**What waits can be read**: `3 things wait for it` unfolds to them (`agent.waiting`), who each is from, its
+first words and when it came. **The account's line in the sidebar unfolds** to the usage of each account and
+provider there is, the limited one first: where there is room left. A usage is what the last session on that account
+said since Flottille started, never a sign-in read for it; until one did, `not known yet`.
+
 Where there is no bar, it is said too: `agent show`, and the end of a turn `agent send --follow` and
 `agent run` print, in the bar's words; the phone's conversation, by the line below, with the provider's
 sentence when there is no reset. What is shown says `tomorrow` on the reader's day: the window says it

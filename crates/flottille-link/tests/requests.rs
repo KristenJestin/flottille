@@ -609,6 +609,7 @@ fn every_method_that_starts_an_agent_is_refused_on_a_machine_that_is_no_runner()
         "agent.resume",
         "agent.quota_resume",
         "agent.quota_try",
+        "agent.continue",
         "spec.new",
         "spec.from_ticket",
         "spec.develop",

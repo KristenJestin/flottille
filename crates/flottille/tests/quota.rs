@@ -1066,3 +1066,229 @@ fn a_bot_past_its_largest_context_waits_for_its_usage_limit() {
         prompted_with(&user, memory_first) && prompted_with(&user, "<checkpoint>")
     });
 }
+
+/// The daemon and the fake agent, whose session that takes the work over is not stopped by its limit.
+fn user_going_on() -> User {
+    user_with(json!([{"when": "You take it over", "do": [{"say": "I go on."}]}]))
+}
+
+/// Another Claude account of the user's, signed in: its sign-in file is there, never read.
+fn account(user: &User, name: &str) {
+    let folder = user.path(&format!("claude-{name}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".credentials.json"), "not even JSON").unwrap();
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": name, "folder": folder}),
+    )
+    .unwrap();
+}
+
+/// The work of `id` goes on on the account `name`: the new session, once it is there.
+fn goes_on(user: &User, id: &str, name: &str) -> String {
+    user.call(
+        "agent.continue",
+        json!({"agent": id, "provider": "claude", "account": name}),
+    )
+    .unwrap();
+    eventually("its work goes on", || {
+        show(user, id)["went_on_in"].is_string()
+    });
+    show(user, id)["went_on_in"].as_str().unwrap().to_owned()
+}
+
+fn idle(user: &User, id: &str) {
+    eventually("it is at rest", || show(user, id)["state"] == "idle");
+}
+
+/// The events `name` of the agent.
+fn events(user: &User, id: &str, name: &str) -> Vec<Value> {
+    let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+    let events = shown["events"].as_array().unwrap().clone();
+    events.into_iter().filter(|e| e["name"] == name).collect()
+}
+
+/// A session at its limit for which a wake waits, and another account.
+fn limited_with_a_wake(user: &User) -> String {
+    account(user, "home");
+    let id = session(user, "hello");
+    woken(user, &mcp(user), "look at the export");
+    eventually("it waits", || quota(user, &id)["waiting"] == 1);
+    id
+}
+
+#[test]
+fn a_limited_session_goes_on_in_a_new_one_that_takes_what_waited() {
+    let user = user_going_on();
+    let id = limited_with_a_wake(&user);
+
+    let next = goes_on(&user, &id, "home");
+
+    eventually("the new one reads what waited", || {
+        prompted_with(&user, "look at the export")
+    });
+    idle(&user, &next);
+    let new = show(&user, &next);
+    assert_eq!(new["account"], "home");
+    assert_eq!(new["project"], "app");
+    assert_eq!(new["folder"], show(&user, &id)["folder"], "the same place");
+    // It knows what was asked, and where it comes from; nobody said it, for the clients.
+    let first = prompts(&user)
+        .into_iter()
+        .find(|prompt| prompt.contains("You take it over"))
+        .unwrap();
+    assert!(first.contains("<first_message>\\nhello\\n"), "{first}");
+    assert!(first.contains(&id), "{first}");
+    let from = events(&user, &next, "agent.went_on_from");
+    assert_eq!(from[0]["data"]["from"], json!(id));
+    let went = &events(&user, &id, "agent.went_on")[0]["data"];
+    assert_eq!(went["to"], json!(next));
+    assert_eq!(went["on"], "Claude · home");
+    assert_eq!(went["took"], 1);
+    // The old one waits for nothing, and is not over.
+    assert!(quota(&user, &id).is_null());
+    assert_eq!(show(&user, &id)["state"], "idle");
+}
+
+#[test]
+fn the_old_session_never_resumes_what_the_new_one_took() {
+    let user = user_going_on();
+    let id = limited_with_a_wake(&user);
+    let old = mcp(&user);
+    // It watches something else, which comes once its work is elsewhere.
+    let wake = old.call("wake", json!({"minutes": 60, "why": "look at the import"}));
+    assert!(!wake.error, "{}", wake.text);
+    let reset = reset_at(&user, &id);
+    let next = goes_on(&user, &id, "home");
+    eventually("the new one works", || {
+        prompted_with(&user, "look at the export")
+    });
+    idle(&user, &next);
+    let taken = |user: &User| events(user, &id, "agent.prompted").len();
+    let before = taken(&user);
+
+    for refused in [
+        user.call("agent.quota_try", json!({"agent": id})),
+        user.call("agent.quota_resume", json!({"agent": id, "resume": true})),
+    ] {
+        assert_eq!(refused.unwrap_err().0, "refused");
+    }
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    user.status();
+    advance(&user, reset.saturating_sub(now(&user)) + 2 * MINUTE);
+    eventually("what it watched wakes the new one", || {
+        prompted_with(&user, "look at the import")
+    });
+    advance(&user, 24 * 60 * MINUTE);
+    std::thread::sleep(Duration::from_millis(800));
+
+    assert_eq!(taken(&user), before, "nothing woke the old one");
+    assert!(!prompted_with(&user, RESUME));
+    let once = prompts(&user)
+        .iter()
+        .filter(|prompt| prompt.contains("look at the export"))
+        .count();
+    assert_eq!(once, 1, "read once");
+
+    // The user writes to it: it works again, told where its work went.
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "one more thing"}),
+    )
+    .unwrap();
+    eventually("it takes it", || prompted_with(&user, "one more thing"));
+    let prompts = prompts(&user);
+    let told = prompts.iter().find(|p| p.contains("one more thing"));
+    assert!(told.unwrap().contains(&next), "{told:?}");
+    assert!(show(&user, &id)["went_on_in"].is_null());
+}
+
+#[test]
+fn the_agents_a_limited_session_leads_go_with_its_work() {
+    let user = user_with(json!([{"when": "a long export", "do": [{"say": "Waiting"}]}]));
+    account(&user, "home");
+    let id = session(&user, "work");
+    let launched = mcp(&user).call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Export", "brief": "a long export"}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let parent = |child: &str| show(&user, child)["parent"].clone();
+    let child = user.call("agent.tree", json!({"agent": id})).unwrap()["agents"][1]["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    idle(&user, &child);
+    user.call("agent.send", json!({"agent": id, "message": "hello"}))
+        .unwrap();
+    eventually("its limit", || quota(&user, &id).is_object());
+
+    let next = goes_on(&user, &id, "home");
+
+    assert_eq!(parent(&child), json!(next));
+}
+
+#[test]
+fn only_an_account_or_a_provider_that_can_run_is_offered() {
+    let user = user_going_on();
+    let id = session(&user, "hello");
+    let offered = |id: &str| -> Vec<String> {
+        let accounts = quota(&user, id)["accounts"].as_array().unwrap().clone();
+        let offered = accounts.iter().filter(|room| room["continues"] == true);
+        offered
+            .map(|room| room["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(offered(&id).is_empty(), "one account: nowhere to go");
+
+    account(&user, "home");
+    account(&user, "away");
+    // Not signed in: not there.
+    let folder = user.path("claude-old");
+    std::fs::create_dir_all(&folder).unwrap();
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": "old", "folder": folder}),
+    )
+    .unwrap();
+    assert_eq!(offered(&id), ["Claude · home", "Claude · away"]);
+    let ask = |asked: Value| user.call("agent.continue", asked).unwrap_err();
+    // Named, never taken: with none, what there is is said.
+    let unnamed = ask(json!({"agent": id, "provider": "claude"}));
+    assert_eq!(unnamed.0, "refused");
+    assert!(
+        unnamed.1.contains("Claude · home, Claude · away"),
+        "{unnamed:?}"
+    );
+    for (provider, account) in [("claude", "old"), ("claude", "Default"), ("codex", "")] {
+        let refused = ask(json!({"agent": id, "provider": provider, "account": account}));
+        assert_eq!(refused.0, "refused", "{provider} {account}: {refused:?}");
+    }
+
+    // One whose own limit is reached is no place to go.
+    let next = goes_on(&user, &id, "home");
+    idle(&user, &next);
+    user.call("agent.send", json!({"agent": next, "message": "hello"}))
+        .unwrap();
+    eventually("its limit too", || quota(&user, &next).is_object());
+    assert_eq!(offered(&next), ["Claude · away"]);
+    let working = started(&user, "work");
+    let refused = ask(json!({"agent": working, "provider": "claude", "account": "away"}));
+    assert_eq!(refused.0, "refused", "it does not wait");
+}
+
+#[test]
+fn what_waits_for_a_limited_session_is_listed() {
+    let user = user();
+    let id = limited_with_a_wake(&user);
+
+    let answer = user.call("agent.waiting", json!({"agent": id})).unwrap();
+
+    let waiting = answer["waiting"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{answer}");
+    let text = waiting[0]["text"].as_str().unwrap();
+    assert!(text.contains("look at the export"), "{answer}");
+    let shown = user.run(&["agent", "waiting", &id]).stdout;
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(shown.contains("News: "), "{shown}");
+}

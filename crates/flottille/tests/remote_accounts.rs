@@ -10,6 +10,7 @@ use crate::remote_launch::{
 };
 
 use common::User;
+use common::mcp::Mcp;
 use serde_json::json;
 
 /// The account `name` of `user`'s machine, signed in, in a folder of that machine's own.
@@ -50,10 +51,15 @@ fn folders(machine: &Machine) -> Vec<Option<String>> {
 
 /// A session on Work 1 the pc's root starts on the server: the session there.
 fn launched_on_server(pc: &Machine, server: &Machine) -> serde_json::Value {
+    launched_by_the_pc(pc, server, "auto").0
+}
+
+/// The same, and the tools of the pc's root that leads it, in `mode`.
+fn launched_by_the_pc(pc: &Machine, server: &Machine, mode: &str) -> (serde_json::Value, Mcp) {
     pc.wait_for_offer("server", 12);
     let pc_folder = account(&pc.user, "Work 1");
     activate(&pc.user, "Work 1");
-    let (_root, mcp) = pc.root("auto");
+    let (_root, mcp) = pc.root(mode);
     assert_eq!(folders(pc).last().cloned().flatten(), Some(pc_folder));
 
     done(&launched(
@@ -61,7 +67,7 @@ fn launched_on_server(pc: &Machine, server: &Machine) -> serde_json::Value {
         json!({"kind": "led", "base": "as it is", "machine": "server", "title": "On work", "brief": "Work."}),
     ));
 
-    titled(server, "On work")
+    (titled(server, "On work"), mcp)
 }
 
 #[test]
@@ -130,4 +136,54 @@ fn a_session_on_another_machine_waits_for_its_limit_and_resumes_there() {
             .any(|prompt| prompt.contains("continue where you stopped"))
     });
     eventually("it waits no more", || server.agent(&id)["quota"].is_null());
+}
+
+/// The work of a session an agent of another machine leads goes on there, by the same call, and that
+/// agent leads the new one (#2573).
+#[test]
+fn a_session_led_from_another_machine_goes_on_there_on_another_account() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    server.user.fake_script(json!({"turns": [
+        {"when": "You take it over", "do": [{"say": "I go on."}]},
+        {"when": "Mind the header", "do": [{"say": "Minded."}]},
+        {"when": "Work.", "times": 1, "do": [
+        {"update": {"sessionUpdate": "session_info_update", "_meta": {"jetbrains": {"air":
+            {"sessionFailure": {"severity": "error", "category": "limit",
+                "message": "You've hit your weekly limit · resets soon"}}}}}}]}]}));
+    account(&server.user, "Work 1");
+    account(&server.user, "Home");
+    let (session, mcp) = launched_by_the_pc(&pc, &server, "full");
+    let id = session["id"].as_str().unwrap().to_owned();
+    eventually("it waits there", || server.agent(&id)["quota"].is_object());
+    let from = server.agent(&id)["launched_from"].clone();
+
+    server
+        .user
+        .call(
+            "agent.continue",
+            json!({"agent": id, "provider": "claude", "account": "Home"}),
+        )
+        .unwrap();
+
+    eventually("its work goes on", || {
+        server.agent(&id)["went_on_in"].is_string()
+    });
+    let next = server.agent(&id)["went_on_in"].as_str().unwrap().to_owned();
+    assert_eq!(server.agent(&next)["account"], "Home");
+    assert_eq!(server.agent(&next)["launched_from"], from);
+    eventually("the one that leads it is told", || {
+        pc.prompts().iter().any(|prompt| prompt.contains(&next))
+    });
+
+    // Its machine knows it by the first one's id: what it sends there reaches the new one.
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": id, "text": "Mind the header row."}),
+    );
+    done(&sent);
+    eventually("the new one reads it", || {
+        let shown = server.user.call("agent.show", json!({"agent": next}));
+        let events = shown.unwrap()["events"].to_string();
+        events.contains("Mind the header row.")
+    });
 }

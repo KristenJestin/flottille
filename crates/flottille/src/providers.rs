@@ -1194,6 +1194,19 @@ fn limits(daemon: &Daemon, check: &Check, settings: &Settings) -> Option<Vec<Val
     (!windows.is_empty()).then_some(windows)
 }
 
+/// How much of the most used window of `provider`'s `account` is used, in percent, as a session on
+/// it last said, but those that reset since; `None` when none did.
+pub fn most_used(daemon: &Daemon, provider: &'static str, account: &str) -> Option<u64> {
+    let kept = daemon.provider_limits.lock().unwrap();
+    let now = now_ms();
+    kept.get(&(provider, account.to_owned()))?
+        .as_array()?
+        .iter()
+        .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
+        .filter_map(|window| window["used_percent"].as_u64())
+        .max()
+}
+
 /// The value an option's `default` stands for, when the agent names it.
 fn recommended(option: &Value) -> Option<&str> {
     option["_meta"]["jetbrains"]["air"]["recommendedValue"].as_str()

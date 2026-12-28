@@ -57,6 +57,9 @@ const KNOWN_MS: u64 = HOUR_MS;
 const READ_MS: u64 = 15 * 60_000;
 const READ_LIMIT: Duration = Duration::from_secs(30);
 
+/// How many of the things that wait are listed.
+const LISTED: usize = 50;
+
 /// What Flottille tells an agent that does nothing: no news of its work.
 const NUDGES: [&str; 3] = ["reminder", "children-status", crate::unanswered::KIND];
 
@@ -413,6 +416,10 @@ pub fn holds(daemon: &Daemon, agent: &Agent, queued: &[Delivery]) -> bool {
     if wait.as_ref().is_some_and(|wait| wait.going) {
         return false;
     }
+    // Its work went on elsewhere: nothing but the user has it start again.
+    if wait.as_ref().is_some_and(|wait| wait.went_to.is_some()) {
+        return true;
+    }
     // Not resumed, it stays at rest until something new comes: a nudge of Flottille's is none.
     let nudges = |delivery: &Delivery| NUDGES.contains(&delivery.kind.as_str());
     if let Some(held) = wait.as_ref().and_then(|wait| wait.held.as_ref())
@@ -455,6 +462,7 @@ fn new_wait(agent: &str, reset_at: Option<u64>, stopped: bool) -> QuotaWait {
         tries: 0,
         again_at: None,
         held: None,
+        went_to: None,
     }
 }
 
@@ -509,6 +517,21 @@ pub fn reset_of(
         .max()
 }
 
+/// Whether a limit reached stops a session of `provider` on `account` and `model`, its reset known
+/// or not.
+pub fn spent(daemon: &Daemon, provider: &str, account: &str, model: Option<&String>) -> bool {
+    let now = now_ms();
+    let read = daemon.provider_limits.lock().unwrap();
+    let windows = read
+        .iter()
+        .any(|((of, on), windows)| *of == provider && on == account && full(windows, now));
+    drop(read);
+    windows
+        || limits(daemon).iter().any(|limit| {
+            limit.provider == provider && limit.account == account && of_model(limit, model)
+        })
+}
+
 /// What `agent.list` and the tree say of a session's wait: `null` when it does not wait.
 pub fn shown(daemon: &Daemon, agent: &Agent) -> Value {
     if agent.is_child() {
@@ -542,7 +565,9 @@ pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Val
                 "limit": limit.and_then(|limit| name_of(limit, &words)), "sentence": sentence,
                 "account": shown_account(agent),
                 "tried_at": (wait.tries > 0).then_some(wait.limited_at),
-                "again_at": wait.again_at, "waiting": waiting(daemon, agent)})
+                "again_at": wait.again_at, "waiting": waiting(daemon, agent),
+                "accounts": crate::elsewhere::shown(daemon, agent),
+                "continuing": crate::elsewhere::continuing(daemon, &agent.id)})
         }
         _ => Value::Null,
     }
@@ -587,16 +612,27 @@ fn capitalised(word: &str) -> String {
 /// The account `agent` runs on as the user reads it: `Claude`, `Claude · work` for one that is not
 /// the first.
 fn shown_account(agent: &Agent) -> String {
-    let provider = crate::providers::get(&agent.provider).map_or(&*agent.provider, |p| p.title);
-    match account_of(agent).as_str() {
+    account_said(&agent.provider, &account_of(agent))
+}
+
+/// The same, of `account` of `provider`.
+pub fn account_said(provider: &str, account: &str) -> String {
+    let provider = crate::providers::get(provider).map_or(provider, |p| p.title);
+    match account {
         "" | flottille_core::provider::DEFAULT_ACCOUNT => provider.to_owned(),
         account => format!("{provider} · {account}"),
     }
 }
 
-/// How many things came for `agent` while it waits: what would have woken it, neither the user's
-/// own message, which is said where it was written, nor what Flottille tells one that does nothing.
+/// How many things came for `agent` while it waits.
 fn waiting(daemon: &Daemon, agent: &Agent) -> usize {
+    came_for(daemon, agent).len()
+}
+
+/// What came for `agent` while it waits, the oldest first: what would have woken it, neither the
+/// user's own message, which is said where it was written, nor what Flottille tells one that does
+/// nothing.
+fn came_for(daemon: &Daemon, agent: &Agent) -> Vec<Delivery> {
     let queued = daemon.read(|store| store.deliveries(&agent.id, "queued"));
     let came = |delivery: &&Delivery| {
         delivery.kind != approval::USER
@@ -606,7 +642,23 @@ fn waiting(daemon: &Daemon, agent: &Agent) -> usize {
             && !NUDGES.contains(&delivery.kind.as_str())
             && !deliveries::rings_nobody(&delivery.kind, &delivery.id)
     };
-    queued.unwrap_or_default().iter().filter(came).count()
+    let mut queued = queued.unwrap_or_default();
+    queued.retain(|delivery| came(&delivery));
+    queued
+}
+
+/// `agent.waiting`: what came for the agent while it waits at its usage limit, the oldest first,
+/// the last [`LISTED`]: its kind, its first words and when it came.
+pub fn listed(daemon: &Daemon, agent: &Agent) -> Value {
+    let came = came_for(daemon, agent);
+    let shown: Vec<Value> = came[came.len().saturating_sub(LISTED)..]
+        .iter()
+        .map(|delivery| {
+            json!({"id": delivery.id, "kind": delivery.kind, "at": delivery.created_at,
+                "text": crate::tree::cut(&delivery.body, 600)})
+        })
+        .collect();
+    json!({"waiting": shown, "more": came.len().saturating_sub(LISTED)})
 }
 
 /// The limit of its account `agent` comes near, as its row says it (`limit_near`): the window used

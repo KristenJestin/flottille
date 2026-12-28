@@ -1715,6 +1715,48 @@ pub fn renewed(daemon: &Daemon, agent: &str, compacted: &Compacted, body: &str) 
 /// The summary: the compactor given the transcript since the last compaction, the previous
 /// summary and what only Flottille knows, then checked.
 async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String> {
+    compact_on(daemon, agent, None).await
+}
+
+/// The summary of a session at its usage limit, for the one its work goes on in (#2573), masked:
+/// written by the compactor while its own account has room, else where that work goes on
+/// (`provider`, `account`), which has. `None` with no compactor, and when it fails.
+pub async fn summary_elsewhere(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    provider: &str,
+    account: &str,
+) -> Option<String> {
+    let compactor = settings(daemon).ok()?.compactor?;
+    let own = crate::accounts::counted(
+        &compactor.provider,
+        crate::accounts::active_name().as_deref(),
+    );
+    let spent = crate::quota::spent(daemon, &compactor.provider, &own, compactor.model.as_ref());
+    let there = spent.then_some((provider, account));
+    let written = tokio::time::timeout(timeout(), compact_on(daemon, agent, there)).await;
+    match written.unwrap_or_else(|_| Err("it took too long".into())) {
+        Ok(compacted) => Some(flottille_core::secrets::mask(
+            &compacted.summary?,
+            &std::env::vars_os().collect(),
+        )),
+        Err(reason) => {
+            daemon.developer.write(
+                "compaction",
+                json!({"agent": agent, "failed": reason, "for": "another session"}),
+                &[],
+            );
+            None
+        }
+    }
+}
+
+/// [`compact`], asked `there`, a provider and its account, rather than where the compactor runs.
+async fn compact_on(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    there: Option<(&str, &str)>,
+) -> Result<Compacted, String> {
     let settings = settings(daemon).map_err(|failure| failure.message)?;
     let compactor = settings
         .compactor
@@ -1728,11 +1770,16 @@ async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String>
     let transcript = read.transcript();
     let before = usage(daemon, agent).map_or(0, |(used, _)| used);
     let previous = read.previous.as_deref();
-    let prompt = prompt(previous, &state(daemon, &found, true), &transcript);
+    let prompt = prompt(previous, &state(daemon, &found, true, true), &transcript);
+    // Its model is its provider's alone.
+    let same = there.is_none_or(|(provider, _)| provider == compactor.provider);
     let model = Model {
-        provider: &compactor.provider,
-        model: compactor.model.as_deref(),
-        effort: compactor.effort.as_deref(),
+        provider: there.map_or(&*compactor.provider, |(provider, _)| provider),
+        model: compactor.model.as_deref().filter(|_| same),
+        effort: compactor.effort.as_deref().filter(|_| same),
+        account: there
+            .map(|(_, account)| account)
+            .filter(|account| !account.is_empty()),
     };
     let session = crate::tree::root_of(daemon, &found.id);
     let review = judge::review_of(daemon, &found.id);
@@ -1923,8 +1970,13 @@ fn prompt(previous: Option<&str>, state: &str, transcript: &str) -> String {
 }
 
 /// What only Flottille knows of the agent: its brief (`with_brief`), its place, its children, its
-/// subscriptions, its runs and the messages waiting for it.
-fn state(daemon: &Daemon, agent: &flottille_core::agent::Agent, with_brief: bool) -> String {
+/// subscriptions, its runs and the messages waiting for it (`with_waiting`).
+fn state(
+    daemon: &Daemon,
+    agent: &flottille_core::agent::Agent,
+    with_brief: bool,
+    with_waiting: bool,
+) -> String {
     let mut lines = Vec::new();
     if with_brief {
         let (_, brief) = tree::first_message(daemon, agent);
@@ -1974,7 +2026,7 @@ fn state(daemon: &Daemon, agent: &flottille_core::agent::Agent, with_brief: bool
             lines.push(format!("Runs still running:\n{}", running.join("\n")));
         }
     }
-    if let Ok(queued) = daemon.read(|store| store.deliveries(&agent.id, "queued")) {
+    if with_waiting && let Ok(queued) = daemon.read(|store| store.deliveries(&agent.id, "queued")) {
         let waiting: Vec<String> = queued
             .iter()
             .map(|d| format!("- {}: {}", d.kind, cut(&d.body)))
@@ -2048,7 +2100,7 @@ fn handed_body(daemon: &Daemon, agent: &str, handoff: Option<&str>, interrupted:
         .read(|store| store.agent(agent))
         .ok()
         .flatten()
-        .map(|found| state(daemon, &found, false))
+        .map(|found| state(daemon, &found, false, true))
         .unwrap_or_default();
     let state = format!(
         "What Flottille holds of you now:\n\n<flottille_state>\n{}\n</flottille_state>",
@@ -2141,6 +2193,41 @@ pub fn fresh_body(
         summary,
         kept,
     )
+}
+
+/// The first message of the session the work of `old`, at its usage limit, goes on in (`on`, the
+/// account or the provider): what `old` was asked first, the summary when there is one, what
+/// Flottille holds of it, and its latest messages word for word, the one its provider refused
+/// among them. What waited for it comes after, as it was.
+pub fn elsewhere_body(
+    daemon: &Daemon,
+    old: &Agent,
+    title: &str,
+    on: &str,
+    summary: Option<&str>,
+) -> String {
+    let kept = settings(daemon).map_or(KEPT, |settings| kept_now(daemon, &old.id, &settings));
+    let (_, first) = tree::first_message(daemon, old);
+    let mut opening = format!(
+        "The session \"{title}\" (agent {}) reached its account's usage limit, and the user has its \
+         work go on here, on {on}. You take it over, in the same place: that session does nothing \
+         more by itself. This is its first message:\n\n<first_message>\n{}\n</first_message>\n\n\
+         What Flottille holds of it now, which is yours from here:\n\n<flottille_state>\n{}\n\
+         </flottille_state>",
+        old.id,
+        escaped(&first),
+        escaped(&state(daemon, old, false, false)),
+    );
+    if let Some(asked) = last_user_message(daemon, &old.id)
+        && old.brief.as_ref() != Some(&asked)
+    {
+        opening.push_str(&format!(
+            "\n\nThe last thing the user wrote to it, which may have no answer yet:\n\n\
+             <last_user_message>\n{}\n</last_user_message>",
+            escaped(&asked)
+        ));
+    }
+    body(daemon, &old.id, &opening, summary, kept)
 }
 
 /// The agent's latest messages since its last compaction, each under who said it, oldest first,

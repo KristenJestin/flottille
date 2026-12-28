@@ -417,7 +417,12 @@ fn launcher_named(daemon: &Daemon, launcher: Option<&str>) -> String {
 /// Tells `launcher`, the agent that had `session` before, one line: one of this machine while it
 /// runs, one of another machine through its launch, as a wake crosses. The user, who had it, is
 /// told by the line of the session's conversation.
-fn tell_launcher(daemon: &Arc<Daemon>, launcher: Option<&str>, session: &str, body: &str) {
+pub(crate) fn tell_launcher(
+    daemon: &Arc<Daemon>,
+    launcher: Option<&str>,
+    session: &str,
+    body: &str,
+) {
     let Some(launcher) = launcher else {
         return;
     };

@@ -376,6 +376,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.resume` | drive |
 | `agent.quota_resume` | drive |
 | `agent.quota_try` | drive |
+| `agent.continue` | drive |
+| `agent.waiting` | read |
 | `agent.reload_tools` | drive |
 | `agent.compact` | drive |
 | `agent.rename` | drive |
@@ -3202,7 +3204,10 @@ reset to wait for (null otherwise), `resume`, whether it goes on by itself then,
 `limit`, the limit's name (`Weekly`, `5-hour`, `Opus`; null when it is not known), `account`, the
 account it is of (`Claude`, `Claude · work`), `tried_at`, when its last try was refused, `again_at`,
 when one refused alone tries again, and `waiting`, how many things came for it meanwhile, the user's
-messages aside. `limit_near`, on a session's line only while there is one, is the window of its account used the
+messages aside, `accounts`, the places of its machine it may run on, its own first (`provider`,
+`account`, empty for a provider that has one, `title`, `used` in percent or null until a session on it said
+it, `limited`, and `continues`, whether its work can go on there: `agent.continue`), and `continuing`,
+where its work is about to go on while its summary is written (null otherwise). `limit_near`, on a session's line only while there is one, is the window of its account used the
 most, from 90%: `limit`, `used` (percent), `reset_at`, `account`.
 
 #### `agent.quota_try`
@@ -3210,6 +3215,23 @@ most, from 90%: `limit`, `used` (percent), `reset_at`, `account`.
 `{"agent"}`: this session, which waits at a usage limit, tries now with what waits for it, in one turn
 (`docs/design.md` §5.9). Answers `{}`; refused again, it waits on. Refused for a session that does not
 wait and for a child.
+
+#### `agent.continue`
+
+`{"agent", "provider", "account"?}`: the work of this session, which waits at a usage limit, goes on in a
+new one on `provider` and its `account` (`docs/design.md` §5.9). `account` is named for a provider that has accounts, never
+chosen: left out, it is refused with those there are. Answers `{"on"}`, the place as it is said, at
+once: its summary is written behind, then `agent.went_on` names the new session, or
+`agent.continue_failed` says why there is none. `agent.show` gives `went_on_in`, the session its work is in, until the
+user writes to it. Refused for a session that does not wait, one that is going on elsewhere
+already, a place that cannot run now (naming those that can), a child, and a session an extension
+drives.
+
+#### `agent.waiting`
+
+`{"agent"}`: what came for it while it waits at a usage limit, the oldest first, the last 50:
+`{"waiting": [{"id", "kind", "at", "text"}], "more"}`, `text` the start of what it will read, `more` how
+many older ones are left out. A bot's too.
 
 #### `agent.options`
 

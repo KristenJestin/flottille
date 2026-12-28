@@ -912,6 +912,7 @@ async fn ask(
         provider: &judge.provider,
         model: judge.model.as_deref(),
         effort: None,
+        account: None,
     };
     let counted = Counted {
         purpose: Purpose::Judge,
@@ -950,6 +951,8 @@ pub struct Model<'a> {
     pub provider: &'a str,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
+    /// The account it is asked on; the active one when none.
+    pub account: Option<&'a str>,
 }
 
 /// What a model said in its one turn, why the turn ended (`end_turn`, `max_tokens`…), and whether
@@ -1008,7 +1011,10 @@ pub async fn one_turn_served(
         .as_ref()
         .map(|served| served.tools.clone())
         .unwrap_or_default();
-    let (agent, meta, allowed) = prepared(provider, &folder, instructions, &served_tools);
+    let (mut agent, meta, allowed) = prepared(provider, &folder, instructions, &served_tools);
+    if let Some(account) = model.account {
+        agent.account = Some(account.to_owned());
+    }
     let launch = providers::launch(provider, &daemon.paths, &agent)?;
     let mut command = Command::new(&launch.program);
     for (name, _) in std::env::vars_os() {
@@ -1193,10 +1199,15 @@ fn record(
             review: counted.review.map(str::to_owned),
             // The judge and the compactor are asked one question: no context of their own.
             filled: None,
-            // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts").
+            // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts"),
+            // unless it was asked on another.
             account: Some(crate::accounts::counted(
                 model.provider,
-                crate::accounts::active_name().as_deref(),
+                model
+                    .account
+                    .map(str::to_owned)
+                    .or_else(crate::accounts::active_name)
+                    .as_deref(),
             )),
         })
         .collect();

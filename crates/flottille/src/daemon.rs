@@ -560,6 +560,9 @@ pub struct Daemon {
     /// again for one (`quota::check`).
     pub quota_resumed: AtomicU64,
     pub quota_read: AtomicU64,
+    /// The sessions at their usage limit whose work goes on elsewhere, while their summary is
+    /// written, and where (`elsewhere`).
+    pub continuing: Lock<HashMap<String, String>>,
     /// When the memory was last cut (`memory_corrections::cut`); 0 before the first.
     pub memory_cut: AtomicU64,
     /// When the next run of a routine is due, as the store last said (`routines::check`): the
@@ -765,6 +768,7 @@ impl Daemon {
             inactive_checked: AtomicU64::new(0),
             quota_resumed: AtomicU64::new(0),
             quota_read: AtomicU64::new(0),
+            continuing: Lock::named("continuing", HashMap::new()),
             memory_cut: AtomicU64::new(0),
             routine_due: AtomicU64::new(0),
             unanswered: Default::default(),

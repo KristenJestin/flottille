@@ -4476,6 +4476,16 @@ fn list(daemon: &Daemon, agent: &str) -> Outcome {
 fn own(daemon: &Daemon, agent: &str, id: &str) -> Result<Run, Outcome> {
     match daemon.read(|store| store.run(id)) {
         Ok(Some(run)) if run.agent.as_deref() == Some(agent) => Ok(run),
+        // One of the session whose work it took over.
+        Ok(Some(run))
+            if run.agent.as_deref().is_some_and(|starter| {
+                daemon
+                    .read(|store| store.went_on_in(starter))
+                    .is_ok_and(|went| went.as_deref() == Some(agent))
+            }) =>
+        {
+            Ok(run)
+        }
         Ok(_) => Err(Outcome::Refused(format!(
             "refused: {id} is not a run this agent started"
         ))),

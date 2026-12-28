@@ -86,7 +86,7 @@ struct AgentQuotaResume {
     resume: bool,
 }
 
-/// `agent.quota_try`'s parameters: the session that tries now.
+/// `agent.quota_try`'s parameters: the session that tries now; `agent.waiting`'s too.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgentQuotaTry {
@@ -243,7 +243,7 @@ fn say_what_it_waits_for(daemon: &Daemon, agent: &str, sent: &mut Value) {
 /// The `agent.*` methods a bot's agent record answers: those of its conversation's page. The
 /// others act on a session, which a bot is not (no stop, no resume, no rename): its own are
 /// `bot.*`.
-const A_BOTS: [&str; 15] = [
+const A_BOTS: [&str; 16] = [
     "agent.show",
     "agent.page",
     // Its page reads its tree: the bot's record alone, parent of nothing.
@@ -261,6 +261,7 @@ const A_BOTS: [&str; 15] = [
     // Its bar while it waits for its usage limit.
     "agent.quota_resume",
     "agent.quota_try",
+    "agent.waiting",
 ];
 
 /// Answers an `agent.*` request.
@@ -486,6 +487,11 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let agent = find(daemon, &agent)?;
             refuse_any_child(daemon, &agent, "tries again")?;
             crate::quota::try_now(daemon, &agent)
+        }
+        "agent.continue" => crate::elsewhere::call(daemon, params),
+        "agent.waiting" => {
+            let AgentQuotaTry { agent } = serde_json::from_value(params)?;
+            Ok(crate::quota::listed(daemon, &find(daemon, &agent)?))
         }
         "agent.unqueue" => {
             let asked: AgentUnqueue = serde_json::from_value(params)?;
@@ -903,6 +909,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             shown["bot"] = json!(crate::bot_sessions::bot_of(daemon, &agent));
             shown["launched_from"] = crate::launches::launched_from_shown(daemon, &agent.id);
             shown["quota"] = crate::quota::shown(daemon, &agent);
+            shown["went_on_in"] = json!(daemon.read(|store| store.went_on_in(&agent.id))?);
             if let Some(title) = crate::titles::shown(daemon, [&agent])?.remove(&agent.id) {
                 shown["shown_title"] = title.into();
             }
@@ -971,7 +978,7 @@ fn refuse_remote_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(),
 }
 
 /// [`refuse_child`] for a child wherever its parent is: here, or on another machine.
-fn refuse_any_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failure> {
+pub(crate) fn refuse_any_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failure> {
     refuse_child(daemon, agent, does)?;
     refuse_remote_child(daemon, agent, does)
 }
@@ -1774,12 +1781,17 @@ pub(crate) fn resume_write(daemon: &Arc<Daemon>, agent: &Agent) -> Result<Agent,
         .ok_or_else(|| Failure::refused(format!("agent {} was resumed already", agent.id)))
 }
 
-/// Writes the agent `made` made.
-pub fn write_new(daemon: &Arc<Daemon>, agent: &Agent) -> Result<(), Failure> {
-    let data = json!({"agent": agent.id, "project": agent.project, "workspace": agent.workspace,
+/// What `agent.created` says of a new agent.
+pub(crate) fn created_data(agent: &Agent) -> Value {
+    json!({"agent": agent.id, "project": agent.project, "workspace": agent.workspace,
         "folder": agent.folder, "provider": agent.provider, "model": agent.chosen.model,
         "role": agent.role, "parent": agent.parent, "depth": agent.depth, "title": agent.title,
-        "led_by": agent.launched_by.as_ref().filter(|_| agent.led), "routine": agent.routine});
+        "led_by": agent.launched_by.as_ref().filter(|_| agent.led), "routine": agent.routine})
+}
+
+/// Writes the agent `made` made.
+pub fn write_new(daemon: &Arc<Daemon>, agent: &Agent) -> Result<(), Failure> {
+    let data = created_data(agent);
     // The pilot's room in its machine's cap is checked in this very write: one session that makes
     // it count again, and another caller, never pass the cap together.
     let bound = agent

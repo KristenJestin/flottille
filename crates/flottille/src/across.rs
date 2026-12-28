@@ -4162,6 +4162,7 @@ fn own_launch(
             .to_owned()
             .into());
     }
+    let aimed = goes_on(daemon, &call.agent);
     let caller = call.caller.chars().take(64).collect::<String>();
     let launch = daemon
         .read(|store| store.launches("in", Some(&machine), LaunchFilter::Named(&call.launch)))
@@ -4169,7 +4170,7 @@ fn own_launch(
         .into_iter()
         .find(|launch| {
             launch.caller == call.caller
-                && launch.agent.as_deref() == Some(call.agent.as_str())
+                && launch.agent.as_deref() == Some(aimed.as_str())
                 && launch.state != "refused"
         })
         .ok_or_else(|| {
@@ -4866,6 +4867,13 @@ fn stand_in_cap(name: &str) -> String {
     )
 }
 
+/// The session `agent` is now: the one its work went on in at its usage limit, which its caller's
+/// machine still knows by the first one's id.
+fn goes_on(daemon: &Daemon, agent: &str) -> String {
+    let went = daemon.read(|store| store.went_on_in(agent)).ok().flatten();
+    went.unwrap_or_else(|| agent.to_owned())
+}
+
 /// A `call` of an agent of the machine of `from`: served as the same call of an agent of this
 /// machine is, by the same gate, the same judge and the same tool, the caller its full stand-in
 /// here (`stand_in`): its tree's mode, every tool it has, the parent of the child and the pilot of
@@ -4875,7 +4883,7 @@ async fn session_call(
     daemon: &Arc<Daemon>,
     remote: &Arc<Remote>,
     from: &PublicKey,
-    call: Call,
+    mut call: Call,
 ) -> Result<Value, Refused> {
     let name = remote
         .name_of(from)
@@ -4893,6 +4901,8 @@ async fn session_call(
                 .into(),
         );
     }
+    let first = std::mem::take(&mut call.agent);
+    call.agent = goes_on(daemon, &first);
     if !one_line(&call.title, flottille_link::TITLE_LIMIT) {
         return Err(format!(
             "a title is one line of {} characters at most",
@@ -4965,6 +4975,12 @@ async fn session_call(
         crate::bot_handoff::carried_in(&agent.id, &call.agent, &bot.tasks);
     }
     launches_recorded(daemon, &call, &agent.id, &machine, &name).await;
+    let mut args = args;
+    for key in ["session", "agent"] {
+        if args[key] == first.as_str() {
+            args[key] = json!(call.agent);
+        }
+    }
     // What another machine writes, masked of the secrets of the place of whom it is aimed at, as
     // every delivery from afar is.
     let args = match agent_here(daemon, &call.agent)? {

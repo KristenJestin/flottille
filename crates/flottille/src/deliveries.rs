@@ -454,7 +454,7 @@ pub fn deliver_message(
 
 /// The kinds queued without a ring ([`queue`]): read with what wakes the agent next, they wake
 /// nobody themselves.
-const RING_NOBODY: [&str; 7] = [
+const RING_NOBODY: [&str; 8] = [
     crate::memory::digest::KIND,
     "mode",
     "tools",
@@ -462,6 +462,7 @@ const RING_NOBODY: [&str; 7] = [
     crate::subscriptions::REQUEST_ANSWERED,
     crate::bots::NOTEBOOK_KIND,
     crate::extensions::automatic::EXTENSION.name,
+    crate::elsewhere::KIND,
 ];
 
 /// The start of the id of what a session the user resumed is told, queued without a ring: any other
@@ -615,6 +616,10 @@ pub fn ring(daemon: &Arc<Daemon>, agent: &str) {
     if crate::across::is_stand_in(agent) {
         crate::across::to_caller(daemon, agent);
         return;
+    }
+    // Its work went on in another session, which what was just stored is for.
+    if let Ok(Some(next)) = daemon.read(|store| store.went_on_in(agent)) {
+        ring(daemon, &next);
     }
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
         return;

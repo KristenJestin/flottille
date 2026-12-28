@@ -171,6 +171,27 @@ pub enum AgentAction {
         #[arg(long)]
         json: bool,
     },
+    /// Have the work of a session at its usage limit go on in a new session, on another account or
+    /// another provider: the new one starts from its summary and takes what waited for it, and
+    /// the old one does nothing more by itself (`docs/design.md` §5.9). `agent show` says where it
+    /// can go on
+    Continue {
+        agent: String,
+        /// The provider it goes on on (claude, opencode, codex)
+        #[arg(long)]
+        provider: String,
+        /// The provider's account, by its name: named, never chosen for you
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What came for a session while it waits at its usage limit, the oldest first
+    Waiting {
+        agent: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Set a session's mode: in ask, every call to judge comes to you; in auto, the judge you
     /// chose in Settings decides it; in full, nothing is asked: every call the gate would hold
     /// passes, what it refuses stays refused, and a command it runs is unconfined, as yours
@@ -558,6 +579,53 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                     "Compacting agent {} {when}: `flottille watch` says agent.compacted when its \
                      new session is ready, or agent.compaction_failed and why.",
                     text(&asked["agent"], "id")
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        AgentAction::Continue {
+            agent,
+            provider,
+            account,
+            json,
+        } => {
+            let mut asked = serde_json::json!({"agent": agent, "provider": provider});
+            if let Some(account) = account {
+                asked["account"] = account.into();
+            }
+            let going = Client::connect_or_start(paths)?.request("agent.continue", asked)?;
+            match json {
+                true => println!("{going}"),
+                false => println!(
+                    "The work of agent {agent} goes on on {}: `flottille watch` says agent.went_on \
+                     with its new session once its summary is written, or agent.continue_failed and \
+                     why.",
+                    text(&going, "on")
+                ),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        AgentAction::Waiting { agent, json } => {
+            let answer = Client::connect_or_start(paths)?
+                .request("agent.waiting", serde_json::json!({"agent": agent}))?;
+            if json {
+                println!("{answer}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let things = flottille_protocol::usage_limits::Waiting::list(&answer);
+            if things.is_empty() {
+                println!("Nothing waits for agent {agent}.");
+            }
+            for thing in things {
+                let when = flottille_core::provider::on_this_clock(
+                    flottille_core::store::now_ms(),
+                    |clock| thing.when(clock),
+                );
+                println!(
+                    "{}  {}: {}",
+                    when.unwrap_or_default(),
+                    thing.who,
+                    thing.said
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -1175,6 +1243,28 @@ fn show_text(shown: &Value) -> String {
             "  pending: {} (set before its next prompt)\n",
             pending_text(agent)
         ));
+    }
+    if let Some(next) = agent["went_on_in"].as_str() {
+        out.push_str(&format!("  went on in: agent {next}\n"));
+    }
+    let places = flottille_protocol::usage_limits::Wait::of(&agent["quota"]);
+    for room in places.iter().flat_map(|wait| &wait.accounts) {
+        if room.continues {
+            let account = match room.account.as_str() {
+                "" => String::new(),
+                account => format!(" --account \"{account}\""),
+            };
+            out.push_str(&format!(
+                "  can go on on {} ({}): flottille agent continue {} --provider {}{account}\n",
+                room.title,
+                match room.used {
+                    Some(used) => format!("{used}% used"),
+                    None => "usage not known yet".to_owned(),
+                },
+                text(agent, "id"),
+                room.provider
+            ));
+        }
     }
     if let Some(parent) = parent_afar(agent) {
         out.push_str(&format!("  {parent}: only its parent writes to it\n"));

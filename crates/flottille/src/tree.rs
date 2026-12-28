@@ -1117,6 +1117,13 @@ pub const LAUNCHED: &str = " started this session for the user with this message
 /// words, for the window, the judge or the agent itself.
 pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
     let brief = agent.brief.clone().unwrap_or_default();
+    // It took the work of a session at its usage limit over: Flottille's words, never the user's.
+    if daemon
+        .read(|store| store.went_on_from(&agent.id))
+        .is_ok_and(|from| from.is_some())
+    {
+        return ("resume", brief);
+    }
     // Detached, it is still that agent's words.
     // Started for an agent of another machine: that agent's words, never the user's. What is kept
     // of it was masked of the secrets of its place once that was ready (`brief_once_ready`).

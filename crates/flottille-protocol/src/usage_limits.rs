@@ -24,6 +24,8 @@ pub const TRY_NOW: &str = "Try now";
 /// Under a message of the user's the provider refused.
 pub const MESSAGE_WAITS: &str = "Waits for the reset";
 const UNKNOWN: &str = "reset time unknown";
+/// Under each place a session's work can go on in.
+const FROM_ITS_SUMMARY: &str = "New session from its summary";
 
 /// The clock a client reads: the time now, how far east of UTC it is at an instant, in seconds, and
 /// whether it counts its hours by twelve.
@@ -119,6 +121,127 @@ pub struct Wait {
     pub again_at: Option<u64>,
     /// How many things came for it meanwhile, the user's own messages aside.
     pub waiting: u64,
+    /// The accounts and the providers of its machine, its own first.
+    pub accounts: Vec<Room>,
+    /// Where its work is about to go on, while its summary is written.
+    pub continuing: Option<String>,
+}
+
+/// An account or a provider a session may run on (`accounts` of its wait): how much of it is used,
+/// and whether the session's work can go on there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub provider: String,
+    /// Empty for a provider that has one.
+    pub account: String,
+    /// `Claude · home`, `Codex`.
+    pub title: String,
+    /// In percent, of its most used window; `None` until a session on it said it.
+    pub used: Option<u64>,
+    pub continues: bool,
+}
+
+impl Room {
+    fn of(room: &Value) -> Room {
+        let text = |key: &str| text_of(&room[key]).unwrap_or_default();
+        Room {
+            provider: text("provider"),
+            account: text("account"),
+            title: text("title"),
+            used: room["used"].as_u64().map(|used| used.min(100)),
+            continues: room["continues"] == true,
+        }
+    }
+
+    /// The menu's entry, and what it says under it: `Continue on Claude · home`, `New session from
+    /// its summary · 38% used`.
+    pub fn entry(&self) -> (String, String) {
+        let used = self.used.map(|used| format!(" · {used}% used"));
+        (
+            format!("Continue on {}", self.title),
+            format!("{FROM_ITS_SUMMARY}{}", used.unwrap_or_default()),
+        )
+    }
+
+    /// How much of it is used, as its line says it.
+    pub fn used_said(&self) -> String {
+        match self.used {
+            Some(used) => format!("{used}%"),
+            None => "not known yet".to_owned(),
+        }
+    }
+}
+
+/// One of the things that wait for a session at its limit (`agent.waiting`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub id: String,
+    /// Who or what it is from: `Ada`, `Command`, `Request`.
+    pub who: String,
+    pub said: String,
+    pub at: u64,
+}
+
+impl Waiting {
+    pub fn list(answer: &Value) -> Vec<Waiting> {
+        let things = answer["waiting"].as_array().into_iter().flatten();
+        things.map(Waiting::of).collect()
+    }
+
+    fn of(thing: &Value) -> Waiting {
+        let body = thing["text"].as_str().unwrap_or_default();
+        let line = |text: &str| -> String {
+            let line = text.lines().find(|line| !line.trim().is_empty());
+            line.unwrap_or_default().trim().to_owned()
+        };
+        let (who, said) = match thing["kind"].as_str().unwrap_or_default() {
+            "session" => match crate::words::session_said(body) {
+                Some((who, text)) => (who.to_owned(), line(text)),
+                None => ("Message".to_owned(), line(body)),
+            },
+            "subscription" => ("News".to_owned(), crate::words::woken_by(body)),
+            "command-ended" => ("Command".to_owned(), line(body)),
+            "approval" => ("Request".to_owned(), line(body)),
+            "turn-ended" => ("Session".to_owned(), line(body)),
+            kind if kind.starts_with("child-") => ("Agent".to_owned(), line(body)),
+            _ => ("Flottille".to_owned(), line(body)),
+        };
+        Waiting {
+            id: text_of(&thing["id"]).unwrap_or_default(),
+            who,
+            said,
+            at: thing["at"].as_u64().unwrap_or(0),
+        }
+    }
+
+    /// When it came, where there is little room: `11:04`, `Sat 26 Dec, 11:04`.
+    pub fn when(&self, clock: &Clock) -> String {
+        let when = clock.when_short(self.at);
+        when.strip_prefix("at ").unwrap_or(&when).to_owned()
+    }
+}
+
+/// What the conversation of a session whose work went on elsewhere says of it, around the words that
+/// open the new one: `Goes on in a new session on Codex`.
+pub fn went_on(on: &str) -> [String; 3] {
+    [
+        "Goes on in ".to_owned(),
+        "a new session".to_owned(),
+        format!(" on {on}"),
+    ]
+}
+
+/// The same, of the new one: `Goes on from the first session, with its summary`.
+pub fn went_on_from(summary: bool) -> [String; 3] {
+    let with = match summary {
+        true => ", with its summary",
+        false => ", with its latest messages",
+    };
+    [
+        "Goes on from ".to_owned(),
+        "the first session".to_owned(),
+        with.to_owned(),
+    ]
 }
 
 fn text_of(value: &Value) -> Option<String> {
@@ -138,6 +261,11 @@ impl Wait {
             tried_at: quota["tried_at"].as_u64(),
             again_at: quota["again_at"].as_u64(),
             waiting: quota["waiting"].as_u64().unwrap_or(0),
+            accounts: quota["accounts"]
+                .as_array()
+                .map(|accounts| accounts.iter().map(Room::of).collect())
+                .unwrap_or_default(),
+            continuing: text_of(&quota["continuing"]),
         })
     }
 
@@ -172,6 +300,11 @@ impl Wait {
     /// The detail while a try runs.
     pub fn trying(&self) -> String {
         self.named(TRYING.to_owned())
+    }
+
+    /// The detail while its work is about to go on on `there`.
+    pub fn continuing(&self, there: &str) -> String {
+        format!("continuing on {there}…")
     }
 
     fn named(&self, when: String) -> String {
@@ -310,6 +443,8 @@ pub struct AccountLine {
     pub who: String,
     /// `Sunday 27 December, 13:00`.
     pub when: String,
+    /// The accounts and the providers there are, the limited one first: where there is room left.
+    pub rooms: Vec<Room>,
 }
 
 /// What tells the limit `wait` is of from another: its account, its name and its reset. `None` for
@@ -364,6 +499,7 @@ pub fn account_lines(waiters: &[Waiter], clock: &Clock) -> Vec<AccountLine> {
             key,
             who,
             when,
+            rooms: wait.accounts.clone(),
         }
     });
     lines.collect()

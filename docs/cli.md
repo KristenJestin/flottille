@@ -1609,6 +1609,30 @@ $ flottille agent compact bd7ed8152969
 Compacting agent bd7ed8152969 now: `flottille watch` says agent.compacted when its new session is ready, or agent.compaction_failed and why.
 ```
 
+### `flottille agent continue <agent> --provider <provider> [--account <account>]`
+
+Has the work of a session at its usage limit go on in a new session, on another provider or another
+account (`agent.continue`, `docs/protocol.md`; `docs/design.md` §5.9): the new one starts from its
+summary and takes what waited for it, and the old one does nothing more by itself. `flottille agent
+show` lists where it can go on, each with the command that does it. An account is named, never chosen
+for you. `--json` prints `{"on"}`.
+
+```
+$ flottille agent continue bd7ed8152969 --provider claude --account home
+The work of agent bd7ed8152969 goes on on Claude · home: `flottille watch` says agent.went_on with its new session once its summary is written, or agent.continue_failed and why.
+```
+
+### `flottille agent waiting <agent>`
+
+Lists what came for a session or a bot while it waits at its usage limit, the oldest first
+(`agent.waiting`, `docs/protocol.md`). `--json` prints `{"waiting": [...], "more"}`.
+
+```
+$ flottille agent waiting bd7ed8152969
+11:04  Request: Your request 12 was allowed.
+12:15  Ada: Rebase on main before you merge, please.
+```
+
 ### `flottille agent resume <agent>`
 
 Starts an ended root again on its own session (`agent.resume`, `docs/protocol.md`): it is idle,

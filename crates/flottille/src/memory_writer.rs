@@ -711,6 +711,7 @@ async fn file(
                 provider: &writer.provider,
                 model: writer.model.as_deref(),
                 effort: writer.effort.as_deref(),
+                account: None,
             };
             let counted = crate::judge::Counted {
                 purpose: Purpose::Memory,

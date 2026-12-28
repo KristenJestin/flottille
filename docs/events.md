@@ -1294,7 +1294,37 @@ An agent's wait for its account's usage limit began, changed or ended (`docs/des
 | `resume` | While it waits: the user's choice for this session, `null` to follow the setting. |
 | `limited_at` | While it waits: when the provider said it. |
 | `again_at` | While it waits: when it tries again, for one refused alone, by no limit of its account's; else `null`. |
-| `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` (it was let go, and waits again if it is refused) or `the quota reset`. |
+| `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` (it was let go, and waits again if it is refused), `the quota reset` or `went on elsewhere` (`agent.went_on`). |
+
+#### `agent.continuing`
+
+The work of a session at its usage limit is about to go on elsewhere (`agent.continue`): its summary is
+written.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `on` | The account or the provider, as the user reads it: `Claude · home`. |
+
+#### `agent.went_on`
+
+It went on in another session, which took what waited: this one does nothing more by itself.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `to` | The new session. |
+| `on` | Where, as above. |
+| `took` | How many things that waited it took. |
+| `summary` | Whether it starts from a summary; else from the latest messages alone. |
+
+#### `agent.went_on_from`
+
+The same, of the new session: `from` is the first one, in place of `to`.
+
+#### `agent.continue_failed`
+
+It did not go on elsewhere, and waits as before: `agent`, `on`, and `reason`, why.
 
 #### `agent.compaction_failed`
 

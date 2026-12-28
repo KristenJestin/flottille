@@ -232,6 +232,15 @@ fn all(settings: &Settings) -> Vec<(String, Option<PathBuf>)> {
         .collect()
 }
 
+/// The accounts of this machine signed in, by name: their sign-in file is there, never opened.
+pub fn usable(settings: &Settings) -> Vec<String> {
+    all(settings)
+        .into_iter()
+        .filter(|(_, folder)| folder.as_deref().is_some_and(signed_in))
+        .map(|(name, _)| name)
+        .collect()
+}
+
 /// The accounts as `provider.list` gives them.
 pub fn listed(settings: &Settings) -> Value {
     let active = settings.active_account();
