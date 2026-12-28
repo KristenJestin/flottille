@@ -350,9 +350,17 @@ impl MemorySettings {
                 if asked == self.types_asked
                     && let Ok(answer) = answer
                 {
-                    self.kinds = Some(kinds_of(&answer));
-                    // A row's menu holds the type as it was: made again from what is read now.
-                    self.menus.clear();
+                    let now = kinds_of(&answer);
+                    let before = self.kinds.take().unwrap_or_default();
+                    // A row's menu is made again when what it offers changed; else it stays, open
+                    // as the user may have it.
+                    let offers = |kinds: &[Kind], name: &str| {
+                        let kind = kinds.iter().find(|kind| kind.name == name);
+                        kind.map(can_be_retired)
+                    };
+                    self.menus
+                        .retain(|name, _| offers(&before, name) == offers(&now, name));
+                    self.kinds = Some(now);
                     if let Some([name, _]) = self.unread_types.read(asked, cx) {
                         let mut kinds = self.kinds.iter().flatten();
                         if let Some(kind) = kinds.find(|kind| kind.name == name).cloned() {
@@ -1386,8 +1394,8 @@ impl MemorySettings {
     fn type_row(&mut self, kind: &Kind, cx: &mut Context<Self>) -> ListRow {
         let menu = {
             let (edit, retire) = (cx.entity().downgrade(), cx.entity().downgrade());
-            let (edited, retired) = (kind.clone(), kind.name.clone());
-            let built_in = kind.by == "built-in" || kind.retired;
+            let (edited, retired) = (kind.name.clone(), kind.name.clone());
+            let can_be_retired = can_be_retired(kind);
             menu_of(
                 &mut self.menus,
                 "memory-type",
@@ -1397,14 +1405,20 @@ impl MemorySettings {
                     let menu = menu.entry("memory-type-edit", "Edit", Some(Icon::Edit), {
                         let edited = edited.clone();
                         move |window, cx| {
-                            let edited = edited.clone();
-                            edit.update(cx, |this, cx| this.open_type(Some(edited), window, cx))
-                                .ok();
+                            edit.update(cx, |this, cx| {
+                                // As it was read last, not as it was when the menu was made.
+                                let mut kinds = this.kinds.iter().flatten();
+                                if let Some(kind) = kinds.find(|kind| kind.name == edited).cloned()
+                                {
+                                    this.open_type(Some(kind), window, cx);
+                                }
+                            })
+                            .ok();
                         }
                     });
-                    match built_in {
-                        true => menu,
-                        false => menu.danger("memory-type-retire", "Retire…", move |_, cx| {
+                    match can_be_retired {
+                        false => menu,
+                        true => menu.danger("memory-type-retire", "Retire…", move |_, cx| {
                             let retired = retired.clone();
                             retire
                                 .update(cx, |this, cx| {
@@ -1608,6 +1622,11 @@ impl MemorySettings {
             ))
             .into_any_element()
     }
+}
+
+/// Whether a type's menu offers to retire it: Flottille's own stay, and one retired is.
+fn can_be_retired(kind: &Kind) -> bool {
+    kind.by != "built-in" && !kind.retired
 }
 
 impl Render for MemorySettings {

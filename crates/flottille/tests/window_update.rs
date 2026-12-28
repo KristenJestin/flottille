@@ -8,9 +8,11 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::window_whats_new::{Kept, silent_releases};
 use common::User;
 use flottille_window::Shell;
 use flottille_window::shell::Selection;
@@ -38,13 +40,21 @@ fn window_from<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    window_on(user, Arc::new(user.connector_through(binary)), cx)
+}
+
+/// [`window`], its connections made by `connect`.
+fn window_on<'a>(
+    user: &User,
+    connect: flottille_window::link::Connect,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let env = Environment {
         os_release: user.path("os-release"),
         state_home: user.path("state"),
     };
     cx.update(|cx| flottille_window::init_with(env, cx));
-    let connect: flottille_window::link::Connect = Arc::new(user.connector_through(binary));
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(1280.), px(2400.)));
     (shell, cx)
@@ -214,6 +224,50 @@ fn the_version_section_and_the_top_bar_say_a_build_staged(cx: &mut TestAppContex
     until(&shell, cx, "the top bar says it", |cx| {
         label(cx, "update").as_deref() == Some("Ready: restart to update")
     });
+}
+
+/// #2189: Check now while the daemon checks already. The answer was made before that check failed
+/// and comes after: the section still says that it failed, not that it checks.
+#[gpui_kit::test]
+fn an_answer_older_than_the_check_s_end_does_not_take_it_back(cx: &mut TestAppContext) {
+    let (releases, hang_up) = silent_releases();
+    let user = User::new()
+        .with_update_check()
+        .with_env("FLOTTILLE_RELEASES", &releases);
+    let answer = Kept::of("update.check");
+    let (between, connector) = (answer.clone(), user.connector());
+    let (shell, cx) = window_on(&user, Arc::new(move || between.through(connector()?)), cx);
+    let section = shell.read_with(cx, |s, _| s.version().clone());
+    let says = |cx: &mut VisualTestContext| {
+        section.read_with(cx, |section, _| {
+            section
+                .shown()
+                .map(|shown| (shown.checking, shown.failed.is_some()))
+        })
+    };
+    until(&shell, cx, "the daemon checks", |cx| {
+        says(cx) == Some((true, false))
+    });
+    section.update(cx, |section, cx| section.check_now(cx));
+    until(&shell, cx, "the answer is made", |_| {
+        answer.came.load(Ordering::SeqCst)
+    });
+
+    hang_up.store(true, Ordering::SeqCst);
+    until(&shell, cx, "the check failed", |cx| {
+        says(cx) == Some((false, true))
+    });
+    answer.let_go.store(true, Ordering::SeqCst);
+    until(&shell, cx, "the answer comes", |_| {
+        answer.given.load(Ordering::SeqCst)
+    });
+    // Taken by the window: it may ask again.
+    let rounds = std::cell::Cell::new(0);
+    until(&shell, cx, "the window took it", |_| {
+        rounds.set(rounds.get() + 1);
+        rounds.get() > 40
+    });
+    assert_eq!(says(cx), Some((false, true)), "it still says so");
 }
 
 #[test]

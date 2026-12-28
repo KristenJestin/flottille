@@ -440,28 +440,36 @@ fn notes_that_cannot_be_fetched_are_said(cx: &mut TestAppContext) {
     assert!(visible(cx, "whats-new-again"));
 }
 
-/// Stands between the window and its daemon, and keeps the answer to `whatsnew.seen` until it is
-/// let go.
-#[derive(Default)]
-struct Kept {
+/// Stands between the window and its daemon, and keeps the answer to `method` until it is let go.
+pub(crate) struct Kept {
+    method: &'static str,
     /// The answer came, and waits.
-    came: AtomicBool,
-    let_go: AtomicBool,
+    pub(crate) came: AtomicBool,
+    pub(crate) let_go: AtomicBool,
     /// The window has it.
-    given: AtomicBool,
+    pub(crate) given: AtomicBool,
 }
 
 impl Kept {
+    pub(crate) fn of(method: &'static str) -> Arc<Kept> {
+        Arc::new(Kept {
+            method,
+            came: AtomicBool::new(false),
+            let_go: AtomicBool::new(false),
+            given: AtomicBool::new(false),
+        })
+    }
+
     /// A connection to `daemon` that goes through this.
-    fn through(self: &Arc<Self>, daemon: UnixStream) -> std::io::Result<UnixStream> {
+    pub(crate) fn through(self: &Arc<Self>, daemon: UnixStream) -> std::io::Result<UnixStream> {
         let (window, ours) = UnixStream::pair()?;
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
         let (asks, mut to_daemon) = (BufReader::new(ours.try_clone()?), daemon.try_clone()?);
-        let asked = seen.clone();
+        let (asked, method) = (seen.clone(), self.method);
         std::thread::spawn(move || {
             for line in asks.lines().map_while(Result::ok) {
                 let said: Value = serde_json::from_str(&line).unwrap_or_default();
-                if said["method"] == "whatsnew.seen" {
+                if said["method"] == method {
                     asked.lock().unwrap().push(said["id"].clone());
                 }
                 if writeln!(to_daemon, "{line}").is_err() {
@@ -494,11 +502,8 @@ impl Kept {
     }
 }
 
-/// #2346: What's new opened while its notes are read. The answer to its opening was made before
-/// the reading failed and comes after: the page still says that it failed.
-#[gpui_kit::test]
-fn an_answer_older_than_the_failure_does_not_take_it_back(cx: &mut TestAppContext) {
-    // The releases: a server that says nothing, then hangs up.
+/// The releases as a server that says nothing, then hangs up once the flag says so: their address.
+pub(crate) fn silent_releases() -> (String, Arc<AtomicBool>) {
     let releases = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = releases.local_addr().unwrap();
     let hang_up = Arc::new(AtomicBool::new(false));
@@ -511,11 +516,19 @@ fn an_answer_older_than_the_failure_does_not_take_it_back(cx: &mut TestAppContex
             drop(asked);
         }
     });
+    (format!("http://{address}/repos/o/r"), hang_up)
+}
+
+/// #2346: What's new opened while its notes are read. The answer to its opening was made before
+/// the reading failed and comes after: the page still says that it failed.
+#[gpui_kit::test]
+fn an_answer_older_than_the_failure_does_not_take_it_back(cx: &mut TestAppContext) {
+    let (releases, hang_up) = silent_releases();
     let user = User::new()
         .with_update_check()
-        .with_env("FLOTTILLE_RELEASES", &format!("http://{address}/repos/o/r"));
+        .with_env("FLOTTILLE_RELEASES", &releases);
     kept(&user, Some(SINCE), false, Value::Null);
-    let answer = Arc::new(Kept::default());
+    let answer = Kept::of("whatsnew.seen");
     let (between, connector) = (answer.clone(), user.connector());
     let (shell, cx) = window_through(&user, Arc::new(move || between.through(connector()?)), cx);
     until(&shell, cx, "the button appears", |cx| visible(cx, "update"));

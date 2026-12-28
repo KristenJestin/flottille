@@ -665,25 +665,31 @@ fn the_rows_needs_you_dot_comes_and_goes_with_its_question(cx: &mut TestAppConte
                 .unwrap();
         },
         |cx| {
-            // The question, as its page's conversation shows it.
-            let ask = shell
-                .read_with(cx, |s, cx| {
-                    s.main().read(cx).session_page().map(|page| {
-                        page.read(cx)
-                            .conversation()
-                            .read(cx)
-                            .blocks()
-                            .iter()
-                            .find_map(|block| match block {
-                                flottille_window::conversation::Block::Question { seq, .. } => {
-                                    Some(*seq)
-                                }
-                                _ => None,
-                            })
+            // The question, as its page's conversation shows it: the page reads it apart from the
+            // row, which may say it first.
+            let asked = |cx: &mut VisualTestContext| {
+                shell
+                    .read_with(cx, |s, cx| {
+                        s.main().read(cx).session_page().map(|page| {
+                            page.read(cx)
+                                .conversation()
+                                .read(cx)
+                                .blocks()
+                                .iter()
+                                .find_map(|block| match block {
+                                    flottille_window::conversation::Block::Question {
+                                        seq, ..
+                                    } => Some(*seq),
+                                    _ => None,
+                                })
+                        })
                     })
-                })
-                .flatten()
-                .expect("its question on its page");
+                    .flatten()
+            };
+            until(&shell, cx, "its question on its page", |cx| {
+                asked(cx).is_some()
+            });
+            let ask = asked(cx).unwrap();
             user.call(
                 "agent.answer",
                 json!({"agent": id, "question": ask, "answers": [{"choices": ["Merge"]}]}),
