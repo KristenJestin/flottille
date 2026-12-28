@@ -882,8 +882,15 @@ to update rather than refuse each other's frames without saying why.
   (`MachineMessage::Write`). It is answered at once `{"waits": "server is offline since 22:14"}`,
   and the window draws the message where it was written, marked `Queued · server is offline since
   22:14`, until its record comes. The client names its delivery (`agent.send {delivery}`,
-  `user-<hex>`): the record is known by it, and a message sent twice is stored once; the receiver
-  also serves each kept message once. A message whose pictures travel before it (an upload) cannot
+  `user-<hex>`): the record is known by it, and a message sent twice is stored once. **The
+  receiver serves each kept message once**, its restarts included (#2425): the number (nonce) of the
+  signed request goes into its store (`served_writes`) with the first event of what it changed, in the
+  same transaction, whatever the method, and is forgotten once the request can no longer come (30
+  days). One that comes again, its answer lost, does nothing and is answered as the first time: taken,
+  or refused with the same words. One that could not be served now (the store busy, the daemon
+  stopping) and changed nothing is sent again later. An extension's command typed as a message
+  (`/review`) is served once it is taken, and is then that machine's to do, a restart included
+  (`docs/extensions.md`, "Composer command", #2559). A message whose pictures travel before it (an upload) cannot
   wait and is refused, as anything else the user sends there is (an answer to a request, a new
   session), with since when. **The close of a session** ("One list of every machine") is kept the
   same way.
@@ -1235,6 +1242,7 @@ local child's work; nothing moves your branch.*
   are refused for it too, each in the same words as for a child here and naming its parent's
   machine: `agent.unqueue` and `agent.send_now` (a message its parent queued is its parent's to
   take back or send now), `agent.cancel`, `agent.rename`, `agent.quota_resume`,
+  `agent.quota_try`,
   `agent.reload_tools`, `agent.resume` (its session is not kept for the user), and `agent.mode`
   (its mode is its session's, set on the machine of its parent's session: no switch here sets it
   apart from its tree). `agent.pin` is refused for it in the same words as a child here (`only a
@@ -2106,8 +2114,18 @@ recreated.
   are no more than those in sight, as in the window), what they read staying in place. One that did
   not come is not asked again by itself: **Earlier messages**, a quiet button at the top, asks it. The thoughts and tool calls between two messages are one line (`3 steps`) until a tap
   unfolds them; a message that arrives unfolds and fades in, what the page held when it opened is
-  simply there. A picture sent in a message is read back (`agent.image`) and shown above its words,
-  a placeholder fading into it.
+  simply there. A picture sent in a message is read back (`agent.image`) and shown as a thumbnail
+  above its bubble, a placeholder fading into it. Its marker is a chip, `Image 1`, in the line where
+  the user put it (#2462), in a session's conversation as in a bot's: the core cuts the message there
+  as it does at its quotes (`parts` of an entry), only at the first marker of a number that has a
+  picture, one typed by hand staying text; the words around are drawn as they were written, as the
+  window draws them. A tap on the thumbnail, or on the chip, opens the picture over the whole screen:
+  it grows from its thumbnail when that is in sight, else from the chip. A bar says `Image 1 of 2`
+  and its name; one tap hides or shows it, a double tap zooms where it is and back, and the cross,
+  Back or a drag sends the picture back to its place. A rotation keeps it open. The last pictures
+  read (24 MiB) and their thumbnails (16 MiB, decoded aside from the thread that draws) are kept in
+  memory while the page is open: they open while the machine is off, where
+  one that was not read says why it does not.
   **A message is Markdown** (#1794), the user's and the agent's, drawn from the text the daemon
   sent (masked already, nothing else read): emphasis, code, lists, headings, quotes, links opened by
   the system's handler, tables and code blocks that scroll sideways, a code block with **Copy**. A
@@ -2236,7 +2254,10 @@ recreated.
   fill and ink move (`PANEL`) and Full's turns to the alarm colour; Send and Stop cross-fade; the
   attached pictures unfold in the composer and fold away; the menu's icon fades and scales in, its
   panel rises, the switch's track and thumb move (`PANEL`) and its row's fill fades when pressed,
-  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); a picture fades in once read; the page
+  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); a picture fades in once read,
+  its thumbnail and its chip sink when pressed (`PRESS`), the chip's fill fading (`HOVER`), and the
+  picture grows over the screen, goes back to its place and zooms as black fades in and out behind
+  it (`PANEL`), its bar fading; the page
   and the banner for a shared picture come in and out as Settings does.
 
 **Needs you, as built (#1443).** The bottom bar has its three destinations, each an icon and a
@@ -2290,7 +2311,7 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   (`agent.show`, `agent.tree`) and its tasks (`bot.tasks`), which `bot_task.changed` keeps: the
   conversation carries `bot`, `tasks` (the open ones the oldest first, then the history; each
   with its state said, its sessions and what each line says, `Sessions · 2 launched · 2 running`,
-  and `stuck_days` while it has not moved)
+  `stuck_days` while it has not moved, and `waits_for`, whom it waits for, which `said` says then)
   and `tasks_read`; its entries gain `task` (`bot.task_card`, drawn from the task as it is now) and
   `dropped` (`bot.task_dropped`'s line), what it told (`agent.told`, an `agent` entry of its own)
   and `work` (#2087): whether the entry is the bot's work, by the window's own rule
@@ -3804,7 +3825,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   it in the table of `protocol.md`, "The classes", which a test holds to the catalogue.
 - A launch is a method that may start an agent's process, marked in the catalogue
   (`flottille_protocol::LAUNCHES`): `agent.start` (and its old name `agent.run`), `agent.resume`,
-  `agent.quota_resume`, `spec.new` (which starts a writer when given an idea), `spec.from_ticket`,
+  `agent.quota_resume`, `agent.quota_try`, `spec.new` (which starts a writer when given an idea), `spec.from_ticket`,
   `spec.develop` and `review.start`. Aimed at a machine whose member is a `controller` or a
   `viewer`, it is refused by the machine that would carry it and by that machine itself
   (`refused: tablet is a controller: it runs no agent, a runner does`), in one check of

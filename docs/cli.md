@@ -254,7 +254,7 @@ and says them (Codex, Claude for its active account), what is used of each and w
 $ flottille provider list
 claude: enabled, its agents can run
 codex: enabled, its agents can run
-  5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on 28 Dec 2026, 09:00
+  5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets Monday 28 December, 09:00
 opencode: disabled
 Auto judge: claude (haiku), picked by Flottille: change it in Settings, or choose no judge there.
 New session mode: Auto.
@@ -1840,6 +1840,20 @@ the days after which a task of the bot's that has not moved wakes it, 1 to 30, 3
 past which it compacts at rest whatever its window, 20000 at least, 120000 until set
 (`docs/bots.md`, "Its compaction"). `--apart on` sets it apart from your other bots: it writes to
 none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots between them").
+
+### `flottille bot tasks <bot>`
+
+The bot's open tasks, one a line, in the order of its rail and in its words (`docs/bots.md`, "Its
+tasks"): its number, its title, its tickets and pull requests, and where it stands, or whom it waits
+for, what for and since when. `No open task.` when there is none. `--json` prints `bot.tasks`' answer,
+which holds the tasks done and dropped too.
+
+```
+$ flottille bot tasks Ada
+4  Pick the colours: Waiting for you
+7  Fix the login (ABC-12): In progress
+3  Ship the export (#12): Waits for Maya · review of #12, since 2026-12-26T14:05:00Z
+```
 
 ### `flottille bot listens [<bot>]`
 

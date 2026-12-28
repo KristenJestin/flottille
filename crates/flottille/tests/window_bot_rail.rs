@@ -715,6 +715,102 @@ fn the_tasks_are_ordered_waiting_stuck_in_progress_then_to_do(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_task_that_waits_for_someone_says_whom_and_not_in_progress(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let to_do = add(&mcp, "Write the docs");
+    let waits = add(&mcp, "Ship the export");
+    let whom = json!({"waits_for": ["Maya"], "why": "review of #12"});
+    update(&mcp, waits, whom.clone());
+    let in_progress = add(&mcp, "Fix the login");
+    update(&mcp, in_progress, json!({"state": "in_progress"}));
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    opened(&shell, cx, TASKS_HEADING);
+    let said = |id: u64| format!("bot-task-{id}-waits");
+    until(&shell, cx, "whom it waits for", |cx| {
+        label(cx, said(waits)).as_deref() == Some("Waits for Maya · review of #12")
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, task_state_id(waits)), "no state beside it");
+    assert_eq!(
+        label(cx, task_line_id(waits)).as_deref(),
+        Some("Ship the export · Waits for Maya · review of #12")
+    );
+    // The mark of a session that waits for someone.
+    let mark = page.read_with(cx, |p, cx| p.bot_task_list().read(cx).task_mark(waits, cx));
+    assert_eq!(mark, Some(flottille_window::state::AgentState::Blocked));
+    // After what is in progress, before what is to do.
+    let tops = [in_progress, waits, to_do].map(|id| top(cx, task_line_id(id)));
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+
+    // It goes on: the line folds away and its state is back.
+    let full = height(cx, said(waits));
+    update(&mcp, waits, json!({"state": "in_progress"}));
+    until(&shell, cx, "its state", |cx| {
+        label(cx, task_state_id(waits)).as_deref() == Some("In progress")
+    });
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height(cx, format!("bot-task-{waits}-waits-tip")));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it folds away: {heights:?}"
+    );
+    assert!(!present(cx, said(waits)));
+
+    // It waits for the user too: they come first.
+    update(&mcp, waits, whom);
+    update(&mcp, waits, json!({"state": "waiting_for_you"}));
+    until(&shell, cx, "the user first", |cx| {
+        label(cx, task_state_id(waits)).as_deref() == Some("Waiting for you")
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, said(waits)));
+    assert!(top(cx, task_line_id(waits)) < top(cx, task_line_id(in_progress)));
+}
+
+#[gpui_kit::test]
+fn the_names_a_task_waits_for_stay_whole_and_what_for_is_cut(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let why = "review of the export of the invoices, its tests and the docs that go with it";
+    let short = add(&mcp, "Ship the export");
+    update(&mcp, short, json!({"waits_for": ["Maya"], "why": why}));
+    let long = add(&mcp, "Fix the login");
+    let names = ["Maya Lindqvist", "Noor El Amrani", "Sam Oyelaran", "Ines"];
+    update(&mcp, long, json!({"waits_for": names, "why": why}));
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    opened(&shell, cx, TASKS_HEADING);
+    let part = |id: u64, part: &str| format!("bot-task-{id}-waits{part}");
+    until(&shell, cx, "whom they wait for", |cx| {
+        present(cx, part(short, "")) && present(cx, part(long, ""))
+    });
+    settle(&shell, cx);
+    for id in [short, long] {
+        let line = bounds_of(cx, task_line_id(id));
+        for held in ["-names", "-why"] {
+            let drawn = bounds_of(cx, part(id, held));
+            assert!(
+                f32::from(drawn.right()) <= f32::from(line.right()) + 0.5,
+                "{held} of {id}: {drawn:?} outside {line:?}"
+            );
+            assert!(f32::from(drawn.size.width) >= 60., "{held}: {drawn:?}");
+        }
+    }
+    // One line for one name, the words beside it; several names wrap, never cut.
+    let beside = bounds_of(cx, part(short, "-why"));
+    let name = bounds_of(cx, part(short, "-names"));
+    assert_eq!(beside.origin.y, name.origin.y);
+    let one = height(cx, part(short, "-names"));
+    assert!(height(cx, part(long, "-names")) > one * 1.5);
+    assert!((height(cx, part(long, "-why")) - one).abs() < 1.);
+}
+
+#[gpui_kit::test]
 fn a_task_done_is_not_in_the_rail(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);

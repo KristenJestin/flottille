@@ -352,7 +352,10 @@ Then nothing is touched unless:
   recorded one is still a local branch, it is checked the same way; Commits on no remote are no loss when the repository's forge says the
   branch's pull request is merged and every one of them is in the commit it merged (its head, as
   the forge gives it: GitHub's `headRefOid`, Bitbucket's source commit): a squash-merged branch
-  whose remote branch the forge deleted and a fetch pruned. Commits on no remote are no loss
+  whose remote branch the forge deleted and a fetch pruned. The recorded branch, left by a `git
+  switch`, is asked about the same way (#2626); a merged commit the clone does not have (the branch was
+  brought up to date on the forge before its merge) is fetched first, for 10 s at most, and one that
+  cannot be still refuses. Commits on no remote are no loss
   either when another local branch of the repository holds them: the branch is **integrated**,
   merged into or contained in that branch (`git merge-base --is-ancestor HEAD <branch>`, for
   each local branch but its own, by full ref name, and but a symbolic ref, which may point at its

@@ -940,6 +940,10 @@ pub enum Command {
         session: String,
         resume: bool,
     },
+    /// The session tries now, whose limit has no known reset (`agent.quota_try`).
+    QuotaTry {
+        session: String,
+    },
     /// Puts the session in Ask, Auto or Full (`ask`, `auto`, `full`): the user's alone to change.
     SetMode {
         session: String,
@@ -1988,6 +1992,11 @@ pub enum Outcome {
     /// The session's choice to resume at its quota's reset was taken, or the daemon refused with
     /// why.
     QuotaResumed {
+        session: String,
+        refused: Option<String>,
+    },
+    /// The session asked to try does, or the daemon refused with why.
+    QuotaTried {
         session: String,
         refused: Option<String>,
     },
@@ -5329,6 +5338,18 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::QuotaResumed { session, refused }
+        }
+        Command::QuotaTry { session } => {
+            let refused = match ask_alone(
+                connect,
+                "agent.quota_try",
+                json!({"agent": session}),
+                bounds.quick,
+            ) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::QuotaTried { session, refused }
         }
         Command::SetMode { session, mode } => {
             let refused = match ask_alone(

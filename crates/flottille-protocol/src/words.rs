@@ -576,8 +576,30 @@ pub const TASK_IN_THE_RAIL: &str = "in the rail";
 /// What the Agents section of a bot's rail says while none of its agents runs.
 pub const NO_AGENT: &str = "No agent running.";
 
+/// Whom a session or a task waits for, as a line says them: `Maya`, `Maya and Noor`, `Maya, Noor
+/// and Sam`.
+pub fn waited_for(by: &[String]) -> String {
+    match by {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What a row says of what waits for someone other than the user: `waits for Maya · review of #12`.
+pub fn waits_said(by: &[String], why: &str) -> String {
+    format!("waits for {} · {why}", waited_for(by))
+}
+
+/// The same in place of a task's state, on its card and in the rail (#2614): `Waits for Maya ·
+/// review of #12`.
+pub fn task_waits_said(by: &[String], why: &str) -> String {
+    format!("Waits for {} · {why}", waited_for(by))
+}
+
 /// An open task's state as the rail of its bot's page says it (`docs/bots.md`, "Its rail"): waiting
-/// for the user first, then how long it has not moved, then in progress, else to do.
+/// for the user first, then how long it has not moved, then in progress, else to do. One that waits
+/// for someone else says [`task_waits_said`] in its place.
 pub fn task_rail_state(state: &str, stuck_days: Option<u64>) -> String {
     match (state, stuck_days) {
         ("waiting_for_you", _) => "Waiting for you".to_owned(),
@@ -589,13 +611,15 @@ pub fn task_rail_state(state: &str, stuck_days: Option<u64>) -> String {
 }
 
 /// Where an open task stands in its bot's rail: what waits for the user first, then what does not
-/// move, what is in progress, and what is to do; the oldest first among equals.
-pub fn task_rail_rank(state: &str, stuck_days: Option<u64>) -> u8 {
+/// move, what is in progress, what waits for someone else (`waits`), and what is to do; the oldest
+/// first among equals.
+pub fn task_rail_rank(state: &str, stuck_days: Option<u64>, waits: bool) -> u8 {
     match (state, stuck_days) {
         ("waiting_for_you", _) => 0,
+        _ if waits => 3,
         (_, Some(_)) => 1,
         ("in_progress", None) => 2,
-        _ => 3,
+        _ => 4,
     }
 }
 
@@ -709,18 +733,27 @@ pub fn task_sessions_line<'a>(states: impl IntoIterator<Item = &'a str>) -> Stri
 /// `5-hour limit: 67% used`, `Weekly limit: 11% used`. When it resets is said after it, in the
 /// user's own time.
 pub fn limit_said(window: &serde_json::Value) -> Option<String> {
+    let used = window["used_percent"].as_u64()?;
+    let name = match limit_name(window["minutes"].as_u64()) {
+        Some(name) => format!("{name} limit"),
+        None => "Usage limit".to_owned(),
+    };
+    Some(format!("{name}: {used}% used"))
+}
+
+/// The name of a usage limit by the length of its window: `Weekly`, `5-hour`, `30-day`; `None` for
+/// a length not said.
+pub fn limit_name(minutes: Option<u64>) -> Option<String> {
     const HOUR: u64 = 60;
     const DAY: u64 = 24 * HOUR;
     const WEEK: u64 = 7 * DAY;
-    let used = window["used_percent"].as_u64()?;
-    let name = match window["minutes"].as_u64() {
-        None | Some(0) => "Usage limit".to_owned(),
-        Some(WEEK) => "Weekly limit".to_owned(),
-        Some(minutes) if minutes % DAY == 0 => format!("{}-day limit", minutes / DAY),
-        Some(minutes) if minutes % HOUR == 0 => format!("{}-hour limit", minutes / HOUR),
-        Some(minutes) => format!("{minutes}-minute limit"),
-    };
-    Some(format!("{name}: {used}% used"))
+    Some(match minutes? {
+        0 => return None,
+        WEEK => "Weekly".to_owned(),
+        minutes if minutes % DAY == 0 => format!("{}-day", minutes / DAY),
+        minutes if minutes % HOUR == 0 => format!("{}-hour", minutes / HOUR),
+        minutes => format!("{minutes}-minute"),
+    })
 }
 
 #[cfg(test)]
@@ -829,9 +862,37 @@ mod task_words {
             ("to_do", None),
         ]
         .into_iter()
-        .map(|(state, stuck)| task_rail_rank(state, stuck))
+        .map(|(state, stuck)| task_rail_rank(state, stuck, false))
         .collect();
-        assert_eq!(ranks, [0, 1, 2, 3]);
+        assert_eq!(ranks, [0, 1, 2, 4]);
+    }
+
+    #[test]
+    fn the_user_s_wait_comes_before_someone_else_s() {
+        assert_eq!(task_rail_rank("waiting_for_you", None, true), 0);
+        // After what is in progress, before what is to do.
+        assert_eq!(task_rail_rank("in_progress", None, true), 3);
+        assert_eq!(task_rail_rank("in_progress", Some(3), true), 3);
+    }
+
+    #[test]
+    fn whom_a_task_waits_for_is_said_as_a_session_s_row_does() {
+        let by = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        let one = by(&["Maya"]);
+        assert_eq!(
+            waits_said(&one, "review of #12"),
+            "waits for Maya · review of #12"
+        );
+        assert_eq!(
+            task_waits_said(&one, "review of #12"),
+            "Waits for Maya · review of #12"
+        );
+        assert_eq!(waited_for(&by(&["Maya", "Noor"])), "Maya and Noor");
+        assert_eq!(
+            waited_for(&by(&["Maya", "Noor", "Sam"])),
+            "Maya, Noor and Sam"
+        );
+        assert_eq!(waited_for(&[]), "");
     }
 
     #[test]

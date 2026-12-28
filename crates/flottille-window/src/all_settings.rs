@@ -1208,7 +1208,7 @@ impl AllSettings {
                 let this = this.downgrade();
                 let resume = Segmented::new(
                     "all-resume",
-                    "Resume when the quota resets",
+                    "Resume when a usage limit resets",
                     [("own", "Each machine's own"), ("on", "On"), ("off", "Off")],
                     chosen,
                 )

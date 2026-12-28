@@ -1135,6 +1135,15 @@ fn pin(paths: &Paths, agent: String, pinned: bool, json: bool) -> Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
+/// What an agent waits for at a usage limit, in the window's words: `Usage limit reached · Weekly ·
+/// resumes Sunday 27 December, 13:00`. `None` for one that does not wait.
+pub fn waits_said(agent: &Value) -> Option<String> {
+    let wait = flottille_protocol::usage_limits::Wait::of(&agent["quota"])?;
+    flottille_core::provider::on_this_clock(flottille_core::store::now_ms(), |clock| {
+        wait.said(clock)
+    })
+}
+
 fn show_text(shown: &Value) -> String {
     let agent = &shown["agent"];
     let mut out = format!(
@@ -1172,6 +1181,9 @@ fn show_text(shown: &Value) -> String {
     }
     if agent["pinned"] == true {
         out.push_str("  pinned: stays open, never closed for inactivity\n");
+    }
+    if let Some(waits) = waits_said(agent) {
+        out.push_str(&format!("  {waits}\n"));
     }
     if agent["tools_outdated"] == true {
         out.push_str(&format!("  {OUTDATED}\n"));

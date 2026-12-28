@@ -637,8 +637,24 @@ pub struct BotTask {
     /// The handoff of the last session its bot stopped before its work was done (#2077): what
     /// the next session for it is given. Written by Flottille alone, never by a change of the task.
     pub handoff: Option<TaskHandoff>,
+    /// Whom it waits for, other than the user (#2614): kept beside its state, `in_progress` then,
+    /// which is what a former build and a former client read.
+    pub waits_for: Option<TaskWait>,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+/// Whom a task waits for, what for and since when, as its bot said it: the names and the words are
+/// the bot's own, and Flottille keeps the time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskWait {
+    pub by: Vec<String>,
+    /// What for, in words: `review of #12`.
+    pub why: String,
+    pub since: u64,
+    /// The bot was told that it lasts: once for a wait. Written by the watch alone.
+    #[serde(default)]
+    pub told: bool,
 }
 
 /// What is kept of a task's proof that is no link (`docs/bots.md`, "Its tasks"): the file proved

@@ -2593,7 +2593,11 @@ fn leave_the_refs_of_a_fetch(user: &User, app: &std::path::Path) {
 
 /// Kills the daemon and starts it again.
 fn kill_and_restart(user: &User) {
-    let daemon = user.status()["pid"].as_u64().unwrap();
+    kill(user.status()["pid"].as_u64().unwrap());
+    user.status();
+}
+
+fn kill(daemon: u64) {
     // SAFETY: kill has no memory precondition.
     unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -2601,7 +2605,6 @@ fn kill_and_restart(user: &User) {
         assert!(Instant::now() < deadline, "the daemon did not die");
         std::thread::sleep(Duration::from_millis(20));
     }
-    user.status();
 }
 
 #[test]
@@ -3504,4 +3507,140 @@ fn a_review_whose_place_is_being_read_runs_until_it_is_told_and_no_other_starts(
     let all = reviews(&user, &session);
     assert_eq!(all.len(), 1, "{all:?}");
     assert_eq!(all[0]["state"], "failed", "{all:?}");
+}
+
+/// Where the daemon of [`command_user`] stops as it runs a composer command.
+const READ: &str = "held-review";
+const WRITTEN: &str = "held-launch";
+const DONE: &str = "held-command";
+
+fn command_user() -> User {
+    let mut user = user();
+    for (variable, file) in [
+        ("FLOTTILLE_TEST_HELD_REVIEW_FILE", READ),
+        ("FLOTTILLE_TEST_HELD_LAUNCH_FILE", WRITTEN),
+        ("FLOTTILLE_TEST_HELD_COMMAND_FILE", DONE),
+    ] {
+        let file = user.path(file);
+        user = user.with_env(variable, file.to_str().unwrap());
+    }
+    user
+}
+
+/// `command` typed in `session`, the daemon killed as it reaches `at`, then started again after
+/// `meanwhile`, and what it had begun ended.
+fn killed_as_it_runs(
+    user: &User,
+    (session, command): (&str, &str),
+    at: &str,
+    meanwhile: impl FnOnce(),
+) {
+    use std::io::Write;
+    let daemon = user.status()["pid"].as_u64().unwrap();
+    let held = user.path(at);
+    std::fs::write(&held, "").unwrap();
+    let mut client =
+        std::os::unix::net::UnixStream::connect(user.path("runtime/flottille/daemon.sock"))
+            .unwrap();
+    let params = json!({"agent": session, "message": command});
+    writeln!(
+        client,
+        "{}",
+        json!({"id": "1", "method": "agent.send", "params": params})
+    )
+    .unwrap();
+    eventually("the daemon there", || {
+        held.with_extension("reached").exists()
+    });
+    kill(daemon);
+    std::fs::remove_file(&held).unwrap();
+    meanwhile();
+    user.status();
+    let begun = "SELECT count(*) FROM deliveries WHERE state = 'begun'";
+    eventually("the command ended", || counted(user, begun) == 0);
+}
+
+fn counted(user: &User, query: &str) -> u64 {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    store.query_row(query, [], |row| row.get(0)).unwrap()
+}
+
+/// One review of the session runs, with one lead, and nothing says that it was not done.
+fn one_runs(user: &User, session: &str) {
+    let running = reviews(user, session)
+        .iter()
+        .filter(|review| review["state"] == "running")
+        .count();
+    assert_eq!(running, 1, "{:?}", reviews(user, session));
+    let leads = "SELECT count(*) FROM agents WHERE parent IS NOT NULL";
+    assert_eq!(counted(user, leads), 1);
+    assert_eq!(counted(user, UNDONE), 0);
+}
+
+const UNDONE: &str = "SELECT count(*) FROM deliveries WHERE id LIKE 'undone-%'";
+
+#[test]
+fn a_review_typed_as_the_daemon_restarts_is_started_once() {
+    let user = command_user();
+    let (session, _) = changed_session(&user);
+
+    killed_as_it_runs(&user, (&session, "/review"), READ, || {});
+
+    one_runs(&user, &session);
+}
+
+#[test]
+fn a_restart_between_a_review_s_record_and_its_lead_starts_it_once() {
+    let user = command_user();
+    let (session, _) = changed_session(&user);
+
+    killed_as_it_runs(&user, (&session, "/review"), WRITTEN, || {});
+
+    one_runs(&user, &session);
+}
+
+#[test]
+fn a_review_whose_lead_was_made_is_not_started_again() {
+    let user = command_user();
+    let (session, _) = changed_session(&user);
+
+    killed_as_it_runs(&user, (&session, "/review"), DONE, || {});
+
+    one_runs(&user, &session);
+    assert_eq!(reviews(&user, &session).len(), 1);
+}
+
+#[test]
+fn a_review_that_cannot_be_started_again_is_said_in_its_conversation() {
+    let user = command_user();
+    let folder = project(&user);
+    change(&user, &folder);
+    let (session, _) = session(&user);
+
+    killed_as_it_runs(&user, (&session, "/review"), READ, || {
+        user.git(&folder, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    });
+
+    prompted(
+        &user,
+        &[
+            "The user typed /review.",
+            "nothing to review",
+            "It was not done",
+        ],
+    );
+    assert!(reviews(&user, &session).is_empty());
+}
+
+#[test]
+fn a_review_stopped_as_the_daemon_restarts_is_not_said_to_have_had_nothing_to_stop() {
+    let user = command_user();
+    let (session, _) = changed_session(&user);
+    start(&user, &session);
+
+    killed_as_it_runs(&user, (&session, "/stop-review"), DONE, || {});
+
+    assert_eq!(reviews(&user, &session)[0]["state"], "stopped");
+    assert_eq!(counted(&user, UNDONE), 0);
 }

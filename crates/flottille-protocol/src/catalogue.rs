@@ -269,6 +269,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("agent.stop", Drive),
     ("agent.resume", Drive),
     ("agent.quota_resume", Drive),
+    ("agent.quota_try", Drive),
     ("agent.reload_tools", Drive),
     ("agent.compact", Drive),
     ("agent.rename", Drive),
@@ -380,12 +381,13 @@ pub const METHODS: &[(&str, Class)] = &[
 
 /// The methods that start an agent's process (`docs/remote.md`, "Roles"): a machine whose member
 /// is no runner runs no agent, so it refuses them. Each may start one: `spec.new` when it is
-/// given an idea, `agent.quota_resume` when the reset comes.
+/// given an idea, `agent.quota_resume` when the reset comes, `agent.quota_try` at once.
 pub const LAUNCHES: &[&str] = &[
     "agent.start",
     "agent.run",
     "agent.resume",
     "agent.quota_resume",
+    "agent.quota_try",
     "spec.new",
     "spec.from_ticket",
     "spec.develop",
@@ -500,6 +502,7 @@ mod tests {
             "agent.run",
             "agent.resume",
             "agent.quota_resume",
+            "agent.quota_try",
             "spec.new",
             "spec.from_ticket",
             "spec.develop",

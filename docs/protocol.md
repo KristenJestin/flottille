@@ -375,6 +375,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.stop` | drive |
 | `agent.resume` | drive |
 | `agent.quota_resume` | drive |
+| `agent.quota_try` | drive |
 | `agent.reload_tools` | drive |
 | `agent.compact` | drive |
 | `agent.rename` | drive |
@@ -3192,7 +3193,23 @@ agent pins a session.
 
 `{"agent", "resume"}`: whether this session, which waits for its quota's reset, is resumed at it
 (`docs/design.md` §5.9), whatever the setting says. Answers `{"quota"}` as `agent.show` says it,
-and emits `agent.quota`. Refused for a session that does not wait and for a child.
+and emits `agent.quota`. Refused for a session that does not wait and for a child. A bot's page asks
+it too, and `agent.quota_try`.
+
+`quota` of `agent.show`, `agent.list`, `agent.tree` and of a bot is null for one that does not wait,
+else `reset_at` (null when it is not known), `sentence`, what its provider says to do when there is no
+reset to wait for (null otherwise), `resume`, whether it goes on by itself then, `limited_at`,
+`limit`, the limit's name (`Weekly`, `5-hour`, `Opus`; null when it is not known), `account`, the
+account it is of (`Claude`, `Claude · work`), `tried_at`, when its last try was refused, `again_at`,
+when one refused alone tries again, and `waiting`, how many things came for it meanwhile, the user's
+messages aside. `limit_near`, on a session's line only while there is one, is the window of its account used the
+most, from 90%: `limit`, `used` (percent), `reset_at`, `account`.
+
+#### `agent.quota_try`
+
+`{"agent"}`: this session, which waits at a usage limit, tries now with what waits for it, in one turn
+(`docs/design.md` §5.9). Answers `{}`; refused again, it waits on. Refused for a session that does not
+wait and for a child.
 
 #### `agent.options`
 
@@ -4027,7 +4044,7 @@ not offered is absent, and `{}` is only opened:
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
 | `dropped` | `An agent on another machine keeps its mode` | which, the mode and why (`remote.mode_waiting`) | it took its tree's mode, ended, or its machine was removed (`remote.mode_settled`) |
 | `limit` | `GitHub's limit is reached until 22:40` | that what was read last is shown | nothing waits any more (`forge.limit_over`); one that comes back within the hour is waiting and unread again |
-| `usage_limit` | `Claude's usage limit is reached, it resets on 27 Dec 2026, 13:00` | what its sessions do then; `resets_at`, the reset (ms) while it is known, for the client to say in its user's zone | the limit is over (`provider.limit_over`) |
+| `usage_limit` | `Claude's usage limit is reached, it resets Sunday 27 December, 13:00` | what its sessions do then; `resets_at`, the reset (ms) while it is known, for the client to say in its user's zone | the limit is over (`provider.limit_over`) |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 
@@ -4264,8 +4281,8 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pulls", "tickets", "watches", "proof", "proof_file", "reason", "handoff", "stuck_days", "created_at",
-"updated_at"}`; `proof` is what proves it done, a link or the words that say it (`logo.svg`, `Report of
+"pulls", "tickets", "watches", "proof", "proof_file", "reason", "handoff", "waits_for",
+"stuck_days", "created_at", "updated_at"}`; `proof` is what proves it done, a link or the words that say it (`logo.svg`, `Report of
 «Login»`), and `proof_file` the file kept of one that is no link, `null` otherwise: `{"shown",
 "name"}`, `shown` what `agent.file` serves it by and `name` its name (`docs/bots.md`, "Its tasks"); `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
 them, in that order, and `watches` the bot's subscriptions that belong to it (`{"id", "source",
@@ -4274,7 +4291,10 @@ request or a ticket says what it follows, `kind` `pull` or `ticket` and its `key
 the window opens; `docs/bots.md`, "Its tasks");
 `handoff` is what the last session its bot stopped before its work was done left it, `null` when
 none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
-"at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is
+"at"}`, `docs/bots.md`, "A stopped task's handoff"); `waits_for`
+is whom it waits for other than the user, `null` when nobody: `{"by": ["Maya"], "why": "review of #12",
+"since"}`, as a session's `blocked` says it (`since` in milliseconds), the `state` staying `in_progress`, or
+`waiting_for_you` when it waits for the user too; a daemon of before leaves it out; `stuck_days` is
 the days it had not moved when its bot was last woken for it, while it still has not (`Stuck
 6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
 `{"id", "title", "state", "needs_you", "machine", "project", "model", "pull_request", "ticket"}`,

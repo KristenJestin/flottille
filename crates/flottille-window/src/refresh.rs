@@ -107,7 +107,6 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "agent.options_taken",
             "agent.pinned",
             "agent.prompted",
-            "agent.quota",
             "agent.released",
             "agent.reported",
             "agent.started",
@@ -117,6 +116,8 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "connection.browser",
         ],
     ),
+    // A bot's row says its wait as a session's does.
+    (AGENTS.and(BOTS), &["agent.quota"]),
     // A run of a routine is an agent.
     (
         AGENTS.and(ROUTINES),

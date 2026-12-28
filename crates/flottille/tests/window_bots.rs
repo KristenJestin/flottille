@@ -383,12 +383,7 @@ fn the_bots_page_has_no_mode_model_or_compaction_control(cx: &mut TestAppContext
     until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(&shell, cx);
 
-    for control in [
-        "reply-mode",
-        "reply-model",
-        "reply-compact-shown",
-        "reply-quota-shown",
-    ] {
+    for control in ["reply-mode", "reply-model", "reply-compact"] {
         assert!(!present(cx, control), "{control} on the bot's page");
     }
     assert!(!present(cx, "session-older-tools"));

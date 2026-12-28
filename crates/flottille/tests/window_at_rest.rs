@@ -492,6 +492,32 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_settings_with_its_routines(cx: &m
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_session_at_its_usage_limit(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "hello", "do": [
+        {"update": {"sessionUpdate": "session_info_update", "_meta": {"jetbrains": {"air":
+            {"sessionFailure": {"severity": "error", "category": "limit",
+                "message": "You've hit your weekly limit · resets whenever"}}}}}}]}]}));
+    let id = idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "the bar says it", |cx| {
+        cx.update(|window, _| window.try_find("limit-bar").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_pinned_session(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let id = idle_session(&user);
