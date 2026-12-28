@@ -1489,3 +1489,24 @@ fn a_turn_of_the_compactor_is_counted_as_compaction() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_session_has_the_list_of_its_documents_in_its_new_context() {
+    let user = user();
+    let (agent, mcp) = session_with_mcp(&user, "read the plan AFTER");
+    eventually("its first turn", || turns_ended(&user, &agent) == 1);
+    let handed = mcp.call(
+        "document",
+        json!({"action": "hand", "title": "Release plan", "text": "We ship on Friday."}),
+    );
+    assert!(!handed.error, "{}", handed.text);
+
+    send(&user, &agent, "add the login page FULL");
+    eventually("the compaction", || !compacted(&user, &agent).is_empty());
+    let new = |prompt: &String| prompt.contains("<earlier_conversation_summary>");
+    eventually("the new session", || prompts(&user).iter().any(new));
+
+    let opened = prompts(&user).into_iter().find(new).unwrap();
+    assert!(opened.contains("<documents>"), "{opened}");
+    assert!(opened.contains("Release plan"), "{opened}");
+}

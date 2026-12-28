@@ -1529,6 +1529,7 @@ fn opened(
         body.push_str("\n\nYour latest messages, word for word, oldest first:\n\n");
         body.push_str(&latest.join("\n\n"));
     }
+    body.push_str(&crate::documents::held(daemon, agent));
     body.push_str(
         "\n\nNothing is asked of you now: answer this message in one line, and go on with the \
          next one.",

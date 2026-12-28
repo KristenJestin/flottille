@@ -170,6 +170,7 @@ fn the_exact_claude_code_options_are_sent() {
         "setup",
         "project",
         "routine",
+        "document",
         "wake",
         "report",
         "ask",

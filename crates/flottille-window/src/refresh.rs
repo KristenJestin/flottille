@@ -198,14 +198,15 @@ const TOUCHES: &[(Lists, &[&str])] = &[
         ],
     ),
     // No list the shell reads says them: a conversation's pieces and tool calls are many, and the
-    // session page follows them itself; the settings, the items and the memory are read by their own
-    // pages; a bot's state is judged apart (`Seen::face_alone`).
+    // session page follows them itself; the settings, the items, the documents and the memory are read
+    // by their own pages; a bot's state is judged apart (`Seen::face_alone`).
     (
         NONE,
         &[
             "about.changed",
             "agent.cache_expired",
             "agent.compaction_cut",
+            "agent.document_handed",
             "agent.gate_mode_changed",
             "agent.handoff_asked",
             "agent.handoff_ended",
@@ -262,6 +263,7 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "delivery.queued",
             "developer.changed",
             "developer.reported",
+            "document.changed",
             "exception.granted",
             "exception.withdrawn",
             "extension.changed",
