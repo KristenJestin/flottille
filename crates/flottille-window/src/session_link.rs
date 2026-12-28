@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flottille_protocol::Event;
-use flottille_protocol::usage_limits::{Near, Wait};
+use flottille_protocol::usage_limits::{Near, Room, Wait};
 use serde_json::{Value, json};
 
 use crate::actions::{Changes, RepositoryStatus};
@@ -89,6 +89,8 @@ pub struct TreeAgent {
     pub tidying: Option<bool>,
     /// The root waits for its quota's reset (`docs/design.md` §5.9).
     pub quota: Option<Wait>,
+    /// Where it may run, the one it is on first: empty while there is no choice.
+    pub places: Vec<Room>,
     /// The usage limit of its account it comes near.
     pub limit_near: Option<Near>,
     /// What the parts of Flottille the user can turn off say of it, each under its name.
@@ -208,7 +210,8 @@ impl TreeAgent {
             tidying: agent["tidying"]
                 .is_object()
                 .then(|| agent["tidying"]["holds"] == true),
-            quota: Wait::of(&agent["quota"]),
+            quota: Wait::of_line(agent),
+            places: Room::list(agent),
             limit_near: Near::of(&agent["limit_near"]),
             led_by: text(&agent["led_by"]),
             lasting: false,
@@ -829,6 +832,9 @@ const TREE_EVENTS: &[&str] = &[
     "agent.compacted",
     // The session waits for its quota's reset, or no longer does.
     "agent.quota",
+    // Where it runs is about to change, or did.
+    "agent.account_pending",
+    "agent.account_changed",
     "agent.compaction_failed",
     // A bot tidies its memory, or no longer does: its composer says it.
     "bot.tidying",
@@ -1620,6 +1626,10 @@ impl Link {
                     .is_some_and(|p| followed.contains(p))
             {
                 followed.insert(agent.to_owned());
+            }
+            // Where the session may run is on its line.
+            if name == "provider.accounts_changed" {
+                stale.mark(true, false, false, false);
             }
             if !ours {
                 continue;

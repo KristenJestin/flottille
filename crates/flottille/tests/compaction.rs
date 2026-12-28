@@ -358,6 +358,26 @@ fn a_compacted_agent_keeps_its_id_children_subscriptions_and_pending_deliveries(
 }
 
 #[test]
+fn a_second_compaction_is_given_the_first_words_said_after_the_first() {
+    let user = user();
+    let agent = session(&user, "add the login page FULL");
+    eventually("the compaction", || compacted(&user, &agent).len() == 1);
+    // A turn of words alone, the first of its new session.
+    eventually("its first turn there", || turns_ended(&user, &agent) == 2);
+
+    user.call("agent.compact", json!({"agent": agent})).unwrap();
+
+    eventually("the second", || compactor_prompts(&user).len() == 2);
+    let asked = compactor_prompts(&user).pop().unwrap();
+    let since = asked.split("<transcript>").nth(1).unwrap();
+    assert!(since.contains("Picking up."), "{asked}");
+    assert!(
+        !since.contains("src/login.rs"),
+        "summarised already: {asked}"
+    );
+}
+
+#[test]
 fn the_new_session_gets_the_brief_the_summary_and_the_latest_messages() {
     let user = user();
     let agent = session(&user, "add the login page FULL");

@@ -1,5 +1,5 @@
 //! The scenarios of #2259 for what starts by itself or by an agent, with nobody there to see it
-//! frozen: a routine's run, a session Specs starts, what a tool reads once its call has arrived,
+//! frozen: a routine's run, what a tool reads once its call has arrived,
 //! the end of a led session's turn. A folder of the user's that never answers holds that alone.
 //! What never answers is a FIFO no one writes, in the place of a file it reads.
 

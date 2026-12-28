@@ -107,7 +107,11 @@ gpui_kit::assets::icon_assets!(
         Eye,
         EyeOff,
         ArrowRight,
-        Gauge
+        Gauge,
+        CircleUserRound,
+        ArrowRightLeft,
+        UsersRound,
+        Route
     ]
 );
 

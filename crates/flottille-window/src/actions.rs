@@ -944,6 +944,17 @@ pub enum Command {
     QuotaTry {
         session: String,
     },
+    /// The session goes on on `account` of `provider` (`agent.account`; no account for a provider
+    /// that has one).
+    GoOn {
+        session: String,
+        provider: String,
+        account: String,
+    },
+    /// What came for the session while it waits at its limit (`agent.waiting`).
+    Waiting {
+        session: String,
+    },
     /// Puts the session in Ask, Auto or Full (`ask`, `auto`, `full`): the user's alone to change.
     SetMode {
         session: String,
@@ -1367,6 +1378,15 @@ pub struct Changes {
     pub removed: u64,
     /// The daemon stopped reading new files: there are more lines than said.
     pub capped: bool,
+}
+
+/// When a session goes on where the user chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    Now,
+    NextTurn,
+    /// It is there already: a change that was to come is given up.
+    Stays,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2000,6 +2020,17 @@ pub enum Outcome {
     QuotaTried {
         session: String,
         refused: Option<String>,
+    },
+    /// Where the session goes on, as the user reads it, and when: at once, with its next turn, or not
+    /// at all, being there; or the daemon refused with why.
+    GoesOn {
+        session: String,
+        went: Result<(String, Goes), String>,
+    },
+    /// What waits for the session, or why it was not read.
+    WaitingRead {
+        session: String,
+        read: Result<Vec<flottille_protocol::usage_limits::Waiting>, String>,
     },
     /// The session's mode was changed, or the daemon refused with why.
     ModeSet {
@@ -5351,6 +5382,39 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::QuotaTried { session, refused }
+        }
+        Command::GoOn {
+            session,
+            provider,
+            account,
+        } => {
+            let mut asked = json!({"agent": session, "provider": provider});
+            if !account.is_empty() {
+                asked["account"] = json!(account);
+            }
+            let went = ask_alone(connect, "agent.account", asked, bounds.quick);
+            let went = went.and_then(|answer| answer).map(|answer| {
+                let goes = match (answer["changes"] == true, answer["now"] == true) {
+                    (false, _) => Goes::Stays,
+                    (true, true) => Goes::Now,
+                    (true, false) => Goes::NextTurn,
+                };
+                (answer["on"].as_str().unwrap_or_default().to_owned(), goes)
+            });
+            Outcome::GoesOn { session, went }
+        }
+        Command::Waiting { session } => {
+            let read = ask_alone(
+                connect,
+                "agent.waiting",
+                json!({"agent": session}),
+                bounds.quick,
+            );
+            let read = read.and_then(|answer| answer);
+            Outcome::WaitingRead {
+                session,
+                read: read.map(|answer| flottille_protocol::usage_limits::Waiting::list(&answer)),
+            }
         }
         Command::SetMode { session, mode } => {
             let refused = match ask_alone(

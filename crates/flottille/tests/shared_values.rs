@@ -1,6 +1,6 @@
 //! Settings for all machines, the guidance and the rest of "Shared, personal" (#1461, #1525,
 //! `docs/remote.md`, "Settings for all machines"): the rules for every project, the judge's, the
-//! compaction's and Review's guidance, long tool results, Specs' language and mode, the automatic
+//! compaction's and Review's guidance, long tool results, the automatic
 //! subscriptions, Review's passes and the shade. Each is a value of all machines as the settings a
 //! machine often overrides are (#1514): `settings.share {values}` signed by the user's device on
 //! one machine, kept by the hub without reading it, read on every machine under that machine's

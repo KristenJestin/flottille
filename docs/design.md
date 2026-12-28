@@ -135,7 +135,7 @@ Flottille is an ACP client. Each agent session is one process speaking ACP on st
   Codex"). Gemini CLI speaks ACP natively too.
 
 Each is a provider, an entry of its own in the daemon; which are enabled is the user's
-(`providers.toml`), and each agent runs on one for life (`docs/agents.md`, "Providers"). The
+(`providers.toml`), and each agent runs on one (`docs/agents.md`, "Providers"), a session's until the user gives it another (§5.9). The
 daemon reads the models of each enabled provider whose program is there, in the background and
 without a prompt (Codex's `model/list` with no thread; Claude's and OpenCode's agent started as
 for a session, with no user message): at the daemon's start, when the provider is enabled, and
@@ -763,18 +763,34 @@ agent. Each machine keeps the limits of the accounts it runs on, by the same cod
 ink of what waits, never of what needs the user. The limit has its name (`Weekly`, `5-hour`, `Opus`)
 from its provider's words, else from the window that was full. `Don't resume` turns to `Resume at
 the reset`, the bar then drawn quiet, and its "⋯" leads to the setting, a bot's also to its account while there is
-another (`docs/bots.md`, "Its account"): changing it ends the wait. With no known reset it says
+another (`docs/bots.md`, "Its account"): changing it ends the wait; a session's names where else it can go on (below). With no known reset it says
 so (`reset time unknown`, `still reached at 12:17` after a try) and offers `Try now`
-(`agent.quota_try`), which tries at once with what waits; a refusal that is no limit of the account's
+(`agent.quota_try`; not of a machine of before 0.7.7, which has no such method), which tries at once with what waits; a refusal that is no limit of the account's
 says when it tries again. When the provider's words are no reset to wait for (`Your org is out of
 usage · add funds to continue`), they are said in place of `reset time unknown`: only they say what to
 do. A try is said while it runs (`trying…`); once the limit is over the bar says
 it for a moment (`The limit has reset`, `Limit lifted early`), then folds away. Over it, what came
 meanwhile is counted (`3 things wait for it`).
 
-Where there is no bar, it is said too: `agent show`, and the end of a turn `agent send --follow` and
-`agent run` print, in the bar's words; the phone's conversation, by the line below, with the provider's
-sentence when there is no reset. What is shown says `tomorrow` on the reader's day: the window says it
+**The same session goes on elsewhere** (#2573): the bar's "⋯" has `Continue on Claude · home`, one entry
+for each other account signed in on its machine and each provider ready there, its own limit not reached,
+with how much of it is used (`38% used`, `usage not known yet` until a session on it said it). Chosen, the
+wait ends: a new session of that provider takes over behind the same page, with what the limit refused and what waited,
+once, pictures and files with them (`docs/agents.md`, "A change of account"). The bar says
+`continuing on Claude · home…` until it is there, a restart in between included, and a line of the conversation
+says `Continues on Claude · home`. The session's own menu has the same entries with no limit reached: it goes there
+with its next turn, and `Stay on Claude` gives that up. Its page says where it runs, or why it does not go there yet (`Claude · home · not signed in`). Only the user asks it
+(`agent.account`, `flottille agent account`), for a session of any machine; an account is named, never chosen for them. A
+child stays where it started, and goes with its parent's end.
+
+**What waits can be read**: `3 things wait for it` unfolds to who each is from, its first words and when it
+came (`agent.waiting`). **The account's line in the sidebar unfolds** to the usage of every account and provider of its machine,
+the limited one first. A usage is what the last session on that account said since Flottille started, never
+a sign-in read for it.
+
+The phone has the same bar (#2575, `docs/remote.md`, "The Android app"): what it says and when is decided
+once (`flottille_protocol::limit_bar`). Where there is no bar, it is said too: `agent show`, and the end of
+a turn `agent send --follow` and `agent run` print, in the bar's words. What is shown says `tomorrow` on the reader's day: the window says it
 again when its day changes. What is stored (the notification) has the whole date.
 
 The provider's own sentence is not shown as the agent's words. The conversation keeps the moment,
@@ -784,7 +800,8 @@ a message of the user's refused meanwhile says under it `Waits for the reset`. T
 the top of the sidebar (`Claude · weekly limit`, `6 sessions and Ada resume`, `Sunday 27 December,
 13:00`), and each row keeps its mark alone. From 90% of a window used, one quiet line says it over the
 composer (`92% of the weekly limit used · resets …`, `limit_near`); closed, it is for every session of
-the account until that reset (another account of the same name, on another machine, has another). The words are `flottille_protocol::usage_limits`', the same for
+the account until that reset (another account of the same name, on another machine, has another), in
+the windows of that machine; the phone keeps its own. The words are `flottille_protocol::usage_limits`', the same for
 every client.
 
 ### 5.10 Routines

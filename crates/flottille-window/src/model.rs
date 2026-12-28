@@ -7,7 +7,7 @@ use crate::state::AgentState;
 use flottille_core::workspace::{Action, FetchOutcome, Step, StepState, Workspace as Record};
 use flottille_protocol::offers::Offers;
 use flottille_protocol::titles::{self, title_of};
-use flottille_protocol::usage_limits::{self, AccountLine, Clock, Wait, Waiter};
+use flottille_protocol::usage_limits::{self, AccountLine, Clock, Room, Wait, Waiter};
 use serde_json::{Value, json};
 
 /// Everything the shell draws, as one fresh read of the daemon gives it.
@@ -313,7 +313,7 @@ impl Snapshot {
                 && let Some(wait) = &session.quota
             {
                 session.mark_said = wait.said(clock);
-                session.waits = match gathered(&self.limits, wait) {
+                session.waits = match usage_limits::gathered(&self.limits, wait) {
                     true => String::new(),
                     false => wait.row(clock),
                 };
@@ -324,7 +324,7 @@ impl Snapshot {
     /// What the row of `bot` says of its wait at a usage limit, while no line says it for several.
     pub fn bot_waits(&self, bot: &Bot, clock: &Clock) -> Option<String> {
         let wait = bot.quota.as_ref().filter(|_| !bot.off())?;
-        (!gathered(&self.limits, wait)).then(|| wait.row(clock))
+        (!usage_limits::gathered(&self.limits, wait)).then(|| wait.row(clock))
     }
 
     /// Takes the bots as `bot.list` answered them.
@@ -350,11 +350,6 @@ impl Snapshot {
                 _ => false,
             })
     }
-}
-
-/// Whether one of `lines` says `wait` for all that wait on its limit.
-fn gathered(lines: &[AccountLine], wait: &Wait) -> bool {
-    usage_limits::limit_key(wait).is_some_and(|key| lines.iter().any(|line| line.key == key))
 }
 
 /// A project with no settings file that the daemon still holds something of.
@@ -814,6 +809,8 @@ pub struct Session {
     pub blocked: Option<Blocked>,
     /// It waits for its account's usage limit to be over.
     pub quota: Option<Wait>,
+    /// Where it may run, the one it is on first: empty while there is no choice.
+    pub places: Vec<Room>,
     /// What it is about, as the daemon derives it: `None` while it held nothing.
     pub subject: Option<Subject>,
     /// The last run it followed ended red, as its tree's line says it (`run`).
@@ -1699,6 +1696,8 @@ struct Carried {
     waiting: Option<(String, String)>,
     /// Its wait at a usage limit.
     quota: Option<Wait>,
+    /// Where it may run.
+    places: Vec<Room>,
 }
 
 impl Carried {
@@ -1769,6 +1768,7 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
         run_red: session.run_red,
         renamed: session.renamed,
         quota: session.quota,
+        places: session.places,
     })
     .unwrap_or_default()
 }
@@ -1952,7 +1952,7 @@ impl Snapshot {
                 // Between turns, it waits for its quota's reset.
                 // A row of another machine says no state: its list does, and an off one shows none.
                 let quota = (agent["state"].is_null() || agent["state"] == "idle")
-                    .then(|| Wait::of(&agent["quota"]))
+                    .then(|| Wait::of_line(agent))
                     .flatten();
                 // At rest, it waits on a person (`blocked`, as the daemon derives it).
                 let blocked = Blocked::of(&agent["blocked"]).filter(|_| !ended(agent));
@@ -2049,6 +2049,7 @@ impl Snapshot {
                     child: false,
                     blocked: blocked.filter(|_| mark == Some(AgentState::Blocked)),
                     quota,
+                    places: Room::list(agent),
                     subject: Subject::of(&agent["subject"]),
                     run_red: agent["run"]["result"]
                         .as_str()
@@ -2292,6 +2293,7 @@ impl Snapshot {
                 child_of: None,
                 blocked: None,
                 quota: None,
+                places: Vec::new(),
                 subject: None,
                 run_red: false,
                 ..session.clone()
@@ -2420,6 +2422,7 @@ impl Snapshot {
                 child: launched.kind == "child",
                 blocked,
                 quota: there.quota.filter(|_| online),
+                places: if online { there.places } else { Vec::new() },
                 subject: there.subject,
                 run_red: there.run_red,
                 renamed: there.renamed,
@@ -2570,6 +2573,10 @@ impl Snapshot {
                         child: false,
                         blocked,
                         quota: there.quota.filter(|_| off.is_none()),
+                        places: match off {
+                            None => there.places,
+                            Some(_) => Vec::new(),
+                        },
                         subject: there.subject,
                         run_red: there.run_red,
                         renamed: there.renamed,
@@ -2986,6 +2993,25 @@ mod tests {
             "expression": "busy"}))
         .unwrap();
         assert_eq!(face_of(&said, false), Expression::Busy);
+    }
+
+    #[test]
+    fn a_busy_bot_with_a_message_not_seen_draws_the_busy_face() {
+        use crate::bots::face_of;
+        use crate::face::Expression;
+        // Its daemon says the message at once, in the middle of a turn: the face is not unread
+        // for it, only for the expression its daemon says.
+        let told = Bot::of(&json!({"id": "b1", "name": "Ada", "state": "working",
+            "expression": "busy", "unread_since": 29}))
+        .unwrap();
+        assert_eq!(told.unread_since, Some(29));
+        assert_eq!(face_of(&told, false), Expression::Busy);
+        assert_eq!(told.status(false, Launched::default()), BotStatus::Working);
+        // The turn over, the same message is the unread face.
+        let over = Bot::of(&json!({"id": "b1", "name": "Ada", "state": "at_rest",
+            "expression": "unread", "unread_since": 29}))
+        .unwrap();
+        assert_eq!(face_of(&over, false), Expression::Unread);
     }
 
     #[test]

@@ -1182,7 +1182,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `ring` | A notification of a runner's that rings where the user is (#2332, `design.md` §11). `{"show": {...}}`: it rings on the receiver by the code that rings there for its own; it says the notification's number on the sender, its kind, its session or bot, its project, its title, its text (masked by the sender), the request's or the question's number, the call when it is said whole, a bot's face and its expression, and what it offers (`offers`, `docs/protocol.md`, `notifications.list`), which the receiver draws as it is; a text is 4000 characters at most, a link an `http(s)` page, and a field the receiver does not know is left aside. Answered `{"taken"}`: `false` when nothing there could show it, and it then rings on every other machine. `{"over": [numbers]}`: these were answered or read, and leave the receiver's screen. Answered `{"now"}`, the receiver's clock in milliseconds; with no number named, only that is asked. Each time a link is made, the sender says again, as `show` with `again`, what it had told the receiver and still waits, which shows it with no sound if it was on its screen, and `over` for the rest; what never came to it, cut on its way or its machine off then, is a plain `show` when it needs the user, the first heard and the others `silent`, and is otherwise counted by the next `show` there (`missed`). One not taken is said again 8 times on a link, spaced from 1 to 60 seconds. It keeps across a restart whom it told, and whether each took it. `{"here": {"age_ms", "focused", "at_ms"?}}`: how long ago the user last gave a window of the sender an input, told when the link is made, once one is known, and at each input, an age since no two clocks agree. Answered `{"now"}` too: the sender asks the receiver's clock first, and says with `at_ms` when that was on it, so that a word long on its way is dated right; a receiver of before leaves it aside and dates the word by when it comes. `{"act": {"notification", "action", "words"}}`: what the user did with it on the sender's desktop, done on the receiver as from its own: `"allow"`, `"deny"`, `{"choose": "<label>"}` (a question's choice) or `{"write": "<words>"}` (a question's answer, or a message to the bot, 100,000 characters at most, its `delivery` beside it so that it is taken once when it is said again). Only on a notification the sender was told of, and only what it offers, Allow only to the words it said whole, refused with why when it is decided or answered already. Never sent to a viewer, nor taken from one. A machine of before refuses it as a kind it does not know, the sender stops sending it on that link, and what would have rung there rings on the others; what that machine has to ring rings on its own desktop, as before. |
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `looks` | What the face of each of a runner's bots has beside its head, its colour and its mouth (`bots.md`, "Its look"): each such bot's id and `wears`, its eyes, its top, its mark and its temper as a string of JSON (512 characters at most); 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the bots and again when one changes, kept by the receiver beside the bots, a name of a later version included, which draws nothing. A message of its own: a machine of before takes a look of 64 characters at most in `bots`, which says the head, the colour and the mouth alone; it refuses this one as a kind it does not know and still takes the bots. |
-| `faces` | What the face of each of a runner's bots shows now, as its daemon says it (`bots.md`, "Its face"): each bot's id and its expression (`busy`, `unread`, `awake`…), with `unread_since` for a message not seen; 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores, every expression 1 to 16 lowercase letters. Sent after the bots and again when one changes, alone when only a face changed (a message seen, a session that starts); kept by the receiver beside the bots, which shows that face for the bot. A machine of 0.7.3 or before is sent the names it knows (`waiting` as `busy`, `unread` as `awake`) and no `unread_since`. A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots, whose face it gives by their state; the sender stops sending it on that link. |
+| `faces` | What the face of each of a runner's bots shows now, as its daemon says it (`bots.md`, "Its face"): each bot's id and its expression (`busy`, `unread`, `awake`…), with `unread_since` for a message not seen, whatever the expression (`busy` too); 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores, every expression 1 to 16 lowercase letters. Sent after the bots and again when one changes, alone when only a face changed (a message seen, a session that starts); kept by the receiver beside the bots, which shows that face for the bot. A machine of 0.7.3 or before is sent the names it knows (`waiting` as `busy`, `unread` as `awake`) and no `unread_since`. A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots, whose face it gives by their state; the sender stops sending it on that link. |
 | `reaction` | What a bot's face plays once, now (`bots.md`, "Its face"): the bot's id, `done` or `error`, and `yours` when the bot is the receiver's and what it reacts to is on the sender (its session there failed, a pull request followed there is merged): its machine then says it as it says its own. Sent once, never kept nor sent again: a machine that is off, or one of before, which refuses it, plays nothing. Answered `{}`, or refused. |
 | `cards` | What each of a runner's bots is to the user's other bots (`bots.md`, "Bots between them"): its id, its role in one sentence (one line, 160 characters at most), whether it covers every project, else those it covers (256 at most), whether it is set apart; 64 at most. Sent after the bots and again when one changes, kept by the receiver beside them and given to its bots alone (`bots`). A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots. |
 | `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
@@ -1241,7 +1241,7 @@ local child's work; nothing moves your branch.*
   are refused for it too, each in the same words as for a child here and naming its parent's
   machine: `agent.unqueue` and `agent.send_now` (a message its parent queued is its parent's to
   take back or send now), `agent.cancel`, `agent.rename`, `agent.quota_resume`,
-  `agent.quota_try`,
+  `agent.quota_try`, `agent.account`,
   `agent.reload_tools`, `agent.resume` (its session is not kept for the user), and `agent.mode`
   (its mode is its session's, set on the machine of its parent's session: no switch here sets it
   apart from its tree). `agent.pin` is refused for it in the same words as a child here (`only a
@@ -2217,8 +2217,25 @@ recreated.
   Stop; an ended session says it has ended in place of the composer.
 - **A root session's menu** (#1977): **Session actions** in the page's top bar opens a panel with
   the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), which
-  says its own state; a child's page, and a viewer's, have no menu. A pinned session's row has the
+  says its own state, and an entry for each account and provider the session can go on on
+  (`Continue on Claude · home`, `agent.account`, `design.md` §5.9), under where it runs (`Runs on Claude`); a child's page, and a viewer's, have no menu. A pinned session's row has the
   pin after its words.
+- **At a usage limit** (#2575, `design.md` §5.9), a bar unfolds from the composer of a session and of a
+  bot, in the window's words and its states (`limit_bar_said`, over `flottille_protocol::limit_bar`, on
+  the phone's clock): `Usage limit reached`, under it `Weekly · resumes Sunday 27 December, 13:00`,
+  **Don't resume** or **Resume at the reset** (`agent.quota_resume`), **Try now** with no known reset
+  (`agent.quota_try`), `trying…`, the end of the limit for a moment, and over it what came meanwhile,
+  counted. A button that has no room beside the title goes under the words: at any text size nothing is
+  cut. A machine that is off keeps what was last known, and a tap says that it is off; a viewer reads
+  the bar with no button. Near the limit, one quiet line, closed on this phone alone until that reset
+  (`closed_limits.json`: a window keeps its own on its machine, which no other device reads). Its
+  "⋯" opens where else the session can go on (#2573), while there is a place, without the window's entry for the settings, which are not on
+  the phone; what waits unfolds to its list (`agent.waiting`). In **Sessions**, a row says
+  `resumes Sun 27 Dec, 13:00`, with a clock for its mark; two or more on one limit have one line for them
+  all at the top (`limits_said`), which a tap unfolds to the usage of each account and provider. A message refused meanwhile says `Waits for the reset` under it. The core
+  reads the line of a session again (`agent.status`) when an event says its wait moved; a page says its
+  dates again at midnight. A machine of before 0.7.7 names neither the limit nor its account, and is
+  offered no **Try now**. A read lost with its link is asked by the next link, never while the machine is off.
 - **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Bot saved`) is
   said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
   and everything the core says by itself (`said`), is a failure.
@@ -2260,7 +2277,9 @@ recreated.
   a row's pin unfolds and fades in, folds away and fades out (`PANEL`); a picture fades in once read,
   its thumbnail and its chip sink when pressed (`PRESS`), the chip's fill fading (`HOVER`), and the
   picture grows over the screen, goes back to its place and zooms as black fades in and out behind
-  it (`PANEL`), its bar fading; the page
+  it (`PANEL`), its bar fading; the bar of a usage limit unfolds
+  from the composer and folds back into it, its ground, its edge and its icon change colour (`PANEL`), its
+  words and its button cross-fade, and what waits, its line in the list and `Waits for the reset` unfold; the page
   and the banner for a shared picture come in and out as Settings does.
 
 **Needs you, as built (#1443).** The bottom bar has its three destinations, each an icon and a
@@ -3831,7 +3850,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   it in the table of `protocol.md`, "The classes", which a test holds to the catalogue.
 - A launch is a method that may start an agent's process, marked in the catalogue
   (`flottille_protocol::LAUNCHES`): `agent.start` (and its old name `agent.run`), `agent.resume`,
-  `agent.quota_resume`, `agent.quota_try`, `review.start` and `routine.run`. Aimed at a machine whose member is a `controller` or a
+  `agent.quota_resume`, `agent.quota_try`, `agent.account`, `review.start` and `routine.run`. Aimed at a machine whose member is a `controller` or a
   `viewer`, it is refused by the machine that would carry it and by that machine itself
   (`refused: tablet is a controller: it runs no agent, a runner does`), in one check of
   `flottille-link` (`runs_agents`). A launch by an agent on another machine (`agent_launch

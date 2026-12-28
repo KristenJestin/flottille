@@ -687,8 +687,9 @@ that was made, changed or removed there, when it is one bot, and is left out oth
 
 `{"bot", "state", "expression", "unread_since"}`, and `machine` for a bot of another machine, with
 `quota_changed`, whether what it waits for (`quota` of `bot.list`) is another:
-`working`, `at_rest` or `offline`, the expression its face shows and, for `unread`, when the
-newest message not seen came, else `null` (`docs/protocol.md`, "The bot methods"). Said when one
+`working`, `at_rest` or `offline`, the expression its face shows and when the
+newest message not seen came, whatever the expression, else `null` (`docs/protocol.md`, "The bot
+methods"). Said when one
 changes: something of the bot's that waits for the user (a question, a request held for them, a
 vault entry asked) that comes or is settled, a message of it that comes or is seen, a session it
 launched that starts or stops working, ten minutes at rest, change the expression alone. A client that holds the bot
@@ -1264,12 +1265,38 @@ An agent's wait for its account's usage limit began, changed or ended (`docs/des
 | `again_at` | While it waits: when it tries again, for one refused alone, by no limit of its account's; else `null`. |
 | `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` (it was let go, and waits again if it is refused), `the quota reset` or `its account changed`. |
 
+#### `agent.account_pending`
+
+The user chose where the session runs next (`agent.account`), or gave it up. It goes there at once at its usage limit,
+else with its next turn (`docs/agents.md`, "A change of account"). A bot's is in its settings, and has no event.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `provider`, `account` | Where; `account` empty for a provider that has one. `null` once given up. |
+| `on` | The same as the user reads it: `Claude · home`. `null` once given up. |
+| `why` | Why it is not there yet, when its place could not be read. Absent otherwise. |
+
+#### `agent.account_changed`
+
+The session runs somewhere else from now on, in a new session of that provider; or, just before its `agent.ended` or
+`agent.failed`, it is back where it ran, whose session it has again: it ended before the new one was told anything.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `provider`, `account`, `on` | Where, as above. |
+| `from` | Where it ran, as the user reads it. |
+
 #### `agent.compaction_failed`
 
 Flottille's compaction of the agent failed, and changed nothing: the agent goes on in its
 session, and its CLI's own compaction stays. A failed handoff of an agent that writes its own
 (`source` `agent`) is said the same way, and its new session starts all the same, without it
 (`agent.compacted` with `missing`).
+
+`given_up` is `true` when nothing failed: the user chose otherwise while the summary for a change of account was written, or its new
+place cannot run after all; `reason` says it (`you stayed on Claude`).
 
 | Field | |
 |---|---|
@@ -1894,8 +1921,9 @@ A new session takes the agent's work on (`docs/agents.md`, "Replacement").
 | `epoch` | The new session's number, counted from 0 for the first. |
 | `reason` | Why, a sentence. |
 | `counted` | Whether it counts against the limit of replacements. |
-| `questions_kept` | `true` for a bot's compaction: its open questions stay open, and its new session waits on them (`docs/bots.md`, "Its compaction"). Absent otherwise. |
-| `account` | The account it runs on from now on, when that is what changed (`docs/agents.md`, "A change of account"). Absent otherwise. |
+| `questions_kept` | `true` for a bot's compaction (`docs/bots.md`, "Its compaction") and a change of account: its open questions stay open, and its new session waits on them. Absent otherwise. |
+| `account` | The account it runs on from now on, when that is what changed (`docs/agents.md`, "A change of account"); empty for a provider that has one. Absent otherwise. |
+| `provider` | The provider it runs on from now on, when that changed too. Absent otherwise. |
 
 #### `delivery.queued`
 

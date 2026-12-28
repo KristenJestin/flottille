@@ -876,6 +876,7 @@ impl Daemon {
     ) -> flottille_core::Result<T> {
         let mut events = self.stored();
         let (value, event) = self.in_store(|| write(&mut events.store))?;
+        self.publish_beside(&mut events);
         if let Some(event) = event.into() {
             if logged {
                 self.developer.event(&event);
@@ -887,6 +888,16 @@ impl Daemon {
         Ok(value)
     }
 
+    /// Hands the subscribers what a change wrote beside the event it returned, which comes after.
+    fn publish_beside(&self, events: &mut Events) {
+        for event in events.store.beside() {
+            self.developer.event(&event);
+            if let Some(bus) = &events.bus {
+                let _ = bus.send(event);
+            }
+        }
+    }
+
     /// Writes the store as `write` does, for a change with several events.
     #[track_caller]
     pub fn write_all<T>(
@@ -895,6 +906,7 @@ impl Daemon {
     ) -> flottille_core::Result<T> {
         let mut events = self.stored();
         let (value, written) = self.in_store(|| write(&mut events.store))?;
+        self.publish_beside(&mut events);
         for event in &written {
             self.developer.event(event);
         }
