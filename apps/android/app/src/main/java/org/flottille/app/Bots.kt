@@ -42,6 +42,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,13 +68,18 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import org.flottille.app.face.Face
+import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
@@ -697,11 +703,94 @@ internal fun TaskCard(
     }
 }
 
-/** The line that says a task was dropped, and why. */
+/** The button of a dropped task's line that gives the task back to its bot. */
+internal const val PUT_IT_BACK = "Put it back"
+
+/**
+ * The line that says a task its bot dropped (#2642): [Entry.summary] says it and what its task is now
+ * (`Removed from the tasks: Alert when the API is down`); a tap unfolds [Entry.text], its reason, the
+ * tickets and pull requests of [task] and, while it is dropped still, Put it back, which hands
+ * [Task.putBack] to [onPutBack] and is dimmed while it goes. [onPutBack] says whether it was sent.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun DroppedLine(entry: Entry) {
+internal fun DroppedLine(entry: Entry, task: Task?, onLink: (String) -> Unit, onPutBack: suspend (String) -> Boolean) {
     val palette = LocalPalette.current
-    Label(entry.text, Modifier.fillMaxWidth().testTag("dropped:${entry.task}"), style = Type.Small, color = palette.mute)
+    val scope = rememberCoroutineScope()
+    var unfolded by remember(entry.seq) { mutableStateOf(false) }
+    // Dimmed until its task is read again: the bot reopens it, or does not.
+    var putting by remember(task?.state) { mutableStateOf(false) }
+    val source = remember { MutableInteractionSource() }
+    val turn by animateFloatAsState(if (unfolded) 90f else 0f, Motion.spec(Motion.PANEL), label = "dropped chevron")
+    // An event of before says its line alone.
+    val said = entry.summary.ifEmpty { entry.text }
+    Column(Modifier.fillMaxWidth().testTag("dropped:${entry.task}")) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(pressed(source), RoundedCornerShape(8.dp))
+                .semantics(mergeDescendants = true) {
+                    contentDescription = said
+                    stateDescription = if (unfolded) "Unfolded" else "Folded"
+                }
+                .clickable(interactionSource = source, indication = null, role = Role.Button) { unfolded = !unfolded }
+                .padding(horizontal = Space.Sm, vertical = 6.dp)
+                .testTag("dropped-line:${entry.task}"),
+            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        ) {
+            Box(Modifier.padding(top = 3.dp).rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
+            Crossfade(said, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "dropped said") { words ->
+                // Its lead is quiet, its title is not.
+                val cut = if (entry.summary.isEmpty()) -1 else words.indexOf(": ")
+                BasicText(
+                    buildAnnotatedString {
+                        if (cut < 0) {
+                            append(words)
+                        } else {
+                            append(words.substring(0, cut + 1))
+                            withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = palette.text)) { append(words.substring(cut + 1)) }
+                        }
+                    },
+                    style = Type.Small.copy(color = palette.mute),
+                )
+            }
+        }
+        Folding(unfolded) {
+            Column(Modifier.padding(start = 26.dp, bottom = Space.Xs)) {
+                val refs = task?.let { it.tickets + it.pulls }.orEmpty()
+                FlowRow(Modifier.testTag("dropped-why:${entry.task}"), horizontalArrangement = Arrangement.spacedBy(Space.Xs)) {
+                    if (entry.text.isNotEmpty() && entry.summary.isNotEmpty()) Label(entry.text, style = Type.Small, color = palette.mute)
+                    if (entry.text.isNotEmpty() && entry.summary.isNotEmpty() && refs.isNotEmpty()) Label("·", style = Type.Small, color = palette.faint)
+                    refs.forEachIndexed { at, ref ->
+                        val page = task?.pages?.get(ref)
+                        Label(
+                            if (at + 1 < refs.size) "$ref," else ref,
+                            if (page != null) Modifier.testTag("dropped-ref:${entry.task}:$ref").clickable(role = Role.Button) { onLink(page) } else Modifier.testTag("dropped-ref:${entry.task}:$ref"),
+                            style = Type.Small,
+                            color = if (page != null) palette.acc else palette.mute,
+                        )
+                    }
+                }
+                // It folds away and fades out, its gap with it, once the task is open again.
+                val offers = task != null && task.state == "dropped"
+                Folding(offers) {
+                    Box(Modifier.padding(top = Space.Sm)) {
+                        FButton(
+                            PUT_IT_BACK,
+                            {
+                                if (!putting && task != null) {
+                                    putting = true
+                                    scope.launch { if (!onPutBack(task.putBack)) putting = false }
+                                }
+                            },
+                            Modifier.testTag("dropped-put-back:${entry.task}"),
+                            enabled = !putting && offers,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** What is not read yet: a quiet bar where its words will be, which fades into them. */

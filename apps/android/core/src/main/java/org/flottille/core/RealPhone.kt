@@ -355,6 +355,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         task.proofFile?.let { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                         task.waitsFor?.let { Blocked(it.by, it.why, it.since.toLong()) },
                         task.pages,
+                        task.putBack,
                     )
                 },
                 tasksRead = page.tasksRead,

@@ -216,17 +216,7 @@ impl Task {
 
     /// Its title without the key of a ticket it holds at its head, which its line says under it.
     pub fn short_title(&self) -> &str {
-        let title = self.title.trim();
-        let after = |key: &str| {
-            let head = title.get(..key.len())?;
-            let rest = &title[key.len()..];
-            let rest = [" – ", " - ", ": "]
-                .iter()
-                .find_map(|separator| rest.strip_prefix(separator))?;
-            (head.eq_ignore_ascii_case(key) && !rest.trim().is_empty()).then(|| rest.trim())
-        };
-        let mut tickets = self.refs.iter().filter(|one| one.ticket);
-        tickets.find_map(|one| after(&one.key)).unwrap_or(title)
+        flottille_protocol::refs::short_title(&self.title, &self.refs)
     }
 
     /// Whom it waits for, said in place of its state (`Waits for Maya · review of #12`): none while
@@ -1385,6 +1375,85 @@ fn item_link(
 fn refs_said(refs: &[Ref]) -> String {
     let said: Vec<&str> = refs.iter().map(|one| one.said.as_str()).collect();
     said.join(", ")
+}
+
+/// One of the tickets and pull requests the line of a dropped task names under its click.
+pub fn dropped_ref_id(task: u64, said: &str) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-dropped-ref-{said}").into())
+}
+
+/// What leads the line of a task its bot dropped, and its title as the rail says it, by what the
+/// task is now: `Removed from the tasks:`, `Alert when the API is down` (#2642). A task not read
+/// keeps the title the event gave.
+pub fn dropped_words(task: Option<&Task>, title: &str) -> (&'static str, String) {
+    let lead = words::task_dropped_said(task.map(|task| task.state.as_str()));
+    (lead, task.map_or(title, Task::short_title).to_owned())
+}
+
+/// Whether the line offers Put it back: its task is known and still dropped. One whose task is not
+/// known, open again or done since, has no button.
+pub fn dropped_offers(task: Option<&Task>) -> bool {
+    task.is_some_and(|task| task.state == "dropped")
+}
+
+/// What a dropped task's line shows once clicked, above its button: why it was dropped, then the
+/// tickets and pull requests its task holds, links as in the rail (`On hold until March · SHOP-179`).
+pub fn dropped_why(
+    id: ElementId,
+    task: Option<&Task>,
+    reason: &str,
+    shell: WeakEntity<Shell>,
+    p: Palette,
+) -> AnyElement {
+    let (number, refs, project) = match task {
+        Some(task) => (task.id, task.refs.clone(), project_of(task)),
+        None => (0, Vec::new(), None),
+    };
+    let said = match (reason.is_empty(), refs.is_empty()) {
+        (_, true) => reason.to_owned(),
+        (true, false) => refs_said(&refs),
+        (false, false) => format!("{reason} · {}", refs_said(&refs)),
+    };
+    let count = refs.len();
+    let links: Vec<AnyElement> = refs
+        .into_iter()
+        .enumerate()
+        .map(|(at, one)| {
+            let kind = if one.ticket { "ticket" } else { "pull" };
+            let item = project
+                .clone()
+                .map(|project| (project, kind.to_owned(), one.key));
+            let linked = item_link(
+                dropped_ref_id(number, &one.said),
+                SharedString::from(one.said),
+                one.url,
+                item,
+                shell.clone(),
+                p,
+            );
+            div()
+                .flex()
+                .child(linked)
+                .when(at + 1 < count, |d| d.child(","))
+                .into_any_element()
+        })
+        .collect();
+    div()
+        .id(id)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(space::XS)
+        .text_size(px(13.))
+        .text_color(p.mute)
+        .reads(SharedString::from(said))
+        .when(!reason.is_empty(), |d| {
+            d.child(div().min_w_0().child(SharedString::from(reason.to_owned())))
+        })
+        .when(!reason.is_empty() && count > 0, |d| d.child("·"))
+        .children(links)
+        .test_support()
+        .into_any_element()
 }
 
 impl Render for TaskList {

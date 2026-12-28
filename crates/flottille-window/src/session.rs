@@ -7669,7 +7669,9 @@ impl ConversationView {
         );
         let opens = self.model.opens(at).cloned();
         let task = match self.model.blocks()[at] {
-            Block::TaskCard { task, .. } => page.bot_task(task, cx),
+            Block::TaskCard { task, .. } | Block::TaskDropped { task, .. } => {
+                page.bot_task(task, cx)
+            }
             _ => None,
         };
         let bot = page.of_bot();
@@ -7905,13 +7907,17 @@ impl ConversationView {
     /// A bot's tasks were read again: the card of each that changed is drawn anew from it.
     fn tasks_changed(&mut self, list: &Entity<crate::bot_tasks::TaskList>, cx: &mut Context<Self>) {
         for at in 0..self.rows.len() {
-            let Some(Block::TaskCard { task, .. }) = self.model.blocks().get(at) else {
+            let Some(Block::TaskCard { task, .. } | Block::TaskDropped { task, .. }) =
+                self.model.blocks().get(at)
+            else {
                 continue;
             };
             let task = list.read(cx).tasks().find(*task).cloned();
             if self.rows[at].read(cx).task != task {
                 self.rows[at].update(cx, |row, cx| {
                     row.task = task;
+                    // Put back, or not: its button is dimmed no more.
+                    row.putting = false;
                     cx.notify();
                 });
                 self.card_changed(at, cx);
@@ -9102,6 +9108,9 @@ pub struct Row {
     bot: Option<Rc<OfBot>>,
     task: Option<crate::bot_tasks::Task>,
     work: Option<bool>,
+    /// Put it back of a dropped task's line was pressed: its button is dimmed while the message
+    /// goes, until the task is read again.
+    putting: bool,
     /// It is a message a bot told: its time stands over it, and is not said again under it.
     timed: bool,
     /// The steps of `memory` unfolded to what they read, by their call's id.
@@ -9200,6 +9209,7 @@ impl Row {
                 bot: None,
                 task: None,
                 work: None,
+                putting: false,
                 timed: false,
                 card,
                 icons: HashMap::new(),
@@ -9274,7 +9284,7 @@ impl Row {
     fn set_bot(&mut self, bot: Option<Rc<OfBot>>, cx: &mut Context<Self>) {
         self.bot = bot;
         let says = match &*self.block {
-            Block::Report { .. } | Block::TaskCard { .. } => true,
+            Block::Report { .. } | Block::TaskCard { .. } | Block::TaskDropped { .. } => true,
             Block::Notice { kind, .. } => kind == MEMORY_KIND,
             _ => false,
         };
@@ -12441,6 +12451,128 @@ impl Row {
                     *task,
                     cx,
                 )
+            }
+            // A task its bot dropped: one quiet line, its reason, its references and Put it back
+            // under a click (#2642).
+            Block::TaskDropped { title, reason, .. } => {
+                let shell = match &self.bot {
+                    Some(bot) => bot.shell.clone(),
+                    None => WeakEntity::new_invalid(),
+                };
+                let known = self.task.as_ref();
+                let (lead, short) = crate::bot_tasks::dropped_words(known, title);
+                let said = SharedString::from(format!("{lead} {short}"));
+                let offers = crate::bot_tasks::dropped_offers(known);
+                let reason = match (reason.is_empty(), known.and_then(|t| t.reason.clone())) {
+                    (true, Some(kept)) => kept,
+                    _ => reason.clone(),
+                };
+                let put_back = flottille_protocol::words::task_put_back_message(
+                    known.map_or(title.as_str(), |known| known.title.as_str()),
+                );
+                let turn = turning(id("dropped-toggle"), self.open, window, cx);
+                let why =
+                    crate::bot_tasks::dropped_why(id("dropped-why"), known, &reason, shell, p);
+                let head = div()
+                    .id(id("dropped-toggle"))
+                    .role(Role::Button)
+                    .aria_label(said.clone())
+                    .aria_expanded(self.open)
+                    .flex()
+                    .items_start()
+                    .gap(space::SM)
+                    .py(space::XS)
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .child(
+                        div().flex_none().pt(space::XS).child(
+                            icon(Icon::Chevron)
+                                .size(px(12.))
+                                .text_color(p.faint)
+                                .with_transformation(Transformation::rotate(radians(
+                                    -FRAC_PI_2 * turn,
+                                ))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id(id("dropped-said"))
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .gap_x(space::XS)
+                            .child(div().flex_none().child(changing(
+                                id("dropped-lead"),
+                                lead,
+                                |lead| div().child(lead).into_any_element(),
+                            )))
+                            // The title is the event's long one until the tasks are read.
+                            .child(changing(id("dropped-title"), short, move |short| {
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child(short)
+                                    .into_any_element()
+                            }))
+                            .test_support(),
+                    )
+                    .presses(cx.listener(|this, _, _, cx| {
+                        this.open = !this.open;
+                        cx.notify();
+                    }));
+                let button = Button::secondary(
+                    id("dropped-put-back"),
+                    flottille_protocol::words::TASK_PUT_BACK,
+                )
+                .disabled(self.putting || !offers)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.putting {
+                        return;
+                    }
+                    let said = put_back.clone();
+                    let sent = this
+                        .page
+                        .update(cx, |page, _| page.reply().cloned())
+                        .ok()
+                        .flatten()
+                        .is_some_and(|reply| reply.update(cx, |reply, cx| reply.say(said, cx)));
+                    if sent {
+                        this.putting = true;
+                        cx.notify();
+                    }
+                }));
+                div()
+                    .id(id("dropped"))
+                    .flex()
+                    .flex_col()
+                    .text_color(p.mute)
+                    .child(hoverable(head, move |d, t| {
+                        d.text_color(mix(p.mute, p.text, t))
+                    }))
+                    .child(presence(
+                        id("dropped-body"),
+                        self.open,
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .pl(space::LG)
+                            .pb(space::XS)
+                            .child(why)
+                            // It folds away and fades out, its gap with it, once the task is open.
+                            .child(
+                                presence(
+                                    id("dropped-put-back-fold"),
+                                    offers,
+                                    div().flex().child(button),
+                                )
+                                .space(space::SM),
+                            ),
+                    ))
+                    .test_support()
+                    .into_any_element()
             }
             // One line; a click opens the output in the panel the rail opens.
             Block::Command(result) => {
@@ -18286,6 +18418,37 @@ impl Reply {
         // not bring the sent words back.
         self.keep_draft_now(cx);
         self.ask(key, cx);
+    }
+
+    /// Sends `text` as the user's message, as the composer sends one and without touching what is
+    /// written in it (#2642): it shows from the moment it is sent and a refusal is its own, with
+    /// Retry and Edit. Whether it was taken: one is not while another is being asked.
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        if self.sending {
+            return false;
+        }
+        let key = self.next_pending;
+        self.next_pending += 1;
+        self.pending.push(Pending {
+            key,
+            seen: None,
+            text,
+            quotes: Vec::new(),
+            images: Vec::new(),
+            texts: Vec::new(),
+            files: Vec::new(),
+            refused: None,
+            accepted: None,
+            queued: self.running || self.tidying || self.waits || self.sends_under(),
+            since: None,
+            delivery: format!(
+                "user-{}{}",
+                flottille_core::agent::new_id().unwrap_or_default(),
+                flottille_core::agent::new_id().unwrap_or_default()
+            ),
+        });
+        self.ask(key, cx);
+        true
     }
 
     /// Whether a message being sent goes over the composer: the next goes after it.
