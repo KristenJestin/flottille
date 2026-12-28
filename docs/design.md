@@ -945,7 +945,8 @@ by `reference/multi-repo-case.md`:
 - **Copy of ignored files**: `copy` steps take globs (`.env`, `.env.*`), per repository, never
   overwrite.
 - **Removal** refuses a worktree with uncommitted files **or commits not on any remote**
-  (`git log HEAD --not --remotes`), names them, and never forces. Commits contained in another
+  (`git log HEAD --not --remotes`), names them, and never forces. Commits no further than the one
+  the forge says it merged are not lost, on the branch the worktree left too. Commits contained in another
   local branch of the repository (`git merge-base --is-ancestor`) are integrated, not lost: the
   removal goes on, and deletes the branch saying where it is (`it is integrated into dev`).
 

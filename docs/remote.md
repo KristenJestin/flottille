@@ -888,9 +888,9 @@ to update rather than refuse each other's frames without saying why.
   same transaction, whatever the method, and is forgotten once the request can no longer come (30
   days). One that comes again, its answer lost, does nothing and is answered as the first time: taken,
   or refused with the same words. One that could not be served now (the store busy, the daemon
-  stopping) and changed nothing is sent again later. One case escapes it: an extension's command
-  typed as a message (`/review`), whose machine restarts before the command did its work, may be said
-  taken and be lost. A message whose pictures travel before it (an upload) cannot
+  stopping) and changed nothing is sent again later. An extension's command typed as a message
+  (`/review`) is served once it is taken, and is then that machine's to do, a restart included
+  (`docs/extensions.md`, "Composer command", #2559). A message whose pictures travel before it (an upload) cannot
   wait and is refused, as anything else the user sends there is (an answer to a request, a new
   session), with since when. **The close of a session** ("One list of every machine") is kept the
   same way.
@@ -2220,6 +2220,9 @@ recreated.
   the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
   result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the
   pin after its words.
+- **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Paused`, `Bot saved`) is
+  said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
+  and everything the core says by itself (`said`), is a failure.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.
   That is the app's half: **the machine refuses a viewer's write too** (`Roles`, `read` and
@@ -2301,7 +2304,7 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   (`agent.show`, `agent.tree`) and its tasks (`bot.tasks`), which `bot_task.changed` keeps: the
   conversation carries `bot`, `tasks` (the open ones the oldest first, then the history; each
   with its state said, its sessions and what each line says, `Sessions · 2 launched · 2 running`,
-  and `stuck_days` while it has not moved)
+  `stuck_days` while it has not moved, and `waits_for`, whom it waits for, which `said` says then)
   and `tasks_read`; its entries gain `task` (`bot.task_card`, drawn from the task as it is now) and
   `dropped` (`bot.task_dropped`'s line), what it told (`agent.told`, an `agent` entry of its own)
   and `work` (#2087): whether the entry is the bot's work, by the window's own rule

@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import java.time.Instant
 import java.time.ZoneOffset
+import org.flottille.app.ui.Palette
 import org.flottille.core.Bot
 import org.flottille.core.BotChanges
 import org.flottille.core.BotSettings
@@ -165,6 +166,7 @@ class BotMenuTest {
         )
         rule.onNodeWithTag("bot-settings").assertDoesNotExist()
         rule.onNodeWithText("Bot saved").assertIsDisplayed()
+        rule.assertToast("Bot saved", Palette.Light, failed = false)
     }
 
     @Test
@@ -268,6 +270,7 @@ class BotMenuTest {
         rule.waitForIdle()
         assertEquals(listOf("server:b1"), phone.botsRemoved)
         rule.onNodeWithText("Bot removed").assertIsDisplayed()
+        rule.assertToast("Bot removed", Palette.Light, failed = false)
         // Its page gives way, as the window's does.
         rule.onNodeWithTag("open-bot-menu").assertDoesNotExist()
     }

@@ -477,6 +477,53 @@ fn create_refuses_a_reviewer_or_a_label_that_would_be_an_option() {
 }
 
 #[test]
+fn a_create_that_names_another_branch_is_refused_and_says_which_one_it_uses() {
+    for bitbucket in [false, true] {
+        let user = User::with_fake_agent().with_fake_gh().with_fake_bkt();
+        if bitbucket {
+            on_bitbucket(&user, "", "");
+            user.bkt_script(cloud_script());
+        } else {
+            on_github(&user, "", "");
+            user.gh_script(github_pulls());
+        }
+        let mcp = agent(&user);
+
+        // The pull request would be of app/login: nothing is opened for app/other.
+        let answer = write(
+            &user,
+            &mcp,
+            json!({"action": "create", "repository": ".", "title": "T", "branch": "app/other"}),
+        );
+        assert!(answer.error, "{}", answer.text);
+        assert!(
+            answer.text.contains(
+                "refused: forge create opens the pull request of the workspace's branch \
+                 app/login, not app/other: leave branch out, or work in a workspace on app/other"
+            ),
+            "{}",
+            answer.text
+        );
+        assert!(gh_starting(&user, "pr create").is_empty());
+        assert!(bkt_starting(&user, "pr create").is_empty());
+
+        // The branch it does use is no refusal.
+        let same = write(
+            &user,
+            &mcp,
+            json!({"action": "create", "repository": ".", "title": "T", "branch": "app/login"}),
+        );
+        assert!(
+            !same
+                .text
+                .contains("opens the pull request of the workspace's branch"),
+            "{}",
+            same.text
+        );
+    }
+}
+
+#[test]
 fn create_refuses_delete_branch_on_merge_for_a_branch_it_would_not_delete() {
     let create = json!({"action": "create", "repository": ".", "title": "Login",
         "delete_branch_on_merge": true});

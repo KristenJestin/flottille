@@ -1841,6 +1841,20 @@ past which it compacts at rest whatever its window, 20000 at least, 120000 until
 (`docs/bots.md`, "Its compaction"). `--apart on` sets it apart from your other bots: it writes to
 none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots between them").
 
+### `flottille bot tasks <bot>`
+
+The bot's open tasks, one a line, in the order of its rail and in its words (`docs/bots.md`, "Its
+tasks"): its number, its title, its tickets and pull requests, and where it stands, or whom it waits
+for, what for and since when. `No open task.` when there is none. `--json` prints `bot.tasks`' answer,
+which holds the tasks done and dropped too.
+
+```
+$ flottille bot tasks Ada
+4  Pick the colours: Waiting for you
+7  Fix the login (ABC-12): In progress
+3  Ship the export (#12): Waits for Maya · review of #12, since 2026-12-26T14:05:00Z
+```
+
 ### `flottille bot listens [<bot>]`
 
 What the bot listens to of what your other programs announce, every bot's when it is left out
