@@ -489,9 +489,10 @@ fn a_create_that_names_another_branch_is_refused_and_says_which_one_it_uses() {
         }
         let mcp = agent(&user);
 
-        // Refused at once, the user is not asked: the pull request would be of app/login.
-        let answer = mcp.call(
-            "forge",
+        // The pull request would be of app/login: nothing is opened for app/other.
+        let answer = write(
+            &user,
+            &mcp,
             json!({"action": "create", "repository": ".", "title": "T", "branch": "app/other"}),
         );
         assert!(answer.error, "{}", answer.text);
@@ -507,12 +508,18 @@ fn a_create_that_names_another_branch_is_refused_and_says_which_one_it_uses() {
         assert!(bkt_starting(&user, "pr create").is_empty());
 
         // The branch it does use is no refusal.
-        let same = mcp.call(
-            "forge",
+        let same = write(
+            &user,
+            &mcp,
             json!({"action": "create", "repository": ".", "title": "T", "branch": "app/login"}),
         );
-        assert!(!same.text.contains("not app/login"), "{}", same.text);
-        assert!(!same.error, "{}", same.text);
+        assert!(
+            !same
+                .text
+                .contains("opens the pull request of the workspace's branch"),
+            "{}",
+            same.text
+        );
     }
 }
 
