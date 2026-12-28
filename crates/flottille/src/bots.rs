@@ -386,14 +386,11 @@ fn expressions(daemon: &Daemon, ids: &[String]) -> Vec<Shows> {
                 dozes: false,
             };
             moment.dozes = rested(daemon, id, moment, agent.as_ref(), now);
-            let expression = moment.expression();
             Shows {
                 state,
-                expression,
-                unread_since: match expression {
-                    "unread" => unread.get(id).copied(),
-                    _ => None,
-                },
+                expression: moment.expression(),
+                // Whatever the face shows: a message told in a turn is not seen for it.
+                unread_since: unread.get(id).copied(),
             }
         })
         .collect()

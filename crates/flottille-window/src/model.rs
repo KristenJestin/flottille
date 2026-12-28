@@ -2983,6 +2983,25 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_bot_with_a_message_not_seen_draws_the_busy_face() {
+        use crate::bots::face_of;
+        use crate::face::Expression;
+        // Its daemon says the message at once, in the middle of a turn: the face is not unread
+        // for it, only for the expression its daemon says.
+        let told = Bot::of(&json!({"id": "b1", "name": "Ada", "state": "working",
+            "expression": "busy", "unread_since": 29}))
+        .unwrap();
+        assert_eq!(told.unread_since, Some(29));
+        assert_eq!(face_of(&told, false), Expression::Busy);
+        assert_eq!(told.status(false, Launched::default()), BotStatus::Working);
+        // The turn over, the same message is the unread face.
+        let over = Bot::of(&json!({"id": "b1", "name": "Ada", "state": "at_rest",
+            "expression": "unread", "unread_since": 29}))
+        .unwrap();
+        assert_eq!(face_of(&over, false), Expression::Unread);
+    }
+
+    #[test]
     fn a_bot_s_status_follows_its_state_and_what_waits_for_the_user() {
         let none = Launched::default();
         assert_eq!(bot_in("at_rest", None).status(false, none), BotStatus::Idle);

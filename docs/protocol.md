@@ -4231,8 +4231,10 @@ result:
   before 0.7, which says none: a client gives it by its state and what its bell counts of it. Given
   whatever its look; `bot.state` says each change of it, and `bot.reaction` what its face plays
   over it (`done`, which is no expression of a state, and `error`).
-- `unread_since`: for `unread`, when the newest message not seen came; else `null`. Its face is
-  tired ten minutes after.
+- `unread_since`: when the newest message not seen came, whatever the expression (a bot that
+  works says `busy` and the time of a message told in its turn, at once); `null` only when nothing
+  is unread. Its `unread` face is tired ten minutes after. A face is `unread` because its
+  expression says so, never because this is given.
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.

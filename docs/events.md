@@ -719,8 +719,9 @@ that was made, changed or removed there, when it is one bot, and is left out oth
 
 `{"bot", "state", "expression", "unread_since"}`, and `machine` for a bot of another machine, with
 `quota_changed`, whether what it waits for (`quota` of `bot.list`) is another:
-`working`, `at_rest` or `offline`, the expression its face shows and, for `unread`, when the
-newest message not seen came, else `null` (`docs/protocol.md`, "The bot methods"). Said when one
+`working`, `at_rest` or `offline`, the expression its face shows and when the
+newest message not seen came, whatever the expression, else `null` (`docs/protocol.md`, "The bot
+methods"). Said when one
 changes: something of the bot's that waits for the user (a question, a request held for them, a
 vault entry asked) that comes or is settled, a message of it that comes or is seen, a session it
 launched that starts or stops working, ten minutes at rest, change the expression alone. A client that holds the bot

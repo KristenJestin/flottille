@@ -761,6 +761,46 @@ fn telling_user() -> User {
     user
 }
 
+/// A server whose bots tell the user where the export is, then work on until `release`.
+fn telling_in_its_turn() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "status", "do": [
+        {"mcp": {"tool": "tell", "arguments": {"text": "The export is merged."}}},
+        {"hold": "release"},
+        {"say": "Told the user."}]}]}));
+    user
+}
+
+#[test]
+fn a_message_told_in_a_turn_is_said_on_another_machine_and_seen_there() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), telling_in_its_turn());
+    add_app(&server.user);
+    let id = face_bot(&pc, &server);
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "status"}))
+        .unwrap();
+    // Said at once, the turn not over: on the server and on the pc.
+    eventually("busy with its message on the server and on the pc", || {
+        let on = |machine: &Machine| {
+            listed(machine, &id).map(|bot| (bot["expression"].clone(), bot["unread_since"].clone()))
+        };
+        on(&server).is_some_and(|(expression, since)| expression == "busy" && since.is_number())
+            && on(&pc) == on(&server)
+    });
+
+    // Its page comes in front on the pc: seen for every machine, the bot still at work.
+    let row = format!("{id}@server");
+    let _window = common::desktop::Window::open(&pc.user, true, Some(&row));
+    for machine in [&server, &pc] {
+        eventually("busy with nothing unread once it is seen", || {
+            listed(machine, &id)
+                .is_some_and(|bot| bot["expression"] == "busy" && bot["unread_since"].is_null())
+        });
+    }
+    std::fs::write(server.user.path("fake").join("release"), "").unwrap();
+}
+
 #[test]
 fn a_message_seen_on_any_machine_takes_the_unread_face_away() {
     let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), telling_user());

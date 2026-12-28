@@ -1030,7 +1030,12 @@ machine goes off, the faces of the bots that lead sessions there are said again.
 face alone is said to the other machines by that message alone, and a window changes that face
 alone, with no read of the rest; a read begun before it does not undo it. Which sessions work is
 read only for a bot at rest, once for all the bots. `unread_since` says when the newest message not
-seen came: its face is tired ten minutes after, whenever a window opened.
+seen came, whatever the expression: a message told in the middle of a turn is said at once (`busy`
+with its time, which the next turn keeps), a message seen is said gone at once too, and it is
+`null` only when nothing is unread. A face is unread because its expression says so, never because the
+time is given; the unread face is tired ten minutes after the message, whenever a window opened,
+not after the turn. A message told while its bot's page is in front is read as it comes and is
+never said.
 
 **Reactions.** Over any face but asking (and off), a moment plays once, for a few seconds:
 
