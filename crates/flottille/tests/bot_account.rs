@@ -18,20 +18,32 @@ fn limit() -> Value {
             "message": "You've hit your weekly limit · resets soon"}}}}}})
 }
 
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 fn user() -> User {
+    user_with(json!([]))
+}
+
+/// The same, whose agents play `turns` first.
+fn user_with(turns: Value) -> User {
     let user = User::with_fake_agent()
         .with_env("FLOTTILLE_TEST_CLOCK", "1")
         .with_env("FLOTTILLE_BOT_BACK_MS", "1500");
     // It tells the user something each time: a turn that tells nothing is reminded in another.
     let tell = json!({"mcp": {"tool": "tell", "arguments": {"text": "Noted."}}});
-    user.fake_script(json!({"images": true, "turns": [
+    let mut turns = turns.as_array().unwrap().clone();
+    let known = json!([
         {"when": "<cut_message", "do": [tell]},
         {"when": "may answer now", "do": [{"hold": "release"}, tell]},
         {"when": "Check the totals", "do": [{"hold": "child"}]},
         {"when": "ship the export", "do": [limit()]},
         {"when": "think long", "do": [{"hold": "release"}, tell]},
         {"when": "", "do": [tell]},
-    ], "models": ["fake-small", "fake-large"]}));
+    ]);
+    turns.extend(known.as_array().unwrap().clone());
+    user.fake_script(
+        json!({"images": true, "turns": turns, "models": ["fake-small", "fake-large"]}),
+    );
     // The first account's sign-in.
     let claude = user.path("home/.claude");
     std::fs::create_dir_all(&claude).unwrap();
@@ -236,7 +248,6 @@ fn a_bot_in_a_turn_changes_its_account_once_it_ended() {
 /// Ada at her usage limit, a message of the user's with a picture refused, and one of another bot
 /// waiting for her.
 fn limited(user: &User) -> String {
-    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     let grace = bot(user, "Grace");
     let opened = user.received_requests("session/new").len();
     answered(user, &grace, "good morning");
@@ -424,10 +435,8 @@ fn a_message_written_while_the_new_session_is_prepared_loses_nothing() {
     assert_eq!(pictured(&user), 2);
 }
 
-#[test]
-fn a_daemon_killed_in_a_try_after_the_change_gives_nothing_twice() {
-    let user = user();
-    account(&user, "work");
+/// Ada, limited, with an agent of hers whose report waits for her: her id.
+fn limited_with_a_report(user: &User) -> String {
     let folder = user.path("work/app");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -435,12 +444,12 @@ fn a_daemon_killed_in_a_try_after_the_change_gives_nothing_twice() {
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    let ada = bot(&user, "Ada");
+    let ada = bot(user, "Ada");
     user.call("bot.set", json!({"bot": ada, "mode": "full"}))
         .unwrap();
     let opened = user.received_requests("session/new").len();
-    answered(&user, &ada, "good morning");
-    let (url, authorization) = server_of(&user, opened);
+    answered(user, &ada, "good morning");
+    let (url, authorization) = server_of(user, opened);
     let mcp = Mcp::initialize(&url, &authorization);
     let opened = user.received_requests("session/new").len();
     let launched = mcp.call(
@@ -449,17 +458,30 @@ fn a_daemon_killed_in_a_try_after_the_change_gives_nothing_twice() {
             "project": "app"}),
     );
     assert!(!launched.error, "{}", launched.text);
-    let (url, authorization) = server_of(&user, opened);
+    let (url, authorization) = server_of(user, opened);
     let child = Mcp::initialize(&url, &authorization);
     eventually("its first turn", || {
-        prompts(&user)
+        prompts(user)
             .iter()
             .any(|p| p.contains("Check the totals."))
     });
-    send(&user, &ada, "ship the export");
-    eventually("her limit", || show(&user, &ada)["quota"].is_object());
+    user.call(
+        "bot.send",
+        json!({"bot": ada, "message": "ship the export",
+            "images": [{"mime": "image/png", "data": PNG}]}),
+    )
+    .unwrap();
+    eventually("her limit", || show(user, &ada)["quota"].is_object());
     let told = child.call("report", json!({"text": "The totals are right."}));
     assert!(!told.error, "{}", told.text);
+    ada
+}
+
+#[test]
+fn a_daemon_killed_in_a_try_after_the_change_gives_nothing_twice() {
+    let user = user();
+    account(&user, "work");
+    let ada = limited_with_a_report(&user);
     // She tries, with the report, and the user changes her account meanwhile.
     user.call("agent.quota_try", json!({"agent": ada})).unwrap();
     let tries = |p: &String| p.contains("The totals are right.") && p.contains("may answer now");
@@ -744,4 +766,171 @@ fn the_command_line_chooses_a_bot_s_account() {
     said(&["bot", "set", "Ada", "--active-account"]);
     on(&user, &id, "Default");
     assert!(said(&["bot", "show", "Ada"]).contains("* The active one"));
+}
+
+/// The step in which the provider's service fails, no limit in it.
+fn broken() -> Value {
+    json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"jetbrains": {"air":
+        {"sessionFailure": {"severity": "error", "category": "service",
+            "message": "API Error: connection refused"}}}}}})
+}
+
+/// Ada tries again, and is stopped again.
+fn tries_in_vain(user: &User, ada: &str) {
+    let before = prompts(user).len();
+    user.call("agent.quota_try", json!({"agent": ada})).unwrap();
+    eventually("the try stopped", || {
+        prompts(user).len() > before && show(user, ada)["quota"].is_object()
+    });
+    eventually("she is at rest", || agent(user, ada)["state"] == "idle");
+}
+
+/// Ada goes on on another account, with what was refused and the report, each once.
+fn goes_on_with_all(user: &User, ada: &str) {
+    account(user, "work");
+    set(user, ada, json!("work")).unwrap();
+    eventually("she goes on", || {
+        times(&given_again(user), "ship the export") > 0
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let given = given_again(user);
+    assert_eq!(times(&given, "ship the export"), 1, "{given:#?}");
+    assert_eq!(times(&given, "The totals are right."), 1, "{given:#?}");
+    assert_eq!(pictured(user), 2, "refused, then given again");
+}
+
+#[test]
+fn a_try_that_failed_on_the_network_loses_no_refused_message() {
+    let user = user_with(json!([{"when": "may answer now", "times": 1, "do": [broken()]}]));
+    let ada = limited_with_a_report(&user);
+    tries_in_vain(&user, &ada);
+    goes_on_with_all(&user, &ada);
+}
+
+#[test]
+fn a_message_refused_again_after_a_failed_try_is_given_whole() {
+    let user = user_with(json!([
+        {"when": "may answer now", "times": 1, "do": [broken()]},
+        {"when": "may answer now", "times": 1, "do": [limit()]},
+    ]));
+    let ada = limited_with_a_report(&user);
+    tries_in_vain(&user, &ada);
+    tries_in_vain(&user, &ada);
+    goes_on_with_all(&user, &ada);
+}
+
+#[test]
+fn a_limit_tried_many_times_loses_no_refused_message() {
+    let user = user_with(json!([{"when": "may answer now", "do": [limit()]}]));
+    let ada = limited_with_a_report(&user);
+    for _ in 0..22 {
+        tries_in_vain(&user, &ada);
+    }
+    goes_on_with_all(&user, &ada);
+}
+
+#[test]
+fn a_bot_the_user_does_not_resume_is_not_woken_by_the_active_account() {
+    let known = json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"jetbrains":
+        {"air": {"sessionFailure": {"severity": "error", "category": "limit",
+            "message": "You've hit your weekly limit · resets 1pm (Europe/Paris)"}}}}}});
+    let user = user_with(json!([
+        {"when": "<cut_message", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Noted."}}}]},
+        {"when": "ship the export", "do": [known]},
+    ]));
+    let work = account(&user, "work");
+    let ada = bot(&user, "Ada");
+    send(&user, &ada, "ship the export");
+    eventually("her limit", || {
+        show(&user, &ada)["quota"]["reset_at"].is_u64()
+    });
+    user.call("agent.quota_resume", json!({"agent": ada, "resume": false}))
+        .unwrap();
+    // Days after the reset.
+    for _ in 0..3 {
+        user.call("test.advance", json!({"ms": 24 * 60 * 60_000}))
+            .unwrap();
+    }
+    eventually("the limit is over", || show(&user, &ada)["quota"].is_null());
+
+    activate(&user, "work");
+    user.call("test.advance", json!({"ms": 1000})).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(prompts(&user).len(), 1, "she is not woken");
+
+    answered(&user, &ada, "and its header");
+    assert_eq!(folders(&user).last(), Some(&Some(work)));
+    assert_eq!(prompts(&user).len(), 2, "in one turn");
+    assert!(prompts(&user)[1].contains("and its header"));
+    assert_eq!(times(&given_again(&user), "ship the export"), 1);
+}
+
+#[test]
+fn a_role_and_a_mode_saved_together_start_no_turn() {
+    let user = user();
+    let id = bot(&user, "Ada");
+    answered(&user, &id, "good morning");
+
+    user.call(
+        "bot.set",
+        json!({"bot": id, "role": "Ship what I name.", "mode": "full"}),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+
+    assert_eq!(prompts(&user).len(), 1);
+    assert_eq!(folders(&user).len(), 1);
+    // It reads its new mode with what the user writes next.
+    answered(&user, &id, "good evening");
+    assert_eq!(prompts(&user).len(), 2);
+}
+
+#[test]
+fn a_mode_and_an_account_saved_together_start_no_session() {
+    let user = user().with_env("FLOTTILLE_IDLE_RELEASE_MS", "800");
+    let work = account(&user, "work");
+    let id = bot(&user, "Ada");
+    answered(&user, &id, "good morning");
+
+    user.call(
+        "bot.set",
+        json!({"bot": id, "account": "work", "mode": "full"}),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+
+    assert_eq!(prompts(&user).len(), 1);
+    assert_eq!(folders(&user).len(), 1);
+    answered(&user, &id, "good evening");
+    assert_eq!(folders(&user).last(), Some(&Some(work)));
+}
+
+#[test]
+fn a_bot_whose_accounts_are_both_gone_says_the_one_it_was_to_take() {
+    let user = user();
+    account(&user, "work");
+    account(&user, "home");
+    let id = bot(&user, "Ada");
+    set(&user, &id, json!("work")).unwrap();
+    answered(&user, &id, "good morning");
+    set(&user, &id, json!("home")).unwrap();
+    user.call(
+        "provider.remove_account",
+        json!({"provider": "claude", "name": "work"}),
+    )
+    .unwrap();
+    std::fs::remove_file(user.path("claude-home/.credentials.json")).unwrap();
+    // Its process may still run on the first one: let go.
+    user.call("bot.set", json!({"bot": id, "role": "Ship what I name."}))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+
+    send(&user, &id, "good evening");
+
+    eventually("it says so", || {
+        agent(&user, &id)["state_reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("account home is not signed in"))
+    });
 }

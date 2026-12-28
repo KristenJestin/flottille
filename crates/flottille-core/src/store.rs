@@ -7997,15 +7997,17 @@ impl Store {
         let id = renewal.agent;
         let transaction = self.connection.transaction()?;
         let now = now_ms();
-        // The user chose another account since, or the one it had: this one is not taken.
+        // The user chose another account since, or the one it had: this one is not taken. What was
+        // taken for the session it had waits again.
         if let Some(account) = renewal.account
             && next_account_in(&transaction, id)?.as_deref() != Some(account)
         {
-            drop(transaction);
+            let events = give_back_in(&transaction, id)?.into_iter().collect();
+            transaction.commit()?;
             let agent = self
                 .agent(id)?
                 .ok_or_else(|| Error::Refused(format!("there is no agent {id}")))?;
-            return Ok((agent, Vec::new()));
+            return Ok((agent, events));
         }
         let mut events = Vec::new();
         events.extend(give_back_in(&transaction, id)?);
@@ -8089,19 +8091,20 @@ impl Store {
     }
 
     /// The agent, which said nothing yet, runs on `account` from now on: no session of its is to
-    /// be replaced.
-    pub fn take_account(&mut self, id: &str, account: &str) -> Result<Option<Event>> {
+    /// be replaced. What a process that never took it was given waits again.
+    pub fn take_account(&mut self, id: &str, account: &str) -> Result<Vec<Event>> {
         let transaction = self.connection.transaction()?;
-        if next_account_in(&transaction, id)?.as_deref() != Some(account) {
-            return Ok(None);
+        let mut events = Vec::new();
+        events.extend(give_back_in(&transaction, id)?);
+        if next_account_in(&transaction, id)?.as_deref() == Some(account) {
+            transaction.execute(
+                "UPDATE agents SET state_reason = NULL WHERE id = ?1 AND state = 'idle'",
+                params![id],
+            )?;
+            events.extend(take_account_in(&transaction, id, account)?);
         }
-        transaction.execute(
-            "UPDATE agents SET state_reason = NULL WHERE id = ?1 AND state = 'idle'",
-            params![id],
-        )?;
-        let event = take_account_in(&transaction, id, account)?;
         transaction.commit()?;
-        Ok(event)
+        Ok(events)
     }
 
     /// An ended or failed root starts again on its own session, with its `agent.resumed` event:
@@ -12937,9 +12940,21 @@ mod tests {
             account: Some("home"),
             ..change
         };
+        store
+            .move_deliveries(
+                &agent.id,
+                &["child-1".into()],
+                "queued",
+                "sending",
+                "prompt",
+            )
+            .unwrap();
         let (kept, events) = store.renew_agent(&late).unwrap();
         assert_eq!((kept.epoch, kept.account.as_deref()), (1, Some("work")));
-        assert_eq!(events, []);
+        // What was taken for the session not made waits again.
+        let names: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
+        assert_eq!(names, ["delivery.given_back"]);
+        assert_eq!(store.delivery("child-1").unwrap().unwrap().state, "queued");
     }
 
     #[test]

@@ -1417,8 +1417,8 @@ counted against the limit of replacements. The new session starts from what a re
 all of it masked of the secrets of the agent's place too, and the agent is told that the user changed the
 account it runs on, never which one.
 
-- **When** it has something to do: at once at its usage limit or with something queued; else with
-  its next turn, since a change wakes nobody. Never in a turn, as a change of model, nor during a
+- **When** it has something to do: at once at its usage limit or with something queued that wakes it;
+  else with its next turn, since a change wakes nobody, nor one the user chose not to resume. Never in a turn, as a change of model, nor during a
   compaction. The account asked is kept meanwhile (`agent.show` names it), and the one it leaves can
   be removed while it is at rest.
 - **Never to an account that cannot run now** (not there, not signed in): the agent stays on the one
@@ -1427,7 +1427,7 @@ account it runs on, never which one.
 - **What waited goes on there, once**: the wait for the old account's limit is over, whatever was
   chosen for its reset. The last turn, when that limit refused it (with those refused before it in a
   row) or when it was cut and not taken up yet, is given again with its pictures, in one message built
-  from the events, whatever became of the wait: a second change, a message of the user's or a restart
+  from the events, whatever became of the wait and of the tries since: a second change, a message of the user's or a restart
   in between loses nothing of it and gives nothing twice. What the agent went on after is only quoted.
   What was queued goes with it.
 - **One write**: a daemon killed at any point leaves the agent on the old account, which waits and

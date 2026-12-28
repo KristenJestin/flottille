@@ -416,12 +416,11 @@ pub fn holds(daemon: &Daemon, agent: &Agent, queued: &[Delivery]) -> bool {
         return false;
     }
     // Not resumed, it stays at rest until something new comes: a nudge of Flottille's is none.
-    let nudges = |delivery: &Delivery| NUDGES.contains(&delivery.kind.as_str());
-    if let Some(held) = wait.as_ref().and_then(|wait| wait.held.as_ref())
+    if let Some(resting) = wait.as_ref().filter(|wait| wait.held.is_some())
         && queued
             .iter()
             .filter(wakes)
-            .any(|delivery| !held.contains(&delivery.id) && !nudges(delivery))
+            .any(|delivery| !held_back(resting, delivery))
     {
         end(daemon, &agent.id, "something new came");
         wait = None;
@@ -444,6 +443,14 @@ pub fn holds(daemon: &Daemon, agent: &Agent, queued: &[Delivery]) -> bool {
         });
     }
     true
+}
+
+/// Whether `delivery` leaves at rest the agent of `wait`, which the user chose not to resume: it
+/// waited already when the limit was over, or is a nudge of Flottille's.
+pub fn held_back(wait: &QuotaWait, delivery: &Delivery) -> bool {
+    wait.held
+        .as_ref()
+        .is_some_and(|held| held.contains(&delivery.id) || NUDGES.contains(&delivery.kind.as_str()))
 }
 
 fn new_wait(agent: &str, reset_at: Option<u64>, stopped: bool) -> QuotaWait {

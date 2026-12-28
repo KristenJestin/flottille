@@ -47,21 +47,71 @@ pub fn prompts(store: &Store, agent: &str) -> flottille_core::Result<Vec<Event>>
     }
 }
 
-/// The prompt of the agent's last turn, and the one before it as long as that one was cut and taken
-/// up by the next, or refused by a usage limit.
+/// Whether the prompt only has the agent go on with the turn before it: one that was cut, or that a
+/// usage limit refused, tried again (`quota::KIND`), whatever else it holds.
+fn goes_on(prompted: &Event) -> bool {
+    ids(prompted).any(|id| takes_up(id) || tries(id))
+}
+
+/// Whether the delivery `id` has the agent try again after a usage limit.
+fn tries(id: &str) -> bool {
+    id.starts_with("quota-")
+}
+
+/// Whether the turn of `prompted`, over before the event `until`, left what it was given undone: a
+/// usage limit refused it, or it only went on with one before and did not end well either.
+fn undone(
+    store: &Store,
+    agent: &str,
+    prompted: &Event,
+    until: u64,
+) -> flottille_core::Result<bool> {
+    let during = |name: &str| -> flottille_core::Result<Option<Event>> {
+        let last = store.agent_events_named_before(agent, name, until, 1)?;
+        Ok(last.into_iter().find(|event| event.seq > prompted.seq))
+    };
+    if during("agent.provider_limit")?.is_some() {
+        return Ok(true);
+    }
+    if !goes_on(prompted) {
+        return Ok(false);
+    }
+    let well = during("agent.turn_ended")?.is_some_and(|ended| {
+        !matches!(
+            ended.data["stop_reason"].as_str(),
+            Some("failed" | "interrupted")
+        )
+    });
+    Ok(!well || during("agent.provider_error")?.is_some())
+}
+
+/// The end of the agent's events: past any number, which the store keeps signed.
+const END: u64 = i64::MAX as u64;
+
+/// The prompt of the agent's last turn, and the one before it as long as the next goes on with it
+/// or it was left undone. However many times it only tried again, the turn it tried is reached.
 fn with_before(store: &Store, agent: &str) -> flottille_core::Result<Vec<Event>> {
-    let mut prompts = store.last_agent_events(agent, "agent.prompted", TURNS)?;
-    let limits = store.last_agent_events(agent, "agent.provider_limit", LOOKED_AT)?;
-    let before = prompts
-        .windows(2)
-        .take_while(|pair| {
-            let (after, before) = (&pair[0], &pair[1]);
-            let refused = |limit: &Event| limit.seq > before.seq && limit.seq < after.seq;
-            ids(after).any(takes_up) || limits.iter().any(refused)
-        })
-        .count();
-    prompts.truncate(before + 1);
-    Ok(prompts)
+    let (mut found, mut turns): (Vec<Event>, usize) = (Vec::new(), 0);
+    loop {
+        let next = found.last().map_or(END, |event| event.seq);
+        let page = store.agent_events_named_before(agent, "agent.prompted", next, LOOKED_AT)?;
+        if page.is_empty() {
+            return Ok(found);
+        }
+        for prompted in page {
+            if let Some(after) = found.last()
+                && !goes_on(after)
+                && !undone(store, agent, &prompted, after.seq)?
+            {
+                return Ok(found);
+            }
+            turns += usize::from(!ids(&prompted).any(tries));
+            found.push(prompted);
+            if turns == TURNS {
+                return Ok(found);
+            }
+        }
+    }
 }
 
 /// A delivery the cut turn was given, and whether the agent plainly read it.
@@ -147,19 +197,25 @@ pub fn take_up(daemon: &Arc<Daemon>, agent: &Agent, why: &str) {
 }
 
 /// What `agent` was given last and never answered, for its session `epoch` on another account, which
-/// has none of what was said: the turn a usage limit refused, with those refused before it, or one
+/// has none of what was said: the turn a usage limit refused, with those refused before it and
+/// whatever became of the tries since, or one
 /// that was cut and not taken up yet. One delivery of it, built from what happened: what was still
 /// to take up those turns says the same, and goes. `None` when its last turn ended well.
 pub fn left_behind(daemon: &Daemon, agent: &Agent, epoch: u64) -> Option<Delivery> {
     let (refused, cut) = daemon
         .read(|store| {
-            let last = |name: &str| store.last_agent_events(&agent.id, name, 1);
-            let prompted = last("agent.prompted")?.first().map(|event| event.seq);
-            let limited = last("agent.provider_limit")?.first().map(|event| event.seq);
+            let prompted = store.last_agent_events(&agent.id, "agent.prompted", 1)?;
+            let left = match prompted.first() {
+                Some(prompted) => undone(store, &agent.id, prompted, END)?,
+                None => false,
+            };
+            let stopped = store
+                .quota_wait(&agent.id)?
+                .is_some_and(|wait| wait.stopped);
             let mut waiting = store.deliveries(&agent.id, "queued")?;
             waiting.extend(store.deliveries(&agent.id, "sending")?);
             Ok((
-                prompted.is_some() && limited > prompted,
+                left || stopped,
                 waiting.iter().any(|delivery| takes_up(&delivery.id)),
             ))
         })

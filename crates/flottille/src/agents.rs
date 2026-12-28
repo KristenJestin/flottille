@@ -1881,20 +1881,20 @@ const ITS_ACCOUNT: &str = "the user changed the account you run on";
 /// While the account cannot run, the agent stays on the one it has. Whether it is to change.
 pub fn change_account(daemon: &Arc<Daemon>, id: &str, account: &str) -> Result<bool, Failure> {
     let runs = runs_on(daemon, id, account);
-    let changes = daemon.write(|store| {
+    let changes = daemon.write_all(|store| {
         let changes = store.ask_account(id, account)?;
         let silent = changes
             && runs
             && store
                 .agent(id)?
                 .is_some_and(|agent| agent.state == AgentState::Idle && agent.native_id.is_none())
-            && !something_to_do(store, id, true)?
+            && !something_to_do(store, id)?
             && store.last_agent_events(id, "agent.prompted", 1)?.is_empty();
-        let event = match silent {
+        let events = match silent {
             true => store.take_account(id, account)?,
-            false => None,
+            false => Vec::new(),
         };
-        Ok((changes, event))
+        Ok((changes, events))
     })?;
     ring_to_change(daemon, id);
     Ok(changes)
@@ -1908,14 +1908,18 @@ fn runs_on(daemon: &Daemon, id: &str, account: &str) -> bool {
     })
 }
 
-/// Whether the agent has a turn to take: something is queued for it (which `wakes` it, when only
-/// that counts), or it waits at its usage limit.
-fn something_to_do(store: &Store, id: &str, wakes: bool) -> flottille_core::Result<bool> {
+/// Whether the agent has a turn to take: something that wakes it is queued, or it waits at its usage
+/// limit. One the user chose not to resume waits for something new (`quota::held_back`).
+fn something_to_do(store: &Store, id: &str) -> flottille_core::Result<bool> {
+    let wait = store.quota_wait(id)?;
     let queued = store.deliveries(id, "queued")?;
-    let queued = queued
-        .iter()
-        .any(|delivery| !wakes || !deliveries::rings_nobody(&delivery.kind, &delivery.id));
-    Ok(queued || store.quota_wait(id)?.is_some())
+    let wakes = queued.iter().any(|delivery| {
+        !deliveries::rings_nobody(&delivery.kind, &delivery.id)
+            && !wait
+                .as_ref()
+                .is_some_and(|wait| crate::quota::held_back(wait, delivery))
+    });
+    Ok(wakes || wait.is_some_and(|wait| wait.waits()))
 }
 
 /// The account the agent is to change to, when it can run now: until then it stays on its own.
@@ -1931,7 +1935,7 @@ fn next_account(daemon: &Daemon, id: &str, taken: bool) -> Option<String> {
     daemon.read(|store| store.next_account(id)).ok().flatten()?;
     let does = taken
         || daemon
-            .read(|store| something_to_do(store, id, false))
+            .read(|store| something_to_do(store, id))
             .unwrap_or(false);
     let compacts =
         crate::compaction::running(daemon, id) || crate::compaction::bot::compacts(daemon, id);
@@ -1946,7 +1950,7 @@ fn ring_to_change(daemon: &Arc<Daemon>, id: &str) {
                 && store
                     .agent(id)?
                     .is_some_and(|agent| agent.state == AgentState::Idle)
-                && something_to_do(store, id, true)?)
+                && something_to_do(store, id)?)
         })
         .unwrap_or(false);
     if ready && account_to_come(daemon, id).is_some() {
@@ -1981,7 +1985,7 @@ async fn on_account(
             .is_ok_and(|prompted| prompted.is_empty());
     if silent {
         return daemon
-            .write(|store| Ok(((), store.take_account(id, account)?)))
+            .write_all(|store| Ok(((), store.take_account(id, account)?)))
             .is_ok();
     }
     fresh(daemon, id, ITS_ACCOUNT, false, true, Some(account), orders).await
@@ -2331,7 +2335,9 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
             crate::compaction::before_turn(&daemon, &id);
             let dead = turns.waits_for.take();
             let holds = dead.is_some() && !std::mem::take(&mut rung);
-            let pumped = match holds || waits_for_the_user(&daemon, &id) {
+            // What wakes nobody starts no process: it goes with what does.
+            let quiet = !deliveries::wakes_soon(&daemon, &id);
+            let pumped = match holds || quiet || waits_for_the_user(&daemon, &id) {
                 true => None,
                 false => deliveries::pump(&daemon, &id),
             };
@@ -2599,7 +2605,13 @@ async fn process(
         Err(why) if turn_failures::is_login(&why) && crate::bots::is_bot(daemon, &agent.id) => {
             turns.queued.clear();
             let _ = daemon.write(|store| Ok(((), store.give_back(&agent.id)?)));
-            let why = why.replace(crate::accounts::START_AGAIN, "then write to it");
+            // The one it was to leave is gone: what keeps it from the other is what to put right.
+            let next = daemon.read(|store| store.next_account(&agent.id)).ok();
+            let why = next
+                .flatten()
+                .and_then(|next| crate::accounts::cannot_run(&daemon.paths, &agent.provider, &next))
+                .unwrap_or(why)
+                .replace(crate::accounts::START_AGAIN, "then write to it");
             let event = ("agent.released", json!({"reason": "failed"}));
             change(daemon, &agent.id, AgentState::Idle, Some(why), Some(event));
             return Ok(true);
