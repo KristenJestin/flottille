@@ -111,7 +111,12 @@ fn the_notifications_tab_names_each_kind_and_what_it_does_and_a_request_has_no_o
             "{kind}"
         );
     }
-    // What waits for the user can be lowered to the centre, never turned off.
+    // The window has no centre: that level is said by what it does.
+    assert_eq!(
+        label("notify-kind-report-centre", cx).as_deref(),
+        Some("No ring")
+    );
+    // What waits for the user can be lowered to no ring, never turned off.
     for kind in ["request", "question", "vault"] {
         assert!(!has(format!("notify-kind-{kind}-off"), cx), "{kind}");
     }
@@ -679,6 +684,10 @@ fn a_project_has_its_own_level_for_each_kind_and_follows_the_default_until_it_se
     assert!(follows.starts_with("As Settings"), "{follows}");
 
     click("notify-project-report", cx);
+    assert_eq!(
+        label("notify-project-report-centre", cx).as_deref(),
+        Some("No ring")
+    );
     click("notify-project-report-centre", cx);
     until(&shell, cx, "the daemon keeps the project's own", |_| {
         settings_of(&user)["projects"]["app"]["report"] == "centre"

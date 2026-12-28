@@ -30,7 +30,7 @@ use crate::commands::{ShellOf, perform_later};
 
 /// What the Kinds section says of the three things a kind can do.
 pub const KINDS_SENTENCE: &str = "Ring: a notification of the desktop, or a toast when the \
-    window is focused, with a sound. Centre only: no ring, it is seen where it waits in the \
+    window is focused, with a sound. No ring: it is seen where it waits in the \
     window. Off: not kept at all. A request, a question or a vault ask cannot be off.";
 
 /// What the Sound section says it does.
@@ -222,14 +222,14 @@ impl Shown {
 pub fn words_of(level: &str) -> &'static str {
     match level {
         "ring" => "Ring",
-        "centre" => "Centre only",
+        "centre" => "No ring",
         _ => "Off",
     }
 }
 
 /// The options of a kind's level: Off is not one of what waits for the user.
 fn levels_of(kind: &str) -> Vec<(&'static str, &'static str)> {
-    let mut levels = vec![("ring", "Ring"), ("centre", "Centre only")];
+    let mut levels = vec![("ring", "Ring"), ("centre", "No ring")];
     if may_be_off(kind) {
         levels.push(("off", "Off"));
     }

@@ -1508,12 +1508,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   nothing. Settings has a
   **Notifications** tab (the desktop's status, **Do not disturb**, a switch with "Until I turn it off",
   "For 1 hour" and "Until tomorrow" under it while it is off, and a line that says until when
-  (`Until 14:30`), which cross-fades when it changes, then **What rings** with each kind's Ring / Centre
-  only / Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
+  (`Until 14:30`), which cross-fades when it changes, then **What rings** with each kind's Ring / No ring /
+  Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
   default sound (a family, or one sound; the list is grouped and what is typed filters it) and its
   volume, **Quiet hours** with the range and the days), and a project's
   Settings a **Notifications** tab with each kind's level ("As Settings: …", the general level, or
-  Ring, Centre only, Off) for that project only;
+  Ring, No ring, Off) for that project only;
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
   click on the field opens it over the page (the modal layer, near the top), its own text field
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
@@ -2571,11 +2571,11 @@ daemon sends them, with a D-Bus library (`zbus`, never `notify-send`), so that t
 window is closed.
 
 - **What rings.** Each new notification of the centre (§10) whose settings say it rings. The user
-  chooses, by kind, **Ring** (the desktop and the sound), **Centre only** (seen where it waits, never
-  rings) or **Off** (not even kept), kinds being request, question, vault entry, report, failure,
+  chooses, by kind, **Ring** (the desktop and the sound), **No ring** (seen where it waits; `centre` in
+  the settings, `centre only` on the command line) or **Off** (not even kept), kinds being request, question, vault entry, report, failure,
   pull request, ticket, paused, routine and incident; a project may have its own level for a kind, which wins
   over the general one. A request, a question and a vault entry need the user, so they cannot be
-  Off, only lowered to Centre only. Without a choice, the requests, the questions, the failures and
+  Off, only lowered to No ring. Without a choice, the requests, the questions, the failures and
   the reports of a root session ring and the rest stays in the centre. **Quiet hours** (a range
   that may cross midnight, and the days it holds on) and **Do not disturb** (until turned off, for
   an hour, or until tomorrow morning) silence every ring, never the centre: what came meanwhile is
