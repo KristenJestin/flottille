@@ -32,7 +32,7 @@ fn user() -> User {
             failure("service", "The service is overloaded.")]},
         {"when": "spend", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
-            failure("limit", "You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
+            failure("limit", &common::weekly_limit_ahead())]},
         // Its words say no reset: the windows of its account do.
         {"when": "drain", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
@@ -474,7 +474,7 @@ fn a_bot_at_its_limit_is_blocked_until_its_reset() {
         sees(&user, &id);
         expression(&user, &id) == "blocked"
     });
-    // Its reset, at 1 pm, is within a day.
+    // Its reset is within a day.
     user.call("test.advance", json!({"ms": 25 * 3_600_000_u64}))
         .unwrap();
     eventually("no longer blocked past its reset", || {
