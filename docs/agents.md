@@ -161,7 +161,7 @@ name).
 
 The user may have several Claude accounts (a personal one, work ones) and chooses which one the
 agents use (#1772). Flottille never chooses an account by itself: there is no automatic switch, and
-no agent is told of the accounts nor can change one (bare mode does not move).
+no agent is told of the accounts nor can change one, its own or another's (bare mode does not move).
 
 - **An account is a folder** where Claude Code keeps its sign-in (`CLAUDE_CONFIG_DIR`), and a
   name. The first one, **Default**, is the folder Claude Code uses on its own (the daemon's
@@ -192,9 +192,10 @@ no agent is told of the accounts nor can change one (bare mode does not move).
   door starts, runs on it. A child, and a session an agent starts, take the account of their
   launcher's tree; a session another machine starts here takes the account its launch names.
   A child of an agent of before the accounts runs on the first account, as its tree did. The account
-  is kept in the agent (`account` of `agent.show`) and never changes: a running
+  is kept in the agent (`account` of `agent.show`): a running
   session keeps it when the active one changes, through its releases, restarts and replacements,
-  and its page says it.
+  and its page says it. Only a bot's changes, by the user (`docs/bots.md`, "Its account"; "A change
+  of account", below); its helpers and the sessions it launches start on its own, as a launcher's.
 - **At each start of a Claude agent's process** its account is read again on the machine it runs
   on: Default runs as before, with nothing set; another account runs with `CLAUDE_CONFIG_DIR` set
   to its folder there. An account this machine does not have, or whose sign-in file is not
@@ -1408,6 +1409,33 @@ agent that cannot reopen a session caused (a session the agent says is gone is n
 replacement cannot recur): the third failure fails the agent and its tree.
 
 A child whose context is compacted by its CLI is sent its brief again.
+
+### A change of account
+
+A session of a provider's cannot follow from one account to another: Claude Code keeps it in the
+account's folder. So an agent changes its account by a replacement (`agents::change_account`),
+whatever the agent; today a bot's settings alone ask it (`docs/bots.md`, "Its account"). It is not
+counted against the limit of replacements. The new session starts from what a replacement's does,
+all of it masked of the secrets of the agent's place too, and the agent is told that the user changed the
+account it runs on, never which one.
+
+- **When** it has something to do: at once at its usage limit or with something queued that wakes it;
+  else with its next turn, since a change wakes nobody, nor one the user chose not to resume. Never in a turn, as a change of model, nor during a
+  compaction. The account asked is kept meanwhile (`agent.show` names it), and the one it leaves can
+  be removed while it is at rest.
+- **Never to an account that cannot run now** (not there, not signed in): the agent stays on the one
+  it has. Nothing says a sign-in, so it is looked at again before each turn, and at each sweep for an
+  agent that waits.
+- **What waited goes on there, once**: the wait for the old account's limit is over, whatever was
+  chosen for its reset. The last turn, when that limit refused it (with those refused before it in a
+  row) or when it was cut and not taken up yet, is given again with its pictures, in one message built
+  from the events, whatever became of the wait and of the tries since: a second change, a message of the user's or a restart
+  in between loses nothing of it and gives nothing twice. What the agent went on after is only quoted.
+  What was queued goes with it.
+- **One write**: a daemon killed at any point leaves the agent on the old account, which waits and
+  changes when the daemon is back, or on the new one with all it starts from.
+
+An agent that never spoke has no session to replace: only its account changes.
 
 ### Compaction
 

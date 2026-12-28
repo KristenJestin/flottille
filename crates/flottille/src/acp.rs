@@ -136,6 +136,8 @@ pub enum Exit {
     /// The user reloads its tools: let go between turns, to be started again on its session with
     /// the tools its role has now.
     Reload,
+    /// The user changed the account it runs on: let go between turns, for a new session there.
+    ChangeAccount,
     /// Its turn failed for a reason that leaves its session usable (`turn_failures`), which the
     /// state line says: let go, to be started again on its session by the next prompt.
     TurnFailed(&'static str),
@@ -182,6 +184,9 @@ pub trait Events: Send + Sync + 'static {
     fn still_asked(&self, prompt: Prompt) -> Option<Prompt>;
     /// The user asked to reload the agent's tools since this process was given them.
     fn reloading(&self) -> bool;
+    /// The user changed the account the agent runs on, which a session of its own there takes now
+    /// (`taken`: a prompt waits here).
+    fn changes_account(&self, taken: bool) -> bool;
     /// An image a prompt carries, as its MIME type and its bytes in base64.
     fn image(&self, name: &str) -> Option<(&'static str, String)>;
     /// What becomes of the PDFs with no text a prompt brings, `scans`: each shown to the agent
@@ -587,6 +592,8 @@ async fn drive(
     let mut compacting: Option<Box<crate::compaction::Compacted>> = None;
     // The deliveries the turn that runs was given.
     let mut playing: Vec<String> = Vec::new();
+    // Its process is to go once no turn runs.
+    let mut released = false;
     loop {
         if turn.is_none()
             && let Some(compacted) = compacting.take()
@@ -597,6 +604,13 @@ async fn drive(
         // which the next process plays.
         if turn.is_none() && events.reloading() {
             return Ok(Exit::Reload);
+        }
+        if turn.is_none() && released {
+            return Ok(Exit::Released);
+        }
+        // Nor does a change of account, whose new session takes what waits.
+        if turn.is_none() && events.changes_account(!turns.queued.is_empty()) {
+            return Ok(Exit::ChangeAccount);
         }
         // Between turns only: what was chosen during one is set once it ended, before the next
         // prompt goes. A change the agent could not answer is tried again only then.
@@ -720,6 +734,7 @@ async fn drive(
                 Some(Order::Compact(compacted)) => compacting = Some(compacted),
                 // What was delivered is pumped at the top of the loop, once no turn runs.
                 Some(Order::Ring) => {}
+                Some(Order::Release) => released = true,
                 Some(order @ (Order::Cut(_) | Order::CutFor(_))) => {
                     let cut = match &order {
                         Order::Cut(delivery) => playing.contains(delivery),

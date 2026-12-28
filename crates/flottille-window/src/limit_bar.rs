@@ -94,6 +94,7 @@ pub struct LimitBar {
     session: String,
     /// Whom what came waits for: `it`, or the bot by its name.
     whom: String,
+    is_bot: bool,
     /// The composer's width, as last drawn.
     width: Rc<Cell<Pixels>>,
     wait: Option<Wait>,
@@ -108,8 +109,45 @@ pub struct LimitBar {
     /// What was last drawn, which folds away with the bar.
     last: Option<Line>,
     menu: Entity<Menu>,
+    /// The menu leads to the bot's account too.
+    offers_account: bool,
     spinner: Entity<StateIcon>,
     folding: Option<Task<()>>,
+}
+
+/// The menu of the bar: for a `bot` (its id, its name) that may run on another account, where it is
+/// chosen, then the setting of what happens at a reset.
+fn more(shell: WeakEntity<Shell>, bot: Option<(String, String)>, cx: &mut App) -> Entity<Menu> {
+    cx.new(|cx| {
+        let mut menu = Menu::new("limit-more", "More", cx);
+        if let Some((id, name)) = bot {
+            let shell = shell.clone();
+            menu = menu
+                .entry(
+                    "limit-account",
+                    format!("{name}'s settings"),
+                    Some(crate::glyphs::BOT),
+                    move |window, cx| {
+                        shell
+                            .update(cx, |shell, cx| shell.open_bot_account(&id, window, cx))
+                            .ok();
+                    },
+                )
+                .detail(format!("Another account for {name}"));
+        }
+        menu.entry(
+            "limit-settings",
+            "Usage limit settings",
+            Some(Icon::Settings),
+            move |window, cx| {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.open_settings_at(Reveal::Sessions, window, cx)
+                    })
+                    .ok();
+            },
+        )
+    })
 }
 
 impl LimitBar {
@@ -120,27 +158,14 @@ impl LimitBar {
         width: Rc<Cell<Pixels>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = shell.clone();
-        let menu = cx.new(|cx| {
-            Menu::new("limit-more", "More", cx).entry(
-                "limit-settings",
-                "Usage limit settings",
-                Some(Icon::Settings),
-                move |window, cx| {
-                    settings
-                        .update(cx, |shell, cx| {
-                            shell.open_settings_at(Reveal::Sessions, window, cx)
-                        })
-                        .ok();
-                },
-            )
-        });
+        let menu = more(shell.clone(), None, cx);
         let status = cx.new(|_| Status::new(AgentState::Running));
         Self {
             asks,
             shell,
             session,
             whom: "it".to_owned(),
+            is_bot: false,
             width,
             wait: None,
             kept: None,
@@ -150,6 +175,7 @@ impl LimitBar {
             asked: None,
             last: None,
             menu,
+            offers_account: false,
             spinner: cx.new(|cx| StateIcon::new(status, cx)),
             folding: None,
         }
@@ -158,6 +184,7 @@ impl LimitBar {
     /// It is a bot's: what came waits for it by its name.
     pub fn of_bot(&mut self, name: &str) {
         self.whom = name.to_owned();
+        self.is_bot = true;
     }
 
     /// What the tree says of the session: its wait, the limit it comes near, whether its turn runs.
@@ -394,6 +421,28 @@ impl LimitBar {
         self.line(&clock_now(), cx).map(|line| words(&line))
     }
 
+    /// The menu leads to the bot's account while there is another to choose, as the window's list of
+    /// bots says it: read again as an account is added, which the page's tree is not. One that is
+    /// open stays as it is.
+    fn follow_accounts(&mut self, cx: &mut Context<Self>) {
+        if !self.is_bot || self.menu.read(cx).is_open() {
+            return;
+        }
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        let bot = shell.read(cx).snapshot().bot(&self.session);
+        let Some(wait) = bot.and_then(|bot| bot.quota.as_ref()) else {
+            return;
+        };
+        let offers = wait.other_accounts;
+        if offers != self.offers_account {
+            self.offers_account = offers;
+            let bot = offers.then(|| (self.session.clone(), self.whom.clone()));
+            self.menu = more(self.shell.clone(), bot, cx);
+        }
+    }
+
     fn button(&self, ends: Ends, cx: &mut Context<Self>) -> Option<AnyElement> {
         let this = cx.entity().downgrade();
         let (id, label, off) = match ends {
@@ -512,6 +561,7 @@ fn words(line: &Line) -> String {
 impl Render for LimitBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::timings::built::<Self>(cx);
+        self.follow_accounts(cx);
         let now = self.line(&clock_now(), cx);
         let shown = now.is_some();
         if now.is_some() {

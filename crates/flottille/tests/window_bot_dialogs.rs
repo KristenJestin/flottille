@@ -603,6 +603,65 @@ fn the_settings_change_the_bots_own_model(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn the_settings_choose_the_bots_account_beside_its_model(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    assert!(
+        !shown(cx, "bot-settings-account"),
+        "one account: nothing to choose"
+    );
+
+    for name in ["work", "spare"] {
+        let folder = user.path(&format!("claude-{name}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".credentials.json"), "{}").unwrap();
+        user.call(
+            "provider.add_account",
+            json!({"provider": "claude", "name": name, "folder": folder}),
+        )
+        .unwrap();
+    }
+    std::fs::remove_file(user.path("claude-spare/.credentials.json")).unwrap();
+    let first = user.path("home/.claude");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::write(first.join(".credentials.json"), "{}").unwrap();
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(&id, window, cx)
+    });
+    until(&shell, cx, "the accounts", |cx| {
+        shown(cx, "bot-settings-account")
+    });
+    settle(&shell, cx);
+    none_overlaps(
+        cx,
+        &[
+            "bot-settings-bot-model-model",
+            "bot-settings-account",
+            "bot-settings-sessions-model-model",
+        ],
+    );
+    let used = |cx: &mut VisualTestContext| label(cx, "bot-settings-account-used");
+    assert_eq!(used(cx).as_deref(), Some("Default · not known yet"));
+    click(&shell, cx, "bot-settings-account");
+    click(&shell, cx, "bot-settings-account-spare");
+    assert_eq!(used(cx).as_deref(), Some("not signed in"));
+    // Refused where it is: the dialog stays, saying why.
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "the refusal", |cx| {
+        label(cx, "bot-settings-error").is_some_and(|why| why.contains("not signed in"))
+    });
+    click(&shell, cx, "bot-settings-account");
+    click(&shell, cx, "bot-settings-account-work");
+    assert_eq!(used(cx).as_deref(), Some("not known yet"));
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "its account kept", |_| {
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["account"] == "work"
+    });
+}
+
 /// Each of `ids`, in the order the dialog draws them, starts under the bottom of the one before:
 /// nothing overlaps.
 fn none_overlaps(cx: &mut VisualTestContext, ids: &[&str]) {

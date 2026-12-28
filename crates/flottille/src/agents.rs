@@ -22,7 +22,7 @@ use flottille_core::protocol::{
     FileUpload, ImageUpload, TextUpload,
 };
 use flottille_core::secrets::{self, Secrets};
-use flottille_core::store::{AgentChange, Store, now_ms};
+use flottille_core::store::{AgentChange, Renewal, Store, now_ms};
 use flottille_core::workspace::State;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -39,6 +39,7 @@ use crate::projects::{self, Failure};
 use crate::providers::{self, Provider};
 use crate::roles::{self, Role};
 use crate::tree;
+use crate::turn_failures;
 
 type Answer = Result<Value, Failure>;
 
@@ -112,6 +113,9 @@ pub enum Order {
     /// started meanwhile with it goes on.
     CutFor(String),
     Stop,
+    /// Its process is let go once no turn runs, to be started again on what changed: its task goes
+    /// on, and loses no order.
+    Release,
     /// Its session is let go and a new one replaces it, for this reason. The parent was told.
     Replace(String),
     /// Its conversation was summarised (`compaction`): a new session goes on from the summary.
@@ -915,6 +919,10 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 }
             };
             let mut shown = agent.to_json();
+            // The one the user chose, which it takes with its next turn.
+            if let Some(next) = daemon.read(|store| store.next_account(&agent.id))? {
+                shown["account"] = next.into();
+            }
             shown["tools_outdated"] = daemon.mcp.outdated(&agent.id).into();
             shown["tools_reload"] = reloading(daemon, &agent.id).into();
             shown["led_by"] = json!(agent.launched_by.as_ref().filter(|_| agent.led));
@@ -1879,6 +1887,128 @@ pub fn change_options(
     Ok(answer)
 }
 
+/// What a new session started by a change of its account is told of it: no agent is told its
+/// accounts by their names.
+const ITS_ACCOUNT: &str = "the user changed the account you run on";
+
+/// Has the agent `id` run on `account` of its provider from now on, by its name (`docs/agents.md`,
+/// "A change of account"): only the user asks it. A session of its provider's cannot follow from
+/// one account to another, so a new one replaces it, once the agent has something to do: at once
+/// when something waits for it or it is at its usage limit, whose wait ends, never in a turn. One
+/// that has nothing to do is not woken for it, and one that never spoke has no session to replace.
+/// While the account cannot run, the agent stays on the one it has. Whether it is to change.
+pub fn change_account(daemon: &Arc<Daemon>, id: &str, account: &str) -> Result<bool, Failure> {
+    let runs = runs_on(daemon, id, account);
+    let changes = daemon.write_all(|store| {
+        let changes = store.ask_account(id, account)?;
+        let silent = changes
+            && runs
+            && store
+                .agent(id)?
+                .is_some_and(|agent| agent.state == AgentState::Idle && agent.native_id.is_none())
+            && !something_to_do(store, id)?
+            && store.last_agent_events(id, "agent.prompted", 1)?.is_empty();
+        let events = match silent {
+            true => store.take_account(id, account)?,
+            false => Vec::new(),
+        };
+        Ok((changes, events))
+    })?;
+    ring_to_change(daemon, id);
+    Ok(changes)
+}
+
+/// Whether an agent of the provider of `id` can run on `account` now.
+fn runs_on(daemon: &Daemon, id: &str, account: &str) -> bool {
+    let agent = daemon.read(|store| store.agent(id)).ok().flatten();
+    agent.is_some_and(|agent| {
+        crate::accounts::cannot_run(&daemon.paths, &agent.provider, account).is_none()
+    })
+}
+
+/// Whether the agent has a turn to take: something that wakes it is queued, or it waits at its usage
+/// limit. One the user chose not to resume waits for something new (`quota::held_back`).
+fn something_to_do(store: &Store, id: &str) -> flottille_core::Result<bool> {
+    let wait = store.quota_wait(id)?;
+    let queued = store.deliveries(id, "queued")?;
+    let wakes = queued.iter().any(|delivery| {
+        !deliveries::rings_nobody(&delivery.kind, &delivery.id)
+            && !wait
+                .as_ref()
+                .is_some_and(|wait| crate::quota::held_back(wait, delivery))
+    });
+    Ok(wakes || wait.is_some_and(|wait| wait.waits()))
+}
+
+/// The account the agent is to change to, when it can run now: until then it stays on its own.
+pub fn account_to_come(daemon: &Daemon, id: &str) -> Option<String> {
+    let account = daemon.read(|store| store.next_account(id)).ok().flatten()?;
+    runs_on(daemon, id, &account).then_some(account)
+}
+
+/// The account the agent is to change to now, no turn running and something to do (`taken`: a
+/// prompt was already taken for it): not while its conversation is compacted, which starts a new
+/// session of its own first.
+fn next_account(daemon: &Daemon, id: &str, taken: bool) -> Option<String> {
+    daemon.read(|store| store.next_account(id)).ok().flatten()?;
+    let does = taken
+        || daemon
+            .read(|store| something_to_do(store, id))
+            .unwrap_or(false);
+    let compacts =
+        crate::compaction::running(daemon, id) || crate::compaction::bot::compacts(daemon, id);
+    account_to_come(daemon, id).filter(|_| does && !compacts)
+}
+
+/// Rings the agent when it has something to do on the account it is to change to.
+fn ring_to_change(daemon: &Arc<Daemon>, id: &str) {
+    let ready = daemon
+        .read(|store| {
+            Ok(store.next_account(id)?.is_some()
+                && store
+                    .agent(id)?
+                    .is_some_and(|agent| agent.state == AgentState::Idle)
+                && something_to_do(store, id)?)
+        })
+        .unwrap_or(false);
+    if ready && account_to_come(daemon, id).is_some() {
+        order(daemon, id, Order::Ring);
+    }
+}
+
+/// From the sweep: an account that could not run and can now, which nothing says, takes the agents
+/// that wait for it.
+pub fn change_accounts(daemon: &Arc<Daemon>) {
+    for id in daemon.read(Store::to_change_account).unwrap_or_default() {
+        ring_to_change(daemon, &id);
+    }
+}
+
+/// The agent runs on `account` from now on, in a new session. Whether it goes on.
+async fn on_account(
+    daemon: &Arc<Daemon>,
+    id: &str,
+    account: &str,
+    orders: &mut mpsc::UnboundedReceiver<Order>,
+) -> bool {
+    let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) else {
+        return false;
+    };
+    if agent.state.is_final() {
+        return false;
+    }
+    let silent = agent.native_id.is_none()
+        && daemon
+            .read(|store| store.last_agent_events(id, "agent.prompted", 1))
+            .is_ok_and(|prompted| prompted.is_empty());
+    if silent {
+        return daemon
+            .write_all(|store| Ok(((), store.take_account(id, account)?)))
+            .is_ok();
+    }
+    fresh(daemon, id, ITS_ACCOUNT, false, true, Some(account), orders).await
+}
+
 /// Asks the agent's turn to stop, when one runs.
 pub fn cancel(daemon: &Daemon, id: &str) {
     let task = daemon
@@ -1917,7 +2047,7 @@ pub fn release(daemon: &Daemon, id: &str) {
         .flatten()
         .is_some_and(|agent| matches!(agent.state, AgentState::Working | AgentState::Starting));
     if !working {
-        tell(daemon, id, Order::Stop);
+        tell(daemon, id, Order::Release);
     }
 }
 
@@ -2210,11 +2340,22 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
     // Rung since its folder did not answer: what waits is tried again.
     let mut rung = false;
     loop {
+        if let Some(account) = next_account(&daemon, &id, !turns.queued.is_empty()) {
+            // A prompt taken and played by no process is given back with the rest.
+            turns.queued.clear();
+            turns.waits_for = None;
+            if !on_account(&daemon, &id, &account, &mut orders).await {
+                return;
+            }
+            continue;
+        }
         if turns.queued.is_empty() {
             crate::compaction::before_turn(&daemon, &id);
             let dead = turns.waits_for.take();
             let holds = dead.is_some() && !std::mem::take(&mut rung);
-            let pumped = match holds || waits_for_the_user(&daemon, &id) {
+            // What wakes nobody starts no process: it goes with what does.
+            let quiet = !deliveries::wakes_soon(&daemon, &id);
+            let pumped = match holds || quiet || waits_for_the_user(&daemon, &id) {
                 true => None,
                 false => deliveries::pump(&daemon, &id),
             };
@@ -2244,14 +2385,15 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
                         turns.waits_for = dead;
                         continue;
                     }
-                    // No turn runs to be cut: what the user wrote is the next one.
-                    Some(Order::Ring | Order::Cut(_) | Order::CutFor(_)) => {
+                    // No turn runs to be cut: what the user wrote is the next one. Nor is there a
+                    // process to let go.
+                    Some(Order::Ring | Order::Release | Order::Cut(_) | Order::CutFor(_)) => {
                         turns.waits_for = dead.filter(|_| !answers);
                         rung = turns.waits_for.is_some();
                         continue;
                     }
                     Some(Order::Replace(reason)) => {
-                        if !fresh(&daemon, &id, &reason, true, false, &mut orders).await {
+                        if !fresh(&daemon, &id, &reason, true, false, None, &mut orders).await {
                             return;
                         }
                         continue;
@@ -2378,7 +2520,7 @@ async fn seen_to_answer(
             order = orders.recv() => match order {
                 None | Some(Order::Stop) => return None,
                 // What was delivered goes with what woke it (`started_with`), or waits with it.
-                Some(Order::Ring | Order::Cut(_) | Order::CutFor(_)) => {}
+                Some(Order::Ring | Order::Release | Order::Cut(_) | Order::CutFor(_)) => {}
                 Some(order) => later.push(order),
             },
         }
@@ -2475,7 +2617,25 @@ async fn process(
     // them.
     let refreshed = mcp::refresh(daemon, agent);
     let agent = refreshed.as_ref().unwrap_or(agent);
-    let launch = providers::launch(provider, &daemon.paths, agent)?;
+    let launch = match providers::launch(provider, &daemon.paths, agent) {
+        Ok(launch) => launch,
+        // A bot has no Resume: it waits with that line, and keeps what waits for it.
+        Err(why) if turn_failures::is_login(&why) && crate::bots::is_bot(daemon, &agent.id) => {
+            turns.queued.clear();
+            let _ = daemon.write(|store| Ok(((), store.give_back(&agent.id)?)));
+            // The one it was to leave is gone: what keeps it from the other is what to put right.
+            let next = daemon.read(|store| store.next_account(&agent.id)).ok();
+            let why = next
+                .flatten()
+                .and_then(|next| crate::accounts::cannot_run(&daemon.paths, &agent.provider, &next))
+                .unwrap_or(why)
+                .replace(crate::accounts::START_AGAIN, "then write to it");
+            let event = ("agent.released", json!({"reason": "failed"}));
+            change(daemon, &agent.id, AgentState::Idle, Some(why), Some(event));
+            return Ok(true);
+        }
+        Err(why) => return Err(why),
+    };
     // A token of this process's own, which revokes the last one.
     let grant = mcp::grant_of(daemon, agent)?;
     let token = mcp::mint(daemon, grant, provider)?;
@@ -2634,7 +2794,13 @@ async fn process(
             mcp::retire(daemon, &agent.id);
             turns.running = false;
             turns.queued.clear();
-            Ok(fresh(daemon, &agent.id, &reason, true, false, orders).await)
+            Ok(fresh(daemon, &agent.id, &reason, true, false, None, orders).await)
+        }
+        // Its loop starts the new session (`next_account`).
+        Ok(Exit::ChangeAccount) => {
+            stop(&mut child, pid).await;
+            mcp::retire(daemon, &agent.id);
+            Ok(true)
         }
         Ok(Exit::Unloaded(said)) => {
             stop(&mut child, pid).await;
@@ -2642,7 +2808,7 @@ async fn process(
             turns.running = false;
             turns.queued.clear();
             let reason = format!("its session is gone ({said})");
-            Ok(fresh(daemon, &agent.id, &reason, false, true, orders).await)
+            Ok(fresh(daemon, &agent.id, &reason, false, true, None, orders).await)
         }
         Ok(Exit::Compact(compacted)) => {
             stop(&mut child, pid).await;
@@ -2789,13 +2955,16 @@ pub(crate) fn has_ended(daemon: &Daemon, id: &str) -> bool {
 /// of its conversation when a compactor is set, and its latest messages word for word; its parent
 /// is told when `tell` (a stuck agent's was told already). A bot's starts from its last
 /// checkpoint and the user's most recent messages, unseen, as after its compaction. Past the limit of
-/// new starts, when `counted`, it fails instead. Whether it goes on.
+/// new starts, when `counted`, it fails instead. On `account` when that is what changes, the
+/// secrets of its place masked in what is given there. Whether it goes on.
+#[allow(clippy::too_many_arguments)]
 async fn fresh(
     daemon: &Arc<Daemon>,
     id: &str,
     reason: &str,
     counted: bool,
     tell: bool,
+    account: Option<&str>,
     orders: &mut mpsc::UnboundedReceiver<Order>,
 ) -> bool {
     let reason = secrets::mask(reason, &std::env::vars_os().collect());
@@ -2816,6 +2985,7 @@ async fn fresh(
             Some(bot) => crate::memory::digest::of_bot(daemon, &bot).await,
             None => None,
         };
+        let to = to(daemon, id, account).await;
         return renew(
             daemon,
             id,
@@ -2825,6 +2995,7 @@ async fn fresh(
             resume,
             true,
             digest.as_deref(),
+            to.as_ref(),
         );
     }
     let Some(compacted) = summarised(daemon, id, orders).await else {
@@ -2836,6 +3007,7 @@ async fn fresh(
         .unwrap_or(crate::compaction::KEPT);
     // Read before the new session starts: what the old one said is what is kept.
     let resume = crate::compaction::fresh_body(daemon, id, &reason, summary, kept);
+    let to = to(daemon, id, account).await;
     let told = tell.then(|| {
         let from = match summary {
             Some(_) => "its first message, a summary of its conversation and its latest messages",
@@ -2852,6 +3024,7 @@ async fn fresh(
         resume.clone(),
         false,
         None,
+        to.as_ref(),
     );
     if let Some(compacted) = &compacted {
         match goes_on {
@@ -2860,6 +3033,34 @@ async fn fresh(
         }
     }
     goes_on
+}
+
+/// The account a new session is started on, and what masks all it starts from: the secrets of the
+/// agent's place too, or why they cannot be read.
+struct To<'a> {
+    account: &'a str,
+    masks: Result<mcp::Masks, String>,
+}
+
+impl To<'_> {
+    fn handed(&self, text: &str) -> String {
+        match &self.masks {
+            Ok(masks) => masks.text(text),
+            Err(why) => mcp::unshown(why),
+        }
+    }
+}
+
+async fn to<'a>(daemon: &Daemon, id: &str, account: Option<&'a str>) -> Option<To<'a>> {
+    let account = account?;
+    let grant = find(daemon, id)
+        .map_err(|failure| failure.message)
+        .and_then(|agent| mcp::grant_of(daemon, &agent));
+    let masks = match grant {
+        Ok(grant) => mcp::Masks::read(&grant.place).await,
+        Err(why) => Err(why),
+    };
+    Some(To { account, masks })
 }
 
 /// The summary of the agent's conversation for its new session, when a compactor is set: the
@@ -2900,7 +3101,7 @@ async fn summarised(
                 Some(Order::Ring) if waits && !crate::compaction::running(daemon, id) => {
                     return Some(None);
                 }
-                Some(Order::Compact(_) | Order::Ring | Order::Replace(_) | Order::Cut(_) | Order::CutFor(_)) => {}
+                Some(Order::Compact(_) | Order::Ring | Order::Release | Order::Replace(_) | Order::Cut(_) | Order::CutFor(_)) => {}
             },
         }
     }
@@ -2928,6 +3129,7 @@ fn compacted_session(
         resume,
         true,
         compacted.digest.as_deref(),
+        None,
     );
     if goes_on {
         let mut data = json!({"by": "flottille", "before": compacted.before, "after": after,
@@ -2959,7 +3161,10 @@ fn replayed(id: String, compacted: bool) -> String {
 
 /// A new session replaces the agent's: what its last turn did not take is given back, its first
 /// message is delivered again and `resume` after it, and its parent is told `told`. `replay`
-/// marks what is sent again as no news to the conversation (a compaction's). Whether it goes on.
+/// marks what is sent again as no news to the conversation (a compaction's). On another account (`to`)
+/// when that is what changes: what the limit of the old one refused is given again, and all of it
+/// is masked. All of it but its parent's
+/// news is one write: a daemon killed leaves the old session or the new one whole. Whether it goes on.
 #[allow(clippy::too_many_arguments)]
 fn renew(
     daemon: &Arc<Daemon>,
@@ -2970,59 +3175,42 @@ fn renew(
     resume: String,
     replay: bool,
     digest: Option<&str>,
+    to: Option<&To<'_>>,
 ) -> bool {
     let reason = secrets::mask(reason, &std::env::vars_os().collect());
-    let _ = daemon.write(|store| Ok(((), store.give_back(id)?)));
-    // The new session gets one brief and one word on why: those its old sessions were given, or
-    // were still to be given, go.
-    let _ = daemon.write(|store| {
-        Ok((
-            (),
-            store.supersede_like(
-                id,
-                &[
-                    &format!("brief-{id}-"),
-                    &format!("{}-{id}-", crate::memory::digest::KIND),
-                    &format!("resume-{id}-"),
-                    &format!("{}-{id}-", crate::compaction::HANDOFF_KIND),
-                    &format!("{}-{id}-", crate::compaction::bot::KIND),
-                ],
-            )?,
-        ))
-    });
-    let replaced = daemon
-        .read(|store| store.agent(id))
-        .ok()
-        .flatten()
-        .and_then(|agent| Some((providers::of(&agent).ok()?, agent.native_id?)));
-    let waited = daemon
-        .read(|store| store.agent(id))
-        .ok()
-        .flatten()
-        .is_some_and(|agent| agent.waiting_on_answer);
+    let Ok(Some(before)) = daemon.read(|store| store.agent(id)) else {
+        return false;
+    };
+    let replaced = providers::of(&before).ok().zip(before.native_id.clone());
     // A bot's compaction loses nothing that waits: its new session waits on its questions.
     let keeps = replay && crate::bots::is_bot(daemon, id);
-    let agent = match daemon.write(|store| store.replace_agent(id, &reason, counted, keeps)) {
-        Ok(agent) if !agent.state.is_final() => {
-            if waited && !keeps {
-                crate::tree::answered(daemon, id, "replaced");
-            }
-            agent
-        }
-        Ok(_) => return false,
-        Err(error) => {
-            eprintln!("flottille daemon: agent {id}: {error}");
-            return false;
-        }
+    // The new session gets one brief and one word on why: those its old sessions were given, or
+    // were still to be given, go.
+    let superseded = [
+        format!("brief-{id}-"),
+        format!("{}-{id}-", crate::memory::digest::KIND),
+        format!("resume-{id}-"),
+        format!("{}-{id}-", crate::compaction::HANDOFF_KIND),
+        format!("{}-{id}-", crate::compaction::bot::KIND),
+        // The wait for its reset is over with the account that had it.
+        format!("quota-{id}-"),
+    ];
+    let superseded: Vec<&str> = superseded[..if to.is_some() { 6 } else { 5 }]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let epoch = before.epoch + 1;
+    let mut given = Vec::new();
+    let mut give = |kind: &str, id: String, text: &str, images: Vec<String>| {
+        given.push(deliveries::delivery_of(
+            &before.id,
+            kind,
+            Some(id),
+            &crate::commands::Message::plain(text),
+            approval::BETWEEN_TURNS,
+            images,
+        ));
     };
-    // The new session has seen no page of any file: what the old one was shown is not before it.
-    daemon.mcp.kept.compacted(id);
-    // Nor holds anything of the old one's context but, after a compaction, its summary.
-    crate::filled::started_again(daemon, id, if replay { resume.len() } else { 0 });
-    // No process runs here: the old session is over, and nothing will load it.
-    if let Some((provider, native)) = replaced {
-        (provider.forget_session)(&daemon.paths, &native);
-    }
     // The digest it was given at its start, the same: no session is told of later entries. A
     // bot's is built again (`digest`).
     let digest = match digest {
@@ -3034,20 +3222,12 @@ fn renew(
             .map(|digest| digest.body),
     };
     if let Some(digest) = digest {
-        deliveries::deliver(
-            daemon,
-            id,
-            crate::memory::digest::KIND,
-            Some(replayed(
-                format!("{}-{id}-{}", crate::memory::digest::KIND, agent.epoch),
-                replay,
-            )),
-            &digest,
-            approval::BETWEEN_TURNS,
-        );
+        let kind = crate::memory::digest::KIND;
+        let id = replayed(format!("{kind}-{id}-{epoch}"), replay);
+        give(kind, id, &digest, Vec::new());
     }
-    if agent.brief.is_some() {
-        let (kind, brief) = crate::tree::first_message(daemon, &agent);
+    if before.brief.is_some() {
+        let (kind, brief) = crate::tree::first_message(daemon, &before);
         // The pictures of the user's first message are given again with it: their files stay
         // in the agent's folder as long as the agent does.
         let images = daemon
@@ -3056,24 +3236,50 @@ fn renew(
             .flatten()
             .map(|first| first.images)
             .unwrap_or_default();
-        deliveries::deliver_message(
-            daemon,
-            id,
-            kind,
-            Some(replayed(format!("brief-{id}-{}", agent.epoch), replay)),
-            &crate::commands::Message::plain(&brief),
-            approval::BETWEEN_TURNS,
-            images,
-        );
+        let id = replayed(format!("brief-{id}-{epoch}"), replay);
+        give(kind, id, &brief, images);
     }
-    deliveries::deliver(
-        daemon,
-        id,
-        "resume",
-        Some(replayed(format!("resume-{id}-{}", agent.epoch), replay)),
-        &resume,
-        approval::BETWEEN_TURNS,
-    );
+    let id_of_it = replayed(format!("resume-{id}-{epoch}"), replay);
+    give("resume", id_of_it, &resume, Vec::new());
+    if let Some(to) = to {
+        given.extend(crate::cut_turn::left_behind(daemon, &before, epoch));
+        for delivery in &mut given {
+            delivery.body = to.handed(&delivery.body);
+        }
+    }
+    let renewed = daemon.write_all(|store| {
+        store.renew_agent(&Renewal {
+            agent: id,
+            reason: &reason,
+            counted,
+            keeps_questions: keeps,
+            account: to.map(|to| to.account),
+            superseded: &superseded,
+            given: &given,
+        })
+    });
+    let agent = match renewed {
+        Ok(agent) if agent.state.is_final() => return false,
+        // Another account was chosen meanwhile, which its loop looks at again.
+        Ok(agent) if agent.epoch != epoch => return true,
+        Ok(agent) => agent,
+        Err(error) => {
+            eprintln!("flottille daemon: agent {id}: {error}");
+            return false;
+        }
+    };
+    if before.waiting_on_answer && !keeps {
+        crate::tree::answered(daemon, id, "replaced");
+    }
+    // The new session has seen no page of any file: what the old one was shown is not before it.
+    daemon.mcp.kept.compacted(id);
+    // Nor holds anything of the old one's context but, after a compaction, its summary.
+    crate::filled::started_again(daemon, id, if replay { resume.len() } else { 0 });
+    // No process runs here: the old session is over, and nothing will load it.
+    if let Some((provider, native)) = replaced {
+        (provider.forget_session)(&daemon.paths, &native);
+    }
+    deliveries::ring(daemon, id);
     if let Some(told) = told {
         tree::tell_parent(
             daemon,
@@ -3664,6 +3870,10 @@ impl acp::Events for Recorder {
         reloading(&self.daemon, &self.agent)
     }
 
+    fn changes_account(&self, taken: bool) -> bool {
+        next_account(&self.daemon, &self.agent, taken).is_some()
+    }
+
     fn image(&self, name: &str) -> Option<(&'static str, String)> {
         deliveries::read_image(&self.daemon, &self.agent, name)
     }
@@ -3981,6 +4191,7 @@ pub(crate) mod tests {
             show_work: false,
             ceiling: flottille_core::bot::CEILING,
             apart: false,
+            account: None,
             created_at: 1,
             updated_at: 1,
         };

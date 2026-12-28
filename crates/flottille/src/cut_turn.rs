@@ -38,19 +38,80 @@ fn ids(prompted: &Event) -> impl Iterator<Item = &str> {
 }
 
 /// The prompts the agent's last turn answers, the newest first: its own and, while one takes up a
-/// turn that was cut, the prompt of that turn, given again with it.
+/// turn that was cut, those of that turn, given again with it ([`with_before`]).
 pub fn prompts(store: &Store, agent: &str) -> flottille_core::Result<Vec<Event>> {
     let last = store.last_agent_events(agent, "agent.prompted", 1)?;
-    if !last.iter().any(|prompted| ids(prompted).any(takes_up)) {
-        return Ok(last);
+    match last.iter().any(|prompted| ids(prompted).any(takes_up)) {
+        true => with_before(store, agent),
+        false => Ok(last),
     }
-    let mut prompts = store.last_agent_events(agent, "agent.prompted", TURNS)?;
-    let taking_up = prompts
-        .iter()
-        .take_while(|prompted| ids(prompted).any(takes_up))
-        .count();
-    prompts.truncate(taking_up + 1);
-    Ok(prompts)
+}
+
+/// Whether the prompt only has the agent go on with the turn before it: one that was cut, or that a
+/// usage limit refused, tried again (`quota::KIND`), whatever else it holds.
+fn goes_on(prompted: &Event) -> bool {
+    ids(prompted).any(|id| takes_up(id) || tries(id))
+}
+
+/// Whether the delivery `id` has the agent try again after a usage limit.
+fn tries(id: &str) -> bool {
+    id.starts_with("quota-")
+}
+
+/// Whether the turn of `prompted`, over before the event `until`, left what it was given undone: a
+/// usage limit refused it, or it only went on with one before and did not end well either.
+fn undone(
+    store: &Store,
+    agent: &str,
+    prompted: &Event,
+    until: u64,
+) -> flottille_core::Result<bool> {
+    let during = |name: &str| -> flottille_core::Result<Option<Event>> {
+        let last = store.agent_events_named_before(agent, name, until, 1)?;
+        Ok(last.into_iter().find(|event| event.seq > prompted.seq))
+    };
+    if during("agent.provider_limit")?.is_some() {
+        return Ok(true);
+    }
+    if !goes_on(prompted) {
+        return Ok(false);
+    }
+    let well = during("agent.turn_ended")?.is_some_and(|ended| {
+        !matches!(
+            ended.data["stop_reason"].as_str(),
+            Some("failed" | "interrupted")
+        )
+    });
+    Ok(!well || during("agent.provider_error")?.is_some())
+}
+
+/// The end of the agent's events: past any number, which the store keeps signed.
+const END: u64 = i64::MAX as u64;
+
+/// The prompt of the agent's last turn, and the one before it as long as the next goes on with it
+/// or it was left undone. However many times it only tried again, the turn it tried is reached.
+fn with_before(store: &Store, agent: &str) -> flottille_core::Result<Vec<Event>> {
+    let (mut found, mut turns): (Vec<Event>, usize) = (Vec::new(), 0);
+    loop {
+        let next = found.last().map_or(END, |event| event.seq);
+        let page = store.agent_events_named_before(agent, "agent.prompted", next, LOOKED_AT)?;
+        if page.is_empty() {
+            return Ok(found);
+        }
+        for prompted in page {
+            if let Some(after) = found.last()
+                && !goes_on(after)
+                && !undone(store, agent, &prompted, after.seq)?
+            {
+                return Ok(found);
+            }
+            turns += usize::from(!ids(&prompted).any(tries));
+            found.push(prompted);
+            if turns == TURNS {
+                return Ok(found);
+            }
+        }
+    }
 }
 
 /// A delivery the cut turn was given, and whether the agent plainly read it.
@@ -59,10 +120,9 @@ struct Given {
     read: bool,
 }
 
-/// All the agent's cut turn was given, in order: what its prompt held and the notes its calls
-/// brought it.
-fn given(store: &Store, agent: &str) -> flottille_core::Result<Vec<Given>> {
-    let prompts = prompts(store, agent)?;
+/// All the agent's cut turn was given, its `prompts`, in order: what each held and the notes its
+/// calls brought it.
+fn given(store: &Store, agent: &str, prompts: &[Event]) -> flottille_core::Result<Vec<Given>> {
     let Some(first) = prompts.last() else {
         return Ok(Vec::new());
     };
@@ -70,7 +130,7 @@ fn given(store: &Store, agent: &str) -> flottille_core::Result<Vec<Given>> {
     let mut givings: Vec<&Event> = notes
         .iter()
         .filter(|sent| sent.data["how"] == "note" && sent.seq > first.seq)
-        .chain(&prompts)
+        .chain(prompts)
         .collect();
     givings.sort_by_key(|event| event.seq);
     let said = store
@@ -123,8 +183,86 @@ fn is_over(daemon: &Daemon, delivery: &Delivery) -> bool {
 /// The agent's turn was cut, for `why`, its deliveries marked sent: it is woken to take it up,
 /// and given again what that turn held.
 pub fn take_up(daemon: &Arc<Daemon>, agent: &Agent, why: &str) {
+    let held = held(daemon, agent, prompts);
+    let (body, images) = given_again(why, held, Some(QUOTED_CHARS));
+    deliveries::deliver_message(
+        daemon,
+        &agent.id,
+        "resume",
+        Some(id_of(agent, agent.epoch)),
+        &Message::plain(&body),
+        approval::BETWEEN_TURNS,
+        images,
+    );
+}
+
+/// What `agent` was given last and never answered, for its session `epoch` on another account, which
+/// has none of what was said: the turn a usage limit refused, with those refused before it and
+/// whatever became of the tries since, or one
+/// that was cut and not taken up yet. One delivery of it, built from what happened: what was still
+/// to take up those turns says the same, and goes. `None` when its last turn ended well.
+pub fn left_behind(daemon: &Daemon, agent: &Agent, epoch: u64) -> Option<Delivery> {
+    let (refused, cut) = daemon
+        .read(|store| {
+            let prompted = store.last_agent_events(&agent.id, "agent.prompted", 1)?;
+            let left = match prompted.first() {
+                Some(prompted) => undone(store, &agent.id, prompted, END)?,
+                None => false,
+            };
+            let stopped = store
+                .quota_wait(&agent.id)?
+                .is_some_and(|wait| wait.stopped);
+            let mut waiting = store.deliveries(&agent.id, "queued")?;
+            waiting.extend(store.deliveries(&agent.id, "sending")?);
+            Ok((
+                left || stopped,
+                waiting.iter().any(|delivery| takes_up(&delivery.id)),
+            ))
+        })
+        .ok()?;
+    let why = match (refused, cut) {
+        (true, _) => "Your provider refused your last turn, its usage limit reached",
+        (false, true) => "Your session was stopped",
+        (false, false) => return None,
+    };
+    let first = format!("brief-{}-", agent.id);
+    let resume = format!("resume-{}-", agent.id);
+    let mut held = held(daemon, agent, with_before);
+    held.retain(|given| {
+        let id = &given.delivery.id;
+        // What starts a session is given anew to this one, and the limit is behind it.
+        given.delivery.kind != crate::quota::KIND
+            && !id.starts_with(&first)
+            && !id.starts_with(&resume)
+            && !crate::memory::digest::is_digest(&agent.id, id)
+    });
+    // All of it was given back, and goes by itself.
+    if held.is_empty() && !cut {
+        return None;
+    }
+    let (body, images) = given_again(why, held, None);
+    Some(deliveries::delivery_of(
+        &agent.id,
+        "resume",
+        Some(id_of(agent, epoch)),
+        &Message::plain(&body),
+        approval::BETWEEN_TURNS,
+        images,
+    ))
+}
+
+fn id_of(agent: &Agent, epoch: u64) -> String {
+    format!("resume-{}-{epoch}-cut-{}", agent.id, now_ms())
+}
+
+/// What the turn of `prompts` held and still holds.
+fn held(
+    daemon: &Daemon,
+    agent: &Agent,
+    prompts: fn(&Store, &str) -> flottille_core::Result<Vec<Event>>,
+) -> Vec<Given> {
     let mut held = daemon
-        .read(|store| given(store, &agent.id))
+        .read(|store| given(store, &agent.id, &prompts(store, &agent.id)?))
         .unwrap_or_else(|error| {
             eprintln!(
                 "flottille daemon: agent {}: what its cut turn held cannot be read: {error}",
@@ -133,6 +271,12 @@ pub fn take_up(daemon: &Arc<Daemon>, agent: &Agent, why: &str) {
             Vec::new()
         });
     held.retain(|given| !is_over(daemon, &given.delivery));
+    held
+}
+
+/// The words that take up a turn cut for `why`, which `held` that, and its pictures. What was told
+/// already is quoted at `most` that long; whole, its pictures with it, for a session that never had it.
+fn given_again(why: &str, held: Vec<Given>, most: Option<usize>) -> (String, Vec<String>) {
     let (read, again): (Vec<Given>, Vec<Given>) = held.into_iter().partition(|given| given.read);
     let mut body = format!(
         "{why}, and your last turn was cut: check the real state of your place, then go on."
@@ -156,26 +300,15 @@ pub fn take_up(daemon: &Arc<Daemon>, agent: &Agent, why: &str) {
             body.push_str(&format!(
                 "\n- {}: \"{}\"",
                 given.delivery.kind,
-                crate::mcp::cut(&words.join(" "), QUOTED_CHARS)
+                crate::mcp::cut(&words.join(" "), most.unwrap_or(usize::MAX))
             ));
         }
     }
+    let quoted = read.into_iter().filter(|_| most.is_none());
     let images = again
         .into_iter()
+        .chain(quoted)
         .flat_map(|given| given.delivery.images)
         .collect();
-    deliveries::deliver_message(
-        daemon,
-        &agent.id,
-        "resume",
-        Some(format!(
-            "resume-{}-{}-cut-{}",
-            agent.id,
-            agent.epoch,
-            now_ms()
-        )),
-        &Message::plain(&body),
-        approval::BETWEEN_TURNS,
-        images,
-    );
+    (body, images)
 }

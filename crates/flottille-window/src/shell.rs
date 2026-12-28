@@ -5890,12 +5890,12 @@ impl Shell {
                 self.settings
                     .update(cx, |page, cx| page.new_session_answered(refused, cx));
             }
-            Outcome::AccountWritten { asked, refused } => {
-                if refused.is_none() {
+            Outcome::AccountWritten { asked, written } => {
+                if written.is_ok() {
                     self.actions.send(Command::ReadProviders);
                 }
                 let section = self.settings.read(cx).accounts().clone();
-                section.update(cx, |section, cx| section.written(asked, refused, cx));
+                section.update(cx, |section, cx| section.written(asked, written, cx));
             }
             Outcome::TitleRule { saved, asked } => {
                 if saved.is_ok() {
@@ -12162,6 +12162,13 @@ impl Shell {
             bot.machine,
             cx,
         );
+    }
+
+    /// Opens the settings of the bot `id` on its account: the bar of its usage limit leads there.
+    pub fn open_bot_account(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.bot_settings
+            .update(cx, |settings, _| settings.lead_to_account(id));
+        self.open_bot_settings(id, window, cx);
     }
 
     /// Reads the notebook of the bot `id` on its machine, then shows it, read only.

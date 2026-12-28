@@ -115,6 +115,7 @@ class RealPhone(
                 it.name, it.role, it.mode, it.allProjects, it.scope, it.staleDays.toInt(), it.ceiling.toLong(), it.apart,
                 it.botModel, it.botEffort, it.sessionsModel, it.sessionsEffort, it.helpersModel, it.helpersEffort, it.machine,
                 it.face?.let(FaceLife::look), it.takesParts,
+                it.accounts.map { one -> BotAccount(one.name, one.title, one.detail, one.chosen) },
             )
         }
 
@@ -132,6 +133,7 @@ class RealPhone(
                     staleDays = changes.staleDays?.toUInt(),
                     ceiling = changes.ceiling?.toULong(),
                     apart = changes.apart,
+                    account = changes.account,
                     showWork = changes.showWork,
                     default = changes.default,
                     face = changes.face?.let { org.flottille.core.ffi.FaceChange(FaceLife.crossing(it.had), FaceLife.crossing(it.look), it.parts) },

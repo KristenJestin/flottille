@@ -114,6 +114,10 @@ pub struct Bot {
     pub apart: bool,
     /// It waits for its account's usage limit to be over.
     pub quota: Option<Wait>,
+    /// The account its settings name; `None` for the active one.
+    pub account: Option<String>,
+    /// What its settings offer for it, read with `bot.show`: empty while there is nothing to choose.
+    pub accounts: Vec<flottille_protocol::accounts::Offered>,
 }
 
 /// What a bot's avatar is.
@@ -217,6 +221,8 @@ impl Bot {
                 .unwrap_or(flottille_core::bot::CEILING),
             apart: value["apart"] == true,
             quota: Wait::of(&value["quota"]),
+            account: text("account"),
+            accounts: flottille_protocol::accounts::Offered::list(value),
         })
     }
 
