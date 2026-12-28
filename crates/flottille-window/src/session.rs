@@ -12486,7 +12486,7 @@ impl Row {
                     .text_size(px(13.))
                     .cursor_pointer()
                     .child(
-                        div().flex_none().pt(px(3.)).child(
+                        div().flex_none().pt(space::XS).child(
                             icon(Icon::Chevron)
                                 .size(px(12.))
                                 .text_color(p.faint)
