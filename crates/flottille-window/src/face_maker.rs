@@ -518,8 +518,11 @@ impl FamilyView {
             .aria_selected(on)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .when(suggested, |d| d.aria_description("Suggested"))
-            // The first, for a reader, while none is chosen.
-            .when(holds, |d| d.aria_active_descendant());
+            // The first, for a reader, while none is chosen. Only in the group the keyboard is in:
+            // a window has one, and the focus may be on the dialog around every group.
+            .when(holds && self.focus.is_focused(window), |d| {
+                d.aria_active_descendant()
+            });
         let option = selectable(option, on, move |option, hover, on| {
             option
                 .bg(mix(mix(p.bg, p.hover, hover), p.sel, on))
