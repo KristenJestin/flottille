@@ -1140,6 +1140,43 @@ pub async fn typed(daemon: &Arc<Daemon>, agent: &Agent, message: &str) -> Option
         .map(|(_, run)| run(daemon.clone(), agent.clone()))
 }
 
+/// Runs again, one after the other, the composer commands a daemon that stopped had taken and not
+/// done (`Store::begun_commands`, read before this one took any). One that cannot be is said to the session it was typed in, whose conversation every machine
+/// shows.
+pub async fn resume_commands(daemon: Arc<Daemon>, cut: Vec<(String, String, String)>) {
+    for (id, agent, message) in cut {
+        let Ok(Some(session)) = daemon.read(|store| store.agent(&agent)) else {
+            continue;
+        };
+        let done = match typed(&daemon, &session, &message).await {
+            Some(running) => crate::daemon::doing(&id, running).await,
+            None => Err(Failure::refused(format!("{message} is turned off"))),
+        };
+        // Still taken: the next daemon runs it.
+        if daemon.is_stopping() {
+            return;
+        }
+        if let Err(failure) = done {
+            crate::deliveries::deliver(
+                &daemon,
+                &agent,
+                "command",
+                Some(format!("undone-{id}")),
+                &format!(
+                    "The user typed {message}. Flottille restarted before it was done, and could \
+                     not do it again: {}. It was not done. This is said for the user: you have \
+                     nothing to do about it.",
+                    failure.message
+                ),
+                approval::BETWEEN_TURNS,
+            );
+        }
+        if let Err(error) = daemon.write(|store| Ok((store.end_command(&id)?, None))) {
+            eprintln!("flottille daemon: {message} run again cannot be kept as such: {error}");
+        }
+    }
+}
+
 fn tool(name: &str) -> Option<&'static Tool> {
     if crate::mcp::serves(name) {
         return None;

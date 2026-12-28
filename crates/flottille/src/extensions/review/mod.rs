@@ -845,6 +845,7 @@ async fn start(daemon: &Arc<Daemon>, session: &Agent) -> std::result::Result<Val
         });
         before.push(snapshot(&tree.path, &folder, &[]).await);
     }
+    crate::across::held_while("FLOTTILLE_TEST_HELD_REVIEW_FILE").await;
     if files.is_empty() && (round == 1 || open.is_empty()) {
         let bases: Vec<&str> = diffs.iter().map(|d| d.base.as_str()).collect();
         return Err(Failure::refused(match round {
@@ -1732,6 +1733,10 @@ fn claim(daemon: &Daemon, review: &Review, state: &str, why: &str) -> Result<boo
              WHERE id = ?1 AND state = 'running'",
             params![review.id, state, why, now_ms()],
         )?;
+        // `/stop-review`: found stopped, it would be said to have had nothing to stop.
+        if changed > 0 {
+            space.command_done()?;
+        }
         Ok((changed > 0, None))
     })
 }
