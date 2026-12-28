@@ -627,6 +627,7 @@ fn a_cursor_that_is_no_place_of_a_list_is_refused_in_words() {
         "agent.list",
         "approval.list",
         "bot.list",
+        "document.list",
         "notifications.list",
         "run.list",
         "subscription.list",

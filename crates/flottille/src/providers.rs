@@ -124,7 +124,9 @@ const FILE_AND_COMMAND_TOOLS: [&str; 8] = [
     "run_status",
 ];
 const AGENT_TOOLS: [&str; 4] = ["agent_launch", "agent_send", "agent_status", "agent_stop"];
-const ACTION_TOOLS: [&str; 5] = ["skills", "commands", "setup", "project", "routine"];
+const ACTION_TOOLS: [&str; 6] = [
+    "skills", "commands", "setup", "project", "routine", "document",
+];
 
 impl Provider {
     /// The exact tool names an agent gets, as the provider names them: what it can do decides
@@ -2541,6 +2543,7 @@ mod tests {
                 "setup",
                 "project",
                 "routine",
+                "document",
                 "wake",
                 "report",
                 "ask",
@@ -2583,7 +2586,9 @@ mod tests {
         for child in [&leaf, &lead_child] {
             assert!(child.contains(&"tasks".to_owned()));
             assert!(child.contains(&"workspace".to_owned()));
-            for family in ["skills", "commands", "setup", "project", "routine"] {
+            for family in [
+                "skills", "commands", "setup", "project", "routine", "document",
+            ] {
                 assert!(!child.contains(&family.to_owned()), "{family}");
             }
         }
@@ -2603,7 +2608,7 @@ mod tests {
         assert_eq!(forge[10], "workspace", "after skill_read");
         assert!(!forge.contains(&"tickets".to_owned()));
         let both = short(claude::PROVIDER.tools(true, false, true, true, false));
-        assert_eq!(both.len(), 31);
+        assert_eq!(both.len(), 32);
         assert_eq!(both[10], "tickets", "after skill_read");
         assert_eq!(both[11], "workspace", "after tickets");
         assert_eq!(

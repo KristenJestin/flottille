@@ -732,6 +732,36 @@ fn nothing_recorded_in_clear(user: &User, agent: &str) {
 }
 
 #[test]
+fn a_document_from_a_place_whose_secrets_cannot_be_read_is_refused_until_they_can() {
+    let (user, _) = with_a_secret(user("3000"));
+    let folder = user.path("work/app");
+    let (id, mcp) = session(&user, None);
+    let hand = || {
+        let asked = json!({"action": "hand", "title": "The disk", "kind": "note", "text": SAID});
+        mcp.call("document", asked)
+    };
+    let documents = || user.call("document.list", json!({})).unwrap()["documents"].clone();
+
+    std::fs::rename(&folder, user.path("work/away")).unwrap();
+    let gone = hand();
+    assert!(gone.error, "{}", gone.text);
+    std::fs::rename(user.path("work/away"), &folder).unwrap();
+    unreadable(&folder);
+    let unread = hand();
+    assert!(unread.error, "{}", unread.text);
+    assert_eq!(documents(), json!([]));
+    nothing_recorded_in_clear(&user, &id);
+
+    readable(&folder);
+    let handed = hand();
+    assert!(!handed.error, "{}", handed.text);
+    let shown = json!({"document": documents()[0]["id"]});
+    let shown = user.call("document.show", shown).unwrap();
+    assert_eq!(shown["text"], format!("{SHOWN}\n"));
+    nothing_recorded_in_clear(&user, &id);
+}
+
+#[test]
 fn a_report_from_a_place_whose_secrets_cannot_be_read_waits_for_them() {
     let (user, _) = with_a_secret(user("3000"));
     let (id, mcp) = session(&user, None);

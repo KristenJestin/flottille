@@ -2770,7 +2770,8 @@ mod tests {
         // room. `notebook`'s `edit` (#2442) took 200 more: some 40 cached tokens a call, for a
         // notebook of up to 8,000 characters no longer written whole at each compaction. `listen`
         // (#2397), listed short, took the room of what the role and the short texts said that a
-        // delivery, a guide or another line says too. A change
+        // delivery, a guide or another line says too. With `document` (#2387), `fs_read` and
+        // `search` read on demand made the room. A change
         // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
         const BOUND: usize = 62_200;
