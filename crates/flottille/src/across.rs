@@ -67,6 +67,8 @@ const RETRY: Duration = Duration::from_secs(30);
 pub(crate) enum Refused {
     Never(String),
     Now(String),
+    /// Not now, and it is known that nothing was done of it.
+    Undone(String),
 }
 
 impl From<String> for Refused {
@@ -86,6 +88,10 @@ pub(crate) fn answer_of(answer: Result<Value, Refused>, what: &str) -> Result<Va
         Err(Refused::Now(why)) => {
             eprintln!("flottille daemon: {what} from another machine is taken later: {why}");
             Ok(json!({"later": why}))
+        }
+        Err(Refused::Undone(why)) => {
+            eprintln!("flottille daemon: {what} from another machine is taken later: {why}");
+            Ok(json!({"later": why, "undone": true}))
         }
     }
 }
@@ -1486,6 +1492,22 @@ pub(crate) fn left_went(daemon: &Daemon, request: &flottille_link::Request) {
     let _ = daemon.write(|store| store.left_went(&nonce, until).map(|()| ((), None)));
 }
 
+/// What a device left here, `request`, goes to its machine now, linked: whether it went before; none
+/// when that device took it back.
+pub(crate) fn left_goes(
+    daemon: &Daemon,
+    request: &flottille_link::Request,
+) -> flottille_core::Result<Option<bool>> {
+    let (nonce, until) = (hex(&request.signed.nonce.0), left_until(now_ms()));
+    daemon.write(|store| Ok((store.left_goes(&nonce, until)?, None)))
+}
+
+/// Its machine did nothing of `request`, which a device left here, nor will.
+pub(crate) fn left_refused(daemon: &Daemon, request: &flottille_link::Request) {
+    let nonce = hex(&request.signed.nonce.0);
+    let _ = daemon.write(|store| store.left_refused(&nonce).map(|()| ((), None)));
+}
+
 /// Keeps `request`, which a device left here and which went to its machine as it was asked, no answer
 /// come: sent again, and its machine may have it.
 pub(crate) fn keep_sent(
@@ -1555,6 +1577,13 @@ fn retry(daemon: &Arc<Daemon>, machine: &str) {
             send_kept(&daemon, &machine);
         }
     });
+}
+
+/// A link to the machine `machine` is made: what is kept for it is sent, what it could not take before
+/// included.
+pub(crate) fn linked(daemon: &Arc<Daemon>, machine: &str) {
+    BACKING_OFF.lock().unwrap().remove(machine);
+    send_kept(daemon, machine);
 }
 
 /// Sends what is kept for the machine `machine` (its key) while it is linked, in order: at once
@@ -1646,6 +1675,14 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
     let Some(key) = key_of(machine) else {
         return;
     };
+    // Those tried already, which their machine takes later; the documents and the conversations of
+    // which nothing goes meanwhile, and those of which no close does; whether nothing but what the
+    // user wrote goes on.
+    let mut tried = BTreeSet::new();
+    let mut behind = BTreeSet::new();
+    let mut unread = BTreeSet::new();
+    let mut writes_alone = false;
+    let (mut later, mut waits) = (false, false);
     'kept: loop {
         let mut kept = daemon
             .read(|store| store.outgoing(Some(machine)))
@@ -1661,7 +1698,31 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
         let Ok((link, _)) = remote.link_to(&name) else {
             return;
         };
+        let held = daemon
+            .read(|store| store.outgoing_held())
+            .unwrap_or_default();
         for mut outgoing in kept {
+            let written = crate::documents_away::written_in(&outgoing);
+            let of = written.as_ref().map(|written| written.of.clone());
+            let said = written.as_ref().is_some_and(|written| written.message);
+            let closes = outgoing.id.starts_with("close-");
+            let write = outgoing.id.starts_with("write-");
+            let blocked = of
+                .as_ref()
+                .is_some_and(|of| behind.contains(of) || closes && unread.contains(of));
+            if tried.contains(&outgoing.id) || blocked || writes_alone && !write {
+                continue;
+            }
+            // Its machine said a moment ago that it cannot: it is asked again with the others, or on
+            // the next link, not for each message kept meanwhile.
+            if held.contains(&outgoing.id) && BACKING_OFF.lock().unwrap().contains(machine) {
+                waits = true;
+                match said {
+                    true => unread.extend(of),
+                    false => behind.extend(of),
+                }
+                continue;
+            }
             // Its bot was removed, or set apart, since it wrote it.
             if let Some(said) = bot_s(&outgoing)
                 && crate::bot_talk::silenced(daemon, &said.writer)
@@ -1749,8 +1810,26 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                          sent again later: {}",
                         answer["later"].as_str().unwrap_or_default()
                     );
-                    retry(daemon, machine);
-                    return;
+                    later = true;
+                    tried.insert(outgoing.id.clone());
+                    // Another conversation is not held by this one, nor this one by a message its
+                    // machine knows it did nothing of.
+                    let undone = answer["undone"] == true;
+                    if undone && let Some(nonce) = outgoing.id.rsplit('-').next().filter(|_| write)
+                    {
+                        let _ = daemon.write(|store| {
+                            store
+                                .outgoing_not_now(&outgoing.id, nonce)
+                                .map(|()| ((), None))
+                        });
+                    }
+                    match (write, undone && said) {
+                        (true, true) => unread.extend(of),
+                        (true, false) => behind.extend(of),
+                        (false, _) => writes_alone = true,
+                    }
+                    SENT.notify_waiters();
+                    continue;
                 }
                 Ok(answer) => {
                     match bot_s(&outgoing) {
@@ -1783,9 +1862,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     );
                     // Its device has it still, brings it itself, and says what comes of it.
                     if let Some((request, _)) = &left {
-                        let nonce = hex(&request.signed.nonce.0);
-                        let _ =
-                            daemon.write(|store| store.left_refused(&nonce).map(|()| ((), None)));
+                        left_refused(daemon, request);
                         forget(daemon, &outgoing.id);
                         crate::documents_away::say(daemon, &outgoing);
                         continue;
@@ -1824,6 +1901,12 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                 // The link went: what is left goes when it comes back.
                 Err(_) => return,
             }
+        }
+        if later {
+            retry(daemon, machine);
+        }
+        if later || waits {
+            return;
         }
     }
 }
@@ -3013,7 +3096,7 @@ fn stand_in_of(daemon: &Daemon, holder: &str, session: &str, machine: &str) -> O
             );
             match keep_stand_in(daemon, &agent, &name) {
                 Ok(kept) => Some(kept.id),
-                Err(Refused::Never(why) | Refused::Now(why)) => {
+                Err(Refused::Never(why) | Refused::Now(why) | Refused::Undone(why)) => {
                     eprintln!(
                         "flottille daemon: session {session}: what its task was kept stays here: \
                          {why}"
@@ -5007,7 +5090,7 @@ pub(crate) fn pilot_stand_in(
     let agent = stand_in_agent(daemon, id, project, "", name, mode, &tools);
     match keep_stand_in(daemon, &agent, name) {
         Ok(agent) => Ok(agent.id),
-        Err(Refused::Never(why) | Refused::Now(why)) => Err(why),
+        Err(Refused::Never(why) | Refused::Now(why) | Refused::Undone(why)) => Err(why),
     }
 }
 
@@ -5399,7 +5482,7 @@ pub(crate) async fn placed_once(
             Err(answer["text"].as_str().unwrap_or_default().to_owned())
         }
         Ok(answer) => Ok(answer),
-        Err(Refused::Never(why) | Refused::Now(why)) => Err(why),
+        Err(Refused::Never(why) | Refused::Now(why) | Refused::Undone(why)) => Err(why),
     })
 }
 
@@ -5465,7 +5548,7 @@ async fn once(
             Some(json!({"outcome": "refused", "text": format!("refused: {why}")}))
         }
         // Not played: it never came, as far as its caller goes.
-        Err(Refused::Now(_)) => None,
+        Err(Refused::Now(_) | Refused::Undone(_)) => None,
     };
     let held = kept
         .as_ref()

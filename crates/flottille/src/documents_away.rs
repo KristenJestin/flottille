@@ -608,27 +608,51 @@ fn params_of(request: &Request) -> Value {
     serde_json::from_str(&request.signed.params).unwrap_or_default()
 }
 
-/// Whether something waits already for the machine of key `machine` in the document, or in the
-/// conversation, `request` writes in.
-pub(crate) fn follows(daemon: &Daemon, machine: &str, request: &Request) -> bool {
-    let of = |request: &Request| {
-        let params = params_of(request);
-        let keys = ["document", "bot", "agent"];
-        let named = keys.iter().find_map(|key| params[*key].as_str());
-        named.map(str::to_owned)
-    };
-    let asked = of(request);
-    let waiting = daemon
-        .read(|store| store.outgoing_named(Some(machine), "write-"))
-        .unwrap_or_default();
-    waiting.iter().any(|outgoing| {
-        let before = match serde_json::from_value(outgoing.message.clone()) {
-            Ok(MachineMessage::Write(before)) => of(&before),
-            Ok(MachineMessage::Corrected(both)) => of(&both.last),
-            _ => None,
-        };
-        before.is_some() && before == asked
+/// What the user wrote, or closed: in which document or which conversation, and whether it is a
+/// message.
+pub(crate) struct WrittenIn {
+    pub of: String,
+    pub message: bool,
+}
+
+fn written(request: &Request) -> Option<WrittenIn> {
+    let params = params_of(request);
+    let keys = ["document", "bot", "agent"];
+    let of = keys.iter().find_map(|key| params[*key].as_str())?;
+    Some(WrittenIn {
+        of: of.to_owned(),
+        message: request.signed.method.ends_with(".send"),
     })
+}
+
+/// The same of a message kept for another machine; none for what no user wrote.
+pub(crate) fn written_in(outgoing: &Outgoing) -> Option<WrittenIn> {
+    match serde_json::from_value(outgoing.message.clone()).ok()? {
+        MachineMessage::Write(request) | MachineMessage::Close(request) => written(&request),
+        MachineMessage::Corrected(both) => written(&both.last),
+        _ => None,
+    }
+}
+
+/// Whether something waits already for the machine of key `machine` in the document, or in the
+/// conversation, `request` writes in. A message goes past one that its machine said it cannot take
+/// now, not past one on its way.
+pub(crate) fn follows(daemon: &Daemon, machine: &str, request: &Request) -> bool {
+    let Some(asked) = written(request) else {
+        return false;
+    };
+    let read = daemon.read(|store| {
+        Ok((
+            store.outgoing_named(Some(machine), "write-")?,
+            store.outgoing_held()?,
+        ))
+    });
+    let (waiting, held) = read.unwrap_or_default();
+    waiting
+        .iter()
+        .filter(|before| !(asked.message && held.contains(&before.id)))
+        .filter_map(written_in)
+        .any(|before| before.of == asked.of)
 }
 
 /// Whether `request` may wait for the machine of key `machine`, named `name`: a choice is one its

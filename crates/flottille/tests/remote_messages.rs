@@ -49,15 +49,26 @@ fn nonce(line: &str) -> Value {
     line["signed"]["nonce"].clone()
 }
 
-/// The phone takes back on pc the message `line` it left there for the server: whether it is.
-fn taken_back(phone: &Machine, pc: &Machine, line: &str) -> Value {
+/// What takes back on pc the message `line` left there for the server.
+fn take_back_of(pc: &Machine, line: &str) -> Value {
     let machines = pc.remote()["machines"].as_array().unwrap().clone();
     let server = machines.iter().find(|it| it["name"] == "server").unwrap();
     let key: flottille_link::PublicKey = serde_json::from_value(server["key"].clone()).unwrap();
     let key: String = (key.as_bytes().iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let asked = json!({"machine": key, "nonce": nonce(line)});
+    json!({"machine": key, "nonce": nonce(line)})
+}
+
+/// Whether pc gives the message `line` back, asked there.
+fn taken_back_on(pc: &Machine, line: &str) -> Value {
+    let asked = take_back_of(pc, line);
+    pc.user.call("remote.take_back", asked).unwrap()["taken_back"].clone()
+}
+
+/// The phone takes back on pc the message `line` it left there for the server: whether it is.
+fn taken_back(phone: &Machine, pc: &Machine, line: &str) -> Value {
+    let asked = take_back_of(pc, line);
     let asked = signed(&phone.device(), "back", "pc", "remote.take_back", asked);
     let said = on_its_own_link(phone, pc, "pc", &[&asked]).remove(0);
     assert!(said["error"].is_null(), "{said}");
@@ -297,6 +308,8 @@ fn a_message_carried_at_once_whose_answer_is_lost_waits_and_is_not_said_taken_ba
     let said = std::thread::scope(|scope| {
         let said = scope.spawn(|| on_its_own_link(&phone, &pc, "pc", &[&line]).remove(0));
         Held::Before.reached(&server);
+        // Not answered yet, it may be read: it is not said taken back.
+        assert_eq!(taken_back_on(&pc, &line), false);
         let pid = server.user.status()["pid"].as_u64().unwrap();
         // SAFETY: kill has no memory precondition; the process is the daemon this test started.
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
@@ -309,5 +322,85 @@ fn a_message_carried_at_once_whose_answer_is_lost_waits_and_is_not_said_taken_ba
     Held::Before.release(&server);
     server.user.status();
     eventually("it is read", || read(&server, &id).contains("Ship it."));
+    assert_eq!(read(&server, &id).matches("Ship it.").count(), 1);
+}
+
+#[test]
+fn a_message_its_machine_cannot_take_now_is_taken_back_and_holds_no_other() {
+    let (_hub, pc, server, phone) = with_a_phone();
+    let id = session(&server);
+    off(&server);
+    pc.wait_for("server", "offline");
+    let (one, two) = (
+        message(&phone, "1", &id, "Drop it."),
+        message(&phone, "2", &id, "Ship it."),
+    );
+    left(&phone, &pc, &[&one, &two]);
+    Held::Before.hold(&server);
+    server.user.status();
+    Held::Before.reached(&server);
+    // Another program writes in the store, for longer than the daemon waits.
+    let store = server.user.path("state/flottille/flottille.db");
+    let store = rusqlite::Connection::open(store).unwrap();
+    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    Held::Before.release(&server);
+    let later = "from another machine is taken later";
+    eventually("the server does not take the first", || {
+        server.log().contains(later)
+    });
+    store.execute_batch("ROLLBACK").unwrap();
+
+    // The next goes past it, and so does one written in pc's window, at once.
+    eventually("the other is read", || {
+        read(&server, &id).contains("Ship it.")
+    });
+    let mine = json!({"agent": id, "message": "From pc.", "delivery": "user-0a"});
+    let mine = pc.raw(&signed(&pc.device(), "1", "server", "agent.send", mine));
+    assert!(
+        mine["error"].is_null() && mine["result"]["waits"].is_null(),
+        "{mine}"
+    );
+    // pc tried the first, and the server said that it did nothing of it: it is taken back.
+    assert_eq!(taken_back(&phone, &pc, &one), true);
+
+    eventually("pc's is read", || read(&server, &id).contains("From pc."));
+    let read = read(&server, &id);
+    assert!(!read.contains("Drop it."), "{read}");
+}
+
+#[test]
+fn a_message_taken_later_holds_no_other_conversation() {
+    let (_hub, pc, server, _phone) = with_a_phone();
+    let (one, two) = (session(&server), session(&server));
+    off(&server);
+    pc.wait_for("server", "offline");
+    // Signed by a device the server does not know: it never takes it, and says so each time.
+    let stranger = crate::remote_hub::seeded(77);
+    let write = |device: &flottille_link::DeviceKey, id: &str, text: &str, delivery: &str| {
+        let params = json!({"agent": id, "message": text, "delivery": delivery});
+        let kept = pc.raw(&signed(device, delivery, "server", "agent.send", params));
+        assert!(kept["result"]["waits"].is_string(), "{kept}");
+    };
+    write(&stranger, &one, "From a stranger.", "user-01");
+    write(&pc.device(), &two, "Ship it.", "user-02");
+    server.user.status();
+    eventually("the other conversation has its message", || {
+        read(&server, &two).contains("Ship it.")
+    });
+    assert!(!read(&server, &one).contains("stranger"));
+}
+
+#[test]
+fn a_message_given_twice_to_a_machine_that_carried_it_is_kept_and_read_once() {
+    let (_hub, pc, server, phone) = with_a_phone();
+    let id = session(&server);
+    let line = message(&phone, "1", &id, "Ship it.");
+    let said = on_its_own_link(&phone, &pc, "pc", &[&line, &line]);
+    assert!(said[0]["result"]["delivery"].is_string(), "{said:?}");
+    // The server refuses it a second time on its link: pc does not say so for it.
+    assert!(said[1]["error"].is_null(), "{said:?}");
+    assert_eq!(taken_back(&phone, &pc, &line), false);
+    eventually("it is read", || read(&server, &id).contains("Ship it."));
+    std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(read(&server, &id).matches("Ship it.").count(), 1);
 }

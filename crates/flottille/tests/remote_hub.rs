@@ -466,7 +466,7 @@ fn pin(machine: &Machine, hub: &FakeHub) {
 }
 
 /// A device key made from a fixed seed.
-fn seeded(n: u8) -> DeviceKey {
+pub(crate) fn seeded(n: u8) -> DeviceKey {
     struct Seeded([u8; 32]);
     impl Keyring for Seeded {
         fn read(

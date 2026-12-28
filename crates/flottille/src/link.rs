@@ -971,7 +971,7 @@ impl Remote {
             let machine: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
             crate::across::modes_again(&daemon, &machine);
             crate::across::stops_again(&daemon, &machine);
-            crate::across::send_kept(&daemon, &machine);
+            crate::across::linked(&daemon, &machine);
             // And what became of the calls it did not answer.
             crate::across::ask_about(&daemon, &machine);
             // What its led sessions asked the user while it was off, told once.
@@ -3691,7 +3691,9 @@ impl Remote {
         let params: Value = serde_json::from_str(&write.signed.params).unwrap_or_default();
         match self.written(from, write, None, waited).await {
             Ok(taken) => Answer::result(id, taken),
-            Err(Refused::Now(why)) => Answer::error(Some(id), code::UNAVAILABLE, why),
+            Err(Refused::Now(why) | Refused::Undone(why)) => {
+                Answer::error(Some(id), code::UNAVAILABLE, why)
+            }
             Err(Refused::Never(why)) => {
                 let document = params["document"].as_str().unwrap_or_default();
                 let there = self.daemon().is_none_or(|daemon| {
@@ -3735,14 +3737,14 @@ impl Remote {
     ) -> Result<Value, crate::across::Refused> {
         use crate::across::Refused;
         let Some(daemon) = self.daemon() else {
-            return Err(Refused::Now("the daemon is stopping".to_owned()));
+            return Err(Refused::Undone("the daemon is stopping".to_owned()));
         };
         let checking = (self.clone(), request.clone());
         let member = crate::timings::spawn_blocking(move || {
             let (remote, request) = checking;
-            let (members, name) = remote.listed().map_err(Refused::Now)?;
+            let (members, name) = remote.listed().map_err(Refused::Undone)?;
             if members.get(&request.signed.device).is_none() {
-                return Err(Refused::Now(
+                return Err(Refused::Undone(
                     "the message is not signed by a member this machine knows yet".to_owned(),
                 ));
             }
@@ -3750,7 +3752,7 @@ impl Remote {
                 .map_err(|error| Refused::Never(error.to_string()))
         })
         .await
-        .map_err(|_| Refused::Now("the message could not be checked".to_owned()))??;
+        .map_err(|_| Refused::Undone("the message could not be checked".to_owned()))??;
         let mut params: Value = match &corrected {
             Some(both) => both.params(),
             None => serde_json::from_str(&request.signed.params).unwrap_or_default(),
@@ -3818,7 +3820,7 @@ impl Remote {
             Ok(serving) => serving,
             Err(refused) => {
                 // It never reached the daemon.
-                return Err(Refused::Now(
+                return Err(Refused::Undone(
                     serde_json::to_value(&*refused)
                         .ok()
                         .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned))
@@ -3850,6 +3852,8 @@ impl Remote {
         }
         match known()? {
             Some(_) => taken(),
+            // Answered, with no mark: nothing was done of it.
+            None if line.is_some() => Err(Refused::Undone(why)),
             None => Err(Refused::Now(why)),
         }
     }
@@ -5028,6 +5032,9 @@ fn time_of_day(since: u64) -> String {
         .unwrap_or_default()
 }
 
+/// How a request that is not taken at all is refused (`flottille_link::Requests::check`).
+const UNREAD: &str = "refused: this request ";
+
 /// The request carried, when it is a message the user wrote ([`flottille_link::KEPT_WRITES`])
 /// with no upload of its own: what is kept for a machine that is off.
 fn kept_write(request: &Value) -> Option<flottille_link::Request> {
@@ -5178,8 +5185,24 @@ pub(crate) async fn forward(
     }
     // What its device leaves here is kept once it was sent and not answered: sent again, it is taken
     // once, and its device is told that it waits, not that it may be lost.
+    let given = kept_write(&request).filter(|_| alone);
+    let went_before = match &given {
+        // Written before it goes: taken back meanwhile, it is not said back.
+        Some(given) => match crate::across::left_goes(&daemon, given) {
+            Ok(Some(before)) => before,
+            Ok(None) => {
+                send(error("unavailable", "it was taken back".to_owned())).await;
+                return false;
+            }
+            Err(why) => {
+                send(error("unavailable", why.to_string())).await;
+                return false;
+            }
+        },
+        None => false,
+    };
     let unanswered = async |why: String| {
-        let Some(kept) = kept_write(&request).filter(|_| alone) else {
+        let Some(kept) = given.clone() else {
             return error("unavailable", why);
         };
         let (keeping, key, name) = (daemon.clone(), hex_of(&peer.key), peer.name.clone());
@@ -5206,7 +5229,7 @@ pub(crate) async fn forward(
             Ok(asked) => break asked,
             Err(_) if tries < 2 => continue,
             Err(why) => {
-                send(error("unavailable", remote.said(&why))).await;
+                send(unanswered(remote.said(&why)).await).await;
                 return false;
             }
         }
@@ -5233,6 +5256,20 @@ pub(crate) async fn forward(
                 }
                 let failed = message.error.is_some();
                 answered = true;
+                if let (Some(refused), Some(given)) = (&message.error, &given) {
+                    // Not looked at, for its date or because it came before, or cut as it was done:
+                    // it is kept, which its machine takes whenever it was signed.
+                    let unread = refused.message.starts_with(UNREAD);
+                    if unread || refused.message.contains("is stopping") {
+                        let why = format!("{machine} has yet to take it");
+                        send(unanswered(why).await).await;
+                        return false;
+                    }
+                    // One that went before may have been read before what it was written to went.
+                    if !went_before || refused.code != flottille_protocol::code::NOT_FOUND {
+                        crate::across::left_refused(&daemon, given);
+                    }
+                }
                 // Before its client is told: it may read the copy here at once.
                 if let Some(result) = &message.result
                     && let Some(written) = kept_write(&request)
@@ -5240,9 +5277,6 @@ pub(crate) async fn forward(
                     let (daemon, result) = (daemon.clone(), result.clone());
                     let key = hex_of(&peer.key);
                     let kept = crate::timings::spawn_blocking(move || {
-                        if alone {
-                            crate::across::left_went(&daemon, &written);
-                        }
                         crate::documents_away::answered(&daemon, &key, &written, &result)
                     });
                     let _ = kept.await;
@@ -5252,6 +5286,9 @@ pub(crate) async fn forward(
                 }
             }
             Some(Err(LinkError::Declined { reason, .. })) => {
+                if let Some(given) = given.as_ref().filter(|_| !went_before) {
+                    crate::across::left_refused(&daemon, given);
+                }
                 send(error(flottille_protocol::code::REFUSED, reason)).await;
                 return false;
             }

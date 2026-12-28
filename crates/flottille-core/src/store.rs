@@ -6991,10 +6991,32 @@ impl Store {
     /// False when it is no longer kept.
     pub fn outgoing_leaves(&mut self, id: &str) -> Result<bool> {
         let kept = self.connection.execute(
-            "UPDATE outbox SET sent = sent | 1 WHERE id = ?1",
+            "UPDATE outbox SET sent = (sent | 1) & ~4 WHERE id = ?1",
             params![id],
         )?;
         Ok(kept > 0)
+    }
+
+    /// Its machine answered of the message kept as `id` that it did not do it and cannot now: it does
+    /// not have it. `nonce`: the number of its request.
+    pub fn outgoing_not_now(&mut self, id: &str, nonce: &str) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "UPDATE outbox SET sent = (sent & ~1) | 4 WHERE id = ?1",
+            params![id],
+        )?;
+        transaction.execute("DELETE FROM left_writes WHERE nonce = ?1", params![nonce])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The messages kept that their machine cannot do now ([`Store::outgoing_not_now`]).
+    pub fn outgoing_held(&self) -> Result<HashSet<String>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id FROM outbox WHERE sent & 4 <> 0")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The message kept as `id` is kept by the device that left it too, which may bring it itself:
@@ -7046,6 +7068,24 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok(true)
+    }
+
+    /// What a device left here, by the number `nonce` of its request, is sent to its machine: whether
+    /// it was before; none when that device took it back.
+    pub fn left_goes(&self, nonce: &str, until: u64) -> Result<Option<bool>> {
+        let known: Option<bool> = self
+            .connection
+            .query_row(
+                "SELECT sent FROM left_writes WHERE nonce = ?1",
+                params![nonce],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if known == Some(false) {
+            return Ok(None);
+        }
+        self.left_went(nonce, until)?;
+        Ok(Some(known.is_some()))
     }
 
     /// What a device left here, by the number `nonce` of its request, was sent to its machine.
@@ -15150,6 +15190,23 @@ mod tests {
         assert!(store.left_is_back("cc").unwrap());
         store.forget_served_writes(11).unwrap();
         assert!(!store.left_is_back("cc").unwrap());
+
+        // Tried, and answered that it cannot now: it is not there.
+        store.keep_outgoing(&kept("d", "m1", 1)).unwrap();
+        store.outgoing_is_left("d").unwrap();
+        store.left_went("dd", 20).unwrap();
+        assert!(store.outgoing_leaves("d").unwrap());
+        store.outgoing_not_now("d", "dd").unwrap();
+        assert_eq!(store.outgoing_held().unwrap(), ["d".to_owned()].into());
+        assert!(store.outgoing_leaves("d").unwrap(), "tried again");
+        assert!(store.outgoing_held().unwrap().is_empty());
+        assert!(!store.take_left_back("d", "dd", 20).unwrap());
+        store.outgoing_not_now("d", "dd").unwrap();
+        assert!(store.take_left_back("d", "dd", 20).unwrap());
+        assert_eq!(store.left_goes("dd", 20).unwrap(), None);
+        assert_eq!(store.left_goes("ee", 20).unwrap(), Some(false));
+        assert_eq!(store.left_goes("ee", 20).unwrap(), Some(true));
+        assert!(!store.take_left_back("e", "ee", 20).unwrap());
     }
 
     #[test]
