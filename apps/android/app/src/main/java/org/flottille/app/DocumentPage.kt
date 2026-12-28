@@ -299,6 +299,12 @@ internal fun DocumentPage(
     LaunchedEffect(Unit) { focus.clearFocus() }
 
     var saying by remember(document) { mutableStateOf<String?>(null) }
+    LaunchedEffect(saying) {
+        if (saying == SAVED) {
+            delay(SAVED_FOR)
+            saying = null
+        }
+    }
     var keeping by remember(document) { mutableStateOf(false) }
     val answers by rememberUpdatedState(online)
     fun type(words: TextFieldValue) {
@@ -349,8 +355,6 @@ internal fun DocumentPage(
             // A machine that is off is said over the text.
             if (settled is DocumentSettled.Waits && answers) onToast("Not saved yet: it is kept on this phone, and sent again")
             again += 1
-            delay(SAVED_FOR)
-            if (saying == SAVED) saying = null
         }
     }
 

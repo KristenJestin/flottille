@@ -67,6 +67,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The documents a bot hands, on the phone (#2555, `docs/documents.md`, "On the phone"). */
 @RunWith(RobolectricTestRunner::class)
@@ -404,6 +405,7 @@ class DocumentsTest {
         says("document-saved", "Saving…")
         rule.mainClock.autoAdvance = false
         rule.runOnUiThread { settling.complete(Unit) }
+        rule.waitForIdle()
         rule.mainClock.advanceTimeBy(600)
         says("document-saved", "Saved")
         rule.mainClock.autoAdvance = true
@@ -546,6 +548,7 @@ class DocumentsTest {
 
     /** The line typed, Cancel and Done stay over the keyboard, with the largest text too. */
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(fontScale = 2f)
     fun the_keyboard_hides_neither_the_line_typed_nor_the_buttons() {
         lateinit var view: android.view.View
