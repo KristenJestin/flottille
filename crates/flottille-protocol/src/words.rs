@@ -709,18 +709,27 @@ pub fn task_sessions_line<'a>(states: impl IntoIterator<Item = &'a str>) -> Stri
 /// `5-hour limit: 67% used`, `Weekly limit: 11% used`. When it resets is said after it, in the
 /// user's own time.
 pub fn limit_said(window: &serde_json::Value) -> Option<String> {
+    let used = window["used_percent"].as_u64()?;
+    let name = match limit_name(window["minutes"].as_u64()) {
+        Some(name) => format!("{name} limit"),
+        None => "Usage limit".to_owned(),
+    };
+    Some(format!("{name}: {used}% used"))
+}
+
+/// The name of a usage limit by the length of its window: `Weekly`, `5-hour`, `30-day`; `None` for
+/// a length not said.
+pub fn limit_name(minutes: Option<u64>) -> Option<String> {
     const HOUR: u64 = 60;
     const DAY: u64 = 24 * HOUR;
     const WEEK: u64 = 7 * DAY;
-    let used = window["used_percent"].as_u64()?;
-    let name = match window["minutes"].as_u64() {
-        None | Some(0) => "Usage limit".to_owned(),
-        Some(WEEK) => "Weekly limit".to_owned(),
-        Some(minutes) if minutes % DAY == 0 => format!("{}-day limit", minutes / DAY),
-        Some(minutes) if minutes % HOUR == 0 => format!("{}-hour limit", minutes / HOUR),
-        Some(minutes) => format!("{minutes}-minute limit"),
-    };
-    Some(format!("{name}: {used}% used"))
+    Some(match minutes? {
+        0 => return None,
+        WEEK => "Weekly".to_owned(),
+        minutes if minutes % DAY == 0 => format!("{}-day", minutes / DAY),
+        minutes if minutes % HOUR == 0 => format!("{}-hour", minutes / HOUR),
+        minutes => format!("{minutes}-minute"),
+    })
 }
 
 #[cfg(test)]

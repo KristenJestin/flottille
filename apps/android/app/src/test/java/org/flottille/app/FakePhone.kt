@@ -445,6 +445,9 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
 
     override fun timeSaid(at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String = said[at] ?: "at $at"
 
+    override fun limitSaid(kept: org.flottille.core.LimitKept, now: Long, zone: java.time.ZoneId, twelve: Boolean): String =
+        "Usage limit reached · ${kept.at}" + (kept.ended?.let { " · resumed $it" } ?: "")
+
     override fun isLocal(url: String): Boolean = Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)
 
     override fun networkChanged() {
