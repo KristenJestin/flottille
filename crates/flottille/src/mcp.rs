@@ -5993,7 +5993,7 @@ async fn performed_once(
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }
-        "vault" => crate::vault::tool(daemon, grant, args),
+        "vault" => crate::vault::tool(daemon, grant, args).await,
         tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args, pinned).await,
         tool if crate::actions::TOOLS.contains(&tool) => {
             crate::actions::perform(daemon, grant, tool, args, pinned).await

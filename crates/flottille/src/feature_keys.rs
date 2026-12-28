@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
 use crate::projects::Failure;
-use crate::vault::{Item, LOCKED, writing};
+use crate::vault::{Item, writing};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -313,7 +313,7 @@ const SECRET_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 async fn read(daemon: &Daemon, feature: &str) -> Result<String, String> {
     tokio::time::timeout(SECRET_WAIT, daemon.vault.read_item(Item::Feature(feature)))
         .await
-        .map_err(|_| format!("the keyring did not answer in time: {LOCKED}"))??
+        .map_err(|_| crate::vault::NO_ANSWER.to_owned())??
         .ok_or_else(|| {
             format!(
                 "the keyring no longer holds the key of {}: set it again in its settings",
