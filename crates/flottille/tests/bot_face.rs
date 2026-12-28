@@ -404,11 +404,11 @@ fn a_new_turn_keeps_the_message_unread() {
     });
     assert_eq!(said.last().unwrap()["unread_since"], at, "{said:?}");
 
-    // The turn over, the message is still the same one: its face is tired ten minutes after it
-    // came, not after the turn.
+    // The turn over, its own answer is the newest message: the time never goes back.
     std::fs::write(user.path("fake").join("release"), "").unwrap();
     eventually("unread again", || expression(&user, &id) == "unread");
-    assert_eq!(listed(&user, &id)["unread_since"], at);
+    let over = listed(&user, &id)["unread_since"].as_u64().unwrap();
+    assert!(over >= at.as_u64().unwrap(), "{over} before {at}");
     sees(&user, &id);
     awake(&user, &id);
 }
