@@ -13,7 +13,7 @@ use common::User;
 use flottille_core::notification::New;
 use flottille_core::store::{Store, now_ms};
 use flottille_window::Shell;
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
