@@ -639,10 +639,11 @@ fn a_dropped_task_of_a_bot_on_another_machine_is_the_same_line_and_the_message_g
         dropped_row(cx).is_some()
     });
     let line = dropped(cx, "toggle");
-    assert_eq!(
-        label(cx, line.clone()).as_deref(),
-        Some("Removed from the tasks: Alert when the API is down")
-    );
+    // Its task is read a moment after the line is drawn: the short title follows.
+    until(&shell, cx, "its short title", |cx| {
+        label(cx, line.clone()).as_deref()
+            == Some("Removed from the tasks: Alert when the API is down")
+    });
     click(&shell, cx, line);
     let button = dropped(cx, "put-back");
     until(&shell, cx, "its button", |cx| present(cx, button.clone()));
