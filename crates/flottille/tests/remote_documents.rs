@@ -225,6 +225,35 @@ fn the_documents_of_every_machine_are_listed() {
     assert!(listed(&server)[0]["machine"].is_null());
 }
 
+#[test]
+fn two_changes_of_a_document_close_together_are_copied_in_order() {
+    let user = User::with_fake_agent();
+    let held = user.path("held-copy");
+    std::fs::write(&held, "").unwrap();
+    let user = user.with_env("FLOTTILLE_TEST_HELD_COPY_FILE", held.to_str().unwrap());
+    let (_hub, pc, server) = pc_of(user);
+    // How many times pc said that its copy changed.
+    let said = |within| {
+        let events = pc.user.watch(&["--after", "0"]).within(within);
+        let copies = events.iter().filter(|event| {
+            event["name"] == "document.changed" && event["data"]["document"]["machine"] == "server"
+        });
+        copies.count()
+    };
+    // pc is slow to keep the first version, and the next one comes meanwhile.
+    let (mcp, id) = handed(&server);
+    let reached = held.with_extension("reached");
+    eventually("the first version is being kept", || reached.exists());
+    let next = PLAN.replace("on Monday", "on Sunday");
+    change(&mcp, &id, &next);
+    assert_eq!(said(WATCHED), 0, "the next one waits for the first");
+
+    std::fs::remove_file(&held).unwrap();
+
+    eventually("both are kept", || said(WATCHED) == 2);
+    assert_eq!(text(&pc, &id).as_deref(), Some(next.as_str()));
+}
+
 /// The text of the user's a dropped correction left in a file, as the notice on `pc` names it: the
 /// document and that file.
 fn left_in_a_file(pc: &Machine) -> String {

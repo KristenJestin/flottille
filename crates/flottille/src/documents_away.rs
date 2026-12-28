@@ -222,13 +222,16 @@ pub(crate) async fn follow(remote: Arc<Remote>, link: Link, name: String, genera
         let remote = remote.clone();
         let more = news.more;
         let kept = crate::timings::spawn_blocking(move || {
+            crate::across::held_first("FLOTTILLE_TEST_HELD_COPY_FILE");
             if is_runner(&remote, &key) {
                 keep(&keeping, &machine, &name, news);
                 // Its role may have changed since it was checked: then the next list cuts it.
                 remote.kept_for(&key);
             }
         });
-        unsaid |= more && kept.await.is_ok();
+        // Waited for whatever it is: two kept at once may be written the older one last.
+        let kept = kept.await.is_ok();
+        unsaid |= more && kept;
     }
     if unsaid {
         say_all(&daemon, &name);

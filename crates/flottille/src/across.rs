@@ -5409,6 +5409,13 @@ pub(crate) fn held_here(name: &str) {
     }
 }
 
+/// [`held_here`], for the first that comes alone: those after it go on.
+pub(crate) fn held_first(name: &str) {
+    if hold_file(name).is_some_and(|file| !file.with_extension("reached").exists()) {
+        held_here(name);
+    }
+}
+
 /// Cuts the link to the machine of `from`, for a test.
 fn cut(remote: &Remote, from: &PublicKey) {
     if let Some(name) = remote.name_of(from)
