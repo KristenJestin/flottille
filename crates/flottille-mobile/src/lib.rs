@@ -18,13 +18,16 @@ mod corrections;
 mod documents;
 mod face;
 mod face_choice;
+mod fuzzy;
 mod join;
 mod keys;
+mod known;
 mod limits;
 mod link;
 mod listens;
 mod mobile;
 mod panic;
+mod search;
 mod start;
 mod tunnel;
 mod view;
@@ -39,6 +42,7 @@ pub use face::{FaceLife, FaceLook};
 pub use face_choice::{FaceFamily, FaceOption, FaceSurprise};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
+pub use known::KnownDocument;
 pub use limits::{
     LimitAct, LimitBarSaid, LimitLine, LimitRow, LimitWaiter, LimitsSaid, Offsets, limit_bar_said,
     limits_said,
@@ -46,6 +50,7 @@ pub use limits::{
 pub use listens::{ListenHeard, ListenSaid, ListenView, NoteWords, listen_said};
 pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};
 pub use panic::{PANIC_FILE, keep_panics, last_panic};
+pub use search::{FoundPiece, FoundView};
 pub use start::{StartAgent, StartChoices, StartLimit, StartPlace, StartRepository};
 pub use tunnel::{Opened, TunnelEnd, TunnelView};
 pub use view::{

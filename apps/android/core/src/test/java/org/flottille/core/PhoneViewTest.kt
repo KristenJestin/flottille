@@ -170,7 +170,8 @@ class PhoneViewTest {
 
     @Test
     fun a_project_s_routines_reach_the_screens() {
-        val view = state(projects = listOf(ProjectView("alpha", listOf(session("server", "a1")), "Routines · 1 running"))).toPhoneView()
+        val view = state(projects = listOf(ProjectView("alpha", listOf(session("server", "a1")), "Routines · 1 running", 3u))).toPhoneView()
+        assertEquals(3, view.projects[0].documents)
         assertEquals("Routines · 1 running", view.projects[0].routines)
     }
 

@@ -300,6 +300,36 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     val restored = mutableListOf<Long>()
     val versionsAsked = mutableListOf<Long>()
 
+    /** What the machines list, by project for those of closed sessions; what the core finds, whatever is typed; what is gone. */
+    val closed = mutableMapOf<String, List<org.flottille.core.KnownDocument>>()
+    var found: (String) -> List<org.flottille.core.Found> = { emptyList() }
+    val goneDocuments = mutableSetOf<String>()
+    val documentsRemoved = mutableListOf<String>()
+
+    override fun find(query: String) = found(query)
+
+    override fun closedDocuments(project: String) = closed[project].orEmpty()
+
+    override fun knownDocument(machine: String, document: String) =
+        closed.values.flatten().firstOrNull { it.machine == machine && it.document.id == document }
+
+    override fun documentIsGone(machine: String, document: String) = document in goneDocuments
+
+    /** The document leaves the lists before its removal is answered, as the core's view does. */
+    override suspend fun removeDocument(machine: String, document: String) {
+        refuse("removeDocument")
+        documentsRemoved += "$machine:$document"
+        documents.remove(document)
+        closed.replaceAll { _, its -> its.filterNot { it.document.id == document } }
+        state.value = state.value.let { view ->
+            view.copy(
+                documentsChanged = view.documentsChanged + 1,
+                projects = view.projects.map { it.copy(documents = closed[it.name].orEmpty().size) },
+                conversation = view.conversation?.let { page -> page.copy(documents = page.documents.filterNot { it.id == document }) },
+            )
+        }
+    }
+
     /** Holds each read of a document until it is completed. */
     var documentHeld: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::MobileError;
 use crate::corrections::{self, Write};
-use crate::mobile::{Core, Inner};
+use crate::mobile::{Core, Inner, Note};
 
 /// The card of a version handed in a conversation (`agent.document_handed`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
@@ -719,6 +719,11 @@ impl Core {
                         if !matches!(why, MobileError::Unanswered { .. })
                             && inner.is_linked(&machine) =>
                     {
+                        // A list read before it was removed may hold it still.
+                        if matches!(why, MobileError::Gone { .. }) {
+                            inner.state().view.document_removed(&machine, &document);
+                            inner.note(Note::Changed);
+                        }
                         return Err(why);
                     }
                     Err(why) => match inner.copy_of(&machine, &document).await {
@@ -732,6 +737,28 @@ impl Core {
                     .view
                     .document_is_shown(&machine, &document, &shown);
                 away(move || shown.page(&before)).await
+            })
+            .await
+    }
+
+    /// Removes a document for good, its versions with it (`document.remove`): its machine does it, so
+    /// one that is off refuses. One removed elsewhere meanwhile is removed.
+    pub async fn remove_document(
+        &self,
+        machine: String,
+        document: String,
+    ) -> Result<(), MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let asked = json!({"document": document});
+                match inner.call(&machine, "document.remove", asked).await {
+                    Ok(_) | Err(MobileError::Gone { .. }) => {}
+                    Err(why) => return Err(why),
+                }
+                inner.state().view.document_removed(&machine, &document);
+                inner.note(Note::Changed);
+                Ok(())
             })
             .await
     }

@@ -318,6 +318,9 @@ fun SessionPage(
      * page cross-fading in, or Back) is drawn from a still [view] and follows nothing.
      */
     follows: Boolean = true,
+    /** The document to open over it, as the search does; [onDocumentOpened] once it is. */
+    document: String? = null,
+    onDocumentOpened: () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -561,6 +564,12 @@ fun SessionPage(
     // The document over the page, drawn from what it was open on while it leaves.
     var reading by rememberSaveable(key, stateSaver = Reading.Kept) { mutableStateOf<Reading?>(null) }
     var shownReading by remember(key) { mutableStateOf(reading) }
+    LaunchedEffect(document) {
+        if (document != null) {
+            reading = Reading(document)
+            onDocumentOpened()
+        }
+    }
     if (reading != null) shownReading = reading
     val documentOpen = animateFloatAsState(if (reading != null) 1f else 0f, Motion.spec(Motion.PANEL), label = "document over the page")
     val underDocument = covered(reading != null)
@@ -630,7 +639,7 @@ fun SessionPage(
             // Whom it waits on, since when; it needs nothing of the user (`docs/design.md` §10).
             WaitLine(row?.blocked, zone, now())
             if (page != null) RunsSection(page.runs, view.tunnels.filter { it.machine == key.machine }, opening)
-            Box(Modifier.weight(1f).fillMaxWidth().toastOver(shown = follows)) {
+            Box(Modifier.weight(1f).fillMaxWidth().toastOver(shown = follows && reading == null)) {
                 if (page == null) {
                     Label(
                         if (online) "Loading the conversation…" else "This machine is not reachable.",

@@ -155,6 +155,22 @@ class RealPhone(
     override suspend fun document(machine: String, document: String): DocumentText =
         guarded { core.document(machine, document) }.toText()
 
+    override fun find(query: String): List<Found> =
+        core.find(query).map { found ->
+            Found(
+                found.group, found.machine, found.agent, found.title.map { FoundPiece(it.words, it.typed) }, found.line,
+                found.at.toLong(), found.document, found.page,
+            )
+        }
+
+    override fun closedDocuments(project: String): List<KnownDocument> = core.closedDocuments(project).map { it.toKnown() }
+
+    override fun knownDocument(machine: String, document: String): KnownDocument? = core.knownDocument(machine, document)?.toKnown()
+
+    override fun documentIsGone(machine: String, document: String): Boolean = core.documentIsGone(machine, document)
+
+    override suspend fun removeDocument(machine: String, document: String) = guarded { core.removeDocument(machine, document) }
+
     override suspend fun documentTypedIn(machine: String, document: String, from: String): DocumentText =
         guarded { core.documentTypedIn(machine, document, from) }.toText()
 
@@ -343,6 +359,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                     )
                 },
                 routines = project.routines,
+                documents = project.documents.toInt(),
             )
         },
         bots = bots.map {
@@ -353,6 +370,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
         members = members.map { Member(it.name, it.role, it.icon, it.colour, it.you, it.addedBy) },
         said = said,
         asides = asides.map { DocumentAside(it.id.toLong(), it.title, it.why, it.words) },
+        documentsChanged = documentsChanged.toLong(),
         conversation = conversation?.let { page ->
             Conversation(
                 machine = page.machine,
@@ -392,7 +410,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 waits = page.waits,
                 listens = page.listens.map { Listen(it.id.toLong(), it.title, it.paused, it.kept) },
                 deaf = page.deaf,
-                documents = page.documents.map { Document(it.id, it.title, it.kind, it.version.toLong(), it.byUser, it.at.toLong(), it.choices.toInt()) },
+                documents = page.documents.map { it.toDocument() },
                 documentsRead = page.documentsRead,
                 limit = page.limit,
             )
@@ -434,6 +452,10 @@ private fun org.flottille.core.ffi.DocumentPassage.toPassage() = DocumentPassage
     choices.map { DocumentChoice(it.id.toLong(), it.said, it.other.map { piece -> DocumentPiece(piece.markdown, piece.level.toInt(), piece.mark) }, it.take, it.kept, it.taken) },
     corrected, place.toInt(), written,
 )
+
+private fun org.flottille.core.ffi.DocumentView.toDocument() = Document(id, title, kind, version.toLong(), byUser, at.toLong(), choices.toInt())
+
+private fun org.flottille.core.ffi.KnownDocument.toKnown() = KnownDocument(machine, agent, said, document.toDocument())
 
 private fun org.flottille.core.ffi.DocumentText.toText() = DocumentText(
     title, author, version.toLong(), byUser, at.toLong(), text, passages.map { it.toPassage() },

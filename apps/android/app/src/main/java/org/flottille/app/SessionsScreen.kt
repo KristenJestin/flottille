@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +84,7 @@ import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
+import org.flottille.core.KnownDocument
 import org.flottille.core.LimitRow
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
@@ -123,6 +125,16 @@ private sealed interface Line {
         override val key get() = "routines:$project"
     }
 
+    /** The documents its closed sessions handed, folded under what they are and how many. */
+    data class Documents(val project: String, val count: Int, val open: Boolean) : Line {
+        override val key get() = "documents:$project"
+    }
+
+    /** One of them. */
+    data class ClosedDocument(val known: KnownDocument) : Line {
+        override val key get() = "document:${known.machine}:${known.document.id}"
+    }
+
     /** A project's name over its ended sessions, in the folded "Ended" group. */
     data class EndedProject(val project: String) : Line {
         override val key get() = "ended-project:$project"
@@ -153,8 +165,8 @@ private sealed interface Line {
 
 /**
  * What the tab has folded, kept on the phone as the window keeps its sidebar's: each project, each
- * launcher, the "Ended" group. A node that was never folded or unfolded keeps its default: a project
- * open, a launcher and "Ended" folded. The sections of the bots' rails are kept so under a [name] of
+ * launcher, its documents, the "Ended" group. A node that was never folded or unfolded keeps its default: a project
+ * open, a launcher, the documents and "Ended" folded. The sections of the bots' rails are kept so under a [name] of
  * their own (`Bots.kt`).
  */
 internal class Folds(context: Context, name: String = "sessions-folds") {
@@ -180,6 +192,8 @@ internal class Folds(context: Context, name: String = "sessions-folds") {
     companion object {
         fun project(project: String) = "project:$project"
 
+        fun documents(project: String) = "documents:$project"
+
         fun lead(session: SessionRow) = "lead:${session.machine}:${session.agent}"
 
         const val ENDED = "ended"
@@ -189,7 +203,10 @@ internal class Folds(context: Context, name: String = "sessions-folds") {
 }
 
 /** The tree of the live sessions, and the rows of "Ended" with what it says of the machines it cannot list. */
-private class Tree(val lines: List<Line>, val ended: List<Line>, val endedCount: Int)
+private class Tree(val lines: List<Line>, val ended: List<Line>, val endedCount: Int) {
+    /** Nothing is there to list, nor to find. */
+    fun isEmpty(view: PhoneView) = lines.isEmpty() && endedCount == 0 && view.bots.isEmpty()
+}
 
 /** The sessions' rows by project, each carrying its machine's mark. */
 private class Places(view: PhoneView) {
@@ -261,7 +278,7 @@ private fun lay(roots: List<SessionRow>, launches: Launches, places: Places, fol
 private fun newest(time: (SessionRow) -> Long) =
     compareByDescending(time).thenBy<SessionRow> { it.machine }.thenBy { it.agent }
 
-private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
+private fun tree(view: PhoneView, folds: Folds, zone: ZoneId, documents: (project: String) -> List<KnownDocument>): Tree {
     val places = Places(view)
     val launches = Launches(view.projects.flatMap { it.sessions })
     val out = mutableListOf<Line>()
@@ -272,11 +289,16 @@ private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
         // wait on someone else included (#1694).
         val live = project.sessions.filter { !it.ended() && launches.isRow(it) }.sortedWith(newest { it.created })
         val ended = project.sessions.filter { it.ended() && launches.isRow(it) }.sortedWith(newest { it.last })
-        if (live.isNotEmpty() || project.routines.isNotEmpty()) {
+        if (live.isNotEmpty() || project.routines.isNotEmpty() || project.documents > 0) {
             val open = folds.isOpen(Folds.project(project.name), default = true)
             out += Line.ProjectHeader(project.name, live.size, open, strongest((live + live.flatMap(launches::leads)).map { it.mark() }))
             if (open) out += lay(live, launches, places, folds)
             if (open && project.routines.isNotEmpty()) out += Line.Routines(project.name, project.routines)
+            if (open && project.documents > 0) {
+                val shown = folds.isOpen(Folds.documents(project.name), default = false)
+                out += Line.Documents(project.name, project.documents, shown)
+                if (shown) out += documents(project.name).map { Line.ClosedDocument(it) }
+            }
         }
         if (ended.isNotEmpty()) {
             endedLines += Line.EndedProject(project.name)
@@ -299,7 +321,8 @@ private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
  * machine, folded by default (`leads 3 · 1 waiting`); the state is the row's mark, so a row never
  * moves when its session reports. The ended sessions leave their places for one folded group
  * pinned at the bottom, by project. A session of a machine that is offline is greyed and is not
- * opened.
+ * opened. Under a project's sessions, the documents of its closed ones, folded; over the list, the
+ * search, whose results take its place while something is typed (`docs/documents.md`, "On the phone").
  */
 @Composable
 fun SessionsScreen(
@@ -311,11 +334,14 @@ fun SessionsScreen(
     onNew: (() -> Unit)? = null,
     /** What reads a bot's picture; none draws its colour. */
     phone: org.flottille.core.Phone? = null,
+    /** Opens a document: over the [page] of who handed it, else over this list. */
+    onDocument: (machine: String, agent: String, document: String, page: Boolean) -> Unit = { _, _, _, _ -> },
 ) {
-    val palette = LocalPalette.current
     val context = LocalContext.current
     val folds = remember(context) { Folds(context) }
-    val tree = tree(view, folds, zone)
+    val documents = remember(phone, view.documentsChanged) { mutableMapOf<String, List<KnownDocument>>() }
+    val tree = tree(view, folds, zone) { project -> documents.getOrPut(project) { phone?.closedDocuments(project).orEmpty() } }
+    var query by rememberSaveable { mutableStateOf("") }
     val at = rememberNow(now, zone)
     Column(Modifier.fillMaxSize()) {
         if (onNew != null) {
@@ -328,7 +354,20 @@ fun SessionsScreen(
                 )
             }
         }
-        SessionList(view, zone, at, tree, folds, onOpen, Modifier.weight(1f), phone)
+        val searched = query.isNotBlank()
+        if (phone != null && (query.isNotEmpty() || !tree.isEmpty(view))) Entrance(1) { SearchField(query) { query = it } }
+        // What the results leaving were of.
+        var last by remember { mutableStateOf(query) }
+        if (searched) last = query
+        Crossfade(searched, Modifier.weight(1f), Motion.spec(Motion.PANEL), "sessions or search") { results ->
+            if (results && phone != null) {
+                SearchResults(phone, view, last, now) {
+                    if (it.document.isEmpty()) onOpen(it.machine, it.agent) else onDocument(it.machine, it.agent, it.document, it.page)
+                }
+            } else {
+                SessionList(view, zone, at, now, tree, folds, onOpen, onDocument, Modifier, phone)
+            }
+        }
     }
 }
 
@@ -337,9 +376,11 @@ private fun SessionList(
     view: PhoneView,
     zone: ZoneId,
     at: Long,
+    now: () -> Long,
     tree: Tree,
     folds: Folds,
     onOpen: (String, String) -> Unit,
+    onDocument: (String, String, String, Boolean) -> Unit,
     modifier: Modifier,
     phone: org.flottille.core.Phone?,
 ) {
@@ -347,8 +388,8 @@ private fun SessionList(
     val botsOpen = folds.isOpen(Folds.BOTS, default = true)
     val limits = rememberLimits(phone, view, at, zone)
     val limited = limits.rows.associateBy { it.id }
-    Entrance(1, modifier.fillMaxSize()) {
-        if (tree.lines.isEmpty() && tree.endedCount == 0 && view.bots.isEmpty()) {
+    Entrance(2, modifier.fillMaxSize()) {
+        if (tree.isEmpty(view)) {
             Column(Modifier.fillMaxSize().padding(Space.Xl), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
                 Label("No sessions yet", style = Type.Heading)
                 Label("The sessions of your machines show here as they start.", color = palette.mute)
@@ -403,6 +444,13 @@ private fun SessionList(
                                 limited = limited,
                             )
                             is Line.Routines -> RoutinesGroup(line, move)
+                            is Line.Documents -> DocumentsHeader(line, move) {
+                                folds.toggle(Folds.documents(line.project), default = false)
+                            }
+                            is Line.ClosedDocument -> ClosedDocumentRow(line.known, view, zone, now, move) {
+                                // Its session is closed: there is no page to open it over but this one.
+                                onDocument(line.known.machine, line.known.agent, line.known.document.id, false)
+                            }
                             is Line.EndedProject, is Line.Unlisted -> {}
                         }
                     }
@@ -606,6 +654,28 @@ private fun RoutinesGroup(line: Line.Routines, modifier: Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Label(line.said, style = Type.Small, color = palette.mute)
+    }
+}
+
+/** "Documents of closed sessions" and how many: a tap folds and unfolds them. */
+@Composable
+private fun DocumentsHeader(line: Line.Documents, modifier: Modifier, onToggle: () -> Unit) {
+    val palette = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(pressFill(source))
+            .testTag(line.key)
+            .semantics { stateDescription = if (line.open) "Unfolded" else "Folded" }
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
+            .padding(start = 36.dp, end = Space.Lg, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Chevron(line.open)
+        Label(CLOSED_DOCUMENTS, Modifier.weight(1f, fill = false), style = Type.Label, color = palette.mute)
+        Label("${line.count}", style = Type.Small, color = palette.faint)
     }
 }
 

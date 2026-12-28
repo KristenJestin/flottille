@@ -30,6 +30,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::join::pair;
 use crate::keys::{Sealed, Sealer, endpoint_key, write_private};
+use crate::known::KnownDocument;
+use crate::search::FoundView;
 use crate::start::StartChoices;
 use crate::tunnel::Opened;
 use crate::view::{NoticeView, View, ViewState};
@@ -292,6 +294,12 @@ pub(crate) enum Note {
     Documents {
         machine: String,
         agent: String,
+        listed: Value,
+    },
+    /// What the runner lists of the documents, its own and the copies it keeps of the others'
+    /// (`document.list`).
+    Listed {
+        machine: String,
         listed: Value,
     },
     /// The line of an agent, read again for what it says of its usage limit.
@@ -1209,6 +1217,31 @@ impl Core {
     pub fn view(&self) -> ViewState {
         self.inner.state().view.state()
     }
+
+    /// What `query` finds of the documents, the sessions and the bots of every machine, in the
+    /// window's order; nothing while nothing is typed.
+    pub fn find(&self, query: String) -> Vec<FoundView> {
+        crate::search::find(&self.inner.state().view, &query)
+    }
+
+    /// The documents the closed sessions of `project` handed, on every machine, the last changed
+    /// first.
+    pub fn closed_documents(&self, project: String) -> Vec<KnownDocument> {
+        self.inner.state().view.closed_documents(&project)
+    }
+
+    /// The document `document` of `machine` as the lists say it now; none once it is removed.
+    pub fn known_document(&self, machine: String, document: String) -> Option<KnownDocument> {
+        self.inner.state().view.known_document(&machine, &document)
+    }
+
+    /// Whether `machine`, which answers, has no document `document` any more.
+    pub fn document_is_gone(&self, machine: String, document: String) -> bool {
+        self.inner
+            .state()
+            .view
+            .document_is_gone(&machine, &document)
+    }
 }
 
 impl Drop for Core {
@@ -1675,6 +1708,22 @@ impl Inner {
             routines,
             bots,
         });
+        // Lost with its link: the next one reads it. A runner of before has none, and refuses.
+        match self.list_documents(machine, link).await {
+            Err(why) if link.is_gone() => Err(why),
+            _ => Ok(()),
+        }
+    }
+
+    /// Reads what the runner lists of the documents.
+    async fn list_documents(&self, machine: &str, link: &Link) -> Result<(), MobileError> {
+        let listed = self
+            .whole(machine, link, "document.list", json!({}))
+            .await?;
+        self.note(Note::Listed {
+            machine: machine.to_owned(),
+            listed,
+        });
         Ok(())
     }
 
@@ -1727,6 +1776,13 @@ impl Inner {
                         {
                             inner.note(Note::Requests { machine, requests });
                         }
+                    });
+                }
+                // Several copies of another machine's changed at once: the event names none.
+                if event["name"] == "document.changed" && event["data"]["document"].is_null() {
+                    let (inner, link, machine) = (self.clone(), link.clone(), machine.to_owned());
+                    tokio::spawn(async move {
+                        let _ = inner.list_documents(&machine, &link).await;
                     });
                 }
                 let limited = self.state().view.limit_to_read(machine, event);
@@ -2429,6 +2485,9 @@ async fn pump(
                         agent,
                         listed,
                     } => state.view.documents(&machine, &agent, &listed),
+                    Note::Listed { machine, listed } => {
+                        state.view.documents_listed(&machine, &listed);
+                    }
                     Note::Limit {
                         machine,
                         agent,
