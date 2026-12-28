@@ -1,7 +1,9 @@
 //! What a usage limit says to the user (`docs/design.md` §5.9): the bar over the composer, the row
 //! of a session or of a bot, the line of an account several of them wait on, and the moment kept in
-//! the conversation. One rule and the same words for every client, each giving its own clock.
+//! the conversation. One rule and the same words for every client, each giving its own clock. What the
+//! bar says and when is [`crate::limit_bar`]'s.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::message_times::{Moment, clock, day_and_month, weekday};
@@ -21,6 +23,9 @@ pub const TRYING: &str = "trying…";
 pub const DONT_RESUME: &str = "Don't resume";
 pub const RESUME: &str = "Resume at the reset";
 pub const TRY_NOW: &str = "Try now";
+/// What leads the toast of a choice, or of a try, the daemon refused.
+pub const NOT_CHOSEN: &str = "The resume at the reset was not changed";
+pub const NOT_TRIED: &str = "Not tried";
 /// Under a message of the user's the provider refused.
 pub const MESSAGE_WAITS: &str = "Waits for the reset";
 const UNKNOWN: &str = "reset time unknown";
@@ -99,7 +104,7 @@ pub fn sentence(words: &str) -> Option<String> {
 }
 
 /// A session's or a bot's wait for its account's usage limit to be over (`quota`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Wait {
     /// When it resets; `None` when it is not known.
     pub reset_at: Option<u64>,
@@ -119,6 +124,10 @@ pub struct Wait {
     pub again_at: Option<u64>,
     /// How many things came for it meanwhile, the user's own messages aside.
     pub waiting: u64,
+    /// Its machine takes a try (`agent.quota_try`): one of before 0.7.7, which counts nothing that
+    /// waits, knows none.
+    #[serde(default)]
+    pub tries: bool,
 }
 
 fn text_of(value: &Value) -> Option<String> {
@@ -138,6 +147,7 @@ impl Wait {
             tried_at: quota["tried_at"].as_u64(),
             again_at: quota["again_at"].as_u64(),
             waiting: quota["waiting"].as_u64().unwrap_or(0),
+            tries: quota["waiting"].is_u64(),
         })
     }
 
@@ -221,7 +231,7 @@ impl Wait {
 pub const NEAR_PERCENT: u64 = 90;
 
 /// A limit near, not reached (`limit_near` of a session): one quiet line, once, that can be closed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Near {
     pub limit: Option<String>,
     pub used: u64,
@@ -367,6 +377,11 @@ pub fn account_lines(waiters: &[Waiter], clock: &Clock) -> Vec<AccountLine> {
         }
     });
     lines.collect()
+}
+
+/// Whether one of `lines` says `wait` for all that wait on its limit.
+pub fn gathered(lines: &[AccountLine], wait: &Wait) -> bool {
+    limit_key(wait).is_some_and(|key| lines.iter().any(|line| line.key == key))
 }
 
 /// `6 sessions and Ada`, `2 sessions, Ada and Linus`.

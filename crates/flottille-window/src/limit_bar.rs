@@ -1,7 +1,8 @@
 //! The bar over a composer at a usage limit (`docs/design.md` §5.9), a session's or a bot's: that
 //! the limit is reached and when it goes on, the user's choice for it, or `Try now` when nobody
 //! knows when. For a moment it says that the limit is over, then folds away. Near the limit, it is
-//! one quiet line that can be closed. Its words are `flottille_protocol::usage_limits`'.
+//! one quiet line that can be closed. Its words are `flottille_protocol::usage_limits`', and what it
+//! says when is `flottille_protocol::limit_bar`'s, as the phone's.
 //!
 //! What moves: the bar unfolds from the composer and folds back into it, its last words with it;
 //! its ground, its edge and its icon's ink go from one state to another, and its words and its
@@ -13,8 +14,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flottille_protocol::Event;
+use flottille_protocol::limit_bar::{Bar, Ends, Folding, Line, Moved, OVER_MS};
 use flottille_protocol::usage_limits::{
-    self, Clock, DONT_RESUME, LIFTED, Near, RESET, RESUME, RESUMING, TRY_NOW, Wait,
+    self, Clock, DONT_RESUME, NOT_CHOSEN, NOT_TRIED, Near, RESUME, TRY_NOW, Wait,
 };
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
@@ -36,8 +38,6 @@ use crate::settings::Reveal;
 use crate::shell::{Shell, now_ms};
 use crate::state::{AgentState, StateIcon, Status};
 
-/// How long the bar says that the limit is over.
-const OVER: Duration = Duration::from_millis(1700);
 /// Narrower than this, what follows the title goes under it.
 const NARROW: f32 = 560.;
 
@@ -57,37 +57,6 @@ pub struct ClosedLimits(pub HashMap<String, u64>);
 
 impl Global for ClosedLimits {}
 
-/// What the bar shows beside what its session waits for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum News {
-    /// A turn tries: the user wrote, asked it, or nobody knew when it resets.
-    Trying,
-    /// The limit is over, before its reset (`early`); the session goes on by itself (`resuming`).
-    Over { early: bool, resuming: bool },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ends {
-    /// The choice of what happens at the reset, and what it is now.
-    Choice(bool),
-    /// `Try now`, and whether a try runs.
-    Try(bool),
-    /// Near the limit: it is closed.
-    Closes,
-    Nothing,
-}
-
-#[derive(Clone, PartialEq)]
-struct Line {
-    title: SharedString,
-    detail: SharedString,
-    ends: Ends,
-    /// Drawn quiet, in no colour: near the limit, or nothing goes on by itself.
-    quiet: bool,
-    over: bool,
-    trying: bool,
-}
-
 pub struct LimitBar {
     asks: Actions,
     shell: WeakEntity<Shell>,
@@ -96,15 +65,7 @@ pub struct LimitBar {
     whom: String,
     /// The composer's width, as last drawn.
     width: Rc<Cell<Pixels>>,
-    wait: Option<Wait>,
-    /// The last wait, whose words a try and the end of the limit still need.
-    kept: Option<Wait>,
-    near: Option<Near>,
-    news: Option<News>,
-    /// The turn that tries was seen running.
-    ran: bool,
-    /// The choice asked, until the daemon answers.
-    asked: Option<bool>,
+    bar: Bar,
     /// What was last drawn, which folds away with the bar.
     last: Option<Line>,
     menu: Entity<Menu>,
@@ -142,12 +103,7 @@ impl LimitBar {
             session,
             whom: "it".to_owned(),
             width,
-            wait: None,
-            kept: None,
-            near: None,
-            news: None,
-            ran: false,
-            asked: None,
+            bar: Bar::default(),
             last: None,
             menu,
             spinner: cx.new(|cx| StateIcon::new(status, cx)),
@@ -168,92 +124,35 @@ impl LimitBar {
         running: bool,
         cx: &mut Context<Self>,
     ) {
-        let before = (self.wait.clone(), self.near.clone(), self.news);
-        if self.news == Some(News::Trying) {
-            // Its events may be another page's to hear: the tree says how the try ended too.
-            let refused_since = |wait: &Wait| {
-                let kept = self.kept.as_ref();
-                kept.is_none_or(|kept| kept.limited_at != wait.limited_at)
-            };
-            match &wait {
-                Some(wait) if refused_since(wait) => self.news = None,
-                _ if self.ran && !running => self.news = None,
-                // Over before it was seen running, or not started yet: a moment tells.
-                None if !running => self.fold_soon(cx),
-                _ if running => self.folding = None,
-                _ => {}
-            }
-            self.ran |= running;
+        let moved = self.bar.set(wait, near, running);
+        self.moved(moved, cx);
+    }
+
+    /// Takes an event of the session as it comes.
+    pub fn hear(&mut self, event: &Event, cx: &mut Context<Self>) {
+        let moved = self.bar.hear(&event.name, &event.data, now_ms());
+        self.moved(moved, cx);
+    }
+
+    fn moved(&mut self, moved: Moved, cx: &mut Context<Self>) {
+        match moved.folding {
+            Folding::Kept => {}
+            Folding::Soon => self.fold_soon(cx),
+            Folding::Dropped => self.folding = None,
         }
-        if wait.is_some() {
-            self.kept = wait.clone();
-        }
-        self.wait = wait;
-        self.near = near;
-        if (self.wait.clone(), self.near.clone(), self.news) != before {
+        if moved.drawn {
             cx.notify();
         }
-    }
-
-    /// Takes an event of the session as it comes: its wait began again, or ended and why, and the
-    /// first sign that a try is answered.
-    pub fn hear(&mut self, event: &Event, cx: &mut Context<Self>) {
-        let data = &event.data;
-        let Some(kept) = &self.kept else { return };
-        let early = kept.reset_at.is_none_or(|at| now_ms() < at);
-        let unsure = kept.reset_at.is_none();
-        let trying = self.news == Some(News::Trying);
-        match event.name.as_str() {
-            "agent.quota" if data["limited"] == true => {
-                if trying {
-                    self.news = None;
-                    // Until the tree says it again.
-                    self.wait = self.wait.take().or_else(|| self.kept.clone());
-                    cx.notify();
-                }
-            }
-            "agent.quota" => match data["why"].as_str() {
-                Some("the user wrote") => self.tries(cx),
-                Some("resumed") if unsure => self.tries(cx),
-                Some("resumed") => self.over(early, true, cx),
-                Some("a turn ran" | "the quota reset") => self.over(early, false, cx),
-                _ => {}
-            },
-            "agent.message" | "agent.thought" | "agent.tool_call" if trying => {
-                self.over(early, false, cx);
-            }
-            "agent.turn_ended" if trying => match data["stop_reason"].as_str() {
-                // It says nothing of the limit.
-                Some("failed" | "cancelled" | "interrupted") => {
-                    self.news = None;
-                    cx.notify();
-                }
-                _ => self.over(early, false, cx),
-            },
-            _ => {}
-        }
-    }
-
-    fn tries(&mut self, cx: &mut Context<Self>) {
-        self.news = Some(News::Trying);
-        self.ran = false;
-        self.folding = None;
-        cx.notify();
-    }
-
-    fn over(&mut self, early: bool, resuming: bool, cx: &mut Context<Self>) {
-        self.news = Some(News::Over { early, resuming });
-        self.wait = None;
-        self.fold_soon(cx);
-        cx.notify();
     }
 
     /// What it says now is over in a moment, unless something says otherwise.
     fn fold_soon(&mut self, cx: &mut Context<Self>) {
         self.folding = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(OVER).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(OVER_MS))
+                .await;
             this.update(cx, |this, cx| {
-                this.news = None;
+                this.bar.fold();
                 cx.notify();
             })
             .ok();
@@ -262,24 +161,21 @@ impl LimitBar {
 
     /// Another day began: a reset of tomorrow is today's.
     pub(crate) fn new_day(&mut self, cx: &mut Context<Self>) {
-        if self.wait.is_some() || self.near.is_some() {
+        if self.bar.wait().is_some() || self.bar.near().is_some() {
             cx.notify();
         }
     }
 
-    /// The user's choice of what happens at the reset, as shown: what was asked while the daemon has
-    /// not answered. `None` while there is no reset to choose for.
+    /// The user's choice of what happens at the reset, as shown. `None` while there is no reset to
+    /// choose for.
     pub fn choice(&self) -> Option<bool> {
-        let wait = self.wait.as_ref()?;
-        wait.reset_at?;
-        Some(self.asked.unwrap_or(wait.resume))
+        self.bar.choice()
     }
 
     fn choose(&mut self, resume: bool, cx: &mut Context<Self>) {
-        if self.asked.is_some() || self.choice() == Some(resume) {
+        if !self.bar.choose(resume) {
             return;
         }
-        self.asked = Some(resume);
         self.asks.send(Command::QuotaResume {
             session: self.session.clone(),
             resume,
@@ -290,26 +186,18 @@ impl LimitBar {
     /// The daemon's answer to a choice: taken, the tree says it next; refused, it goes back and a
     /// toast says why.
     pub fn chosen(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        let asked = self.asked.take();
-        match refused {
-            None => {
-                if let (Some(wait), Some(asked)) = (&mut self.wait, asked) {
-                    wait.resume = asked;
-                }
-            }
-            Some(why) => toast(
-                Toast::failure("The resume at the reset was not changed").detail(why),
-                cx,
-            ),
+        self.bar.chosen(refused.is_none());
+        if let Some(why) = refused {
+            toast(Toast::failure(NOT_CHOSEN).detail(why), cx);
         }
         cx.notify();
     }
 
     fn try_now(&mut self, cx: &mut Context<Self>) {
-        if self.news.is_some() {
+        let Some(moved) = self.bar.try_now() else {
             return;
-        }
-        self.tries(cx);
+        };
+        self.moved(moved, cx);
         self.asks.send(Command::QuotaTry {
             session: self.session.clone(),
         });
@@ -318,17 +206,17 @@ impl LimitBar {
     /// The daemon's answer to `Try now`: refused, nothing tries.
     pub fn tried(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         if let Some(why) = refused {
-            if self.news == Some(News::Trying) {
-                self.news = None;
-            }
-            toast(Toast::failure("Not tried").detail(why), cx);
+            self.bar.untried();
+            toast(Toast::failure(NOT_TRIED).detail(why), cx);
             cx.notify();
         }
     }
 
     /// The line of a limit near is closed, for every session of its account, until it resets.
     fn close(&mut self, cx: &mut Context<Self>) {
-        let Some(near) = &self.near else { return };
+        let Some(near) = self.bar.near() else {
+            return;
+        };
         let (key, at) = near.closing(now_ms());
         self.shell
             .update(cx, |shell, cx| shell.close_limit(key, at, cx))
@@ -337,68 +225,20 @@ impl LimitBar {
     }
 
     fn line(&self, clock: &Clock, cx: &App) -> Option<Line> {
-        let plain = |title: String, detail: String| Line {
-            title: title.into(),
-            detail: detail.into(),
-            ends: Ends::Nothing,
-            quiet: false,
-            over: false,
-            trying: false,
-        };
-        match self.news {
-            Some(News::Over { early, resuming }) => {
-                let title = if early { LIFTED } else { RESET };
-                let detail = if resuming { RESUMING } else { "" };
-                return Some(Line {
-                    over: true,
-                    ..plain(title.to_owned(), detail.to_owned())
-                });
-            }
-            Some(News::Trying) => {
-                let wait = self.kept.as_ref()?;
-                return Some(Line {
-                    ends: Ends::Try(true),
-                    trying: true,
-                    ..plain(wait.title().to_owned(), wait.trying())
-                });
-            }
-            None => {}
-        }
-        if let Some(wait) = &self.wait {
-            let mut wait = wait.clone();
-            wait.resume = self.choice().unwrap_or(wait.resume);
-            let ends = match self.choice() {
-                Some(resume) => Ends::Choice(resume),
-                None => Ends::Try(false),
-            };
-            return Some(Line {
-                ends,
-                quiet: ends == Ends::Choice(false),
-                ..plain(wait.title().to_owned(), wait.detail(clock))
-            });
-        }
-        let closed = cx.try_global::<ClosedLimits>();
-        let near = self
-            .near
-            .as_ref()
-            .filter(|near| !closed.is_some_and(|closed| near.is_closed(&closed.0, clock.now)))?;
-        Some(Line {
-            ends: Ends::Closes,
-            quiet: true,
-            ..plain(near.title(), near.detail(clock))
-        })
+        let closed = cx.try_global::<ClosedLimits>().map(|closed| &closed.0);
+        self.bar.line(clock, closed)
     }
 
     /// The words the bar shows now: what a client reads of it.
     pub fn said(&self, cx: &App) -> Option<String> {
-        self.line(&clock_now(), cx).map(|line| words(&line))
+        self.line(&clock_now(), cx).map(|line| line.words())
     }
 
     fn button(&self, ends: Ends, cx: &mut Context<Self>) -> Option<AnyElement> {
         let this = cx.entity().downgrade();
         let (id, label, off) = match ends {
-            Ends::Choice(true) => ("limit-dont-resume", DONT_RESUME, self.asked.is_some()),
-            Ends::Choice(false) => ("limit-resume", RESUME, self.asked.is_some()),
+            Ends::Choice(true) => ("limit-dont-resume", DONT_RESUME, self.bar.choosing()),
+            Ends::Choice(false) => ("limit-resume", RESUME, self.bar.choosing()),
             Ends::Try(runs) => ("limit-try", TRY_NOW, runs),
             Ends::Closes | Ends::Nothing => return None,
         };
@@ -424,17 +264,17 @@ impl LimitBar {
             let width = self.width.get();
             width > px(0.) && width < px(NARROW)
         };
-        let words = SharedString::from(words(line));
+        let words = SharedString::from(line.words());
         let title = div()
             .flex_none()
             .map(|d| match line.ends {
                 Ends::Closes => d.text_color(p.mute),
                 _ => d.medium().text_color(p.text),
             })
-            .child(line.title.clone());
+            .child(SharedString::from(line.title.clone()));
         let detail = (!line.detail.is_empty()).then(|| {
             let said = match narrow {
-                true => line.detail.clone(),
+                true => SharedString::from(line.detail.clone()),
                 false => SharedString::from(format!("· {}", line.detail)),
             };
             tipped_when_cut(
@@ -446,7 +286,7 @@ impl LimitBar {
                     .text_ellipsis()
                     .text_color(p.mute)
                     .child(said),
-                line.detail.clone(),
+                SharedString::from(line.detail.clone()),
                 window,
                 cx,
             )
@@ -476,7 +316,8 @@ impl LimitBar {
             Button::icon("limit-close", Icon::Close, "Dismiss")
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
         });
-        let more = matches!(line.ends, Ends::Choice(_) | Ends::Try(_)).then(|| self.menu.clone());
+        // The setting is there for as long as it waits, whatever its machine takes.
+        let more = (!line.over && line.ends != Ends::Closes).then(|| self.menu.clone());
         div()
             .id("limit-bar")
             .mx(space::MD)
@@ -502,13 +343,6 @@ impl LimitBar {
     }
 }
 
-fn words(line: &Line) -> String {
-    match line.detail.is_empty() {
-        true => line.title.to_string(),
-        false => format!("{} · {}", line.title, line.detail),
-    }
-}
-
 impl Render for LimitBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::timings::built::<Self>(cx);
@@ -518,8 +352,8 @@ impl Render for LimitBar {
             self.last = now;
         }
         let waiting = self
-            .wait
-            .as_ref()
+            .bar
+            .wait()
             .and_then(|wait| wait.waiting_said(&self.whom))
             .map(SharedString::from);
         let ink = palette(cx).mute;

@@ -10,7 +10,7 @@
 //! that a new link misses nothing and repeats nothing. The events go to the view state in
 //! batches: what arrives together is drawn together.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +22,7 @@ use flottille_link::{
     NoticeKind, PeerState, PublicKey, Pushed, Request, Role, Session, Tls,
 };
 use flottille_protocol::attached;
+use flottille_protocol::limit_bar;
 use flottille_protocol::offers::Offers;
 use flottille_protocol::pages::{self, Pages};
 use serde_json::{Value, json};
@@ -41,6 +42,9 @@ const SEEN_FILE: &str = "seen.json";
 /// The notices handled, each its runner's machine key and its number: the hub sends what it keeps
 /// at each session (`flottille-hub`'s `server.rs`), and the phone handles each once.
 const NOTICED_FILE: &str = "noticed.json";
+/// The lines of a limit near the user closed, each with the reset it is closed for: the window's
+/// daemon keeps those its user closed there, and no other device reads them.
+const CLOSED_FILE: &str = "closed_limits.json";
 /// The most notices remembered as handled: more than the hub keeps.
 const NOTICED_KEPT: usize = 512;
 /// How long a batch waits for more events after its first.
@@ -181,6 +185,11 @@ pub(crate) struct State {
     /// number: one sent again is dropped.
     noticed: VecDeque<(String, u64)>,
     pub(crate) corrections: crate::corrections::Corrections,
+    /// The agents whose line is being read for what it says of their usage limit, by machine and
+    /// id, and whether it is to be read once more after ([`Inner::read_limit`]).
+    reading: HashMap<(String, String), bool>,
+    /// Those whose read was lost with the link of their machine: its next link reads them.
+    lost: BTreeSet<(String, String)>,
 }
 
 impl Core {
@@ -285,6 +294,12 @@ pub(crate) enum Note {
         agent: String,
         listed: Value,
     },
+    /// The line of an agent, read again for what it says of its usage limit.
+    Limit {
+        machine: String,
+        agent: String,
+        line: Value,
+    },
     Changed,
 }
 
@@ -320,6 +335,12 @@ impl Core {
             .build()
             .map_err(|error| MobileError::new(format!("the core cannot start: {error}")))?;
         let mut view = View::default();
+        // A file that cannot be read closes nothing: a line shows once more.
+        view.keep_closed(
+            read_json(&folder.join(CLOSED_FILE))
+                .unwrap_or_default()
+                .unwrap_or_default(),
+        );
         if let (Some(device), Some(key)) = (&device, &key)
             && let Ok(members) = device.members()
         {
@@ -348,6 +369,8 @@ impl Core {
                 seen,
                 noticed,
                 corrections,
+                reading: HashMap::new(),
+                lost: BTreeSet::new(),
             }),
             ids: AtomicU64::new(1),
             connections: AtomicU64::new(1),
@@ -1706,6 +1729,10 @@ impl Inner {
                         }
                     });
                 }
+                let limited = self.state().view.limit_to_read(machine, event);
+                for agent in limited {
+                    self.read_limit(machine, agent);
+                }
                 // The followed bot's agents on other machines follow their news, as the window's
                 // rail does: one launched, what that machine says of them in a `remote.` event, or
                 // a delivery to the bot.
@@ -2135,6 +2162,80 @@ impl Inner {
         true
     }
 
+    /// Reads the line of `agent` of `machine` again, for what it says of its usage limit: one read
+    /// at a time, and once more when it was asked again meanwhile, so that the last one read is the
+    /// newest. One lost with its link is asked again by the next link ([`Inner::lost`]), never
+    /// before: the machine may be off for days.
+    fn read_limit(self: &Arc<Self>, machine: &str, agent: String) {
+        let key = (machine.to_owned(), agent);
+        if let Some(again) = self.state().reading.get_mut(&key) {
+            *again = true;
+            return;
+        }
+        self.state().reading.insert(key.clone(), false);
+        let inner = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let (machine, agent) = key.clone();
+                let asked = json!({"agent": agent});
+                let read = inner.call(&machine, "agent.status", asked).await;
+                // An agent that is gone has nothing to read.
+                let lost = matches!(&read, Err(why) if !matches!(why, MobileError::Gone { .. }));
+                if let Ok(read) = read
+                    && let line = read["agent"].clone()
+                    && line.is_object()
+                {
+                    inner.note(Note::Limit {
+                        machine,
+                        agent,
+                        line,
+                    });
+                }
+                let mut state = inner.state();
+                match state.reading.get_mut(&key) {
+                    Some(again) if *again && !lost => *again = false,
+                    _ => {
+                        state.reading.remove(&key);
+                        if lost {
+                            state.lost.insert(key);
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// The agents of `machine` whose read was lost with a link: each is given once.
+    fn lost(&self, machine: &str) -> Vec<String> {
+        let mut state = self.state();
+        let lost = std::mem::take(&mut state.lost);
+        let (its, others) = lost.into_iter().partition(|(of, _)| of == machine);
+        state.lost = others;
+        let its: BTreeSet<(String, String)> = its;
+        its.into_iter().map(|(_, agent)| agent).collect()
+    }
+
+    /// The line of a limit near of the page followed is closed, and kept so on the phone.
+    pub(crate) fn close_limit(&self) {
+        // Written under the state's lock: two writers never cross.
+        let mut state = self.state();
+        if let Some(closed) = state.view.close_limit() {
+            let _ = write_json(&self.folder.join(CLOSED_FILE), closed);
+        }
+    }
+
+    /// What the bar of the page followed says for the moment `moment` ends in a while.
+    fn fold_soon(self: &Arc<Self>, moment: u64) {
+        let inner = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(limit_bar::OVER_MS)).await;
+            if inner.state().view.fold(moment) {
+                inner.note(Note::Changed);
+            }
+        });
+    }
+
     /// `method` on `machine` once it is linked, within `NOTICE_WAIT`.
     async fn linked_call(
         &self,
@@ -2191,8 +2292,14 @@ async fn keep_linked(inner: Arc<Inner>, name: String, machine: PublicKey) {
                 inner.online(&name, machine, Some(linked.clone()), PeerState::Online, "");
                 // What the user wrote there, and what this machine may keep for another.
                 inner.send_corrections();
+                let lost = inner.lost(&name);
                 if !loaded {
                     loaded = inner.load(&name, &linked).await.is_ok();
+                } else {
+                    // Its list is read once: what was being read as the link ended is not in it.
+                    for agent in lost {
+                        inner.read_limit(&name, agent);
+                    }
                 }
                 let watched = tokio::time::Instant::now();
                 inner.watch(&name, machine, &linked).await;
@@ -2322,8 +2429,16 @@ async fn pump(
                         agent,
                         listed,
                     } => state.view.documents(&machine, &agent, &listed),
+                    Note::Limit {
+                        machine,
+                        agent,
+                        line,
+                    } => state.view.limit_read(&machine, &agent, &line),
                     Note::Changed => {}
                 }
+            }
+            if let Some(moment) = state.view.folds() {
+                inner.fold_soon(moment);
             }
             let batch = Batch {
                 events,
@@ -2378,4 +2493,41 @@ fn write_json(file: &Path, value: &impl serde::Serialize) -> Result<(), MobileEr
     let bytes = serde_json::to_vec(value).expect("a state is JSON");
     write_private(file, &bytes)
         .map_err(|error| MobileError::new(format!("{}: {error}", file.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Plain;
+
+    impl Sealer for Plain {
+        fn seal(&self, plain: Vec<u8>) -> Result<Vec<u8>, MobileError> {
+            Ok(plain)
+        }
+
+        fn open(&self, sealed: Vec<u8>) -> Result<Vec<u8>, MobileError> {
+            Ok(sealed)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_limit_is_not_asked_of_a_machine_that_is_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_string_lossy().into_owned();
+        let core = Core::new(path, Arc::new(Plain)).unwrap();
+        core.inner.read_limit("server", "a1".to_owned());
+        // It gives up at once, where it looked for a link for as long as there was none.
+        for _ in 0..100 {
+            if core.inner.state().reading.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(core.inner.state().reading.is_empty(), "nothing is asked");
+        // The next link asks it, once.
+        assert!(core.inner.lost("laptop").is_empty());
+        assert_eq!(core.inner.lost("server"), ["a1"]);
+        assert!(core.inner.lost("server").is_empty());
+    }
 }

@@ -8,6 +8,7 @@ pub mod condition;
 pub mod document;
 pub mod hidden;
 pub mod last_copy;
+pub mod limit_bar;
 pub mod listens;
 pub mod memory_given;
 pub mod message_times;

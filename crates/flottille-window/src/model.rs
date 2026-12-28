@@ -313,7 +313,7 @@ impl Snapshot {
                 && let Some(wait) = &session.quota
             {
                 session.mark_said = wait.said(clock);
-                session.waits = match gathered(&self.limits, wait) {
+                session.waits = match usage_limits::gathered(&self.limits, wait) {
                     true => String::new(),
                     false => wait.row(clock),
                 };
@@ -324,7 +324,7 @@ impl Snapshot {
     /// What the row of `bot` says of its wait at a usage limit, while no line says it for several.
     pub fn bot_waits(&self, bot: &Bot, clock: &Clock) -> Option<String> {
         let wait = bot.quota.as_ref().filter(|_| !bot.off())?;
-        (!gathered(&self.limits, wait)).then(|| wait.row(clock))
+        (!usage_limits::gathered(&self.limits, wait)).then(|| wait.row(clock))
     }
 
     /// Takes the bots as `bot.list` answered them.
@@ -372,11 +372,6 @@ impl Snapshot {
                 _ => false,
             })
     }
-}
-
-/// Whether one of `lines` says `wait` for all that wait on its limit.
-fn gathered(lines: &[AccountLine], wait: &Wait) -> bool {
-    usage_limits::limit_key(wait).is_some_and(|key| lines.iter().any(|line| line.key == key))
 }
 
 /// A project with no settings file that the daemon still holds something of.

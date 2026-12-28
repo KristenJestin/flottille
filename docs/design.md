@@ -766,16 +766,16 @@ ink of what waits, never of what needs the user. The limit has its name (`Weekly
 from its provider's words, else from the window that was full. `Don't resume` turns to `Resume at
 the reset`, the bar then drawn quiet, and its "⋯" leads to the setting. With no known reset it says
 so (`reset time unknown`, `still reached at 12:17` after a try) and offers `Try now`
-(`agent.quota_try`), which tries at once with what waits; a refusal that is no limit of the account's
+(`agent.quota_try`; not of a machine of before 0.7.7, which has no such method), which tries at once with what waits; a refusal that is no limit of the account's
 says when it tries again. When the provider's words are no reset to wait for (`Your org is out of
 usage · add funds to continue`), they are said in place of `reset time unknown`: only they say what to
 do. A try is said while it runs (`trying…`); once the limit is over the bar says
 it for a moment (`The limit has reset`, `Limit lifted early`), then folds away. Over it, what came
 meanwhile is counted (`3 things wait for it`).
 
-Where there is no bar, it is said too: `agent show`, and the end of a turn `agent send --follow` and
-`agent run` print, in the bar's words; the phone's conversation, by the line below, with the provider's
-sentence when there is no reset. What is shown says `tomorrow` on the reader's day: the window says it
+The phone has the same bar (#2575, `docs/remote.md`, "The Android app"): what it says and when is decided
+once (`flottille_protocol::limit_bar`). Where there is no bar, it is said too: `agent show`, and the end of
+a turn `agent send --follow` and `agent run` print, in the bar's words. What is shown says `tomorrow` on the reader's day: the window says it
 again when its day changes. What is stored (the notification) has the whole date.
 
 The provider's own sentence is not shown as the agent's words. The conversation keeps the moment,
@@ -785,7 +785,8 @@ a message of the user's refused meanwhile says under it `Waits for the reset`. T
 the top of the sidebar (`Claude · weekly limit`, `6 sessions and Ada resume`, `Sunday 27 December,
 13:00`), and each row keeps its mark alone. From 90% of a window used, one quiet line says it over the
 composer (`92% of the weekly limit used · resets …`, `limit_near`); closed, it is for every session of
-the account until that reset (another account of the same name, on another machine, has another). The words are `flottille_protocol::usage_limits`', the same for
+the account until that reset (another account of the same name, on another machine, has another), in
+the windows of that machine; the phone keeps its own. The words are `flottille_protocol::usage_limits`', the same for
 every client.
 
 ### 5.10 Routines

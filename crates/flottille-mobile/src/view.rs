@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::Quote;
 use flottille_protocol::attached;
+use flottille_protocol::limit_bar::{Bar, Folding, Moved};
 use flottille_protocol::listens::{Listen, deaf_said};
 use flottille_protocol::memory_given;
 use flottille_protocol::pictures::{self, by_section};
@@ -18,6 +19,7 @@ use flottille_protocol::prompt::{is_replay, same_message, sections};
 use flottille_protocol::quote;
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
+use flottille_protocol::usage_limits::{CLOSED_MS, Clock, MESSAGE_WAITS, Near, Wait};
 use flottille_protocol::words::{self, THE_CONVERSATION, announced_by, woken_by};
 use flottille_protocol::work::{self, Row};
 
@@ -192,6 +194,9 @@ pub struct SessionView {
     pub blocked: Option<BlockedView>,
     /// The user keeps it open: never closed for inactivity (`agent.pin`); its row has the pin.
     pub pinned: bool,
+    /// At rest, it waits for its account's usage limit to be over: its wait, which `limits_said`
+    /// says; none otherwise, and while its machine is off.
+    pub limit: Option<String>,
 }
 
 /// Whom a session blocked by someone else waits on, what for and since when.
@@ -248,6 +253,8 @@ pub struct BotView {
     /// Its page shows its work beside what it tells the user (`docs/bots.md`, "What the user
     /// sees"): its ⋯'s switch, remembered per bot.
     pub show_work: bool,
+    /// Its wait for its usage limit to be over, as a session's ([`SessionView::limit`]).
+    pub limit: Option<String>,
 }
 
 /// Something of a bot's that went well, or wrong when `error` (`bot.reaction`), `nth` telling it
@@ -348,6 +355,8 @@ pub struct ConversationView {
     pub documents: Vec<DocumentView>,
     /// Whether its machine listed them: one of before refuses, and nothing is said of documents.
     pub documents_read: bool,
+    /// What stands over its composer at a usage limit or near one, which `limit_bar_said` says.
+    pub limit: Option<String>,
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -402,6 +411,8 @@ pub struct Entry {
     pub document: Option<DocumentCard>,
     /// For a `limit` entry, the wait it says (`limit_said`); none for the rest.
     pub limit: Option<LimitKept>,
+    /// Under a message of the user's the provider refused: that it waits. Empty otherwise.
+    pub waits: String,
 }
 
 /// A wait at a usage limit, as the conversation keeps it: one entry for the whole wait, whatever
@@ -806,6 +817,13 @@ pub(crate) struct View {
     /// The document a page shows, as it was given last: what a correction is drawn on.
     shown: Option<(String, String, Shown)>,
     asides: Vec<DocumentAside>,
+    /// The lines of a limit near the user closed, each as `Near::closing` says it.
+    closed: HashMap<String, u64>,
+    /// What the followed page's bar says for a moment: the number of the moment that ends it, and
+    /// whether its timer was given ([`View::folds`]).
+    folding: Option<(u64, bool)>,
+    /// The moments counted, over every page.
+    moments: u64,
 }
 
 /// How many documents read are kept.
@@ -840,6 +858,8 @@ struct Followed {
     /// Its documents by id, as `document.list` and `document.changed` gave them.
     documents: BTreeMap<String, Value>,
     documents_read: bool,
+    /// What stands over its composer at a usage limit.
+    limit: Bar,
 }
 
 impl Followed {
@@ -889,6 +909,8 @@ struct BotHeld {
     created: u64,
     /// Its own machine listed it; else another machine did, which its own one replaces.
     own: bool,
+    /// Its wait for its usage limit to be over.
+    wait: Option<Wait>,
 }
 
 impl BotHeld {
@@ -904,6 +926,7 @@ impl BotHeld {
             show_work: bot["show_work"] == true,
             created: bot["created_at"].as_u64().unwrap_or_default(),
             own,
+            wait: Wait::of(&bot["quota"]),
         }
     }
 }
@@ -964,6 +987,8 @@ struct Session {
     pinned: bool,
     /// A routine's run the user did not write to (#1893): no row of theirs unless it needs them.
     routine: bool,
+    /// Its wait for its account's usage limit to be over (`quota`).
+    wait: Option<Wait>,
 }
 
 /// A session's `launched_from`: none for a session no agent of another machine launched.
@@ -1002,6 +1027,15 @@ fn blocked_view(blocked: &Value) -> Option<BlockedView> {
         why: text(&blocked["why"]),
         since: blocked["since"].as_u64().unwrap_or_default(),
     })
+}
+
+/// How old an event may be for a page's bar to say it for a moment: a link made again in the
+/// meantime is said, what passed while the phone was away is not.
+const NEWS_MS: u64 = 60_000;
+
+/// A wait as `limits_said` reads it.
+fn written(wait: &Wait) -> String {
+    serde_json::to_string(wait).unwrap_or_default()
 }
 
 /// The tunnels that ended kept in `tunnels_ended`, the newest.
@@ -1222,6 +1256,15 @@ impl View {
     /// What a runner listed when it linked: its agents (`agent.list`) and the requests that wait
     /// for the user (`approval.list`).
     pub(crate) fn load(&mut self, machine: &str, agents: &Value, requests: &Value) {
+        // A wait that ended while the link was down may be of a session no longer listed.
+        // A part of the list says nothing of the others.
+        if agents["partial"] != true {
+            let its = self
+                .sessions
+                .iter_mut()
+                .filter(|((of, _), _)| of == machine);
+            its.for_each(|(_, session)| session.wait = None);
+        }
         for agent in agents["agents"].as_array().into_iter().flatten() {
             let Some(id) = agent["id"].as_str() else {
                 continue;
@@ -1253,6 +1296,7 @@ impl View {
                     blocked: blocked_view(&agent["blocked"]),
                     pinned: agent["pinned"] == true,
                     routine: is_run(agent),
+                    wait: Wait::of(&agent["quota"]),
                 },
             );
         }
@@ -1288,6 +1332,17 @@ impl View {
     /// Follows the session `agent` of `machine`: its conversation, from what `agent.show` gives
     /// and the events that come.
     pub(crate) fn follow(&mut self, machine: &str, agent: &str) {
+        let limit = match self.followed_mut(machine, agent) {
+            // Followed again: its machine is linked again, and says the rest.
+            Some(page) => std::mem::take(&mut page.limit),
+            // What its row says of its wait, until its page is read.
+            None => {
+                self.folding = None;
+                let mut limit = Bar::default();
+                let _ = limit.set(self.wait_of(machine, agent), None, false);
+                limit
+            }
+        };
         self.followed = Some(Followed {
             machine: machine.to_owned(),
             agent: agent.to_owned(),
@@ -1306,6 +1361,7 @@ impl View {
             tidying_heard: false,
             documents: BTreeMap::new(),
             documents_read: false,
+            limit,
         });
     }
 
@@ -1492,6 +1548,7 @@ impl View {
     /// The page is left: nothing of it is kept.
     pub(crate) fn unfollow(&mut self) {
         self.followed = None;
+        self.folding = None;
     }
 
     /// The number of the first event the followed page holds: where older ones end.
@@ -1625,6 +1682,9 @@ impl View {
                 let tidying = &entry["agent"]["tidying"];
                 followed.tidying = tidying.is_object().then(|| tidying["holds"] == true);
             }
+            if root == agent {
+                self.limit_read(machine, agent, &entry["agent"]);
+            }
             let mut before: HashMap<u64, u64> = HashMap::new();
             self.asks.retain(|(at, asked), ask| {
                 let kept = at != machine || ask.agent != root;
@@ -1677,6 +1737,8 @@ impl View {
         }
         match name {
             "document.changed" => self.document_changed(machine, data),
+            "agent.quota" if data["limited"] != true => self.waits(machine, &agent, None),
+            "agent.ended" | "agent.failed" => self.waits(machine, &agent, None),
             "project.added" => {
                 if let Some(project) = data["name"].as_str() {
                     self.listed
@@ -1807,6 +1869,7 @@ impl View {
                         blocked: None,
                         pinned: false,
                         routine: is_run(data),
+                        wait: None,
                     },
                 );
             }
@@ -1953,7 +2016,186 @@ impl View {
             if name == "agent.gate_mode_changed" {
                 followed.mode = text(&data["mode"]);
             }
+            // Its moments, not those of hours ago the phone catches up with: what it waits for now
+            // is read again.
+            if now_millis().saturating_sub(at) <= NEWS_MS {
+                let moved = followed.limit.hear(name, data, at);
+                self.moved(moved);
+            }
         }
+    }
+
+    /// The session or the bot `agent` of `machine` waits for its usage limit to be over, or does not.
+    fn waits(&mut self, machine: &str, agent: &str, wait: Option<Wait>) {
+        let key = (machine.to_owned(), agent.to_owned());
+        if let Some(session) = self.sessions.get_mut(&key) {
+            session.wait.clone_from(&wait);
+        }
+        if let Some(bot) = self.bots.get_mut(&key) {
+            bot.wait = wait;
+        }
+    }
+
+    /// What the row of `agent` says of its wait.
+    fn wait_of(&self, machine: &str, agent: &str) -> Option<Wait> {
+        let key = (machine.to_owned(), agent.to_owned());
+        let session = self.sessions.get(&key).map(|session| &session.wait);
+        let wait = session.or_else(|| self.bots.get(&key).map(|bot| &bot.wait));
+        wait.cloned().flatten()
+    }
+
+    /// The agent whose line its machine is asked again (`agent.status`) once `event` came, for what
+    /// it says of its usage limit: its events say neither the limit nor what waits.
+    pub(crate) fn limit_to_read(&self, machine: &str, event: &Value) -> Vec<String> {
+        let name = event["name"].as_str().unwrap_or_default();
+        let agent = event["data"]["agent"].as_str().unwrap_or_default();
+        let page = self.followed.as_ref().filter(|f| f.machine == machine);
+        let page = page.filter(|page| page.info["parent"].is_null());
+        match name {
+            "agent.quota" => {
+                let key = (machine.to_owned(), agent.to_owned());
+                let listed = self.sessions.contains_key(&key) || self.bots.contains_key(&key);
+                listed.then(|| agent.to_owned()).into_iter().collect()
+            }
+            // The usage of its account moves the line that says its limit is near.
+            "provider.limits_read" => page.map(|page| page.agent.clone()).into_iter().collect(),
+            // The setting is that of every session with no choice of its own.
+            "sessions.changed" => {
+                let sessions = self.sessions.iter().map(|(key, held)| (key, &held.wait));
+                let bots = self.bots.iter().map(|(key, held)| (key, &held.wait));
+                sessions
+                    .chain(bots)
+                    .filter(|((of, _), wait)| of == machine && wait.is_some())
+                    .map(|((_, id), _)| id.clone())
+                    .collect()
+            }
+            // What came for it is counted, and a try says how it ended.
+            "agent.prompted" | "agent.turn_ended" => page
+                .filter(|page| page.agent == agent && page.limit.trying())
+                .map(|page| page.agent.clone())
+                .into_iter()
+                .collect(),
+            _ if name.starts_with("delivery.") => page
+                .filter(|page| page.agent == agent && page.limit.wait().is_some())
+                .map(|page| page.agent.clone())
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What `machine` says of the usage limit of `agent` in its line, `line` (`agent.status`,
+    /// `agent.tree`).
+    pub(crate) fn limit_read(&mut self, machine: &str, agent: &str, line: &Value) {
+        let wait = Wait::of(&line["quota"]);
+        self.waits(machine, agent, wait.clone());
+        let Some(followed) = self.followed_mut(machine, agent) else {
+            return;
+        };
+        let near = Near::of(&line["limit_near"]);
+        let moved = followed.limit.set(wait, near, line["state"] == "working");
+        self.moved(moved);
+    }
+
+    fn followed_mut(&mut self, machine: &str, agent: &str) -> Option<&mut Followed> {
+        let followed = self.followed.as_mut();
+        followed.filter(|f| f.machine == machine && f.agent == agent)
+    }
+
+    fn moved(&mut self, moved: Moved) {
+        match moved.folding {
+            Folding::Kept => {}
+            Folding::Soon => {
+                self.moments += 1;
+                self.folding = Some((self.moments, false));
+            }
+            Folding::Dropped => self.folding = None,
+        }
+    }
+
+    /// The moment [`View::fold`] is due for in `limit_bar::OVER_MS`, given once.
+    pub(crate) fn folds(&mut self) -> Option<u64> {
+        let (moment, given) = self.folding.as_mut()?;
+        (!std::mem::replace(given, true)).then_some(*moment)
+    }
+
+    /// What the bar said for the moment `moment` is said, unless something else is since. Whether it
+    /// changed.
+    pub(crate) fn fold(&mut self, moment: u64) -> bool {
+        let due = self.folding.is_some_and(|(due, _)| due == moment);
+        if due {
+            self.folding = None;
+            if let Some(followed) = &mut self.followed {
+                followed.limit.fold();
+            }
+        }
+        due
+    }
+
+    /// The user chose whether `agent`, on the page followed, goes on at the reset: whether its
+    /// machine is to be asked.
+    pub(crate) fn choose(&mut self, machine: &str, agent: &str, resume: bool) -> bool {
+        self.followed_mut(machine, agent)
+            .is_some_and(|followed| followed.limit.choose(resume))
+    }
+
+    /// The machine's answer to a choice: the wait it says since, or none for a refusal.
+    pub(crate) fn chosen(&mut self, machine: &str, agent: &str, quota: Option<&Value>) {
+        if let Some(followed) = self.followed_mut(machine, agent) {
+            followed.limit.chosen(quota.is_some());
+        }
+        if let Some(wait) = quota.and_then(Wait::of) {
+            self.waits(machine, agent, Some(wait));
+        }
+    }
+
+    /// The user tries now on the page followed: whether its machine is to be asked.
+    pub(crate) fn try_now(&mut self, machine: &str, agent: &str) -> bool {
+        let followed = self.followed_mut(machine, agent);
+        let Some(moved) = followed.and_then(|followed| followed.limit.try_now()) else {
+            return false;
+        };
+        self.moved(moved);
+        true
+    }
+
+    /// Its machine refused to try.
+    pub(crate) fn untried(&mut self, machine: &str, agent: &str) {
+        if let Some(followed) = self.followed_mut(machine, agent) {
+            followed.limit.untried();
+        }
+    }
+
+    /// The lines of a limit near kept closed, as the phone kept them.
+    pub(crate) fn keep_closed(&mut self, closed: HashMap<String, u64>) {
+        self.closed = closed;
+    }
+
+    /// The user closed the line of the page followed: all that are closed since, for the phone to
+    /// keep, those whose reset has long passed forgotten.
+    pub(crate) fn close_limit(&mut self) -> Option<&HashMap<String, u64>> {
+        let now = now_millis();
+        let (key, at) = self.followed.as_ref()?.limit.near()?.closing(now);
+        self.closed
+            .retain(|_, at| at.saturating_add(CLOSED_MS) > now);
+        self.closed.insert(key, at);
+        Some(&self.closed)
+    }
+
+    /// What stands over the composer of the page `followed`: nothing for a child, which has none,
+    /// one that ended, and a limit near whose line is closed.
+    fn bar_of(&self, followed: &Followed) -> Option<String> {
+        let ended = matches!(followed.state.as_str(), "ended" | "failed");
+        if ended || !followed.info["parent"].is_null() {
+            return None;
+        }
+        let clock = Clock {
+            now: now_millis(),
+            offset: &|_| 0,
+            twelve: false,
+        };
+        followed.limit.line(&clock, Some(&self.closed))?;
+        serde_json::to_string(&followed.limit).ok()
     }
 
     /// The followed tree's agents follow what happens to them, as the window's rail does: one
@@ -2306,6 +2548,11 @@ impl View {
                     renamed: session.renamed,
                     blocked: session.blocked.clone(),
                     pinned: session.pinned,
+                    limit: session
+                        .wait
+                        .as_ref()
+                        .filter(|_| session.state == "idle" && self.is_online(machine))
+                        .map(written),
                 });
         }
         let mut waiting: BTreeMap<&str, Waiting> = BTreeMap::new();
@@ -2378,6 +2625,7 @@ impl View {
                     tidying: followed.tidying.map(|_| words::TIDIES_MEMORY.to_owned()),
                     waits: (followed.tidying == Some(true))
                         .then(|| words::READ_ONCE_TIDIED.to_owned()),
+                    limit: self.bar_of(followed),
                 }
             }),
             requests: self
@@ -2412,10 +2660,7 @@ impl View {
         bots.sort_by(|(a, held_a), (b, held_b)| held_a.created.cmp(&held_b.created).then(a.cmp(b)));
         bots.into_iter()
             .map(|((machine, id), held)| {
-                let linked = self
-                    .machines
-                    .iter()
-                    .any(|view| view.name == *machine && view.online);
+                let linked = self.is_online(machine);
                 BotView {
                     machine: machine.clone(),
                     bot: id.clone(),
@@ -2447,9 +2692,15 @@ impl View {
                     },
                     unread_since: held.unread_since.filter(|_| linked),
                     reaction: held.reaction,
+                    limit: held.wait.as_ref().filter(|_| linked).map(written),
                 }
             })
             .collect()
+    }
+
+    fn is_online(&self, machine: &str) -> bool {
+        let mut machines = self.machines.iter();
+        machines.any(|view| view.name == machine && view.online)
     }
 
     /// Every project of every machine, the most recent first.
@@ -2539,6 +2790,7 @@ impl View {
                 blocked: None,
                 pinned: false,
                 routine: false,
+                wait: None,
             });
     }
 
@@ -2733,6 +2985,7 @@ fn entries<'a>(
                     parts: Vec::new(),
                     document: None,
                     limit: None,
+                    waits: String::new(),
                 });
                 message = None;
             }
@@ -2764,6 +3017,7 @@ fn entries<'a>(
                 parts: Vec::new(),
                 document: Some(DocumentCard::of(data)),
                 limit: None,
+                waits: String::new(),
             });
             message = None;
             continue;
@@ -2864,6 +3118,7 @@ fn entries<'a>(
                 parts: Vec::new(),
                 document: None,
                 limit: None,
+                waits: String::new(),
             }),
         }
         message = if piece { id } else { None };
@@ -2902,6 +3157,9 @@ fn limited(entries: &mut Vec<Entry>, event: &Value, refusal: &str) {
             limit.ended = Some(at);
             limit.resumed = data["why"] != "the quota reset";
         }
+        for entry in entries.iter_mut() {
+            entry.waits.clear();
+        }
         return;
     }
     let refused = data["again_at"].is_u64();
@@ -2912,9 +3170,17 @@ fn limited(entries: &mut Vec<Entry>, event: &Value, refusal: &str) {
         let mut since = entries[last + 1..].iter();
         !since.any(|entry| matches!(entry.kind.as_str(), "agent" | "tool"))
     });
-    if let Some(limit) = open.and_then(|open| entries[open].limit.as_mut()) {
-        (limit.refused, limit.sentence) = (refused, sentence);
-        (limit.ended, limit.resumed) = (None, false);
+    if let Some(open) = open {
+        // What the user wrote since was refused too, whatever came after it in the same prompt.
+        for entry in &mut entries[open + 1..] {
+            if entry.kind == "user" {
+                MESSAGE_WAITS.clone_into(&mut entry.waits);
+            }
+        }
+        if let Some(limit) = &mut entries[open].limit {
+            (limit.refused, limit.sentence) = (refused, sentence);
+            (limit.ended, limit.resumed) = (None, false);
+        }
         return;
     }
     entries.push(Entry {
@@ -2940,6 +3206,7 @@ fn limited(entries: &mut Vec<Entry>, event: &Value, refusal: &str) {
             resumed: false,
             sentence,
         }),
+        waits: String::new(),
     });
 }
 
@@ -3042,6 +3309,7 @@ fn delivered(
         parts: Vec::new(),
         document: None,
         limit: None,
+        waits: String::new(),
     };
     let mut out = Vec::new();
     if !bare.is_empty() {
@@ -3077,6 +3345,7 @@ fn delivered(
             parts: Vec::new(),
             document: None,
             limit: None,
+            waits: String::new(),
         };
         // An attached file is said by its number and its name, not by where the machine has it.
         let mine = || {
@@ -5713,6 +5982,34 @@ mod tests {
         let all = limits(&events);
         assert_eq!(all.len(), 2);
         assert_eq!((all[1].at, all[1].sentence.as_deref()), (1000, None));
+    }
+
+    #[test]
+    fn a_message_refused_at_a_usage_limit_says_it_waits() {
+        use serde_json::json;
+        let event = |seq: u64, name: &str, data: Value| json!({"name": name, "seq": seq, "at": seq, "data": data});
+        let prompt = |seq: u64, text: &str| event(seq, "agent.prompted", json!({"text": text}));
+        let waits = |seq: u64| event(seq, "agent.quota", json!({"limited": true}));
+        let over =
+            |seq: u64, why: &str| event(seq, "agent.quota", json!({"limited": false, "why": why}));
+        let said = |events: &[Value]| -> Vec<String> {
+            let shown = entries(events.iter(), false, &[], true).into_iter();
+            let mine = shown.filter(|entry| entry.kind == "user");
+            mine.map(|entry| entry.waits).collect()
+        };
+        let mut events = vec![prompt(1, "[flottille:user]\nGo on."), waits(2)];
+        assert_eq!(said(&events), [""], "the line is right under it");
+        // Tried with what waited, which comes after the message in the same prompt.
+        events.push(over(3, "the user wrote"));
+        events.push(prompt(
+            4,
+            "[flottille:user]\nAnd the tests?\n\n[flottille:subscription]\nChecks ended.",
+        ));
+        assert_eq!(said(&events), ["", ""], "nobody refused it yet");
+        events.push(waits(5));
+        assert_eq!(said(&events), ["", "Waits for the reset"]);
+        events.push(over(6, "resumed"));
+        assert_eq!(said(&events), ["", ""]);
     }
 
     #[test]

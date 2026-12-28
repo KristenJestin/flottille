@@ -112,6 +112,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -346,6 +347,8 @@ fun SessionPage(
         }
     }
     val readOnly = view.role == "viewer"
+    // The day that begins while the page is open is read: what says when a usage limit resets says it again.
+    val at = rememberNow(now, zone)
     val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
     // A root's menu, the user's: a child ends with its root, a viewer changes nothing.
     val menu = page != null && !readOnly && !page.child && row != null && bot == null
@@ -636,7 +639,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, messagePictures, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onDocument = { reading = it }, onOlder = {
+                    ConversationList(phone, key, page, messagePictures, bot?.showWork == true, zone, at, opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onDocument = { reading = it }, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -691,6 +694,7 @@ fun SessionPage(
             }
 
             if (bot != null) SendingMessages(sending, page?.waits ?: SENDING)
+            LimitBar(phone, key, page?.limit, bot?.name.orEmpty(), readOnly, if (online) null else offlineSentence(key.machine, machine, zone), at, zone, onToast)
             when {
                 page == null || readOnly || page.child -> Unit
                 page.ended -> Row(
@@ -1446,8 +1450,9 @@ private fun LimitLine(said: String, seq: Long) {
     ) {
         rule(Modifier.weight(1f))
         // Its end comes after its words.
-        Crossfade(targetState = said, modifier = Modifier.weight(4f, fill = false), animationSpec = Motion.spec(Motion.HOVER), label = "limit") {
-            Label(it, Modifier.testTag("limit:$seq"), style = Type.Small, color = palette.faint)
+        // As wide as they are, so that the hairlines share the rest; long ones wrap between them.
+        Crossfade(targetState = said, modifier = Modifier.widthIn(max = 260.dp), animationSpec = Motion.spec(Motion.HOVER), label = "limit") {
+            Label(it, Modifier.testTag("limit:$seq"), style = Type.Small.copy(textAlign = TextAlign.Center), color = palette.faint)
         }
         rule(Modifier.weight(1f))
     }
@@ -1495,6 +1500,40 @@ private fun MessageView(
         Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id").then(actions), onCopied, onLink, entry.files, opening.file, quote, offered)
         return
     }
+    Column(Modifier.fillMaxWidth()) {
+        Bubble(pictures, entry, id, onCopied, onLink, quote, onPassage)
+        MessageWaits(entry.waits, id)
+    }
+}
+
+/** Under a message of the user's refused at a usage limit, that it waits: it unfolds, and folds away once it goes. */
+@Composable
+private fun MessageWaits(said: String, id: String) {
+    var shown by remember { mutableStateOf(said) }
+    if (said.isNotEmpty()) shown = said
+    AnimatedVisibility(
+        visible = said.isNotEmpty(),
+        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+    ) {
+        Box(Modifier.fillMaxWidth().padding(top = Space.Xs, end = Space.Xs), contentAlignment = Alignment.CenterEnd) {
+            Label(shown, Modifier.testTag("message-waits:$id"), style = Type.Small, color = LocalPalette.current.faint)
+        }
+    }
+}
+
+/** The user's message in its bubble, the pictures sent with it above. */
+@Composable
+private fun Bubble(
+    pictures: MessagePictures,
+    entry: Entry,
+    id: String,
+    onCopied: () -> Unit,
+    onLink: (String) -> Unit,
+    quote: ((String) -> Unit)?,
+    onPassage: (Part) -> Unit,
+) {
+    val palette = LocalPalette.current
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
         // The pictures sent stand above the bubble of their message (#2462), which one sent alone has not.
         if (entry.images.isNotEmpty()) Thumbnails(pictures, entry, id)

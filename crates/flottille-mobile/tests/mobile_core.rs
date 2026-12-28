@@ -23,8 +23,9 @@ use flottille_link::{
     Requests, Role, Tls, ToDevice, arrive,
 };
 use flottille_mobile::{
-    AttachedFile, Batch, BotChanges, Core, DocumentAgainst, Listener, MobileError, Moment, Picture,
-    Quote, Reply, Sealer, ViewState, hub_card, listen_said,
+    AttachedFile, Batch, BotChanges, Core, DocumentAgainst, LimitAct, LimitBarSaid, LimitWaiter,
+    LimitsSaid, Listener, MobileError, Moment, Offsets, Picture, Quote, Reply, Sealer, ViewState,
+    hub_card, limit_bar_said, limits_said, listen_said,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -169,6 +170,8 @@ struct Runner {
     lost: Arc<Mutex<Vec<String>>>,
     /// The methods it refuses, with the code and the sentence it says: a daemon's own refusal.
     refusals: Arc<Mutex<HashMap<String, Refusal>>>,
+    /// The method it takes and does not answer, for as long as the link holds.
+    silent: Arc<Mutex<Option<String>>>,
     links: Arc<Mutex<Vec<Link>>>,
     requests: Arc<Mutex<Requests>>,
     /// The watches subscribed, which no new event can miss from then on.
@@ -213,6 +216,7 @@ impl Runner {
             served: Arc::default(),
             lost: Arc::default(),
             refusals: Arc::default(),
+            silent: Arc::default(),
             links: Arc::default(),
             requests: Arc::new(Mutex::new(Requests::new(SystemTime::now()))),
             watching: Arc::default(),
@@ -463,6 +467,11 @@ impl Runner {
                         return;
                     }
                 };
+                let silent = runner.silent.lock().unwrap().clone();
+                if silent.as_deref() == Some(accepted.method.as_str()) {
+                    stream.gone().await;
+                    return;
+                }
                 if accepted.method != "events.watch" {
                     if flottille_link::KEPT_WRITES.contains(&accepted.method.as_str()) {
                         runner.serve_write(&request);
@@ -7115,5 +7124,347 @@ async fn a_choice_or_a_version_put_back_that_waited_and_is_refused_is_said() {
     let refused = phone.choose_passage("laptop".into(), "d1".into(), 8, true);
     assert!(refused.await.is_err());
     assert_eq!(phone.view().said.len(), 2);
+    place.served.stop().await;
+}
+
+/// A clock at UTC.
+struct Utc;
+
+impl Offsets for Utc {
+    fn at(&self, _ms: u64) -> i32 {
+        0
+    }
+}
+
+const HOUR: u64 = 3_600_000;
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    since.unwrap().as_millis() as u64
+}
+
+/// What the bar of the page says, `None` for no bar.
+fn bar(view: &ViewState) -> Option<LimitBarSaid> {
+    let page = view.conversation.as_ref()?;
+    let whom = if page.bot { &page.title } else { "" };
+    limit_bar_said(
+        page.limit.clone()?,
+        whom.to_owned(),
+        now(),
+        false,
+        Arc::new(Utc),
+    )
+}
+
+/// The wait of a session or a bot, as its machine says it.
+fn waits(reset_at: Option<u64>, limited_at: u64) -> Value {
+    json!({"reset_at": reset_at, "resume": reset_at.is_some(), "limited_at": limited_at,
+        "sentence": null, "limit": "Weekly", "account": "Claude", "tried_at": null,
+        "again_at": null, "waiting": 3})
+}
+
+/// What the runner says of `agent` from now on, `limit` added to its line.
+fn at_a_limit(runner: &Runner, agent: &str, limit: &Value) {
+    let mut line = json!({"id": agent, "project": "app", "title": "Fix the login",
+        "parent": null, "state": "idle", "gate_mode": "auto"});
+    for (key, value) in limit.as_object().unwrap() {
+        line[key] = value.clone();
+    }
+    runner.show(line.clone(), None);
+    runner.answer(
+        "agent.tree",
+        tree_of(json!([{"agent": line, "doing": "idle", "questions": []}])),
+    );
+    runner.answer("agent.status", json!({"agent": line}));
+}
+
+/// The phone on the page of the session `a1`, whose line says `limit`.
+async fn on_a_page_at_a_limit(place: &Place, limit: Value) -> Arc<Core> {
+    at_a_limit(&place.runner, "a1", &limit);
+    place
+        .runner
+        .answer("agent.list", json!({"agents": [a1("auto", "idle")]}));
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "the session listed", |view| {
+        !view.projects.is_empty()
+    })
+    .await;
+    phone
+        .follow("server".to_owned(), "a1".to_owned())
+        .await
+        .unwrap();
+    phone
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_usage_limit_is_said_by_a_bar_over_the_composer() {
+    // A session's.
+    let place = Place::new().await;
+    let phone = on_a_page_at_a_limit(&place, json!({})).await;
+    assert_eq!(bar(&phone.view()), None);
+    let reset = now() + 96 * HOUR;
+    let limit = json!({"quota": waits(Some(reset), 1)});
+    at_a_limit(&place.runner, "a1", &limit);
+    place
+        .runner
+        .emit("agent.quota", json!({"agent": "a1", "limited": true}));
+    let view = until(&phone, "the bar", |view| bar(view).is_some()).await;
+    let said = bar(&view).unwrap();
+    assert_eq!(said.title, "Usage limit reached");
+    assert!(said.detail.starts_with("Weekly · resumes "), "{said:?}");
+    assert_eq!(said.waiting.as_deref(), Some("3 things wait for it"));
+    assert!(view.projects[0].sessions[0].limit.is_some(), "its row too");
+
+    // Over before its reset: said for a moment, then the bar goes.
+    at_a_limit(&place.runner, "a1", &json!({}));
+    place.runner.emit(
+        "agent.quota",
+        json!({"agent": "a1", "limited": false, "why": "resumed"}),
+    );
+    let view = until(&phone, "the end", |view| {
+        bar(view).is_some_and(|bar| bar.over)
+    })
+    .await;
+    let said = bar(&view).unwrap();
+    assert_eq!(
+        (said.title.as_str(), said.detail.as_str(), said.act),
+        ("Limit lifted early", "resuming", None)
+    );
+    assert_eq!(view.projects[0].sessions[0].limit, None);
+    until(&phone, "the bar gone", |view| bar(view).is_none()).await;
+    place.served.stop().await;
+
+    // A bot's, which says what waits by its name.
+    let place = Place::new().await;
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    at_a_limit(&place.runner, "b1", &limit);
+    place
+        .runner
+        .emit("agent.quota", json!({"agent": "b1", "limited": true}));
+    let view = until(&phone, "her bar", |view| bar(view).is_some()).await;
+    let said = bar(&view).unwrap();
+    assert_eq!(said.waiting.as_deref(), Some("3 things wait for Ada"));
+    assert!(view.bots[0].limit.is_some(), "her row too");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_choice_for_the_reset_is_taken_from_the_phone() {
+    let place = Place::new().await;
+    let mut quota = waits(Some(now() + HOUR), 1);
+    let phone = on_a_page_at_a_limit(&place, json!({"quota": quota})).await;
+    let act = |phone: &Core| bar(&phone.view()).and_then(|bar| bar.act);
+    assert_eq!(act(&phone), Some(LimitAct::DontResume));
+
+    quota["resume"] = json!(false);
+    place
+        .runner
+        .answer("agent.quota_resume", json!({"quota": quota}));
+    let choose = |resume: bool| phone.quota_resume("server".to_owned(), "a1".to_owned(), resume);
+    choose(false).await.unwrap();
+    let said = bar(&phone.view()).unwrap();
+    assert_eq!(said.button, "Resume at the reset");
+    assert!(said.quiet && said.enabled, "{said:?}");
+    assert!(said.detail.starts_with("Weekly · resets "), "{said:?}");
+    assert_eq!(
+        params_of(&place.runner.taken("agent.quota_resume")[0]),
+        json!({"agent": "a1", "resume": false})
+    );
+
+    // Refused, it goes back, and the phone says why.
+    place
+        .runner
+        .refuse("agent.quota_resume", "agent a1 does not wait");
+    let why = choose(true).await.unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        "The resume at the reset was not changed: agent a1 does not wait"
+    );
+    assert_eq!(act(&phone), Some(LimitAct::Resume));
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn try_now_is_offered_when_the_reset_is_unknown() {
+    let place = Place::new().await;
+    let quota = json!({"reset_at": null, "resume": false, "limited_at": 1, "waiting": 0});
+    let phone = on_a_page_at_a_limit(&place, json!({"quota": quota})).await;
+    let said = bar(&phone.view()).unwrap();
+    assert_eq!(
+        (said.detail.as_str(), said.button.as_str(), said.enabled),
+        ("reset time unknown", "Try now", true)
+    );
+    let tries = || phone.quota_try("server".to_owned(), "a1".to_owned());
+    tries().await.unwrap();
+    let said = bar(&phone.view()).unwrap();
+    assert_eq!((said.detail.as_str(), said.enabled), ("trying…", false));
+    // One at a time.
+    tries().await.unwrap();
+    assert_eq!(place.runner.taken("agent.quota_try").len(), 1);
+
+    // Refused again by its provider.
+    let quota = json!({"reset_at": null, "resume": false, "limited_at": 2, "tried_at": 2,
+        "waiting": 0});
+    at_a_limit(&place.runner, "a1", &json!({"quota": quota}));
+    place
+        .runner
+        .emit("agent.quota", json!({"agent": "a1", "limited": true}));
+    until(&phone, "still reached", |view| {
+        bar(view).is_some_and(|bar| bar.detail.starts_with("still reached"))
+    })
+    .await;
+
+    // Refused by its machine: nothing tries.
+    place
+        .runner
+        .refuse("agent.quota_try", "agent a1 does not wait");
+    let why = tries().await.unwrap_err();
+    assert_eq!(why.to_string(), "Not tried: agent a1 does not wait");
+    assert!(bar(&phone.view()).unwrap().enabled);
+
+    // A machine of before 0.7.7, which names neither the limit nor its account, takes no try.
+    let quota = json!({"reset_at": null, "resume": false, "limited_at": 3});
+    at_a_limit(&place.runner, "a1", &json!({"quota": quota}));
+    place
+        .runner
+        .emit("agent.quota", json!({"agent": "a1", "limited": true}));
+    let view = until(&phone, "no button", |view| {
+        bar(view).is_some_and(|bar| bar.act.is_none())
+    })
+    .await;
+    assert_eq!(bar(&view).unwrap().detail, "reset time unknown");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_whose_read_was_lost_is_read_by_the_next_link() {
+    let place = Place::new().await;
+    place
+        .runner
+        .answer("agent.list", json!({"agents": [a1("auto", "idle")]}));
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "the session listed", |view| {
+        !view.projects.is_empty()
+    })
+    .await;
+    let limit = json!({"quota": waits(Some(now() + HOUR), 1)});
+    at_a_limit(&place.runner, "a1", &limit);
+    let silent = &place.runner.silent;
+    *silent.lock().unwrap() = Some("agent.status".to_owned());
+    place
+        .runner
+        .emit("agent.quota", json!({"agent": "a1", "limited": true}));
+    for _ in 0..500 {
+        if !place.runner.taken("agent.status").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    *silent.lock().unwrap() = None;
+    place.runner.cut();
+    until(&phone, "its row says it", |view| {
+        let mut sessions = view.projects.iter().flat_map(|project| &project.sessions);
+        sessions.any(|session| session.limit.is_some())
+    })
+    .await;
+    assert_eq!(
+        place.runner.taken("agent.status").len(),
+        2,
+        "asked once more"
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_on_one_limit_have_one_line_in_the_list() {
+    let place = Place::new().await;
+    let quota = waits(Some(now() + 96 * HOUR), 1);
+    let session = |id: &str, quota: &Value| {
+        json!({"id": id, "project": "app", "title": id, "parent": null, "state": "idle",
+            "quota": quota})
+    };
+    let mut bot = ada(true);
+    bot["quota"] = quota.clone();
+    place.runner.answer(
+        "agent.list",
+        json!({"agents": [session("a1", &quota), session("a2", &quota), session("a3", &json!(null))]}),
+    );
+    place.runner.answer("bot.list", json!({"bots": [bot]}));
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "all listed", |view| {
+        !view.projects.is_empty() && !view.bots.is_empty()
+    })
+    .await;
+    let said = |view: &ViewState| -> LimitsSaid {
+        let sessions = view.projects.iter().flat_map(|project| &project.sessions);
+        let sessions = sessions.map(|held| (&held.agent, &held.limit, None));
+        let bots = view.bots.iter();
+        let bots = bots.map(|held| (&held.bot, &held.limit, Some(held.name.clone())));
+        let waiters = sessions.chain(bots).filter_map(|(id, limit, bot)| {
+            Some(LimitWaiter {
+                id: id.clone(),
+                wait: limit.clone()?,
+                bot,
+            })
+        });
+        limits_said(waiters.collect(), now(), false, Arc::new(Utc))
+    };
+    let all = said(&view);
+    assert_eq!(all.lines.len(), 1);
+    assert_eq!(all.lines[0].title, "Claude · weekly limit");
+    assert_eq!(all.lines[0].who, "2 sessions and Ada resume");
+    let rows = all.rows.iter();
+    let rows: Vec<(&str, &str)> = rows.map(|row| (&*row.id, &*row.said)).collect();
+    assert_eq!(rows, [("a1", ""), ("a2", ""), ("b1", "")]);
+
+    // Alone, the row says it.
+    for id in ["a2", "b1"] {
+        place.runner.emit(
+            "agent.quota",
+            json!({"agent": id, "limited": false, "why": "resumed"}),
+        );
+    }
+    let view = until(&phone, "one waits", |view| said(view).rows.len() == 1).await;
+    let alone = said(&view);
+    assert!(alone.lines.is_empty());
+    assert!(alone.rows[0].said.starts_with("resumes "), "{alone:?}");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_near_is_closed_once() {
+    let place = Place::new().await;
+    let near = |reset_at: u64| {
+        json!({"limit_near": {"limit": "Weekly", "used": 92, "reset_at": reset_at,
+            "account": "Claude"}})
+    };
+    let reset = now() + 96 * HOUR;
+    let phone = on_a_page_at_a_limit(&place, near(reset)).await;
+    let said = bar(&phone.view()).unwrap();
+    assert_eq!(said.title, "92% of the weekly limit used");
+    assert_eq!((said.act, said.quiet), (Some(LimitAct::Close), true));
+    phone.close_limit();
+    assert_eq!(bar(&phone.view()), None);
+
+    // The phone keeps it, for the app's next start.
+    phone.disconnect();
+    let again = place.phone();
+    connected(&again, Arc::new(Taken::default()), &place.runner).await;
+    until(&again, "the session listed", |view| {
+        !view.projects.is_empty()
+    })
+    .await;
+    again
+        .follow("server".to_owned(), "a1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(bar(&again.view()), None);
+
+    // Its next window is another limit.
+    at_a_limit(&place.runner, "a1", &near(reset + 168 * HOUR));
+    place
+        .runner
+        .emit("provider.limits_read", json!({"name": "claude"}));
+    until(&again, "the next one", |view| bar(view).is_some()).await;
     place.served.stop().await;
 }

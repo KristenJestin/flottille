@@ -20,6 +20,7 @@ mod face;
 mod face_choice;
 mod join;
 mod keys;
+mod limits;
 mod link;
 mod listens;
 mod mobile;
@@ -38,6 +39,10 @@ pub use face::{FaceLife, FaceLook};
 pub use face_choice::{FaceFamily, FaceOption, FaceSurprise};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
+pub use limits::{
+    LimitAct, LimitBarSaid, LimitLine, LimitRow, LimitWaiter, LimitsSaid, Offsets, limit_bar_said,
+    limits_said,
+};
 pub use listens::{ListenHeard, ListenSaid, ListenView, NoteWords, listen_said};
 pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};
 pub use panic::{PANIC_FILE, keep_panics, last_panic};
