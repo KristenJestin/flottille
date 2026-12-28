@@ -211,6 +211,12 @@ pub enum Update {
         project: Option<String>,
         data: Value,
     },
+    /// The last copy kept here of a document of `machine` reads otherwise; several of them when
+    /// none is named.
+    DocumentCopy {
+        machine: String,
+        document: Option<String>,
+    },
     /// A part of Flottille the window draws in its places was switched or changed what it keeps
     /// (`extension.changed`, `spec.*`), or a project changed: what it shows is read again.
     Extensions,
@@ -946,6 +952,9 @@ fn follow(
                 data: event.data.clone(),
             });
         }
+        if let Some(copy) = copy_of(event) {
+            let _ = updates.unbounded_send(copy);
+        }
         if let Some(rang) = model::Rang::of(event) {
             let _ = updates.unbounded_send(Update::Rang(rang));
         }
@@ -1000,6 +1009,20 @@ fn follow(
             }
         }
     }
+}
+
+/// The last copy this machine keeps of a document of another, when an event says that it reads
+/// otherwise (`document.changed`, `docs/events.md`).
+fn copy_of(event: &Event) -> Option<Update> {
+    if event.name != "document.changed" {
+        return None;
+    }
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let document = &event.data["document"];
+    Some(Update::DocumentCopy {
+        machine: text(&document["machine"]).or_else(|| text(&event.data["machine"]))?,
+        document: text(&document["id"]),
+    })
 }
 
 /// The project whose routines an event says changed: a routine changed, a run ended or a result

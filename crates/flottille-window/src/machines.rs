@@ -11,6 +11,7 @@
 //! carried by this machine's daemon (`docs/remote.md`, "Requests from another machine's
 //! clients").
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,6 +21,7 @@ use std::time::Duration;
 use flottille_face::PALETTE;
 use flottille_link::DeviceKey;
 use flottille_protocol::Request;
+use flottille_protocol::last_copy::{self, Known};
 use futures::channel::mpsc::UnboundedSender;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -1696,6 +1698,51 @@ pub fn holding(front: Option<&str>, machines: Option<&Machines>) -> Option<Holdi
             line: format!("This device may only view {name}"),
             offline: false,
         })
+}
+
+/// The user's machines that do not answer now, by name, as this one last knew them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Unreached(HashMap<String, Unreachable>);
+
+impl gpui_kit::Global for Unreached {}
+
+/// A machine that does not answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unreachable {
+    /// `server is offline since 22:14`.
+    pub said: String,
+    /// Since when, in milliseconds since the Unix epoch.
+    pub since: u64,
+}
+
+impl Unreached {
+    pub fn of(machines: &Machines) -> Unreached {
+        // This machine is the one cut from the others: nothing is known of them.
+        let cut = (machines.hub.as_ref()).is_some_and(|hub| hub.state != "connected");
+        let off = machines.machines.iter().filter(|machine| !machine.online());
+        Unreached(
+            off.map(|machine| {
+                let since = machine.since.map(crate::session::clock);
+                let known = match (machine.state.as_str(), &since) {
+                    ("offline", Some(since)) if !cut => Known::OffSince(since),
+                    ("needs an update", _) => Known::NeedsUpdate,
+                    _ => Known::Nothing,
+                };
+                let off = Unreachable {
+                    said: last_copy::unreachable(&machine.name, known),
+                    since: machine.since.unwrap_or_default(),
+                };
+                (machine.name.clone(), off)
+            })
+            .collect(),
+        )
+    }
+}
+
+/// What is known of `machine` when it does not answer.
+pub fn unreachable(machine: &str, cx: &gpui_kit::App) -> Option<Unreachable> {
+    let unreached = cx.try_global::<Unreached>()?;
+    unreached.0.get(machine).cloned()
 }
 
 /// Why this device signs no share of what the machine `from` holds, when it signs none: `from` is

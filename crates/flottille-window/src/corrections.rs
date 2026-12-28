@@ -84,8 +84,8 @@ struct Sent {
 pub(crate) enum Said {
     Saved {
         text: String,
-        /// Its machine is off: why it waits here.
-        waits: Option<String>,
+        /// Its machine is off: it waits here.
+        waits: bool,
         more: bool,
     },
     Chosen {
@@ -335,9 +335,9 @@ pub(crate) fn told(document: &str, number: u64, told: Told, cx: &mut App) -> Opt
         let waits = match &told {
             Told::Done(answer) => {
                 toasts.extend(notices(answer));
-                answer["waits"].as_str().map(str::to_owned)
+                answer["waits"].is_string()
             }
-            _ => None,
+            _ => false,
         };
         match (&sent.what, told) {
             (What::Text(_), Told::Refused { code, .. }) if code == "not-found" => {
@@ -352,7 +352,6 @@ pub(crate) fn told(document: &str, number: u64, told: Told, cx: &mut App) -> Opt
                         true => all.send(document),
                         false => drop(all.left.remove(document)),
                     }
-                    let waits = None;
                     return Some(Said::Saved { text, waits, more });
                 }
                 toasts.push(
@@ -376,10 +375,7 @@ pub(crate) fn told(document: &str, number: u64, told: Told, cx: &mut App) -> Opt
         }
         Some(match sent.what {
             What::Text(text) => Said::Saved { text, waits, more },
-            What::Choice(..) => Said::Chosen {
-                waits: waits.is_some(),
-                more,
-            },
+            What::Choice(..) => Said::Chosen { waits, more },
         })
     });
     if let Some(gone) = gone {

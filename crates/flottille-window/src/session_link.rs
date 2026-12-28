@@ -631,6 +631,8 @@ pub enum SessionUpdate {
         /// The corrections the agent reads with the user's next message.
         untold: usize,
     },
+    /// Those of them this machine keeps the last copy of, for a session of another.
+    DocumentCopies(Vec<crate::documents::Document>),
     /// A bot's page: what it listens to (`bot.listens`), read again as it changes and as
     /// something of it is heard.
     BotListens(crate::listens::Listens),
@@ -666,6 +668,7 @@ impl SessionUpdate {
             SessionUpdate::Browsers(_) => "browsers".into(),
             SessionUpdate::BotTasks(_) => "bot tasks".into(),
             SessionUpdate::Documents { .. } => "documents".into(),
+            SessionUpdate::DocumentCopies(_) => "document copies".into(),
             SessionUpdate::BotListens(_) => "bot listens".into(),
             SessionUpdate::BrowserLive(_) => "browser live view".into(),
         }
@@ -1345,6 +1348,7 @@ impl Link {
             && let Some(ghost) = &self.ghost
         {
             self.read_ghost(ghost, &mut resume);
+            self.read_copies(ghost);
         }
         while !self.stopped() {
             let mut taken = false;
@@ -2251,6 +2255,29 @@ impl Link {
             self.send(SessionUpdate::Documents { documents, untold });
         }
         Ok(())
+    }
+
+    /// The last copies this machine keeps of the documents the session handed, sent: they are listed
+    /// while its own machine is off.
+    fn read_copies(&self, ghost: &Ghosted) {
+        let Ok(stream) = (ghost.local)() else {
+            return;
+        };
+        let Ok(mut conn) = Conn::new(stream) else {
+            return;
+        };
+        let asked = json!({"agent": self.root});
+        let Ok((mut read, None)) = crate::link::whole(&mut conn, "document.list", asked) else {
+            return;
+        };
+        if let Some(listed) = read["documents"].as_array_mut() {
+            listed.retain(|document| document["machine"] == ghost.machine.as_str());
+        }
+        let copies = crate::documents::Document::all(&read);
+        // From this machine: no word of the session's own.
+        self.send(SessionUpdate::Ghost(vec![SessionUpdate::DocumentCopies(
+            copies,
+        )]));
     }
 
     /// What a bot listens to, sent. A machine of before knows none of it: its page has no such

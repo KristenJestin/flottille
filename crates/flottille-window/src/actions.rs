@@ -2264,6 +2264,41 @@ impl Actions {
         }
     }
 
+    /// Asks `method` of a document to the machine that has it, or to this one (`here`), which keeps
+    /// the last copy of another's. That nothing answered for that machine is no refusal of its own:
+    /// it is told as `{"unreachable": why}`.
+    pub(crate) fn ask_document(
+        &self,
+        here: bool,
+        method: &str,
+        params: Value,
+        then: crate::extensions::Then,
+    ) {
+        let connect = match here {
+            true => self.local.clone(),
+            false => self.connect.clone(),
+        };
+        let (updates, bounds, method) = (self.updates.clone(), self.bounds, method.to_owned());
+        std::thread::Builder::new()
+            .name("flottille-action".into())
+            .spawn(move || {
+                let asked = connected(&connect)
+                    .and_then(|mut conn| conn.ask_within_coded(&method, params, bounds.quick));
+                let answer = match asked {
+                    Ok(Ok(answer)) => Ok(answer),
+                    Ok(Err(refused)) => match Told::of(refused.code, refused.message) {
+                        Told::Unknown(why) => Ok(json!({"unreachable": why})),
+                        Told::Refused { why, .. } => Err(why),
+                        Told::Done(answer) => Ok(answer),
+                    },
+                    Err(why) => Ok(json!({"unreachable": why})),
+                };
+                let outcome = Outcome::Asked { then, answer };
+                let _ = updates.unbounded_send(Update::Done(outcome));
+            })
+            .expect("a thread for a window's action");
+    }
+
     /// Asks `method` of a document the user corrects (`corrections.rs`), as its request `number`:
     /// what is told of it comes as an [`Outcome::Corrected`], and on what this gives, for the
     /// window that closes and waits for it.

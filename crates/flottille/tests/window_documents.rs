@@ -136,7 +136,7 @@ fn until(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
     what: &str,
-    check: impl Fn(&mut VisualTestContext) -> bool,
+    mut check: impl FnMut(&mut VisualTestContext) -> bool,
 ) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -1350,33 +1350,16 @@ fn a_passage_taken_out_then_changed_by_the_bot_is_shown_where_it_was(cx: &mut Te
 
 #[gpui_kit::test]
 fn a_correction_written_as_its_machine_goes_off_waits_and_is_merged_there(cx: &mut TestAppContext) {
-    use crate::remote::{Machine, pc_and_server_on};
-    let (_hub, pc, server) = pc_and_server_on(
-        Machine::of(User::with_fake_agent()),
-        User::with_fake_agent(),
-    );
-    set_up(&pc.user);
-    set_up(&server.user);
-    let (ada, mcp) = bot(&server.user);
-    let id = handed(&server.user, &mcp, "The week in app", "summary", WEEK);
-    let (shell, cx) = crate::window_bot_conversation::window_signing(&pc, cx);
-    cx.simulate_resize(size(px(1760.), px(900.)));
-    until(&shell, cx, "the server's bot", |cx| {
-        shell.read_with(cx, |shell, _| {
-            shell.snapshot().bots.iter().any(|bot| bot.id == ada)
-        })
-    });
-    shell.update_in(cx, |shell, window, cx| shell.open_bot(&ada, window, cx));
+    let away = week_there();
+    let (pc, server, id) = (&away.pc, &away.server, away.id.clone());
+    let (shell, cx) = on_ada_s_page(&away, cx);
     on_its_page(&shell, cx, &id, 1);
     opened(&shell, cx, &id, 1);
 
-    let stopped = server.user.run(&["daemon", "stop"]);
-    assert!(stopped.status.success(), "{}", server.log());
-    pc.wait_for("server", "offline");
+    off(&away);
     written_after(&shell, cx, 1, " A calm week.");
     until(&shell, cx, "it is kept here", |cx| {
-        label(cx, page::STATUS)
-            .is_some_and(|said| said.starts_with("Kept here: server is offline since "))
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
     });
 
     server.user.status();
@@ -1659,4 +1642,492 @@ fn of_two_presses_on_a_choice_the_first_counts_and_each_choice_waits_for_the_oth
     settle(&shell, cx);
     assert!(!present(cx, choice_id(1)) && !present(cx, choice_id(2)));
     assert!(toasts(&shell, cx).is_empty(), "{:?}", toasts(&shell, cx));
+}
+
+/// The header of a document whose correction waits here for the server.
+const KEPT: &str = "Kept here until server is back";
+
+/// pc, whose window it is, and the server, whose bot Ada handed the week.
+struct There {
+    hub: crate::remote::TestHub,
+    pc: crate::remote::Machine,
+    server: crate::remote::Machine,
+    ada: String,
+    mcp: Mcp,
+    id: String,
+}
+
+fn week_there() -> There {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    set_up(&pc.user);
+    set_up(&server.user);
+    let (ada, mcp) = bot(&server.user);
+    let id = handed(&server.user, &mcp, "The week in app", "summary", WEEK);
+    let there = There {
+        hub,
+        pc,
+        server,
+        ada,
+        mcp,
+        id,
+    };
+    copied(&there, |shown| shown["text"] == WEEK);
+    there
+}
+
+/// pc keeps a last copy that is so.
+fn copied(there: &There, is: impl Fn(&Value) -> bool) {
+    let asked = json!({"document": there.id});
+    eventually("pc's copy", || {
+        let shown = there.pc.user.call("document.show", asked.clone());
+        shown.is_ok_and(|shown| is(&shown))
+    });
+}
+
+/// The server's daemon stops.
+fn off(there: &There) {
+    let stopped = there.server.user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{}", there.server.log());
+    there.pc.wait_for("server", "offline");
+}
+
+/// The two no longer reach each other, while the server goes on.
+fn cut(there: &mut There) {
+    there.hub.stop();
+    there.pc.wait_for("server", "offline");
+}
+
+/// pc's window, on the page of the server's Ada.
+fn on_ada_s_page<'a>(
+    there: &There,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (shell, cx) = crate::window_bot_conversation::window_signing(&there.pc, cx);
+    cx.simulate_resize(size(px(1760.), px(900.)));
+    until(&shell, cx, "the server's bot", |cx| {
+        shell.read_with(cx, |shell, _| {
+            shell.snapshot().bots.iter().any(|bot| bot.id == there.ada)
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot(&there.ada, window, cx)
+    });
+    until(&shell, cx, "her page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+    (shell, cx)
+}
+
+/// Opens the document from the rail, its text read.
+fn opened_from_the_rail(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    until(shell, cx, "its row", |cx| present(cx, row_id(id)));
+    settle(shell, cx);
+    click(shell, cx, row_id(id));
+    until(shell, cx, "its text", |cx| present(cx, block_id(1)));
+    settle(shell, cx);
+}
+
+/// The line over the text says why it is a last copy.
+fn is_a_copy(shell: &Entity<Shell>, cx: &mut VisualTestContext, why: &str) {
+    until(shell, cx, "the line of a last copy", |cx| {
+        present(cx, page::COPY)
+    });
+    settle(shell, cx);
+    let said = label(cx, page::COPY).unwrap();
+    assert!(
+        said.starts_with(why)
+            && said.contains(": this is its last copy, from ")
+            && said.ends_with('.'),
+        "{said}"
+    );
+}
+
+/// The page is the document's own again.
+fn is_its_own(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    until(shell, cx, "the line folds away", |cx| {
+        !present(cx, page::COPY)
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_of_a_machine_that_is_off_opens_from_its_last_copy(cx: &mut TestAppContext) {
+    let there = week_there();
+    off(&there);
+    // A window that never saw its machine on.
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    let id = &there.id;
+
+    opened_from_the_rail(&shell, cx, id);
+
+    is_a_copy(&shell, cx, "server is offline since ");
+    let said = lines(&shell, cx);
+    assert_eq!(said[0], "The week in app");
+    assert_eq!(said[3], "Sign-in keeps the page you asked for.");
+    let side = label(cx, page::SIDE_TOGGLE).unwrap();
+    assert!(side.contains("Version 1"), "{side}");
+    assert!(toasts(&shell, cx).is_empty(), "{:?}", toasts(&shell, cx));
+
+    // Back, the line folds away, and what is read stays.
+    let line = height(cx, page::COPY);
+    there.server.user.status();
+    there.pc.wait_for("server", "online");
+    let mut heights = Vec::new();
+    until(&shell, cx, "the line folds away", |cx| {
+        heights.push(height(cx, "document-copy-shown"));
+        !present(cx, page::COPY)
+    });
+    assert!(
+        heights.iter().any(|h| *h > 1. && *h < line - 1.),
+        "it folds: {heights:?}"
+    );
+    until(&shell, cx, "its version", |cx| present(cx, version_id(1)));
+    assert_eq!(lines(&shell, cx), said);
+}
+
+#[gpui_kit::test]
+fn a_document_of_a_session_whose_machine_is_off_opens_from_its_card(cx: &mut TestAppContext) {
+    let mut there = week_there();
+    let server = &there.server.user;
+    let before = server.received_requests("session/new").len();
+    let started = json!({"project": "app", "message": "Start here."});
+    let session = server.call("agent.run", started).unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (url, authorization) = server_of(server, before);
+    idle(server, &session);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let plan = "# Plan\n\nWe ship it on Friday.\n";
+    there.id = handed(server, &mcp, "Plan", "plan", plan);
+    copied(&there, |shown| shown["text"] == plan);
+    let asked = json!({"machine": "server", "session": session});
+    eventually("pc's ghost of the session", || {
+        let ghost = there.pc.user.call("remote.ghost", asked.clone());
+        ghost.is_ok_and(|ghost| ghost.to_string().contains("agent.document_handed"))
+    });
+    off(&there);
+    let (shell, cx) = crate::window_bot_conversation::window_signing(&there.pc, cx);
+    cx.simulate_resize(size(px(1760.), px(900.)));
+    let row = flottille_window::model::elsewhere_id("server", &session);
+    until(&shell, cx, "its row", |cx| present(cx, session_id(&row)));
+    settle(&shell, cx);
+    click(&shell, cx, session_id(&row));
+    on_its_page(&shell, cx, &there.id, 1);
+
+    click(&shell, cx, card_part(&there.id, 1, "open"));
+
+    until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
+    is_a_copy(&shell, cx, "server is offline since ");
+    assert!(present(cx, row_id(&there.id)) || width(cx, "session-rail") == 0.);
+    written_after(&shell, cx, 1, " Or Monday.");
+    until(&shell, cx, "it waits", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+}
+
+#[gpui_kit::test]
+fn what_is_written_in_it_waits_and_is_merged_once_it_is_back(cx: &mut TestAppContext) {
+    let mut there = week_there();
+    cut(&mut there);
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    let id = there.id.clone();
+    opened_from_the_rail(&shell, cx, &id);
+    // pc is the one cut from the others: nothing is known of the server.
+    is_a_copy(&shell, cx, "server is not reachable");
+
+    written_after(&shell, cx, 1, " A calm week.");
+
+    until(&shell, cx, "the header says it", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    // More of it, from what waits already.
+    cx.simulate_input(" Really.");
+    let mine = WEEK.replace("closed.", "closed. A calm week. Really.");
+    copied(&there, |shown| shown["document"]["waiting"] == 1);
+    until(&shell, cx, "both wait", |_| {
+        let asked = json!({"document": id});
+        let shown = there.pc.user.call("document.show", asked).unwrap();
+        shown["document"]["waiting"] == 2 && shown["text"] == mine.as_str()
+    });
+    until(&shell, cx, "the header says it again", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    assert_eq!(text_of(&there.server.user, &id), WEEK);
+    // Meanwhile, the bot hands another version there.
+    let next = WEEK.replace("The test read", "The test had read");
+    change(&there.mcp, &id, &next, "One word.");
+
+    there.hub.start_again();
+
+    let both = mine.replace("The test read", "The test had read");
+    until(&shell, cx, "it is merged there", |_| {
+        text_of(&there.server.user, &id) == both
+    });
+    is_its_own(&shell, cx);
+    until(&shell, cx, "both in the text", |cx| {
+        let said = lines(&shell, cx);
+        said[1].ends_with("A calm week. Really.")
+            && said.iter().any(|line| line.starts_with("The test had"))
+    });
+    until(&shell, cx, "nothing waits any more", |cx| {
+        label(cx, page::STATUS).is_none_or(|said| said.is_empty())
+    });
+    // The caret is where it was.
+    cx.simulate_input("!");
+    let more = both.replace("Really.", "Really.!");
+    until(&shell, cx, "it goes on there", |_| {
+        text_of(&there.server.user, &id) == more
+    });
+}
+
+#[gpui_kit::test]
+fn the_machine_back_while_the_user_types_loses_nothing(cx: &mut TestAppContext) {
+    let mut there = week_there();
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    let id = there.id.clone();
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+    written_after(&shell, cx, 1, " ");
+    let mut typed = String::from(" ");
+
+    // It goes off as the page is open: said once it is for good, the text as it was.
+    cut(&mut there);
+    until(&shell, cx, "the window knows it", |cx| {
+        present(cx, "bot-off")
+    });
+    assert!(
+        !present(cx, page::COPY),
+        "a link just lost is waited for a moment"
+    );
+    let mut heights = Vec::new();
+    until(&shell, cx, "the line unfolds", |cx| {
+        heights.push(height(cx, "document-copy-shown"));
+        let full = heights.last().copied().unwrap_or_default();
+        full > 20. && heights.iter().rev().take(3).all(|h| *h == full)
+    });
+    let full = *heights.last().unwrap();
+    assert!(
+        heights.iter().any(|h| *h > 1. && *h < full - 1.),
+        "it unfolds: {heights:?}"
+    );
+    cx.simulate_input("a");
+    typed.push('a');
+    until(&shell, cx, "it waits", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    let next = WEEK.replace("The test read", "The test had read");
+    change(&there.mcp, &id, &next, "One word.");
+
+    there.hub.start_again();
+    // Typing goes on through it, with pauses long enough to be sent and none.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut turn = 0;
+    while present(cx, page::COPY) || turn < 12 {
+        assert!(Instant::now() < deadline, "its machine never came back");
+        let letter = (b'b' + (turn % 20) as u8) as char;
+        cx.simulate_input(&letter.to_string());
+        typed.push(letter);
+        turn += 1;
+        for _ in 0..if turn % 3 == 0 { 45 } else { 6 } {
+            step(&shell, cx);
+        }
+    }
+
+    let all = next.replace("closed.", &format!("closed.{typed}"));
+    until(&shell, cx, "all of it is there", |_| {
+        text_of(&there.server.user, &id) == all
+    });
+    until(&shell, cx, "and in the text", |cx| {
+        let said = lines(&shell, cx);
+        said[1].ends_with(&typed) && said.iter().any(|line| line.starts_with("The test had"))
+    });
+    let shown = there
+        .server
+        .user
+        .call("document.show", json!({"document": id}))
+        .unwrap();
+    assert_eq!(shown["choices"], json!([]), "nothing is left to choose");
+    let bad = toasts(&shell, cx);
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[gpui_kit::test]
+fn its_versions_say_that_they_are_on_its_machine(cx: &mut TestAppContext) {
+    let there = week_there();
+    let id = there.id.clone();
+    let next = WEEK.replace("The test read", "The test had read");
+    change(&there.mcp, &id, &next, "One word.");
+    copied(&there, |shown| shown["text"] == next.as_str());
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    on_its_page(&shell, cx, &id, 2);
+    off(&there);
+    until(&shell, cx, "the window knows it", |cx| {
+        present(cx, "bot-off")
+    });
+
+    click(&shell, cx, card_part(&id, 2, "changes"));
+
+    // Its text, and why not what changed, which is no failure.
+    until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
+    is_a_copy(&shell, cx, "server is offline since ");
+    assert!(!present(cx, page::BAR));
+    let why = label(cx, "document-versions-away").unwrap_or_default();
+    assert!(
+        why.starts_with("server is offline since ")
+            && why.ends_with(", and the versions of this document are there alone."),
+        "{why}"
+    );
+    assert_eq!(toasts(&shell, cx), ["Its versions are on server"]);
+    assert!(!present(cx, version_id(1)) && !present(cx, version_id(2)));
+
+    there.server.user.status();
+    there.pc.wait_for("server", "online");
+    until(&shell, cx, "its versions", |cx| {
+        present(cx, version_id(2)) && !present(cx, "document-versions-away")
+    });
+    click(&shell, cx, version_id(2));
+    until(&shell, cx, "what changed", |cx| present(cx, page::BAR));
+}
+
+#[gpui_kit::test]
+fn a_choice_made_while_its_machine_is_off_waits_for_it(cx: &mut TestAppContext) {
+    let mut there = week_there();
+    let id = there.id.clone();
+    let mine = WEEK.replace("two incidents", "2 incidents");
+    let edit = json!({"document": id, "text": mine});
+    there.server.user.call("document.edit", edit).unwrap();
+    let its = WEEK.replace("two incidents", "three incidents");
+    change(&there.mcp, &id, &its, "The third incident.");
+    copied(&there, |shown| shown["choices"][0]["id"] == 1);
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    on_its_page(&shell, cx, &id, 3);
+    opened(&shell, cx, &id, 3);
+    until(&shell, cx, "the choice", |cx| present(cx, choice_id(1)));
+    cut(&mut there);
+    is_a_copy(&shell, cx, "server is not reachable");
+
+    click(&shell, cx, take_id(1));
+
+    until(&shell, cx, "its words, here", |cx| {
+        lines(&shell, cx)[1].contains("three incidents")
+            && label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    assert_eq!(text_of(&there.server.user, &id), mine);
+
+    there.hub.start_again();
+    until(&shell, cx, "it is chosen there", |_| {
+        text_of(&there.server.user, &id) == its
+    });
+    is_its_own(&shell, cx);
+    settle(&shell, cx);
+    assert!(lines(&shell, cx)[1].contains("three incidents"));
+    assert!(!present(cx, choice_id(1)));
+}
+
+#[gpui_kit::test]
+fn a_version_restored_while_its_machine_is_off_waits_for_it(cx: &mut TestAppContext) {
+    let mut there = week_there();
+    let id = there.id.clone();
+    let next = WEEK.replace("two incidents", "three incidents");
+    change(&there.mcp, &id, &next, "The third incident.");
+    copied(&there, |shown| shown["text"] == next.as_str());
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    on_its_page(&shell, cx, &id, 2);
+    opened(&shell, cx, &id, 2);
+    click(&shell, cx, version_id(1));
+    until(&shell, cx, "the first version", |cx| {
+        present(cx, page::RESTORE)
+    });
+    cut(&mut there);
+    is_a_copy(&shell, cx, "server is not reachable");
+
+    click(&shell, cx, page::RESTORE);
+
+    until(&shell, cx, "it is said", |cx| {
+        toasts(&shell, cx) == ["Version 1 goes back once server has it"]
+            && label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    assert!(lines(&shell, cx)[1].contains("three incidents"));
+
+    there.hub.start_again();
+    until(&shell, cx, "it is restored there", |_| {
+        text_of(&there.server.user, &id) == WEEK
+    });
+    is_its_own(&shell, cx);
+    until(&shell, cx, "then here", |cx| {
+        lines(&shell, cx)[1].contains("two incidents")
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_removed_there_while_a_correction_waits_leaves_its_words_in_a_file(
+    cx: &mut TestAppContext,
+) {
+    let mut there = week_there();
+    let id = there.id.clone();
+    cut(&mut there);
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    opened_from_the_rail(&shell, cx, &id);
+    written_after(&shell, cx, 1, " A calm week.");
+    until(&shell, cx, "it waits", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    let removed = json!({"document": id});
+    let server = &there.server.user;
+    server.call("document.remove", removed).unwrap();
+
+    there.hub.start_again();
+
+    until(&shell, cx, "its page closes", |cx| !present(cx, page::PAGE));
+    let mut said = String::new();
+    until(&shell, cx, "the notice of its words", |_| {
+        let inbox = there.pc.user.call("inbox.list", json!({})).unwrap();
+        let entries = inbox["entries"].as_array().unwrap().clone();
+        let entry = entries.iter().find(|entry| entry["kind"] == "dropped");
+        said = entry.map_or(String::new(), |entry| {
+            entry["text"].as_str().unwrap().to_owned()
+        });
+        !said.is_empty()
+    });
+    let (_, file) = said.split_once("Your text is in ").unwrap();
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    let kept = std::fs::read_to_string(file.trim_end_matches('.')).unwrap();
+    assert_eq!(kept, mine);
+    let read = "The document could not be read".to_owned();
+    assert!(!toasts(&shell, cx).contains(&read));
+}
+
+#[gpui_kit::test]
+fn a_window_closed_while_a_correction_waits_shows_it_as_it_opens_again(
+    first: &mut TestAppContext,
+    second: &mut TestAppContext,
+) {
+    let there = week_there();
+    let id = there.id.clone();
+    off(&there);
+    let (shell, cx) = on_ada_s_page(&there, first);
+    opened_from_the_rail(&shell, cx, &id);
+    written_after(&shell, cx, 1, " A calm week.");
+    // Closed before it paused.
+    shell.update(cx, |shell, cx| shell.closing(cx));
+    copied(&there, |shown| shown["document"]["waiting"] == 1);
+
+    let (shell, cx) = on_ada_s_page(&there, second);
+    opened_from_the_rail(&shell, cx, &id);
+
+    is_a_copy(&shell, cx, "server is offline since ");
+    assert!(lines(&shell, cx)[1].ends_with("A calm week."));
+    assert_eq!(label(cx, page::STATUS).as_deref(), Some(KEPT));
+    assert!(toasts(&shell, cx).is_empty(), "{:?}", toasts(&shell, cx));
+
+    there.server.user.status();
+    there.pc.wait_for("server", "online");
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    until(&shell, cx, "it is merged there", |_| {
+        text_of(&there.server.user, &id) == mine
+    });
+    is_its_own(&shell, cx);
 }
