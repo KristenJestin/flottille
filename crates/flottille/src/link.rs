@@ -224,9 +224,6 @@ pub struct Remote {
     /// What this machine's bots listen to, while its member is a runner: sent as a message of its
     /// own, as the projects are.
     listens: tokio::sync::watch::Sender<Option<flottille_link::ListenList>>,
-    /// What is proper to each of this machine's projects that a global entry may not name, while
-    /// its member is a runner: sent as a message of its own, as the projects are.
-    words: tokio::sync::watch::Sender<Option<flottille_link::WordList>>,
     /// Counts the member lists taken: a watch carried for a device looks again whether the
     /// device is still a member.
     pub(crate) lists: tokio::sync::watch::Sender<u64>,
@@ -510,7 +507,6 @@ impl Remote {
             cards: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
             listens: tokio::sync::watch::Sender::new(None),
-            words: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
             tunnels: crate::tunnel::Tunnels::default(),
             halt: Arc::new(tokio::sync::watch::Sender::new(false)),
@@ -945,15 +941,6 @@ impl Remote {
                  them",
             )),
         ));
-        tokio::spawn(offer(
-            link.clone(),
-            self.words.subscribe(),
-            MachineMessage::Words,
-            Some((
-                name.to_owned(),
-                "the words of this machine's projects: a global entry is checked there alone",
-            )),
-        ));
         let (tell, in_front) = tokio::sync::watch::channel(None);
         tokio::spawn(crate::presence::follow(self.clone(), link.peer(), tell));
         tokio::spawn(offer(
@@ -1164,22 +1151,6 @@ impl Remote {
         runner.then(|| projects_of(crate::projects::all(&daemon), &self.addresses))
     }
 
-    /// What is proper to each of this machine's projects that a global entry may not name, as
-    /// `projects_here` says its projects. It reads the projects' files and the store: called on a
-    /// blocking thread.
-    fn words_here(
-        &self,
-        listed: Option<&(flottille_link::Members, String)>,
-    ) -> Option<flottille_link::WordList> {
-        let (members, name) = listed?;
-        let runner = members
-            .members()
-            .iter()
-            .any(|member| member.name == *name && member.role == Role::Runner);
-        let daemon = self.daemon.get().and_then(std::sync::Weak::upgrade)?;
-        runner.then(|| crate::memory_clean::words_of(&daemon))
-    }
-
     /// Whether a machine is linked to this one now.
     fn linked_to_any(&self) -> bool {
         self.seen
@@ -1193,7 +1164,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, words, (bots, looks, faces, cards)) =
+        let (offers, sessions, projects, pilots, routines, (bots, looks, faces, cards)) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1223,7 +1194,6 @@ impl Remote {
                     remote.projects_here(listed.as_ref()),
                     pilots,
                     routines,
-                    remote.words_here(listed.as_ref()),
                     remote
                         .daemon()
                         .map(|daemon| {
@@ -1281,11 +1251,6 @@ impl Remote {
                 changed
             });
         }
-        self.words.send_if_modified(|current| {
-            let changed = *current != words;
-            *current = words;
-            changed
-        });
         if let Some(bots) = bots.filter(|_| !holding_bots_offer()) {
             self.bots.send_if_modified(|current| {
                 let changed = current.as_ref() != Some(&bots);
@@ -2978,18 +2943,9 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
-            Message::Machine(MachineMessage::Words(list)) => {
-                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
-                let answer = crate::timings::spawn_blocking(move || {
-                    taking.took_words(&key, generation, list)
-                })
-                .await
-                .unwrap_or_else(|_| Err("the words could not be taken".to_owned()));
-                if let Err(why) = &answer {
-                    eprintln!("flottille daemon: the words {name} lists were not kept: {why}");
-                }
-                received.answer(answer);
-            }
+            // Only the clean check of a global entry read them (removed, #2629): a machine of a
+            // release that has it still sends its own.
+            Message::Machine(MachineMessage::Words(_)) => received.answer(Ok(json!({}))),
             // In a task of its own: a desktop may take seconds to answer.
             Message::Machine(MachineMessage::Ring(ring)) => {
                 let (remote, ring, peer) = (remote.clone(), ring.clone(), link.peer());
@@ -3227,45 +3183,6 @@ impl Remote {
         crate::mcp::projects_elsewhere_changed(&daemon);
         self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
-        Ok(json!({}))
-    }
-
-    /// What is proper to the projects of the machine of key `key`, said over its link: kept beside
-    /// its projects under the same conditions as them (`took_projects`), for the clean check of a
-    /// global entry alone.
-    fn took_words(
-        &self,
-        key: &PublicKey,
-        generation: u64,
-        list: flottille_link::WordList,
-    ) -> Result<Value, String> {
-        let (members, _) = self.listed()?;
-        let member = members
-            .by_machine(key)
-            .ok_or_else(|| "this machine is no member's".to_owned())?;
-        if member.role != Role::Runner {
-            return Err(format!(
-                "{} is a {}: only a runner lists its projects' words",
-                member.name,
-                member.role.word()
-            ));
-        }
-        list.check()?;
-        if !self.on_link(key, generation) {
-            return Ok(json!({}));
-        }
-        let daemon = self
-            .daemon()
-            .ok_or_else(|| "the daemon is stopping".to_owned())?;
-        let machine = hex_of(key);
-        let words = serde_json::to_value(&list.projects).map_err(|error| error.to_string())?;
-        daemon
-            .write(|store| {
-                store
-                    .keep_machine_part(&machine, &member.name, "words", &words, now())
-                    .map(|()| ((), None))
-            })
-            .map_err(|error| error.to_string())?;
         Ok(json!({}))
     }
 
@@ -3872,7 +3789,7 @@ impl Remote {
             .collect()
     }
 
-    /// Each other machine's list as it last told it (its sessions, projects, pilots and words), of
+    /// Each other machine's list as it last told it (its sessions, projects and pilots), of
     /// the machines among the user's now, as `sessions_elsewhere` reads them.
     pub(crate) fn lists_elsewhere(&self, daemon: &Daemon) -> Vec<Value> {
         let kept = daemon

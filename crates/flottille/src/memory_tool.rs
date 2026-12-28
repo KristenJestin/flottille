@@ -87,8 +87,8 @@ pub(crate) fn sources_of(asked: Vec<SourceAsked>) -> Result<Vec<Source>, Outcome
 }
 
 /// Whose memory a call reads (`docs/memory.md`, "A bot's memory"): a session reads its project's
-/// entries and the global ones; a bot, those of the projects of its scope, the global ones and its
-/// own, which no other bot and no session reads.
+/// entries; a bot, those of the projects of its scope and its own, which no other bot and no
+/// session reads.
 pub(crate) struct Reader {
     /// The session's project; none for a bot, which has none of its own.
     pub project: String,
@@ -141,8 +141,8 @@ impl Reader {
             (Some(project), _, None) => *project == self.project,
             (Some(project), _, Some(_)) => self.projects(daemon).contains(project),
             (None, Some(owner), Some(bot)) => *owner == bot.id,
-            (None, Some(_), None) => false,
-            (None, None, _) => true,
+            // Nor one left from the global memory (removed, #2629): the user's alone to read.
+            (None, ..) => false,
         }
     }
 }
@@ -471,7 +471,8 @@ pub(crate) fn entry_text(entry: &Entry, body: usize) -> String {
     let scope = match (&entry.project, &entry.bot) {
         (Some(project), _) => format!("project {project}"),
         (None, Some(_)) => "this bot's own".to_owned(),
-        (None, None) => "global".to_owned(),
+        // Left from the global memory, which no agent reads.
+        (None, None) => "no project".to_owned(),
     };
     let mut text = format!(
         "{} · {} · {scope} · {} · by {}\n  {}",
@@ -540,14 +541,12 @@ fn recall(daemon: &Daemon, reader: &Reader, asked: Asked) -> Outcome {
     let project = reader.project.as_str();
     if let Some(scope) = &asked.scope {
         match (scope.as_str(), &reader.bot) {
-            ("project" | "global" | "both", _) | ("bot", Some(_)) => {}
+            ("project" | "both", _) | ("bot", Some(_)) => {}
             (_, Some(_)) => {
-                return Outcome::Invalid(format!(
-                    "scope is project, global, bot or both, not {scope}"
-                ));
+                return Outcome::Invalid(format!("scope is project, bot or both, not {scope}"));
             }
             (_, None) => {
-                return Outcome::Invalid(format!("scope is project, global or both, not {scope}"));
+                return Outcome::Invalid(format!("scope is project, not {scope}"));
             }
         }
     }
@@ -626,8 +625,8 @@ fn recall(daemon: &Daemon, reader: &Reader, asked: Asked) -> Outcome {
         };
         let read = match &reader.bot {
             Some(_) if reader.own_only => "the bot's own".to_owned(),
-            Some(_) => "the projects of your scope, the global ones and your own".to_owned(),
-            None => format!("project {project} and the global ones"),
+            Some(_) => "the projects of your scope and your own".to_owned(),
+            None => format!("project {project}"),
         };
         return Outcome::Done(format!(
             "No entry in the memory of {read}: searched {searched}."
@@ -726,10 +725,9 @@ pub(crate) fn types_text(daemon: &Daemon) -> Result<String, String> {
                 false => format!("; fields: {}", fields.join(", ")),
             };
             format!(
-                "- {} (written by {}; scopes: {}{fields}; defined by {}): {}",
+                "- {} (written by {}{fields}; defined by {}): {}",
                 kind["name"].as_str().unwrap_or_default(),
                 kind["writers"].as_str().unwrap_or_default(),
-                kind["scopes"].as_str().unwrap_or_default(),
                 kind["by"].as_str().unwrap_or_default(),
                 kind["when"].as_str().unwrap_or_default()
             )

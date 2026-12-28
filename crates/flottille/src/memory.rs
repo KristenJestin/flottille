@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use flottille_core::agent::Agent;
 use flottille_core::memory::{
-    BODY_MAX, Filter, NOTES_PER_AGENT, Recorded, Source, cut, quoted, title_of,
+    BODY_MAX, Filter, NO_GLOBAL, NOTES_PER_AGENT, Recorded, Source, cut, quoted, title_of,
 };
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
@@ -1089,8 +1089,9 @@ struct Asked {
 struct Set {
     project: Option<String>,
     on: Option<bool>,
-    /// The project's private words, in place of those before.
-    private: Option<Vec<String>>,
+    /// The project's private words, which only a global entry's check read (removed, #2629): a
+    /// client of a release that had them is told so.
+    private: Option<Value>,
     /// The memory writer's model; this machine's, never a project's.
     writer: Option<WriterAsked>,
     /// The digest's size in tokens, 0 for none; this machine's, never a project's.
@@ -1143,16 +1144,25 @@ fn settings_of(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure>
     let keep = settings(&daemon.paths)
         .map_err(|why| Failure::new("invalid-config", why))?
         .keep;
-    let mut answer = json!({"on": is_on(&daemon.paths),
+    let left = daemon.read(|store| store.memory_entries_count(&left_from_global()))?;
+    let mut answer = json!({"on": is_on(&daemon.paths), "global_left": left,
         "writer": writer(daemon).map(|writer| writer.to_json()),
         "notes_waiting": waiting, "keep": keep.to_json(),
         "digest": digest_size(&daemon.paths)});
     if let Some(project) = project {
         let found = crate::projects::load_project(daemon, project)?;
-        answer["project"] =
-            json!({"name": found.name, "on": found.memory.on, "private": found.memory.private});
+        answer["project"] = json!({"name": found.name, "on": found.memory.on});
     }
     Ok(answer)
+}
+
+/// The entries left from the global memory (removed, #2629): of no project and no bot.
+fn left_from_global() -> Filter {
+    Filter {
+        scope: Some("global".into()),
+        all_states: true,
+        ..Filter::default()
+    }
 }
 
 /// Answers a `memory.*` request of the user's, `memory.list` and `memory.show` each entry with
@@ -1191,7 +1201,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
             {
                 return Err(Failure::new(
                     "invalid-params",
-                    format!("scope is project, global, bot or both, not {scope}"),
+                    format!("scope is project, bot or both, not {scope}"),
                 ));
             }
             let all_states = match asked.state.as_deref() {
@@ -1260,8 +1270,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
             let (entries, cursor) = daemon
                 .read(|store| store.memory_entries(&filter))
                 .map_err(refused)?;
-            let mut entries: Vec<Value> = entries.iter().map(|entry| entry.to_json()).collect();
-            hub_said(daemon, &mut entries);
+            let entries: Vec<Value> = entries.iter().map(|entry| entry.to_json()).collect();
             let mut listed = json!({"entries": entries, "cursor": cursor});
             if let Some(total) = total {
                 listed["total"] = json!(total);
@@ -1282,7 +1291,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
                 })?;
                 return Ok(json!({"note": note}));
             }
-            // An id the user moved to the other scope leads to the entry it is now.
+            // The id of an entry moved out of the global memory leads to the one it is now.
             let (entry, moved) = daemon.read(|store| {
                 if let Some(entry) = store.memory_entry(&asked.id)? {
                     return Ok((Some(entry), false));
@@ -1297,7 +1306,6 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
                 entry.ok_or_else(|| Failure::new("not-found", format!("no entry {}", asked.id)))?;
             let revisions = daemon.read(|store| store.memory_revisions(&entry.id))?;
             let mut shown = json!({"entry": entry.to_json(), "revisions": revisions});
-            hub_said(daemon, std::slice::from_mut(&mut shown["entry"]));
             if moved {
                 shown["moved_from"] = json!(asked.id);
             }
@@ -1323,37 +1331,21 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, asked: Value) -> Result<Value, F
     }
 }
 
-/// Says, on each global entry, whether the hub has it (`hub`, `docs/protocol.md`): read only when
-/// one is listed, and only with a hub.
-fn hub_said(daemon: &Arc<Daemon>, entries: &mut [Value]) {
-    if !entries.iter().any(|entry| entry["scope"] == "global") {
-        return;
-    }
-    let states = crate::memory_hub::hub_states(daemon);
-    for entry in entries
-        .iter_mut()
-        .filter(|entry| entry["scope"] == "global")
-    {
-        let state = entry["id"]
-            .as_str()
-            .and_then(|id| states.as_ref()?.get(id).cloned());
-        entry["hub"] = state.unwrap_or(Value::Null);
-    }
-}
-
 /// Turns the memory on or off, on this machine or in a project: what is recorded follows from
 /// the events after the change, and the entries stay. Sets the memory writer's model.
 fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
+    if asked.private.is_some() {
+        return Err(Failure::refused(NO_GLOBAL));
+    }
     if asked.on.is_none()
         && asked.writer.is_none()
-        && asked.private.is_none()
         && asked.digest.is_none()
         && asked.keep.is_none()
     {
         return Err(Failure::new(
             "invalid-params",
-            "say on, a project's private words (private), the memory writer's model (writer), how \
-             long it keeps (keep), or the digest's size (digest)",
+            "say on, the memory writer's model (writer), how long it keeps (keep), or the digest's \
+             size (digest)",
         ));
     }
     if let Some(size) = asked.digest {
@@ -1374,15 +1366,6 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Result<Value, Failure> {
             ));
         }
         set_keep(daemon, keep)?;
-    }
-    if let Some(private) = asked.private {
-        let Some(project) = asked.project.as_deref() else {
-            return Err(Failure::new(
-                "invalid-params",
-                "private words are a project's: set them with project",
-            ));
-        };
-        set_private(daemon, project, private)?;
     }
     if let Some(writer) = asked.writer {
         if asked.project.is_some() {
@@ -1502,56 +1485,6 @@ fn set_writer(daemon: &Arc<Daemon>, asked: WriterAsked) -> Result<(), Failure> {
     }
     daemon
         .emit(SETTINGS_CHANGED, json!({"writer": writer.to_json()}))
-        .map_err(|error| Failure::new("unavailable", error.to_string()))?;
-    Ok(())
-}
-
-/// Sets the private words of `project` (`[memory] private`), each once, trimmed: the words a
-/// global entry may not name (`docs/memory.md`, "Global or project").
-fn set_private(daemon: &Arc<Daemon>, project: &str, words: Vec<String>) -> Result<(), Failure> {
-    let mut kept: Vec<String> = Vec::new();
-    for word in words {
-        let word = word.trim();
-        if word.is_empty() || word.chars().count() > 100 || word.chars().any(char::is_control) {
-            return Err(Failure::new(
-                "invalid-params",
-                "a private word is one line of 100 characters at most",
-            ));
-        }
-        if !kept.iter().any(|known| known.eq_ignore_ascii_case(word)) {
-            kept.push(word.to_owned());
-        }
-    }
-    let _keeping = KEEPING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    crate::projects::rewrite(daemon, project, |_, document| {
-        if kept.is_empty() {
-            if let Some(table) = document
-                .get_mut("memory")
-                .and_then(toml_edit::Item::as_table_like_mut)
-            {
-                table.remove("private");
-                if table.is_empty() {
-                    document.remove("memory");
-                }
-            }
-            return Ok(());
-        }
-        if !document
-            .get("memory")
-            .is_some_and(toml_edit::Item::is_table)
-        {
-            document.insert("memory", toml_edit::Item::Table(Default::default()));
-        }
-        document["memory"]["private"] = toml_edit::value(kept.iter().collect::<toml_edit::Array>());
-        Ok(())
-    })?;
-    daemon
-        .emit(
-            SETTINGS_CHANGED,
-            json!({"project": project, "private": kept}),
-        )
         .map_err(|error| Failure::new("unavailable", error.to_string()))?;
     Ok(())
 }

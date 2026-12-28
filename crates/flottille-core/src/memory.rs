@@ -1,5 +1,5 @@
 //! The memory of the work (`docs/memory.md`): dated entries of typed kinds, each of one project or
-//! global, tied to their sources. What the store keeps of them and how they are shown.
+//! a bot's own, tied to their sources. What the store keeps of them and how they are shown.
 
 use serde_json::{Value, json};
 
@@ -26,17 +26,22 @@ pub const WRITER_TYPES_MAX: usize = 20;
 pub const CANDIDATES: usize = 5;
 /// The most paths an entry is about.
 pub const FILES_MAX: usize = 20;
+/// What whoever still writes a global entry (a machine or a client of a release that had them,
+/// removed by #2629) is told.
+pub const NO_GLOBAL: &str = "Flottille has no global memory any more on this machine: an entry is \
+                             of a project or of a bot. Those it held stay in its store: \
+                             `flottille memory list` names them";
 
 /// One entry of the memory.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     /// The store's own number, which a project entry's id is made of.
     pub n: i64,
-    /// `M-<n>` for a project entry, `G-` and 8 characters for a global one.
+    /// `M-<n>`; `G-` and 8 characters for one left from the global memory.
     pub id: String,
-    /// `None` for a global entry and a bot's own.
+    /// `None` for a bot's own, and for one left from the global memory.
     pub project: Option<String>,
-    /// The bot whose own memory it is: read by that bot alone, never sent to the hub.
+    /// The bot whose own memory it is: read by that bot alone.
     pub bot: Option<String>,
     pub kind: String,
     /// When what it says happened, in milliseconds.
@@ -105,7 +110,8 @@ impl Entry {
         }
     }
 
-    /// Whether it is global: read in every project and by every bot, kept in the hub.
+    /// Whether it is left from the global memory (removed, #2629): of no project and no bot, read
+    /// by the user alone, who moves or removes it.
     pub fn global(&self) -> bool {
         self.project.is_none() && self.bot.is_none()
     }
@@ -266,28 +272,10 @@ pub fn note_number(name: &str) -> Option<i64> {
     name.strip_prefix("N-").unwrap_or(name).parse().ok()
 }
 
-/// A global entry's id: `G-` and 8 capitals or digits from the system's random source, so that
-/// two machines writing at once never take the same.
-pub fn global_id() -> std::io::Result<String> {
-    use std::io::Read;
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut bytes = [0u8; 8];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    // 36 does not divide 256: the first letters come a little more often, which costs nothing
-    // to an id.
-    Ok(std::iter::once("G-".to_owned())
-        .chain(
-            bytes
-                .iter()
-                .map(|byte| (ALPHABET[*byte as usize % ALPHABET.len()] as char).to_string()),
-        )
-        .collect())
-}
-
 /// An entry the memory writer files from notes.
 #[derive(Clone, Debug, Default)]
 pub struct Written {
-    /// `None` for a global entry and a bot's own.
+    /// `None` for a bot's own.
     pub project: Option<String>,
     /// The bot whose own memory it goes to.
     pub bot: Option<String>,
@@ -308,10 +296,10 @@ pub struct Written {
     pub replaces: Option<String>,
 }
 
-/// An entry the user writes (`memory.write`): any type open to them, in any scope.
+/// An entry the user writes (`memory.write`): any type open to them, in a project or a bot's memory.
 #[derive(Clone, Debug, Default)]
 pub struct UserWritten {
-    /// `None` for a global entry and a bot's own.
+    /// `None` for a bot's own.
     pub project: Option<String>,
     /// The bot whose own memory it goes to.
     pub bot: Option<String>,
@@ -382,13 +370,14 @@ pub fn close_enough(shared: usize, of: usize) -> bool {
 /// Which entries `Store::memory_entries` gives.
 #[derive(Clone, Debug, Default)]
 pub struct Filter {
-    /// The project's entries, and the global ones unless `scope` says; `None`: the global ones.
+    /// The project's entries. With no project nor bot, those left from the global memory.
     pub project: Option<String>,
     /// More projects read as `project` is: those of a bot's scope.
     pub projects: Vec<String>,
     /// The bot whose own entries are read too, as a scope of their own (`bot`).
     pub bot: Option<String>,
-    /// `project`, `global`, `bot` or `both` (the default: every one the filter reads).
+    /// `project`, `bot` or `both` (the default: every one the filter names); `global`, those left
+    /// from the global memory alone.
     pub scope: Option<String>,
     pub kind: Option<String>,
     pub words: Option<String>,
@@ -494,22 +483,6 @@ mod tests {
         assert!(!close_enough(shared_words(&a, &c), a.len()));
         assert_eq!(note_number("N-12"), Some(12));
         assert_eq!(note_number("x"), None);
-    }
-
-    #[test]
-    fn a_global_id_is_g_and_eight_capitals_or_digits() {
-        let (a, b) = (global_id().unwrap(), global_id().unwrap());
-        for id in [&a, &b] {
-            assert_eq!(id.len(), 10, "{id}");
-            assert!(id.starts_with("G-"), "{id}");
-            assert!(
-                id[2..]
-                    .chars()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()),
-                "{id}"
-            );
-        }
-        assert_ne!(a, b);
     }
 
     #[test]

@@ -659,14 +659,14 @@ pub struct Project {
     pub from_machine: Option<String>,
 }
 
-/// A project's `[memory]` (`docs/memory.md`): its switch, the memory on in it by default, and its
-/// private words, which a global entry may not name ("Global or project").
+/// A project's `[memory]` (`docs/memory.md`): its switch, the memory on in it by default.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectMemory {
     #[serde(default = "memory_on")]
     pub on: bool,
-    /// Words of its own (a client, a product, a person), the user's alone to write.
+    /// The private words a global entry could not name (removed, #2629): no longer read, and left
+    /// in the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private: Vec<String>,
 }

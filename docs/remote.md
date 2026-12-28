@@ -1186,7 +1186,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `faces` | What the face of each of a runner's bots shows now, as its daemon says it (`bots.md`, "Its face"): each bot's id and its expression (`busy`, `unread`, `awake`…), with `unread_since` for a message not seen, whatever the expression (`busy` too); 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores, every expression 1 to 16 lowercase letters. Sent after the bots and again when one changes, alone when only a face changed (a message seen, a session that starts); kept by the receiver beside the bots, which shows that face for the bot. A machine of 0.7.3 or before is sent the names it knows (`waiting` as `busy`, `unread` as `awake`) and no `unread_since`. A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots, whose face it gives by their state; the sender stops sending it on that link. |
 | `reaction` | What a bot's face plays once, now (`bots.md`, "Its face"): the bot's id, `done` or `error`, and `yours` when the bot is the receiver's and what it reacts to is on the sender (its session there failed, a pull request followed there is merged): its machine then says it as it says its own. Sent once, never kept nor sent again: a machine that is off, or one of before, which refuses it, plays nothing. Answered `{}`, or refused. |
 | `cards` | What each of a runner's bots is to the user's other bots (`bots.md`, "Bots between them"): its id, its role in one sentence (one line, 160 characters at most), whether it covers every project, else those it covers (256 at most), whether it is set apart; 64 at most. Sent after the bots and again when one changes, kept by the receiver beside them and given to its bots alone (`bots`). A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots. |
-| `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
+| `words` | What was proper to each of a runner's projects, for the check of a global entry of the memory (`memory.md`, "What was global"). No longer sent; taken from a machine of a release that still sends it, answered `{}`, and not kept. |
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
 | `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list`, its tree's `vault.asks`, `subscription.list {tree}` and `run.list {tree, ended}` there, the runs' card lines left out when they would not fit a frame, then the requests past the oldest that fit, none when even one does not: a view that cannot be sent would end the ghost), and `gone` when it leaves the list. The live children the sender's agents launched on the receiver are served beside the listed sessions by their `view` alone, though no list names them (#1716): when it moves, and `gone` when they end, never an event of their conversation. The sender's root's line counts their browsers from their line there (`browsers`) as it counts those of a child of its own. Kept by the sender of the message, a ghost of 500 sessions a machine at most, a child's included. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there; one of before #1716 serves no ghost of a child, whose browsers its parent's row does not count. |
 | `close` | The user's close of a session of the receiver (`agent.stop`, as their device signed it), kept by the sender while the receiver was off. Taken when its signature is a member's that may stop a session, for the receiver, signed less than 30 days ago; served once (its nonce is remembered 30 days), and not for a session started or resumed after it was signed. |
@@ -2940,7 +2940,9 @@ machines' page enters staggered as another machine's does.
 
 ## The user's global memory
 
-The hub keeps the user's global memory (`docs/memory.md`, "Machines and the hub") as it keeps the
+The memory is no longer shared (`docs/memory.md`, "What was global", #2629): a machine of this
+release asks the hub for no global entry and gives it none. The hub still keeps what it holds, and
+serves the machines of a release that has it. It keeps it as it keeps the
 values of all machines, without reading it, in a file of its own, `memory.json` (600), beside
 `hub.json`:
 
@@ -2971,49 +2973,6 @@ values of all machines, without reading it, in a file of its own, `memory.json` 
   soon as anything is written): the machine gives again what it holds.
 - **A hub of before** says nothing of it in its welcome (`memory`), and is asked nothing. What it
   sees: ids, times, which machines a copy is sealed for, sizes; never a word of an entry.
-
-Each machine keeps the copies itself (`crates/flottille/src/memory_hub.rs`, the same code on every
-machine), while a session to a hub that keeps them is open and the memory is on there:
-
-- **What a copy holds is its author's** (`Authored`): the entry or type as the machine that wrote
-  it signed it, its id and time bound to the copy's. A machine that seals it again (for a machine
-  paired since, or for a hub that lost what it held) seals that same text and signature: an entry
-  stays its author's whoever carries it.
-- **It asks from its last mark**, kept in its store with the epoch (`memory_hub_mark`), and takes
-  the pages in order: a page that does not start at that mark (pushed while the memory was off
-  there, say) is not applied, and the hub is asked again from the mark. A copy that does not check,
-  or whose author is not a member's runner or controller, is **refused**; one not sealed for this
-  machine waits for another to seal it again for it; one whose type has not come yet, or is of the
-  project scope here, waits for it (200 copies and a day at most, then dropped with a line), and a
-  link to an entry of a later page is made once it comes. Once a machine may write again (paired
-  again, or no longer a viewer), every machine asks from the start, so that what it wrote, dropped
-  meanwhile, comes back, on that machine too. **The latest change wins**, by
-  its time, then by its author's signature; the text that lost is kept as a revision. A tombstone
-  removes what this machine has of that id, unless its own change is later. A page of another
-  epoch (another hub, or this one reset) has it give everything again, each entry as its author
-  signed it, and each removal not given yet.
-- **It gives what changed here**, found by comparing its global entries and types (types first)
-  with what it knows the hub holds (`memory_hub`): one the hub lacks or holds older is signed by
-  this machine and sealed for every machine of the members; one sealed for fewer machines than the
-  members have now is sealed again for them, as its author signed it. A removal here of what the
-  hub held (or a move into a project) is kept with its own time (`memory_hub_removed`) and given as
-  a tombstone of that time, so that a later change made elsewhere meanwhile wins over it; it stays
-  kept a year after that time, as the hub keeps a tombstone, and is given again to a hub of another
-  epoch, so that a machine that was off brings nothing removed back. A give the hub did not answer
-  is tried again, later each time (5 minutes at most). A change made with the hub
-  out of reach, or before there was a hub, goes at the next session. A viewer's machine gives
-  nothing.
-- **Held back, said once**: an entry that names what is proper to a project of this machine now
-  (its clean check run again when it is given), one that would pass the hub's 8 KiB sealed for
-  every machine, and one the hub refused are not given, said in the log and as `memory.not_shared`,
-  until they change. The memory writer and the user are refused a global write, edit or move to the
-  global scope that would pass the 8 KiB, with why, before anything is written.
-- **What a machine that left wrote is dropped**: once the list no longer has its author as a
-  runner's or a controller's machine, each machine removes the entry, as a value of all machines
-  is; one changed here since stays, and is given as this machine's.
-- Only global entries and the types of the global scope that are not built in are read to be
-  given: a project's entry never is, and a type of the project scope here is never overwritten nor
-  retired by a global one of its name.
 
 ## The repository
 

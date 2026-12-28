@@ -166,10 +166,7 @@ fn the_bots_menu_memory_lists_its_own_entries_and_no_other(cx: &mut TestAppConte
         json!({"scope": "bot", "bot": ada, "type": "memo",
             "title": "Report to the user in three lines"}),
     );
-    let global = write(
-        &user,
-        json!({"scope": "global", "type": "memo", "title": "Never squash by hand"}),
-    );
+    user.left_global("G-7Q2MXK4D", "Never squash by hand");
     let project = write(
         &user,
         json!({"scope": "project", "project": "app", "type": "memo",
@@ -180,11 +177,9 @@ fn the_bots_menu_memory_lists_its_own_entries_and_no_other(cx: &mut TestAppConte
     let row = format!("memory-entry-{own}");
     shows(&shell, cx, &row, "Report to the user in three lines");
     shows(&shell, cx, &format!("{row}-line"), "You");
-    for other in [&global, &project] {
+    for other in ["G-7Q2MXK4D", project.as_str()] {
         assert!(!present(cx, &format!("memory-entry-{other}")), "{other}");
     }
-    // Its own alone: no Scope filter.
-    assert!(!present(cx, "memory-scope"));
     assert!(shell.read_with(cx, |shell, cx| shell.bot_memory_dialog().read(cx).is_open()));
 
     // The actions of the Memory tab: pinned from its row.
@@ -210,8 +205,6 @@ fn a_new_entry_from_the_bots_memory_is_of_its_own_memory(cx: &mut TestAppContext
     until(&shell, cx, "the dialog opens", |cx| {
         present(cx, "memory-entry-form")
     });
-    // Kept in the bot's memory: no choice of a project or global.
-    assert!(!present(cx, "memory-form-scope"));
     click(&shell, cx, "memory-form-title-box");
     cx.simulate_input("Ask before closing a ticket");
     settle(&shell, cx);

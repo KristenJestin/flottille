@@ -1093,32 +1093,6 @@ async fn keep_session(
             let _ = tokio::time::timeout(ASK_WAIT, shared.ask(Ask::Shared {})).await;
         });
     }
-    // The user's global memory, kept with a hub that keeps it: a hub of before is asked nothing.
-    let memory = match (asker.takes_memory(), remote.daemon()) {
-        (true, Some(daemon)) => match MachineKey::load_or_make(&control.folder) {
-            Ok(key) => {
-                let (tell, told) = tokio::sync::mpsc::unbounded_channel();
-                telling.spawn(crate::memory_hub::keep(
-                    daemon,
-                    key,
-                    asker.clone(),
-                    members.clone(),
-                    told,
-                ));
-                Some(tell)
-            }
-            Err(error) => {
-                eprintln!("flottille daemon: the global memory is not kept: {error}");
-                None
-            }
-        },
-        _ => None,
-    };
-    let tell_memory = |told: crate::memory_hub::Told| {
-        if let Some(tell) = &memory {
-            let _ = tell.send(told);
-        }
-    };
     // What this machine's clients said, told again to each session.
     let here = *control.here.lock().unwrap();
     if let Some((focused, last)) = here {
@@ -1145,7 +1119,6 @@ async fn keep_session(
                             control.took(members.as_ref(), &device.list);
                             // A machine paired since is given the values sealed for it too.
                             control.took_shared(None, &checked);
-                            tell_memory(crate::memory_hub::Told::Members(Box::new(checked.clone())));
                             members = Some(checked);
                         }
                         Err(refused) => {
@@ -1165,16 +1138,9 @@ async fn keep_session(
                     }
                     // Told to the phones only.
                     Pushed::Notice { .. } => continue,
-                    Pushed::Memory { epoch, since, until, entries, removed } => {
-                        tell_memory(crate::memory_hub::Told::Page {
-                            epoch,
-                            since,
-                            until,
-                            entries,
-                            removed,
-                        });
-                        continue;
-                    }
+                    // The global memory (removed, #2629), which this machine never asks for: the
+                    // hub keeps it for those of a release that has it.
+                    Pushed::Memory { .. } => continue,
                     Pushed::Facts(facts) => {
                         control.told_facts(facts);
                         continue;

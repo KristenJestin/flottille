@@ -707,47 +707,6 @@ fn a_branch_prefix_of_a_page_made_again_shows_what_was_saved(cx: &mut TestAppCon
     shows_what_was_saved(&user(), form, false, cx);
 }
 
-fn private_words(user: &User, typed: &str) -> Form {
-    ask(user, "memory.set", json!({"on": true}));
-    let params = json!({"project": "atlas", "private": ["Acme"]});
-    ask(user, "memory.set", params);
-    let boxed = "project-memory-private-words-box";
-    let typed = typed.to_owned();
-    Form {
-        typed: Box::new(move |_, cx| copied("project-memory-private-form", boxed, cx)),
-        fill: Box::new(move |_, cx| {
-            click(boxed, cx);
-            cx.simulate_keystrokes("ctrl-a");
-            cx.simulate_input(&typed);
-        }),
-        save: Box::new(|_, cx| click("project-memory-private-save", cx)),
-        ..of_settings(
-            "memory.set",
-            "project-memory-private-edit",
-            |_, _| None,
-            |_, _, _| {},
-            |_, _, _| {},
-        )
-    }
-}
-
-#[gpui_kit::test]
-fn the_private_words_of_a_page_made_again_show_what_was_saved(cx: &mut TestAppContext) {
-    let user = user();
-    let form = private_words(&user, "Acme, Orbit");
-    shows_what_was_saved(&user, form, false, cx);
-}
-
-#[gpui_kit::test]
-fn the_private_words_of_a_page_made_again_show_what_is_kept_when_their_save_is_refused(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    let form = private_words(&user, &"w".repeat(101));
-    let said = "The private words of atlas were not saved";
-    refused_shows_what_is_kept(&user, form, said, cx);
-}
-
 #[gpui_kit::test]
 fn a_memory_entry_of_a_page_made_again_shows_what_was_saved(cx: &mut TestAppContext) {
     let user = user();

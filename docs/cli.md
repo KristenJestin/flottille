@@ -2052,14 +2052,14 @@ Forgets the routine and its history; the sessions of its runs stay, as any sessi
 The memory of the work (`docs/memory.md`): what Flottille records of each project's sessions,
 pull requests, tickets, requests and answers, dated, with no agent and no token.
 
-### `flottille memory list [--project <project> | --bot <bot>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
+### `flottille memory list [--project <project> | --bot <bot>] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
 
 The entries, newest first (best matched first with `--words`), each on a line: its id, its date
 in local time, its type and its title, then `(stale)` when a commit of its base changed one of its
-files since, or `(its commit is gone or not fetched yet)`. With `--project`, the project's entries and the global
-ones (`--global` alone: the global ones only); with `--bot` (its name or its id), that bot's own
+files since, or `(its commit is gone or not fetched yet)`. With `--project`, the project's entries; with `--bot` (its name or its id), that bot's own
 memory alone (`docs/memory.md`, "A bot's memory"), asked of the machine the bot runs on, whichever
-machine you type it on; without either, the global ones. `--since` and `--until`
+machine you type it on; without either, those an earlier version kept for every project, which no
+agent reads any more, with how to keep or remove them (`docs/memory.md`, "What was global"). `--since` and `--until`
 take a day (`2026-11-01`, in UTC) or an instant (`2026-11-12T13:00Z`); `--all` adds the replaced
 entries. A page holds 50 entries (`--limit`, 200 at most); the next page's cursor is said under
 it.
@@ -2084,13 +2084,13 @@ $ flottille memory show N-12
 2026-11-12 14:42  N-12 was dropped: a plan, not a why
 ```
 
-### `flottille memory write (--project <project> | --global | --bot <bot>) --type <type> --title <title> [--body <text>] [--field <name>=<text>]… [--at <day>] [--source <kind>=<value>]… [--replaces <id>] [--json]`
+### `flottille memory write (--project <project> | --bot <bot>) --type <type> --title <title> [--body <text>] [--field <name>=<text>]… [--at <day>] [--source <kind>=<value>]… [--replaces <id>] [--json]`
 
 Writes an entry of your own, of any type you write (`memo`, `decision`, `lesson`, `preference`,
-or one added), in a project, global, or in a bot's own memory (`--bot`, its name or its id: on the
+or one added), in a project, or in a bot's own memory (`--bot`, its name or its id: on the
 bot's machine, wherever you type it). `--field` gives a field of its type (`why=…`,
 `set_aside=…`, `user_said=…`), `--source` what it is about (`ticket=#208`, `pull=#212`,
-`file=src/upload/retry.ts`, `commit=4e1c9a0`, `session=<agent>`), a project entry's only.
+`file=src/upload/retry.ts`, `commit=4e1c9a0`, `session=<agent>`).
 `--replaces` names the decision it changes, which is then replaced.
 
 ```
@@ -2103,13 +2103,13 @@ Written: M-231  2026-11-15 10:12  memo     The demo is on Fridays
 Corrects an entry: what it said is kept as a revision (`memory show --json` gives them), and the
 memory writer no longer updates it. An entry Flottille recorded is never edited: remove it.
 
-### `flottille memory move <id> (--project <project> | --global | --to-bot <bot>) [--json]`
+### `flottille memory move <id> (--project <project> | --to-bot <bot>) [--json]`
 
-Moves an entry you or the memory writer wrote to another project, or to the global entries, or
-back; `--to-bot` (its name or its id) moves it into that bot's own memory, on the bot's machine:
-`<id>` is then an entry of that machine. An entry of a bot's own memory moves out with `--project`
-or `--global`. It leaves its sources, files and links, which were its old place's; to the other scope it
-takes a new id, and the old one still shows it.
+Moves an entry you or the memory writer wrote to another project;
+`--to-bot` (its name or its id) moves it into that bot's own memory, on the bot's machine:
+`<id>` is then an entry of that machine. An entry of a bot's own memory moves out with
+`--project`. It leaves its sources, files and links, which were its old place's. One an earlier
+version kept for every project (`G-…`) takes a new id, and the old one still shows it.
 
 ### `flottille memory rm <id> [--json]`
 
@@ -2121,28 +2121,26 @@ Pins an entry, or unpins it with `--off`.
 
 ### `flottille memory types [--json]`
 
-The types, each with when to use it, who writes it, its scopes, who defined it and whether it is
+The types, each with when to use it, who writes it, who defined it and whether it is
 retired.
 
 ```
 $ flottille memory types
-session       A root session started, reported, ended or failed.  (flottille, project, by built-in)
-decision      A choice that engages what follows, with why and what was set aside. …  (agents, both, by built-in)
+session       A root session started, reported, ended or failed.  (flottille, by built-in)
+decision      A choice that engages what follows, with why and what was set aside. …  (agents, by built-in)
 ```
 
-### `flottille memory type <name> (--when <sentence> [--writers agents|user] [--scopes project|global|both] [--field <name>[!]]… | --retire) [--json]`
+### `flottille memory type <name> (--when <sentence> [--writers agents|user] [--field <name>[!]]… | --retire) [--json]`
 
 Adds a type, or edits one: of a built-in type, its sentence only. `--field` names a field of its
 own, `!` at its end when it is required (`--field cause!`). `--retire` retires a type you or the
 memory writer defined: it takes no new entry, its entries stay.
 
-### `flottille memory set [--project <project>] [--on | --off] [--private <word>… | --no-private] [--writer <provider> [--model <model>] [--effort <effort>]] [--recorded-days <n>] [--written-days <n>] [--entries <n>] [--notes <n>] [--digest <tokens>] [--json]`
+### `flottille memory set [--project <project>] [--on | --off] [--writer <provider> [--model <model>] [--effort <effort>]] [--recorded-days <n>] [--written-days <n>] [--entries <n>] [--notes <n>] [--digest <tokens>] [--json]`
 
 Turns the memory on or off on this machine, or in one project (`[memory] on = false` in its
 file). Off, nothing is recorded; the entries stay, and what happens while it is off is never
-recorded later. `--private` (with `--project`, once per word) sets the project's private words, a
-client, a product, a person (`[memory] private` in its file): a global entry that names one is
-refused, as one that names the project is; `--no-private` clears them. `--writer` chooses the
+recorded later. `--writer` chooses the
 memory writer's provider, model and effort, this machine's: until it is chosen, Flottille picks
 the smallest model of the first provider ready.
 How long it keeps, this machine's: `--recorded-days` (365), `--written-days` (until removed; `0`

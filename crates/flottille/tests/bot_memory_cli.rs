@@ -68,10 +68,7 @@ fn memory_list_bot_lists_the_bots_own_memory_alone() {
         &user,
         json!({"scope": "project", "project": "app", "type": "memo", "title": "Demo on Fridays"}),
     );
-    write(
-        &user,
-        json!({"scope": "global", "type": "memo", "title": "Answer in English"}),
-    );
+    user.left_global("G-7Q2MXK4D", "Answer in English");
 
     // By its name or its id.
     for named in ["Ada", ada.as_str()] {
@@ -114,9 +111,18 @@ fn memory_write_bot_writes_an_entry_of_the_bots_own_memory() {
     let listed = user.call("memory.list", json!({"bot": ada})).unwrap();
     assert_eq!(titles(&listed), ["Ask before a push"]);
 
-    // A bot's entry names no project, nor the global scope.
+    // A bot's entry names no project.
     let both = user.run(&[
-        "memory", "write", "--bot", "Ada", "--global", "--type", "memo", "--title", "Two",
+        "memory",
+        "write",
+        "--bot",
+        "Ada",
+        "--project",
+        "app",
+        "--type",
+        "memo",
+        "--title",
+        "Two",
     ]);
     assert!(!both.status.success());
 }
@@ -128,10 +134,7 @@ fn memory_move_to_bot_moves_an_entry_into_the_bots_own_memory() {
         &user,
         json!({"scope": "project", "project": "app", "type": "memo", "title": "Ada reports daily"}),
     );
-    let global = write(
-        &user,
-        json!({"scope": "global", "type": "memo", "title": "Ada answers in English"}),
-    );
+    user.left_global("G-7Q2MXK4D", "Ada answers in English");
 
     let moved = json_of(user.run(&["memory", "move", &project, "--to-bot", "Ada", "--json"]));
     assert_eq!(moved["entry"]["scope"], "bot", "{moved}");
@@ -142,7 +145,7 @@ fn memory_move_to_bot_moves_an_entry_into_the_bots_own_memory() {
         project.as_str(),
         "an M- entry keeps its id"
     );
-    let text = user.run(&["memory", "move", &global, "--to-bot", "Ada"]);
+    let text = user.run(&["memory", "move", "G-7Q2MXK4D", "--to-bot", "Ada"]);
     assert!(
         text.status.success(),
         "{}",
@@ -156,13 +159,8 @@ fn memory_move_to_bot_moves_an_entry_into_the_bots_own_memory() {
     own.sort();
     assert_eq!(own, ["Ada answers in English", "Ada reports daily"]);
     assert!(
-        titles(
-            &user
-                .call("memory.list", json!({"scope": "global"}))
-                .unwrap()
-        )
-        .is_empty(),
-        "the global entry left the global memory"
+        titles(&user.call("memory.list", json!({})).unwrap()).is_empty(),
+        "nothing is left of the global memory"
     );
 
     // Already there: a move names another place.

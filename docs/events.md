@@ -597,8 +597,8 @@ Flottille recorded a new entry of the memory (`docs/protocol.md`, "The memory me
 | Field | |
 |---|---|
 | `id` | The entry's id (`M-212`). |
-| `project` | Its project; `null` for a global entry. |
-| `scope` | `project` or `global`. |
+| `project` | Its project; `null` for a bot's own. |
+| `scope` | `project` or `bot`; in `memory.changed`, `global` for one the global memory left (`docs/memory.md`, "What was global"). |
 | `type` | Its type (`session`, `pull`, `ticket`, `request`, `answer`, or a type of the writer's). |
 | `by` | Who wrote it: `"flottille"` for a recorded entry, `"writer"` for one the memory writer filed, `"user"` for the user's. |
 
@@ -617,8 +617,7 @@ session that reported, a pull request merged), or the user corrected it.
 ### `memory.settings_changed`
 
 The memory was turned on or off, on this machine or in a project (`memory.set`): what is recorded
-follows from the events after it. Or the memory writer's model, or a project's private words,
-changed.
+follows from the events after it. Or the memory writer's model changed.
 
 | Field | |
 |---|---|
@@ -627,7 +626,6 @@ changed.
 | `was` | Whether it was on before. |
 | `writer` | Instead of `on` and `was`: the memory writer's model, as `memory.set` chose it. |
 | `digest` | Instead of `on` and `was`: the digest's size in tokens, as `memory.set` set it. |
-| `private` | Instead of `on` and `was`, with `project`: the project's private words, as `memory.set` set them. |
 | `keep` | Instead of `on` and `was`: how long the memory keeps its entries, as `memory.set` set it. |
 
 ### `memory.noted`
@@ -671,27 +669,6 @@ A type of the memory was defined, added, edited or retired.
 |---|---|
 | `name` | Its name. |
 | `change` | `defined` (by the memory writer), `added` or `edited` (by the user, `memory.type_set`), `retired`. |
-
-### `memory.shared`
-
-The hub took a global entry or type of this machine as it is now (`docs/memory.md`, "Machines and
-the hub"): its `hub` of `memory.list` says `held`.
-
-| Field | |
-|---|---|
-| `id` | The entry's id, or `type.<name>`. |
-
-### `memory.not_shared`
-
-A change of a global entry or type was not given the hub (`docs/memory.md`, "Machines and the
-hub"), said once per change: the hub refused it, or this machine held it back because it names what
-is proper to one of its projects now, or would pass the hub's size sealed for every machine. It is
-given again once it changes.
-
-| Field | |
-|---|---|
-| `id` | The entry's id, or `type.<name>`. |
-| `why` | Why, in a sentence: `held back: …` or `refused by the hub: …`. |
 
 ### `memory.cut`
 

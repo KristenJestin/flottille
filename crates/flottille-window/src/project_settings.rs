@@ -3724,11 +3724,10 @@ impl ProjectSettingsPage {
     /// and under the dialogs of the window's host (a vault entry the tracker's dialog adds).
     pub fn dialogs(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let page = this.read(cx);
-        let (workspaces, message_checks, commit_checks, memory) = (
+        let (workspaces, message_checks, commit_checks) = (
             page.workspaces.clone(),
             page.message_checks.clone(),
             page.commit_checks.clone(),
-            page.memory.clone(),
         );
         let (repositories, removal) = (page.repositories.clone(), page.removal.clone());
         let conventions = [
@@ -3740,7 +3739,6 @@ impl ProjectSettingsPage {
         let workspaces = WorkspacesFolder::dialog(&workspaces, window, cx).into_any_element();
         let message_checks = MessageChecks::dialog(&message_checks, window, cx).into_any_element();
         let commit_checks = CommitChecks::dialog(&commit_checks, window, cx).into_any_element();
-        let memory = crate::memory::ProjectMemory::dialog(&memory, window, cx).into_any_element();
         let conventions = conventions
             .map(|convention| Convention::dialog(&convention, window, cx).into_any_element());
         vec![
@@ -3749,7 +3747,6 @@ impl ProjectSettingsPage {
             Self::branch_prefix_dialog(this, window, cx),
             message_checks,
             commit_checks,
-            memory,
             repositories.into_any_element(),
             removal.into_any_element(),
         ]

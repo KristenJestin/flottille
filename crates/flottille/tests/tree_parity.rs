@@ -336,7 +336,7 @@ fn soon(check: impl Fn() -> bool) {
 fn blank(text: &str) -> String {
     let mut text = text.to_owned();
     // The digest is what the memory of the machine the session runs on holds of the project,
-    // which stays on that machine (`docs/memory.md`, "Machines and the hub"): its lines differ,
+    // which stays on that machine (`docs/memory.md`, "Machines"): its lines differ,
     // its coming does not (`a_led_session_started_from_another_machine_is_given_the_digest_of_its_machine`).
     let (open, close) = ("[flottille:memory]", "</flottille_memory>");
     while let Some(at) = text.find(open) {

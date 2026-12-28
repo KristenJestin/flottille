@@ -23,20 +23,22 @@ fn note_line(note: &Value) -> String {
     )
 }
 
+/// What is said under the entries the global memory (removed, #2629) left.
+const LEFT: &str = "\n\nThese are of no project: no agent reads them any more. Keep one with \
+                    `flottille memory move <id> --project <project>` (or --to-bot <bot>), or remove \
+                    it with `flottille memory rm <id>`.";
+
 // Parsed once per run, and boxed by `Command` already: the filters of `list` cost nothing kept
 // inline.
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 pub enum MemoryAction {
-    /// The entries, newest first: a project's and the global ones, the global ones alone, or a
-    /// bot's own memory
+    /// The entries, newest first, of a project or of a bot's own memory; with neither, those an
+    /// earlier version kept for every project, which no agent reads any more
     List {
-        /// This project's entries, and the global ones
+        /// This project's entries
         #[arg(long, conflicts_with = "bot")]
         project: Option<String>,
-        /// The global entries only
-        #[arg(long, conflicts_with = "bot")]
-        global: bool,
         /// This bot's own memory alone (its name or its id), asked of the bot's machine
         #[arg(long)]
         bot: Option<String>,
@@ -80,14 +82,11 @@ pub enum MemoryAction {
         json: bool,
     },
     /// Write an entry of your own
-    #[command(group(clap::ArgGroup::new("scope").required(true).args(["project", "global", "bot"])))]
+    #[command(group(clap::ArgGroup::new("scope").required(true).args(["project", "bot"])))]
     Write {
         /// This project's entry
         #[arg(long)]
         project: Option<String>,
-        /// A global entry, read in every project
-        #[arg(long)]
-        global: bool,
         /// An entry of this bot's own memory (its name or its id), on the bot's machine
         #[arg(long)]
         bot: Option<String>,
@@ -129,14 +128,12 @@ pub enum MemoryAction {
         #[arg(long)]
         json: bool,
     },
-    /// Move an entry to another project, to the global scope, or into a bot's own memory
-    #[command(group(clap::ArgGroup::new("to").required(true).args(["project", "global", "to_bot"])))]
+    /// Move an entry to another project, or into a bot's own memory
+    #[command(group(clap::ArgGroup::new("to").required(true).args(["project", "to_bot"])))]
     Move {
         id: String,
         #[arg(long)]
         project: Option<String>,
-        #[arg(long)]
-        global: bool,
         /// Into this bot's own memory (its name or its id): the entry is the one of the bot's
         /// machine
         #[arg(long)]
@@ -173,9 +170,6 @@ pub enum MemoryAction {
         /// Who writes it: agents (filed from their notes, and you) or user
         #[arg(long, conflicts_with = "retire")]
         writers: Option<String>,
-        /// project, global or both
-        #[arg(long, conflicts_with = "retire")]
-        scopes: Option<String>,
         /// A field of its own, its name ending with ! when it is required (user_said!)
         #[arg(long = "field", value_name = "NAME", conflicts_with = "retire")]
         fields: Vec<String>,
@@ -188,8 +182,8 @@ pub enum MemoryAction {
     /// Turn the memory on or off on this machine, or in a project; choose the memory writer's
     /// model and the size of the digest a session starts with; say how long it keeps its entries
     #[command(group(clap::ArgGroup::new("what").required(true).multiple(true)
-        .args(["on", "off", "private", "no_private", "writer", "recorded_days", "written_days",
-            "entries", "notes", "digest"])))]
+        .args(["on", "off", "writer", "recorded_days", "written_days", "entries", "notes",
+            "digest"])))]
     Set {
         #[arg(long)]
         project: Option<String>,
@@ -197,18 +191,6 @@ pub enum MemoryAction {
         on: bool,
         #[arg(long)]
         off: bool,
-        /// A private word of the project (a client, a product, a person), once per word: a
-        /// global entry may not name it. Replaces those before
-        #[arg(
-            long,
-            value_name = "WORD",
-            requires = "project",
-            conflicts_with = "no_private"
-        )]
-        private: Vec<String>,
-        /// Clears the project's private words
-        #[arg(long, requires = "project")]
-        no_private: bool,
         /// The memory writer's provider (claude, codex…), this machine's
         #[arg(long, value_name = "PROVIDER", conflicts_with = "project")]
         writer: Option<String>,
@@ -350,7 +332,7 @@ fn shown(entry: &Value) -> String {
     let scope = match (entry["project"].as_str(), entry["bot"].as_str()) {
         (Some(project), _) => format!("project {project}"),
         (None, Some(bot)) => format!("bot {bot}"),
-        (None, None) => "global".to_owned(),
+        (None, None) => "no project".to_owned(),
     };
     let mut out = format!(
         "{} · {} · {} · {} · by {}\n{}",
@@ -419,7 +401,6 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
     match action {
         MemoryAction::List {
             project,
-            global,
             bot,
             kind,
             words,
@@ -452,15 +433,14 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                     params.insert(key.into(), json!(value));
                 }
             }
-            if global && project.is_some() {
-                params.insert("scope".into(), json!("global"));
-            }
             if all {
                 params.insert("state".into(), json!("all"));
             }
             if let Some(limit) = limit {
                 params.insert("limit".into(), json!(limit));
             }
+            // What the global memory (removed, #2629) left, until the user moves or removes it.
+            let left = project.is_none() && bot.is_none();
             let mut client = client()?;
             if let Some(named) = bot {
                 let (id, machine) = bot_of(&mut client, &named)?;
@@ -470,12 +450,19 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             let listed = client.request("memory.list", Value::Object(params))?;
             say(json, &listed, || {
                 let entries = listed["entries"].as_array().map_or(&[][..], Vec::as_slice);
-                if entries.is_empty() {
-                    return "No entry.".into();
+                match (entries.is_empty(), left) {
+                    (true, true) => {
+                        return "No entry. Say whose: --project <project> or --bot <bot>.".into();
+                    }
+                    (true, false) => return "No entry.".into(),
+                    _ => {}
                 }
                 let mut text = entries.iter().map(line).collect::<Vec<_>>().join("\n");
                 if let Some(cursor) = listed["cursor"].as_str() {
                     text.push_str(&format!("\nMore: --cursor {cursor}"));
+                }
+                if left {
+                    text.push_str(LEFT);
                 }
                 text
             });
@@ -491,8 +478,6 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             project,
             on,
             off,
-            private,
-            no_private,
             writer,
             model,
             effort,
@@ -509,9 +494,6 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             }
             if on || off {
                 params["on"] = json!(on);
-            }
-            if !private.is_empty() || no_private {
-                params["private"] = json!(private);
             }
             if let Some(provider) = writer {
                 params["writer"] = json!({"provider": provider, "model": model, "effort": effort});
@@ -540,13 +522,6 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                     }
                     None => format!("The memory is {} on this machine.", state(&set["on"])),
                 };
-                if let Some(private) = set["project"]["private"].as_array() {
-                    let words: Vec<&str> = private.iter().filter_map(Value::as_str).collect();
-                    text.push_str(&match words.is_empty() {
-                        true => "\nNo private words.".to_owned(),
-                        false => format!("\nPrivate words: {}.", words.join(", ")),
-                    });
-                }
                 if let Some(writer) = set["writer"].as_object() {
                     text.push_str(&format!("\nThe memory writer: {}.", writer_line(writer)));
                 }
@@ -567,7 +542,6 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
         }
         MemoryAction::Write {
             project,
-            global,
             bot,
             kind,
             title,
@@ -579,10 +553,9 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             json,
         } => {
             let mut params = json!({
-                "scope": match (global, &bot) {
-                    (true, _) => "global",
-                    (false, Some(_)) => "bot",
-                    (false, None) => "project",
+                "scope": match &bot {
+                    Some(_) => "bot",
+                    None => "project",
                 },
                 "type": kind,
                 "title": title,
@@ -642,27 +615,24 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
         MemoryAction::Move {
             id,
             project,
-            global,
             to_bot,
             json,
         } => {
             let mut client = client()?;
-            let params = match (global, to_bot.as_deref()) {
-                (true, _) => json!({"id": id, "scope": "global"}),
-                (false, Some(named)) => {
+            let params = match to_bot.as_deref() {
+                Some(named) => {
                     let (bot, machine) = bot_of(&mut client, named)?;
                     client = on(paths, client, machine)?;
                     json!({"id": id, "scope": "bot", "bot": bot})
                 }
-                (false, None) => json!({"id": id, "scope": "project", "project": project}),
+                None => json!({"id": id, "scope": "project", "project": project}),
             };
             let moved = client.request("memory.move", params)?;
             say(json, &moved, || {
                 let entry = &moved["entry"];
-                let place = match (entry["project"].as_str(), &to_bot) {
-                    (Some(project), _) => format!("project {project}"),
-                    (None, Some(named)) => format!("the memory of {named}"),
-                    (None, None) => "the global entries".to_owned(),
+                let place = match &to_bot {
+                    Some(named) => format!("the memory of {named}"),
+                    None => format!("project {}", entry["project"].as_str().unwrap_or_default()),
                 };
                 format!(
                     "{id} is {} in {place}.",
@@ -697,7 +667,6 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             name,
             when,
             writers,
-            scopes,
             fields,
             retire,
             json,
@@ -708,9 +677,6 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                     let mut params = json!({"name": name, "when": when});
                     if let Some(writers) = writers {
                         params["writers"] = json!(writers);
-                    }
-                    if let Some(scopes) = scopes {
-                        params["scopes"] = json!(scopes);
                     }
                     if !fields.is_empty() {
                         params["fields"] = Value::Array(
@@ -844,7 +810,6 @@ fn fields_of(items: &[String]) -> Result<Value> {
 fn type_line(kind: &Value) -> String {
     let mut marks = vec![
         kind["writers"].as_str().unwrap_or_default().to_owned(),
-        kind["scopes"].as_str().unwrap_or_default().to_owned(),
         format!("by {}", kind["by"].as_str().unwrap_or_default()),
     ];
     if kind["retired"] == true {

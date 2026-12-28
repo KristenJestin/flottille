@@ -750,17 +750,16 @@ for, its next steps. No types. The user can read it and never has to.
 
 ## Its memory
 
-Three kinds of memory, each with one role (`docs/memory.md`, "A bot's memory"): a project's, shared
-by the project's sessions and bots; the global memory, read by every session and every bot; and
+Two kinds of memory, each with one role (`docs/memory.md`, "A bot's memory"): a project's, shared
+by the project's sessions and bots; and
 **its own**, how it works for the user, which only it reads. Its notes go to its own memory, even
-those that name a project (only what holds for the user anywhere may go to the global one); nothing
+those that name a project or are about the user; nothing
 of its notes is filed into a project's memory, and the memory writer judges a duplicate against its
 own memory alone. Its Memory page says what is pending: its notes waiting to be filed, why when a
 batch failed, and File now, which files every note waiting. It recalls from the projects of its
-scope, the global memory and its own; its notes are not counted (#2123); its digest is
-built when it is made and again at each new session, and holds durable facts only: the user's preferences, its own memory
-whole, the decisions, lessons, conventions and answers of the projects of its scope, the global
-memory's, never the records of events (`docs/memory.md`, "A bot's memory"). It is the bot's
+scope and its own; its notes are not counted (#2123); its digest is
+built when it is made and again at each new session, and holds durable facts only: its own memory
+whole, the decisions, lessons, conventions and answers of the projects of its scope, never the records of events (`docs/memory.md`, "A bot's memory"). It is the bot's
 work: its page shows it, folded under `Its memory, as it was given`, with Show its work or in the
 stretch See its work unfolds, never between its messages. Its notebook is not memory. Removing the bot removes its own
 memory.

@@ -200,7 +200,7 @@ mod tests {
         assert_eq!(outcomes["N-3"].said(), "dropped: a plan");
         assert_eq!(outcomes["N-4"].entry(), Some("G-ABCDEFGH"));
         assert_eq!(outcomes.len(), 4, "{outcomes:?}");
-        // The project's entries, read after, do not name a global one: it stays.
+        // The project's entries, read after, do not name a bot's: it stays.
         let then = Then::Entries { asked: 1 };
         let entries = json!({"entries": []});
         assert!(!apply(&mut outcomes, &mut ended, "s1", then, 1, &entries));
