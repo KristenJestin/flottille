@@ -155,19 +155,26 @@ pub fn text(questions: &[Question]) -> String {
 /// options chosen on one line, the words after). A question without options asked alone is
 /// answered by the words alone, as a message of the user always answered it.
 pub fn message(questions: &[Question], answers: &[Answer]) -> String {
-    let said = |answer: &Answer| {
-        let mut lines = Vec::new();
-        if !answer.choices.is_empty() {
-            lines.push(answer.choices.join(", "));
-        }
-        if !answer.text.trim().is_empty() {
-            lines.push(answer.text.trim().to_owned());
-        }
-        lines.join("\n")
-    };
     if plain(questions) {
         return answers.first().map(said).unwrap_or_default();
     }
+    quoted(questions, answers)
+}
+
+/// What the user chose and wrote, as the agent reads it.
+fn said(answer: &Answer) -> String {
+    let mut lines = Vec::new();
+    if !answer.choices.is_empty() {
+        lines.push(answer.choices.join(", "));
+    }
+    if !answer.text.trim().is_empty() {
+        lines.push(answer.text.trim().to_owned());
+    }
+    lines.join("\n")
+}
+
+/// [`message`], each question quoted, one in words alone too: for a session that did not ask it.
+pub fn quoted(questions: &[Question], answers: &[Answer]) -> String {
     questions
         .iter()
         .zip(answers)

@@ -8,19 +8,20 @@ use crate::glyphs;
 use crate::sight::in_sight;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
+use std::f32::consts::FRAC_PI_2;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, PANEL};
 use gpui_design_system::{
-    Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, ReorderGroup, Reorderable,
-    TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette, presence, presence_of,
-    section_label, space, tipped, tipped_when_cut, tree_children,
+    Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, Progress, ReorderGroup,
+    Reorderable, TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette, presence,
+    presence_of, section_label, space, tipped, tipped_when_cut, tree_children, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, TestSupportExt as _, WeakEntity, Window, div, px,
+    Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 
 use crate::end_led::{self, LedEnd};
@@ -31,7 +32,7 @@ use crate::session::end_sentence;
 use crate::session_link::PullRequest;
 use crate::shell::{Selection, Shell};
 use flottille_core::leads::{Kind, Part};
-use flottille_protocol::usage_limits::AccountLine;
+use flottille_protocol::usage_limits::{AccountLine, Room};
 
 /// The levels of Flottille's left tree: what a row stands for, drawn with the parts of the tree
 /// the kit has: a project is a first-level row, a session a plain row.
@@ -603,6 +604,8 @@ pub struct Sidebar {
     /// The usage limits several wait on, each one line for them all.
     limits: Vec<AccountLine>,
     limit_list: Listing<AccountLine>,
+    /// The lines unfolded to the usage of every account, by their key.
+    limits_open: HashSet<String>,
 }
 
 impl Sidebar {
@@ -629,6 +632,7 @@ impl Sidebar {
             loading: true,
             limits: Vec::new(),
             limit_list: Listing::default(),
+            limits_open: HashSet::new(),
         }
     }
 
@@ -637,21 +641,29 @@ impl Sidebar {
     }
 
     pub fn set_limits(&mut self, limits: Vec<AccountLine>, cx: &mut Context<Self>) {
+        self.limits_open
+            .retain(|key| limits.iter().any(|line| &line.key == key));
         self.limits = limits;
         cx.notify();
     }
 
     /// The lines of the usage limits several wait on, each unfolding as a second one waits and
     /// folding away as they go.
-    fn limit_lines(&mut self, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
+    fn limit_lines(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui_kit::AnyElement> {
         let now = cx.background_executor().now();
         let lines = self.limits.iter();
         let lines = lines.map(|line| (line.key.clone(), line.clone()));
         self.limit_list
             .sync(lines.collect::<Vec<_>>(), now, cx.reduce_motion());
         let p = palette(cx);
-        let rows = self.limit_list.rows().map(|row| {
+        let mut drawn = Vec::new();
+        for row in self.limit_list.rows() {
             let line = &row.value;
+            let open = self.limits_open.contains(row.key);
             let part =
                 |part: &str| ElementId::Name(format!("limit-line-{part}-{}", row.key).into());
             let said = format!("{}: {}, {}", line.title, line.who, line.when);
@@ -671,8 +683,55 @@ impl Sidebar {
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(SharedString::from(line.title.clone()));
+            // Where there is room left: one line and its bar for each account.
+            let places = line.places.iter().map(|place| {
+                let of = format!("{}-{}", place.provider, place.account);
+                let used = place.used_said();
+                div()
+                    .id(part(&format!("place-{of}")))
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .text_size(px(12.))
+                    .text_color(p.mute)
+                    .reads(format!("{}: {used}", place.title))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap(space::SM)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(place.title.clone())),
+                            )
+                            .child(div().flex_none().child(SharedString::from(used))),
+                    )
+                    .children(place.used.map(|used| {
+                        Progress::new(part(&format!("used-{of}")), used as f32 / 100.)
+                            .label(format!("{} used", place.title))
+                    }))
+                    .test_support()
+            });
+            let places = presence(
+                part("places"),
+                open,
+                div()
+                    .pt(space::SM)
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .children(places),
+            );
+            let turned = turning(part("chevron"), open, window, cx);
+            let key = row.key.to_owned();
             let card = div()
                 .id(part("card"))
+                .cursor_pointer()
+                .aria_expanded(open)
                 .px(space::MD)
                 .py(space::SM)
                 .flex()
@@ -680,8 +739,13 @@ impl Sidebar {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(mix(p.line, p.pend, 0.3))
-                .bg(mix(p.side, p.pend, 0.07))
-                .reads(said)
+                .aria_label(SharedString::from(said))
+                .presses(cx.listener(move |this, _, _, cx| {
+                    if !this.limits_open.remove(&key) {
+                        this.limits_open.insert(key.clone());
+                    }
+                    cx.notify();
+                }))
                 .child(
                     div().flex_none().h(px(20.)).flex().items_center().child(
                         gpui_design_system::icon(Icon::Clock)
@@ -693,16 +757,33 @@ impl Sidebar {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(title)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(space::SM)
+                                .child(title.min_w_0())
+                                .child(
+                                    gpui_design_system::icon(Icon::Chevron)
+                                        .size(px(12.))
+                                        .flex_none()
+                                        .text_color(p.faint)
+                                        .with_transformation(Transformation::rotate(radians(
+                                            -FRAC_PI_2 * turned,
+                                        ))),
+                                ),
+                        )
                         .child(small(part("who"), &line.who))
-                        .child(small(part("when"), &line.when)),
-                )
-                .test_support();
+                        .child(small(part("when"), &line.when))
+                        .child(places),
+                );
+            let card = hoverable(card, move |d, t| d.bg(mix(p.side, p.pend, 0.07 + 0.05 * t)));
             // The space under it folds away with it.
             let card = div().pb(space::SM).child(card);
-            Item::new(part("item"), row.placement, card).into_any_element()
-        });
-        rows.collect()
+            drawn.push(Item::new(part("item"), row.placement, card).into_any_element());
+        }
+        drawn
     }
 
     /// The projects' rows as the user arranged them.
@@ -1158,7 +1239,7 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         // Shown by machine, the projects' list folds away and the machines' sections come in, and
         // back.
@@ -1168,7 +1249,7 @@ impl Render for Sidebar {
             false => &[],
         };
         let sections = framed(&mut self.section_list, sectioned, "tree-machine", cx);
-        let limits = self.limit_lines(cx);
+        let limits = self.limit_lines(window, cx);
         let arrange = self.arrange.clone();
         let shell = self.shell.clone();
         let adds = self.shell.clone();
@@ -2189,6 +2270,9 @@ pub struct SessionRow {
     actions: Actions,
     /// The agent that started it, while it is not detached: its menu offers "Detach from …".
     detach: Option<SharedString>,
+    /// Where its session may run, and whether it waits at its usage limit, as its menu offers them.
+    places: Vec<Room>,
+    waits_at_limit: bool,
     /// The user keeps it open: a pin follows its title, and its menu's switch is on.
     pinned: bool,
     menu: Option<(Entity<Menu>, Subscription)>,
@@ -2254,6 +2338,8 @@ impl SessionRow {
             pull_shown: None,
             actions: Actions::None,
             detach: None,
+            places: Vec::new(),
+            waits_at_limit: false,
             pinned: false,
             menu: None,
             own: None,
@@ -2477,12 +2563,14 @@ impl SessionRow {
 
     /// What the row's menu offers: End session for a session that lives, and "Detach from …"
     /// while an agent that started it (`detach`) still has it; Resume for an ended one whose
-    /// agent can resume; nothing else.
+    /// agent can resume; nothing else. A session that lives may go on on each of its `places`, at
+    /// once when it `waits` at its usage limit.
     pub fn set_actions(
         &mut self,
         ended: bool,
         resumable: bool,
         detach: Option<&str>,
+        (places, waits): (&[Room], bool),
         cx: &mut Context<Self>,
     ) {
         let actions = match (ended, resumable) {
@@ -2491,12 +2579,21 @@ impl SessionRow {
             (true, false) => Actions::None,
         };
         let detach = detach.filter(|_| actions == Actions::End);
-        if self.actions == actions && self.detach.as_deref() == detach {
+        let places = if actions == Actions::End { places } else { &[] };
+        let same = self.actions == actions && self.detach.as_deref() == detach;
+        // One that is open keeps the places it opened with.
+        let open = self
+            .menu
+            .as_ref()
+            .is_some_and(|(menu, _)| menu.read(cx).is_open());
+        if same && (open || (&self.places[..], self.waits_at_limit) == (places, waits)) {
             return;
         }
+        (self.places, self.waits_at_limit) = (places.to_vec(), waits);
         self.actions = actions;
         self.detach = detach.map(|by| SharedString::from(by.to_owned()));
         let detach = self.detach.clone();
+        let places = self.places.clone();
         let pinned = self.pinned;
         // A session another machine lists is renamed there, never from its light row.
         let renamed = self.elsewhere.is_none();
@@ -2535,6 +2632,16 @@ impl SessionRow {
                                     .ok();
                             },
                         );
+                    }
+                    {
+                        let (shell, row) = (shell.clone(), id.clone());
+                        let prefix = format!("session-{id}");
+                        let goes = move |place: &Room, cx: &mut App| {
+                            shell
+                                .update(cx, |shell, cx| shell.go_on_of(&row, place, cx))
+                                .ok();
+                        };
+                        menu = crate::limit_bar::place_entries(menu, &prefix, &places, waits, goes);
                     }
                     if let Some(by) = detach {
                         let (shell, id) = (shell.clone(), id.clone());

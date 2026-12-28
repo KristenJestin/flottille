@@ -14,17 +14,22 @@ import org.flottille.core.ffi.AttachedFile
 import org.flottille.core.ffi.Batch
 import org.flottille.core.ffi.Core
 import org.flottille.core.ffi.Listener
+import org.flottille.core.ffi.LimitAct as LimitActIn
 import org.flottille.core.ffi.Moment
+import org.flottille.core.ffi.Offsets
 import org.flottille.core.ffi.Picture
 import org.flottille.core.ffi.Quote
 import org.flottille.core.ffi.Reply
+import org.flottille.core.ffi.RoomView
 import org.flottille.core.ffi.Sealer
 import org.flottille.core.ffi.ViewState
 import org.flottille.core.ffi.addressIsLocal as addressIsLocalIn
 import org.flottille.core.ffi.hubCard as hubCardOf
 import org.flottille.core.ffi.keepPanics as keepPanicsIn
 import org.flottille.core.ffi.lastPanic as lastPanicIn
+import org.flottille.core.ffi.limitBarSaid as limitBarSaidIn
 import org.flottille.core.ffi.limitSaid as limitSaidIn
+import org.flottille.core.ffi.limitsSaid as limitsSaidIn
 import org.flottille.core.ffi.listenSaid as listenSaidIn
 import org.flottille.core.ffi.timeBetween as timeBetweenIn
 import org.flottille.core.ffi.timeSaid as timeSaidIn
@@ -189,6 +194,23 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     /** Pins the root session, never closed for inactivity, or unpins it. */
     suspend fun pin(machine: String, agent: String, pinned: Boolean) = core.pin(machine, agent, pinned)
 
+    /** Whether a session or a bot at its usage limit goes on by itself at the reset. */
+    suspend fun quotaResume(machine: String, agent: String, resume: Boolean) = core.quotaResume(machine, agent, resume)
+
+    /** It tries at once. */
+    suspend fun quotaTry(machine: String, agent: String) = core.quotaTry(machine, agent)
+
+    /** The session goes on on `room`; what is said of it when it is not at once. */
+    suspend fun goOn(machine: String, agent: String, room: Room): String? =
+        core.goOn(machine, agent, RoomView(room.provider, room.account, room.title, room.used, room.percent?.toUInt(), room.label, room.detail))
+
+    /** What came for a session or a bot while it waits at its usage limit. */
+    suspend fun waiting(machine: String, agent: String, now: Long, zone: ZoneId, twelve: Boolean): List<WaitingThing> =
+        core.waiting(machine, agent, now.toULong(), twelve, offsets(zone)).map { WaitingThing(it.id, it.who, it.said, it.`when`) }
+
+    /** The line of a limit near is closed, on the page followed. */
+    fun closeLimit() = core.closeLimit()
+
     /** The bytes of a picture of the conversation. */
     suspend fun image(machine: String, agent: String, name: String): ByteArray = core.image(machine, agent, name)
 
@@ -234,6 +256,39 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
                 org.flottille.core.ffi.LimitKept(kept.refused, kept.at.toULong(), kept.ended?.toULong(), kept.resumed, kept.sentence),
                 moment(kept.at, zone), kept.ended?.let { moment(it, zone) }, moment(now, zone), twelve,
             )
+
+        internal fun room(room: RoomView) = Room(room.provider, room.account, room.title, room.used, room.percent?.toInt(), room.label, room.detail)
+
+        private fun offsets(zone: ZoneId) = object : Offsets {
+            override fun at(ms: ULong): Int = zone.rules.getOffset(Instant.ofEpochMilli(ms.toLong())).totalSeconds
+        }
+
+        /** What the bar of a usage limit says at [now]. */
+        fun limitBarSaid(bar: String, whom: String, now: Long, zone: ZoneId, twelve: Boolean): LimitBarSaid? =
+            limitBarSaidIn(bar, whom, now.toULong(), twelve, offsets(zone))?.let { said ->
+                LimitBarSaid(
+                    said.title, said.detail,
+                    when (said.act) {
+                        LimitActIn.RESUME -> LimitAct.Resume
+                        LimitActIn.DONT_RESUME -> LimitAct.DontResume
+                        LimitActIn.TRY -> LimitAct.Try
+                        LimitActIn.CLOSE -> LimitAct.Close
+                        null -> null
+                    },
+                    said.button, said.enabled, said.quiet, said.over, said.trying, said.waiting,
+                )
+            }
+
+        /** What the list says at [now] of the usage limits [waiters] wait on. */
+        fun limitsSaid(waiters: List<LimitWaiter>, now: Long, zone: ZoneId, twelve: Boolean): LimitsSaid =
+            limitsSaidIn(
+                waiters.map { org.flottille.core.ffi.LimitWaiter(it.id, it.wait, it.bot) }, now.toULong(), twelve, offsets(zone),
+            ).let { said ->
+                LimitsSaid(
+                    said.lines.map { LimitLine(it.key, it.title, it.who, it.`when`, it.rooms.map(::room)) },
+                    said.rows.map { LimitRow(it.id, it.said, it.whole) },
+                )
+            }
 
         /** What the row of a subscription says at [now]. */
         fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid =

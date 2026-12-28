@@ -26,7 +26,7 @@ use std::time::Duration;
 use flottille_core::agent::{Agent, AgentState};
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
-use flottille_core::store::now_ms;
+use flottille_core::store::{Next, now_ms};
 use serde_json::{Value, json};
 
 use crate::agents::{self, Order};
@@ -1039,6 +1039,10 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
 
 /// Whether Flottille compacts the agent by itself now.
 fn due(daemon: &Daemon, agent: &str) -> bool {
+    // About to run on another account, its new session is given a summary of its own.
+    if agents::to_come(daemon, agent).is_some() {
+        return false;
+    }
     let Ok(settings) = settings(daemon) else {
         return false;
     };
@@ -1216,6 +1220,7 @@ pub fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64) {
         && queued.is_empty()
         && inside_margin(&settings, expires, now)
         && !crate::quota::limited(daemon, agent)
+        && agents::to_come(daemon, &agent.id).is_none()
     {
         start(daemon, &agent.id);
         return;
@@ -1608,7 +1613,7 @@ async fn run(daemon: Arc<Daemon>, agent: String) {
     let started = std::time::Instant::now();
     let used = usage(&daemon, &agent).map(|(used, _)| used);
     say_started(&daemon, &agent, "compactor", used.unwrap_or(0));
-    let outcome = match tokio::time::timeout(timeout(), compact(&daemon, &agent)).await {
+    let outcome = match tokio::time::timeout(timeout(), compact(&daemon, &agent, None)).await {
         Ok(outcome) => outcome,
         Err(_) => Err(format!(
             "the compaction model did not answer within {} seconds",
@@ -1669,9 +1674,15 @@ pub fn take_over(daemon: &Daemon, agent: &str) -> bool {
 
 /// The summary of the agent's conversation for the new session `take_over` started a compaction
 /// for, masked; None when the compactor failed, which is said and ends the compaction.
-pub async fn summary(daemon: &Arc<Daemon>, agent: &str) -> Option<Compacted> {
+/// Written where the agent goes (`to`), with what masks the secrets of its place, when the
+/// compactor's own account is at its usage limit.
+pub async fn summary(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    to: Option<(&Next, &crate::mcp::Masks)>,
+) -> Option<Compacted> {
     let used = usage(daemon, agent).map(|(used, _)| used);
-    let failed = match tokio::time::timeout(timeout(), compact(daemon, agent)).await {
+    let failed = match tokio::time::timeout(timeout(), compact(daemon, agent, to)).await {
         Ok(Ok(mut compacted)) => {
             let summary = compacted.summary.take().unwrap_or_default();
             compacted.summary = Some(flottille_core::secrets::mask(
@@ -1697,6 +1708,19 @@ pub async fn summary(daemon: &Arc<Daemon>, agent: &str) -> Option<Compacted> {
     None
 }
 
+/// The new session a summary was asked for (`agents::fresh`) does not start, for `why`: the user chose
+/// otherwise meanwhile, or it cannot run. Nothing failed: `given_up` says so.
+pub fn unused(daemon: &Daemon, agent: &str, why: &str) {
+    over(daemon, agent);
+    agents::record(
+        daemon,
+        agent,
+        "agent.compaction_failed",
+        json!({"reason": why, "used": null, "given_up": true}),
+        false,
+    );
+}
+
 /// The new session a summary was written for (`agents::fresh`) started from `body`: the
 /// compaction is over, said with what it came to.
 pub fn renewed(daemon: &Daemon, agent: &str, compacted: &Compacted, body: &str) {
@@ -1713,8 +1737,14 @@ pub fn renewed(daemon: &Daemon, agent: &str, compacted: &Compacted, body: &str) 
 }
 
 /// The summary: the compactor given the transcript since the last compaction, the previous
-/// summary and what only Flottille knows, then checked.
-async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String> {
+/// summary and what only Flottille knows, then checked. For an agent that goes somewhere else
+/// (`to`), masked of the secrets of its place, and asked there when the compactor's own account has
+/// no room.
+async fn compact(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    to: Option<(&Next, &crate::mcp::Masks)>,
+) -> Result<Compacted, String> {
     let settings = settings(daemon).map_err(|failure| failure.message)?;
     let compactor = settings
         .compactor
@@ -1728,12 +1758,28 @@ async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String>
     let transcript = read.transcript();
     let before = usage(daemon, agent).map_or(0, |(used, _)| used);
     let previous = read.previous.as_deref();
-    let prompt = prompt(previous, &state(daemon, &found, true), &transcript);
-    let model = Model {
+    let mut prompt = prompt(previous, &state(daemon, &found, true), &transcript);
+    let mut model = Model {
         provider: &compactor.provider,
         model: compactor.model.as_deref(),
         effort: compactor.effort.as_deref(),
+        account: None,
     };
+    if let Some((next, masks)) = to {
+        prompt = masks.text(&prompt);
+        let own = crate::accounts::counted(
+            &compactor.provider,
+            crate::accounts::active_name().as_deref(),
+        );
+        if crate::quota::spent(daemon, &compactor.provider, &own, compactor.model.as_ref()) {
+            let there = next.provider.as_deref().unwrap_or(&found.provider);
+            // Its model is its provider's alone.
+            if there != compactor.provider {
+                (model.provider, model.model, model.effort) = (there, None, None);
+            }
+            model.account = Some(next.account.as_str()).filter(|account| !account.is_empty());
+        }
+    }
     let session = crate::tree::root_of(daemon, &found.id);
     let review = judge::review_of(daemon, &found.id);
     let counted = judge::Counted {
@@ -1790,20 +1836,20 @@ pub fn check(summary: &str, stop: &str, tool: bool, replaced: usize) -> Result<(
     Ok(())
 }
 
-/// What the agent's events since Flottille last compacted it say: the summary that compaction
-/// wrote, and the conversation since.
+/// What the agent's events say: the last summary Flottille's compactions wrote, and the
+/// conversation, before it and since.
+#[derive(Default)]
 struct Read {
     previous: Option<String>,
     /// Each message `(who, text)`, or a line of a tool call (`who` empty), oldest first.
     entries: Vec<(&'static str, String)>,
+    /// The first of them that `previous` does not hold.
+    since: usize,
 }
 
 impl Read {
     fn of(daemon: &Daemon, agent: &str) -> Result<Read, String> {
-        let mut read = Read {
-            previous: None,
-            entries: Vec::new(),
-        };
+        let mut read = Read::default();
         let mut after = 0;
         loop {
             let page: Vec<Event> = daemon
@@ -1814,31 +1860,47 @@ impl Read {
             };
             after = last.seq;
             for event in &page {
-                read.take(event);
+                match started_with(event) {
+                    // The new session's first prompt holds the summary and the messages kept: they
+                    // are the previous summary's, not news. What else it was given is.
+                    Some(ids) => {
+                        let news = ids.iter().filter(|id| !starts_a_session(agent, id));
+                        for id in news {
+                            if let Ok(Some(given)) = daemon.read(|store| store.delivery(id)) {
+                                let text = format!("[flottille:{}]\n{}", given.kind, given.body);
+                                read.entries.push(("to the agent", text));
+                            }
+                        }
+                    }
+                    None => read.take(event),
+                }
             }
         }
         Ok(read)
+    }
+
+    /// Whether the agent said, did or was told something since its last summary.
+    fn has_news(&self) -> bool {
+        self.entries.len() > self.since
     }
 
     fn take(&mut self, event: &Event) {
         let data = &event.data;
         let text = |key: &str| data[key].as_str().unwrap_or_default().to_owned();
         match event.name.as_str() {
+            // One whose summary is missing leaves the one before, and what it does not hold.
             "agent.compacted" if data["by"] == "flottille" => {
-                self.previous = Some(text("summary"));
-                self.entries.clear();
+                if let Some(summary) = data["summary"].as_str().filter(|text| !text.is_empty()) {
+                    self.previous = Some(summary.to_owned());
+                    self.since = self.entries.len();
+                }
             }
             // A bot's turn of its compaction's: its memory, not its conversation.
             _ if data["quiet"] == true => {}
-            // The new session's first prompt holds the summary and the messages kept: they are
-            // the previous summary's, not news.
-            "agent.prompted"
-                if data["deliveries"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(is_resume)) => {}
             "agent.prompted" => self.entries.push(("to the agent", text("text"))),
             // A message streamed in pieces is one.
-            "agent.message" => match self.entries.last_mut() {
+            // Never with one the last summary holds: a new session's first words are news.
+            "agent.message" => match self.entries[self.since..].last_mut() {
                 Some((who, said)) if *who == "the agent" => said.push_str(&text("text")),
                 _ => self.entries.push(("the agent", text("text"))),
             },
@@ -1866,10 +1928,10 @@ impl Read {
         }
     }
 
-    /// The conversation as text: each message under who said it, each tool call on its line.
+    /// The conversation since the last summary as text: each message under who said it, each tool
+    /// call on its line.
     fn transcript(&self) -> String {
-        let shown: Vec<String> = self
-            .entries
+        let shown: Vec<String> = self.entries[self.since..]
             .iter()
             .map(|(who, text)| match *who {
                 "" => text.clone(),
@@ -1879,14 +1941,30 @@ impl Read {
         shown.join("\n\n")
     }
 
-    /// The messages, without the tool calls: what is kept word for word.
-    fn messages(&self) -> impl DoubleEndedIterator<Item = &(&'static str, String)> {
-        self.entries.iter().filter(|(who, _)| !who.is_empty())
+    /// The messages since the entry `from`, without the tool calls: what is kept word for word.
+    fn messages(&self, from: usize) -> impl DoubleEndedIterator<Item = &(&'static str, String)> {
+        self.entries[from..]
+            .iter()
+            .filter(|(who, _)| !who.is_empty())
     }
 }
 
-fn is_resume(id: &Value) -> bool {
-    id.as_str().is_some_and(|id| id.starts_with("resume-"))
+/// The ids of what `event` gave the agent, when it is a prompt that tells a session what came before
+/// it.
+fn started_with(event: &Event) -> Option<Vec<&str>> {
+    let ids = event.data["deliveries"].as_array()?;
+    let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
+    let starts = event.name == "agent.prompted"
+        && event.data["quiet"] != true
+        && ids.iter().any(|id| id.starts_with("resume-"));
+    starts.then_some(ids)
+}
+
+/// Whether the delivery `id` only has a session of `agent` start from what is known already.
+fn starts_a_session(agent: &str, id: &str) -> bool {
+    id.starts_with("resume-")
+        || id.starts_with(&format!("brief-{agent}-"))
+        || crate::memory::digest::is_digest(agent, id)
 }
 
 /// A tool's input or result as the compactor sees it: its first characters, and how many more.
@@ -2109,51 +2187,92 @@ fn last_user_message(daemon: &Daemon, agent: &str) -> Option<String> {
 /// The new session's word after its first message when the compactor wrote the summary.
 fn compactor_body(daemon: &Daemon, agent: &str, summary: &str, kept: u64) -> String {
     body(
-        daemon,
-        agent,
         "Your conversation was compacted by Flottille: this new session starts from its first \
          message (above), a summary of what came before, and your latest messages as they were.",
         Some(summary),
-        kept,
+        &latest(daemon, agent, kept),
     )
 }
 
 /// The word after its first message of a new session that replaces one that could not go on
 /// (`reason`): the summary when there is one, and the latest messages.
+///
+/// With none made, or one refused, the last one stands, with what it was kept with word for word and
+/// what came since. Whether there is one, with the word itself.
 pub fn fresh_body(
     daemon: &Daemon,
     agent: &str,
     reason: &str,
     summary: Option<&str>,
     kept: u64,
-) -> String {
+) -> (String, bool) {
+    let read = Read::of(daemon, agent).unwrap_or_default();
+    let from = if summary.is_some() { read.since } else { 0 };
+    let latest = latest_in(&read, from, kept);
+    let summary = summary.or(read.previous.as_deref());
     let from = match summary {
         Some(_) => ", a summary of what came before, and your latest messages as they were",
         None => " and your latest messages as they were",
     };
-    body(
-        daemon,
-        agent,
-        &format!(
-            "Flottille started you again in a new session: {reason}. It starts from its first \
-             message (above){from}."
-        ),
-        summary,
-        kept,
+    let opening = format!(
+        "Flottille started you again in a new session: {reason}. It starts from its first \
+         message (above){from}."
+    );
+    (body(&opening, summary, &latest), summary.is_some())
+}
+
+/// What the agent asked and nobody answered yet, for its new session, which still waits on it; empty
+/// when it asked nothing.
+pub fn questions_open(daemon: &Daemon, agent: &str) -> String {
+    let asked = |to: &str| {
+        let open = tree::unanswered_to(daemon, agent, to).unwrap_or_default();
+        let lines = open.into_iter().flat_map(|asked| {
+            let seq = asked["seq"].as_u64().unwrap_or_default();
+            let questions = flottille_core::question::of(&asked);
+            questions.into_iter().map(move |q| (seq, q))
+        });
+        let lines = lines.map(|(seq, q)| {
+            let choices: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
+            let choices = match choices.is_empty() {
+                true => String::new(),
+                false => format!(" ({})", choices.join(" / ")),
+            };
+            format!(
+                "- question #{seq}, to the {to}: {}{choices}",
+                escaped(&q.question)
+            )
+        });
+        lines.collect::<Vec<String>>()
+    };
+    let lines = [asked("user"), asked("pilot")].concat();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nYou asked this and wait for the answer, which comes to you: do not ask it again.\n{}",
+        lines.join("\n")
     )
+}
+
+/// Whether the agent said, did or was told something its last summary does not hold, or has none: a
+/// summary is worth asking for.
+pub fn has_news(daemon: &Daemon, agent: &str) -> bool {
+    Read::of(daemon, agent).is_ok_and(|read| read.previous.is_none() || read.has_news())
 }
 
 /// The agent's latest messages since its last compaction, each under who said it, oldest first,
 /// as many as fit in `kept` tokens.
 fn latest(daemon: &Daemon, agent: &str, kept: u64) -> Vec<String> {
-    let read = Read::of(daemon, agent).unwrap_or(Read {
-        previous: None,
-        entries: Vec::new(),
-    });
+    let read = Read::of(daemon, agent).unwrap_or_default();
+    latest_in(&read, read.since, kept)
+}
+
+/// [`latest`], of the entries `read` from the one `from`.
+fn latest_in(read: &Read, from: usize, kept: u64) -> Vec<String> {
     let room = kept as usize * CHARS_PER_TOKEN;
     let mut used = 0;
     let mut latest = Vec::new();
-    for (who, text) in read.messages().rev() {
+    for (who, text) in read.messages(from).rev() {
         used += text.len();
         if used > room {
             break;
@@ -2164,10 +2283,9 @@ fn latest(daemon: &Daemon, agent: &str, kept: u64) -> Vec<String> {
     latest
 }
 
-/// `opening`, the summary framed as data when there is one, then the latest messages word for
-/// word, oldest first, as many as fit in `kept` tokens.
-fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept: u64) -> String {
-    let latest = latest(daemon, agent, kept);
+/// `opening`, the summary framed as data when there is one, then the `latest` messages word for
+/// word, oldest first.
+fn body(opening: &str, summary: Option<&str>, latest: &[String]) -> String {
     let mut body = opening.to_owned();
     if let Some(summary) = summary {
         body.push_str(&format!(

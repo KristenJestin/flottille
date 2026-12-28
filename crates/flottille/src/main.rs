@@ -111,6 +111,7 @@ mod phone;
 mod pictures;
 mod pilot;
 mod place;
+mod places;
 mod posts;
 mod presence;
 mod program;

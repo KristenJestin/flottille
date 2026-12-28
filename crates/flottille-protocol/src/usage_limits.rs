@@ -1,7 +1,9 @@
 //! What a usage limit says to the user (`docs/design.md` §5.9): the bar over the composer, the row
 //! of a session or of a bot, the line of an account several of them wait on, and the moment kept in
-//! the conversation. One rule and the same words for every client, each giving its own clock.
+//! the conversation. One rule and the same words for every client, each giving its own clock. What the
+//! bar says and when is [`crate::limit_bar`]'s.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::message_times::{Moment, clock, day_and_month, weekday};
@@ -21,6 +23,12 @@ pub const TRYING: &str = "trying…";
 pub const DONT_RESUME: &str = "Don't resume";
 pub const RESUME: &str = "Resume at the reset";
 pub const TRY_NOW: &str = "Try now";
+/// What a refusal of another account or provider says.
+pub const NOT_CONTINUED: &str = "Not continued there";
+pub const WAITING_UNREAD: &str = "What waits was not read";
+/// What leads the toast of a choice, or of a try, the daemon refused.
+pub const NOT_CHOSEN: &str = "The resume at the reset was not changed";
+pub const NOT_TRIED: &str = "Not tried";
 /// Under a message of the user's the provider refused.
 pub const MESSAGE_WAITS: &str = "Waits for the reset";
 const UNKNOWN: &str = "reset time unknown";
@@ -99,7 +107,7 @@ pub fn sentence(words: &str) -> Option<String> {
 }
 
 /// A session's or a bot's wait for its account's usage limit to be over (`quota`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Wait {
     /// When it resets; `None` when it is not known.
     pub reset_at: Option<u64>,
@@ -119,8 +127,164 @@ pub struct Wait {
     pub again_at: Option<u64>,
     /// How many things came for it meanwhile, the user's own messages aside.
     pub waiting: u64,
+    /// Its machine takes a try (`agent.quota_try`): one of before 0.7.7, which counts nothing that
+    /// waits, knows none.
+    #[serde(default)]
+    pub tries: bool,
     /// It is a bot's, whose settings have another account to offer.
+    #[serde(default)]
     pub other_accounts: bool,
+    /// Where it is about to go on, while its new session is prepared.
+    #[serde(default)]
+    pub continuing: Option<String>,
+    /// Where it may run, as its line says it ([`Wait::of_line`]).
+    #[serde(default)]
+    pub places: Vec<Room>,
+}
+
+/// An account or a provider a session may run on (`places` of its line): how much of it is used, and
+/// whether the session may go there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Room {
+    pub provider: String,
+    /// Empty for a provider that has one.
+    pub account: String,
+    /// `Claude · home`, `Codex`.
+    pub title: String,
+    /// In percent, of its most used window; `None` until a session on it said it.
+    pub used: Option<u64>,
+    /// The session runs there.
+    pub runs: bool,
+    /// The session goes there with its next turn.
+    pub next: bool,
+    /// Why it does not go there yet: `not signed in`, `not ready`, `removed`.
+    #[serde(default)]
+    pub waits: Option<String>,
+    pub continues: bool,
+}
+
+impl Room {
+    /// The places of the session of `line`, the one it is on first: empty while there is no choice,
+    /// and for a machine of before, which says none.
+    pub fn list(line: &Value) -> Vec<Room> {
+        let places = line["places"].as_array().into_iter().flatten();
+        let text = |place: &Value, key: &str| text_of(&place[key]).unwrap_or_default();
+        places
+            .map(|place| Room {
+                provider: text(place, "provider"),
+                account: text(place, "account"),
+                title: text(place, "title"),
+                used: place["used"].as_u64().map(|used| used.min(100)),
+                runs: place["runs"] == true,
+                next: place["next"] == true,
+                waits: text_of(&place["waits"]),
+                continues: place["continues"] == true,
+            })
+            .collect()
+    }
+
+    /// The menu's entry, and what it says under it: `Continue on Claude · home`, `38% used`; for a
+    /// session that does not wait, `With its next turn · 38% used`. `Stay on Claude` for the one it
+    /// is on, which gives a change up.
+    pub fn entry(&self, waits: bool) -> (String, String) {
+        if self.runs {
+            return (format!("Stay on {}", self.title), self.used_whole());
+        }
+        let when = if waits { "" } else { "With its next turn · " };
+        (
+            format!("Continue on {}", self.title),
+            format!("{when}{}", self.used_whole()),
+        )
+    }
+
+    fn used_whole(&self) -> String {
+        match self.used {
+            Some(used) => format!("{used}% used"),
+            None => "usage not known yet".to_owned(),
+        }
+    }
+
+    /// How much of it is used, as its line says it.
+    pub fn used_said(&self) -> String {
+        match (&self.waits, self.used) {
+            (Some(why), _) => why.clone(),
+            (None, Some(used)) => format!("{used}%"),
+            (None, None) => "not known yet".to_owned(),
+        }
+    }
+}
+
+/// Where the session of `places` runs, as its page says it: `Claude · work`, and once the user chose
+/// another, `Claude · home with its next turn`, or `Claude · home · not signed in` while it cannot go
+/// there. `None` while there is no choice.
+pub fn runs_said(places: &[Room]) -> Option<String> {
+    let of = |is: fn(&Room) -> bool| places.iter().find(|place| is(place));
+    let next = of(|place| place.next).map(|next| match &next.waits {
+        Some(why) => format!("{} · {why}", next.title),
+        None => format!("{} with its next turn", next.title),
+    });
+    next.or_else(|| of(|place| place.runs).map(|runs| runs.title.clone()))
+}
+
+/// What the conversation says as its session's account or provider changed.
+pub fn changed_said(data: &Value) -> String {
+    let on = text_of(&data["on"]).unwrap_or_default();
+    format!("Continues on {on}")
+}
+
+/// What the conversation says of a compaction no longer needed (`given_up` of
+/// `agent.compaction_failed`): `You stayed on Claude`.
+pub fn given_up_said(data: &Value) -> String {
+    crate::listens::capitalised(data["reason"].as_str().unwrap_or_default())
+}
+
+/// One of the things that wait for a session or a bot at its limit (`agent.waiting`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub id: String,
+    /// Who or what it is from: `Ada`, `Command`, `Request`.
+    pub who: String,
+    pub said: String,
+    pub at: u64,
+}
+
+impl Waiting {
+    pub fn list(answer: &Value) -> Vec<Waiting> {
+        let things = answer["waiting"].as_array().into_iter().flatten();
+        things.map(Waiting::of).collect()
+    }
+
+    fn of(thing: &Value) -> Waiting {
+        let body = thing["text"].as_str().unwrap_or_default();
+        let line = |text: &str| -> String {
+            let line = text.lines().find(|line| !line.trim().is_empty());
+            line.unwrap_or_default().trim().to_owned()
+        };
+        let (who, said) = match thing["kind"].as_str().unwrap_or_default() {
+            "session" => match crate::words::session_said(body) {
+                Some((who, text)) => (who.to_owned(), line(text)),
+                None => ("Message".to_owned(), line(body)),
+            },
+            "subscription" => ("News".to_owned(), crate::words::woken_by(body)),
+            "command-ended" => ("Command".to_owned(), line(body)),
+            "approval" => ("Request".to_owned(), line(body)),
+            "turn-ended" => ("Session".to_owned(), line(body)),
+            kind if kind.starts_with("child-") => ("Agent".to_owned(), line(body)),
+            _ => ("Flottille".to_owned(), line(body)),
+        };
+        Waiting {
+            id: text_of(&thing["id"]).unwrap_or_default(),
+            who,
+            said,
+            at: thing["at"].as_u64().unwrap_or(0),
+        }
+    }
+
+    /// When it came, where there is little room: `11:04`, `Sat 26 Dec, 11:04`.
+    pub fn when(&self, clock: &Clock) -> String {
+        let when = clock.when_short(self.at);
+        when.strip_prefix("at ").unwrap_or(&when).to_owned()
+    }
 }
 
 fn text_of(value: &Value) -> Option<String> {
@@ -140,7 +304,18 @@ impl Wait {
             tried_at: quota["tried_at"].as_u64(),
             again_at: quota["again_at"].as_u64(),
             waiting: quota["waiting"].as_u64().unwrap_or(0),
+            tries: quota["waiting"].is_u64(),
             other_accounts: quota["other_accounts"] == true,
+            continuing: text_of(&quota["continuing"]),
+            places: Vec::new(),
+        })
+    }
+
+    /// The wait of the session of `line`, with where it may run.
+    pub fn of_line(line: &Value) -> Option<Wait> {
+        Wait::of(&line["quota"]).map(|wait| Wait {
+            places: Room::list(line),
+            ..wait
         })
     }
 
@@ -175,6 +350,11 @@ impl Wait {
     /// The detail while a try runs.
     pub fn trying(&self) -> String {
         self.named(TRYING.to_owned())
+    }
+
+    /// The detail while its new session is prepared `there`.
+    pub fn going_on(&self, there: &str) -> String {
+        self.named(format!("continuing on {there}…"))
     }
 
     fn named(&self, when: String) -> String {
@@ -224,7 +404,7 @@ impl Wait {
 pub const NEAR_PERCENT: u64 = 90;
 
 /// A limit near, not reached (`limit_near` of a session): one quiet line, once, that can be closed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Near {
     pub limit: Option<String>,
     pub used: u64,
@@ -313,6 +493,8 @@ pub struct AccountLine {
     pub who: String,
     /// `Sunday 27 December, 13:00`.
     pub when: String,
+    /// The accounts and the providers there are, the limited one first: where there is room left.
+    pub places: Vec<Room>,
 }
 
 /// What tells the limit `wait` is of from another: its account, its name and its reset. `None` for
@@ -362,7 +544,11 @@ pub fn account_lines(waiters: &[Waiter], clock: &Clock) -> Vec<AccountLine> {
                 )
             }
         };
+        // A bot says none.
+        let places = group.iter().map(|waiter| &waiter.wait.places);
+        let places = places.into_iter().find(|places| !places.is_empty());
         AccountLine {
+            places: places.cloned().unwrap_or_default(),
             title: format!("{account} · {}", limit_words(&wait.limit)),
             key,
             who,
@@ -370,6 +556,11 @@ pub fn account_lines(waiters: &[Waiter], clock: &Clock) -> Vec<AccountLine> {
         }
     });
     lines.collect()
+}
+
+/// Whether one of `lines` says `wait` for all that wait on its limit.
+pub fn gathered(lines: &[AccountLine], wait: &Wait) -> bool {
+    limit_key(wait).is_some_and(|key| lines.iter().any(|line| line.key == key))
 }
 
 /// `6 sessions and Ada`, `2 sessions, Ada and Linus`.
@@ -438,6 +629,28 @@ mod tests {
             quota[key] = change.clone();
         }
         Wait::of(&quota).unwrap()
+    }
+
+    #[test]
+    fn a_place_chosen_that_cannot_run_says_why_it_waits() {
+        let place = |title: &str, runs: bool, waits: Value| {
+            json!({"provider": "claude", "account": title, "title": title, "used": null,
+                "runs": runs, "next": !runs, "waits": waits, "continues": runs})
+        };
+        let said = |waits: Value| {
+            let line = json!({"places": [place("Claude", true, Value::Null),
+                place("Claude · home", false, waits)]});
+            runs_said(&Room::list(&line)).unwrap()
+        };
+        assert_eq!(said(Value::Null), "Claude · home with its next turn");
+        assert_eq!(
+            said(json!("not signed in")),
+            "Claude · home · not signed in"
+        );
+        assert_eq!(
+            given_up_said(&json!({"reason": "you stayed on Claude"})),
+            "You stayed on Claude"
+        );
     }
 
     #[test]

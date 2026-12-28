@@ -313,6 +313,183 @@ fn a_bot_whose_message_the_user_has_not_seen_shows_unread_until_it_is() {
     said_until(&user, &id, "unread", "awake");
 }
 
+/// The bot `id` in a turn that holds until `release`: busy.
+fn in_a_turn(user: &User, id: &str) {
+    user.call("bot.send", json!({"bot": id, "message": "hold on"}))
+        .unwrap();
+    eventually("the bot in its turn", || {
+        listed(user, id)["state"] == "working" && expression(user, id) == "busy"
+    });
+}
+
+/// When the newest message the bots told the user came.
+fn newest_told(user: &User) -> Value {
+    let rows = user.call("notifications.list", json!({})).unwrap();
+    rows["notifications"].as_array().unwrap().last().unwrap()["at"].clone()
+}
+
+/// Each `bot.state` said of the bot `id` from the first event on, until `done` accepts one.
+fn said_state_until(user: &User, id: &str, done: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let watch = user.watch(&["--after", "0"]);
+    let events = watch.until(|event| {
+        event["name"] == "bot.state" && event["data"]["bot"] == id && done(&event["data"])
+    });
+    states_of(events, id)
+}
+
+/// Every `bot.state` said of the bot `id` from the first event on, the daemon at rest.
+fn states_said(user: &User, id: &str) -> Vec<Value> {
+    let watch = user.watch(&["--after", "0"]);
+    states_of(watch.within(Duration::from_secs(1)), id)
+}
+
+fn states_of(events: Vec<Value>, id: &str) -> Vec<Value> {
+    events
+        .into_iter()
+        .filter(|event| event["name"] == "bot.state" && event["data"]["bot"] == id)
+        .map(|event| event["data"].clone())
+        .collect()
+}
+
+#[test]
+fn a_message_told_in_the_middle_of_a_turn_is_said_at_once() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let mcp = talked_to(&user, &id);
+    in_a_turn(&user, &id);
+    assert_eq!(listed(&user, &id)["unread_since"], Value::Null);
+
+    tells(&mcp, "The export is merged.");
+    eventually("its message said in its turn", || {
+        listed(&user, &id)["unread_since"].is_number()
+    });
+    let at = newest_told(&user);
+    // The list, `bot.show` and the event say the same, the turn not over.
+    let listed = listed(&user, &id);
+    assert_eq!(listed["state"], "working", "{listed}");
+    assert_eq!(listed["expression"], "busy", "{listed}");
+    assert_eq!(listed["unread_since"], at, "{listed}");
+    let shown = user.call("bot.show", json!({"bot": id})).unwrap();
+    assert_eq!(shown["bot"]["state"], "working", "{shown}");
+    assert_eq!(shown["bot"]["expression"], "busy", "{shown}");
+    assert_eq!(shown["bot"]["unread_since"], at, "{shown}");
+    let said = said_state_until(&user, &id, |data| data["unread_since"] == at);
+    let last = said.last().unwrap();
+    assert_eq!(
+        (&last["state"], &last["expression"]),
+        (&json!("working"), &json!("busy"))
+    );
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    awake(&user, &id);
+}
+
+#[test]
+fn a_new_turn_keeps_the_message_unread() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let mcp = talked_to(&user, &id);
+    tells(&mcp, "The export is merged.");
+    eventually("unread", || expression(&user, &id) == "unread");
+    let at = listed(&user, &id)["unread_since"].clone();
+    assert!(at.is_number(), "{at}");
+
+    in_a_turn(&user, &id);
+    let busy = listed(&user, &id);
+    assert_eq!(busy["unread_since"], at, "{busy}");
+    let said = said_state_until(&user, &id, |data| {
+        data["expression"] == "busy" && data["unread_since"] == at
+    });
+    assert_eq!(said.last().unwrap()["unread_since"], at, "{said:?}");
+
+    // The turn over, its own answer is the newest message: the time never goes back.
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("unread again", || expression(&user, &id) == "unread");
+    let over = listed(&user, &id)["unread_since"].as_u64().unwrap();
+    assert!(over >= at.as_u64().unwrap(), "{over} before {at}");
+    sees(&user, &id);
+    awake(&user, &id);
+}
+
+#[test]
+fn a_message_seen_in_the_middle_of_a_turn_is_said_at_once() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let mcp = talked_to(&user, &id);
+    in_a_turn(&user, &id);
+    tells(&mcp, "The export is merged.");
+    eventually("its message said in its turn", || {
+        listed(&user, &id)["unread_since"].is_number()
+    });
+
+    let at = newest_told(&user);
+    said_state_until(&user, &id, |data| data["unread_since"] == at);
+    sees(&user, &id);
+    eventually("its message seen, the turn not over", || {
+        let bot = listed(&user, &id);
+        bot["unread_since"].is_null() && bot["state"] == "working" && bot["expression"] == "busy"
+    });
+    // Said to the clients: its message, then its message seen, the bot busy all along.
+    let said = states_said(&user, &id);
+    let told = said.iter().rposition(|data| data["unread_since"] == at);
+    assert!(
+        told.is_some_and(|told| said[told + 1..].iter().any(|data| {
+            data["state"] == "working"
+                && data["expression"] == "busy"
+                && data["unread_since"].is_null()
+        })),
+        "{said:?}"
+    );
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    awake(&user, &id);
+}
+
+#[test]
+fn a_message_told_while_the_user_is_on_the_bots_page_is_never_said_unread() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    // The page in front, the user at it.
+    let _window = common::desktop::Window::open(&user, true, Some(&id));
+    let mcp = talked_to(&user, &id);
+    assert_eq!(listed(&user, &id)["unread_since"], Value::Null);
+
+    // At rest.
+    tells(&mcp, "The export is merged.");
+    let rows = user.call("notifications.list", json!({})).unwrap();
+    let row = rows["notifications"].as_array().unwrap().last().unwrap();
+    assert!(row["read_at"].is_number(), "{row}");
+    assert_eq!(listed(&user, &id)["unread_since"], Value::Null);
+    assert_eq!(expression(&user, &id), "awake");
+
+    // In a turn.
+    in_a_turn(&user, &id);
+    tells(&mcp, "The export is merged again.");
+    let rows = user.call("notifications.list", json!({})).unwrap();
+    let row = rows["notifications"].as_array().unwrap().last().unwrap();
+    assert!(row["read_at"].is_number(), "{row}");
+    assert_eq!(listed(&user, &id)["unread_since"], Value::Null);
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("awake", || {
+        listed(&user, &id)["state"] == "at_rest" && expression(&user, &id) == "awake"
+    });
+
+    // Nothing said to a client was ever unread, from the first event on.
+    let said = states_said(&user, &id);
+    assert!(
+        said.iter().any(|data| data["expression"] == "busy"),
+        "{said:?}"
+    );
+    for data in &said {
+        assert!(data["unread_since"].is_null(), "{said:?}");
+        assert_ne!(data["expression"], "unread", "{said:?}");
+    }
+}
+
 #[test]
 fn a_bot_at_rest_for_ten_minutes_dozes_and_wakes_with_a_message() {
     let user = clocked();

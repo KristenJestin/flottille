@@ -531,6 +531,7 @@ fn waits_for_the_user(block: &Block) -> bool {
         | Block::TaskDropped { .. }
         | Block::GivenAnswers { .. }
         | Block::Limit { .. }
+        | Block::Changed { .. }
         | Block::MessageWaits { .. }
         | Block::Answered { .. } => false,
     }

@@ -194,8 +194,9 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   A child of an agent of before the accounts runs on the first account, as its tree did. The account
   is kept in the agent (`account` of `agent.show`): a running
   session keeps it when the active one changes, through its releases, restarts and replacements,
-  and its page says it. Only a bot's changes, by the user (`docs/bots.md`, "Its account"; "A change
-  of account", below); its helpers and the sessions it launches start on its own, as a launcher's.
+  and its page says it, until the user gives it another (`agent.account`), or a bot (`docs/bots.md`, "Its
+  account"): "A change of account", below. Its helpers and the sessions it launches start on the one it is on
+  then, as a launcher's; those started before keep theirs.
 - **At each start of a Claude agent's process** its account is read again on the machine it runs
   on: Default runs as before, with nothing set; another account runs with `CLAUDE_CONFIG_DIR` set
   to its folder there. An account this machine does not have, or whose sign-in file is not
@@ -205,7 +206,8 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
 - **Machines are one**: each machine has its own folders, and an account is known by its name. A
   session started on another machine runs there on the account of that name.
 - Each turn records its account (`docs/usage.md`); the usage page splits by it.
-- The Auto judge, the compactor and the reading of the models run on the active account, and the
+- The Auto judge, the compactor (but for a session that changes account while the compactor's own is at its
+  limit: "A change of account") and the reading of the models run on the active account, and the
   sign-in a provider's row and `flottille doctor` look for is the active account's: a user signed
   in to work accounts only gets a judge that works.
 - **An API key overrides every account**: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or
@@ -1413,8 +1415,9 @@ A child whose context is compacted by its CLI is sent its brief again.
 ### A change of account
 
 A session of a provider's cannot follow from one account to another: Claude Code keeps it in the
-account's folder. So an agent changes its account by a replacement (`agents::change_account`),
-whatever the agent; today a bot's settings alone ask it (`docs/bots.md`, "Its account"). It is not
+account's folder. So an agent changes its account by a replacement (`agents::change_place`),
+whatever the agent: a bot by its settings (`docs/bots.md`, "Its account"), a session by `agent.account`
+(`docs/design.md` §5.9), which the user alone asks and no child takes. It is not
 counted against the limit of replacements. The new session starts from what a replacement's does,
 all of it masked of the secrets of the agent's place too, and the agent is told that the user changed the
 account it runs on, never which one.
@@ -1434,6 +1437,36 @@ account it runs on, never which one.
   What was queued goes with it.
 - **One write**: a daemon killed at any point leaves the agent on the old account, which waits and
   changes when the daemon is back, or on the new one with all it starts from.
+
+- **It stays the same agent**: its id, its conversation, its place in the tree, its helpers, its runs, its
+  requests and what they came to, its watches, its routine and whoever leads it. Its open questions stay open too, where
+  any other replacement closes them: nothing of the agent's asked for this one. The new session is told them, and the answer to
+  one asked before it always quotes the question.
+- **Its new place is looked at for real** (its program's version asked, its sign-in) before its summary is asked for, and again just
+  before the write: when it cannot run, the agent stays where it is, its line saying why.
+- **The session it had is kept until the new one was told what came before** (`agents.former`): until its first prompt
+  was taken, not only until it opened. One that was itself told nothing (a compaction's, just opened) is never kept: the one before it is, else
+  the agent starts anew there, with the summary. A first start that fails (`agents.unopened`), for whatever reason, ends nothing, whether there was a session
+  to keep or not: the agent is at rest, its line says `it did not start on OpenCode: …`, what
+  waited is kept, and it starts again once the user writes to it, or goes on elsewhere. That line alone holds it: after a restart of
+  Flottille in the middle of that start it starts by itself. Gone back to the
+  account it had, limited or not, it has that very session again, resumed, with its model, and is given only what waited. Stopped then, it is resumed
+  on it too, and its conversation says at once that it is back (`agent.account_changed`). **A bot** rests for nobody: it fails, its face says so, and it comes back by itself as from any failure, what it had kept meanwhile.
+- **Its summary** is the compactor's, as a replacement's. When the compactor's own account is at its usage
+  limit, it is asked where the agent goes. When none is set, it fails, or nothing was said since the last
+  summary (which none is asked for then), **the last one stands**: a compactor's or the agent's own handoff, with the latest
+  messages word for word, those kept with it included. So it is for every replacement. A session about to change is not compacted
+  first by itself, as a bot is not. What the compactor is given is masked of the secrets of the place too. The agent waits as before meanwhile: nothing
+  is changed until the one write.
+- **When the secrets of its place cannot be read** (its folder does not answer), nothing could be masked: the
+  agent stays on the account it has, waits, and its line says why (`the account was not changed yet: …`). It is tried
+  again as the folder answers.
+
+**Another provider**, for a session, goes the same way, and the provider is the agent's from then on. In the
+same write its record takes the model a new session of its project gets there (`providers::choose`: the project's, the
+one set for a new session, else the one that provider recommends), and its tools by that provider's names; what
+its old session said of its model, its version and the pictures it takes goes. It keeps its instructions, its mode
+and the name of its Claude account, which its Claude children take.
 
 An agent that never spoke has no session to replace: only its account changes.
 
