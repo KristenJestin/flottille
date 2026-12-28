@@ -1,11 +1,9 @@
 //! What the user wrote on another machine while this one was off, and this one served
 //! (`docs/remote.md`, "What the user writes to a machine that is off"): one row a request, by its
 //! number, written with the first event of what it changed, in the same transaction. The two are
-//! kept or lost together, whatever the method, which has nothing to do for it.
-//!
-//! One case escapes it: an extension's command typed as a message (`/review`). `take_command` writes
-//! no event, and the first event of the command may be of something else (an older review said to
-//! have failed): a daemon that stops before the command did its work leaves it taken, and lost.
+//! kept or lost together, whatever the method, which has nothing to do for it. An extension's
+//! command typed as a message (`/review`) is served once it is taken, before its work: `commands.rs`
+//! has it run again if the daemon stops meanwhile.
 
 use std::cell::RefCell;
 
@@ -55,6 +53,20 @@ pub(super) fn mark(connection: &Connection) -> Result<()> {
                     "INSERT OR IGNORE INTO served_writes (nonce, until) VALUES (?1, ?2)",
                 )?
                 .execute(params![served.nonce, served.until as i64])?;
+        }
+        Ok(())
+    })
+}
+
+/// The request being served, if one is, is served no more: it changed nothing, whatever was written
+/// beside it.
+pub(super) fn unmark(connection: &Connection) -> Result<()> {
+    SERVING.with_borrow(|serving| {
+        if let Some(served) = serving {
+            connection.execute(
+                "DELETE FROM served_writes WHERE nonce = ?1",
+                params![served.nonce],
+            )?;
         }
         Ok(())
     })
