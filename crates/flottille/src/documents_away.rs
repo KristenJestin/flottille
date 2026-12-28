@@ -4,7 +4,7 @@
 //! any message of theirs to it does (`across::keep_write`) and is merged there by the very code
 //! that merges it here; the copy only reflects.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -439,6 +439,36 @@ pub fn copies(daemon: &Daemon, id: Option<&str>) -> Vec<Away> {
                     .unwrap_or(copy);
             }
             Some(Away::new(copy, machine, &writes))
+        })
+        .collect()
+}
+
+/// The copies as `document.list` gives them: each says whether the session or the bot that handed it
+/// is closed there, as far as its machine last listed them.
+pub(crate) fn listed(daemon: &Daemon) -> Vec<Value> {
+    let copies = copies(daemon, None);
+    if copies.is_empty() {
+        return Vec::new();
+    }
+    let lists = daemon.read(|store| store.machine_sessions());
+    let live: BTreeMap<String, HashSet<String>> = lists
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, _, list, _)| {
+            let ids = ["sessions", "bots"].into_iter();
+            let ids = ids.flat_map(|part| list[part].as_array().into_iter().flatten());
+            let ids = ids.filter_map(|one| one["id"].as_str().map(str::to_owned));
+            (key, ids.collect())
+        })
+        .collect();
+    copies
+        .iter()
+        .map(|away| {
+            let mut said = away.to_json();
+            let agent = said["agent"].as_str().unwrap_or_default();
+            let live = live.get(&away.copy.machine);
+            said["closed"] = json!(live.is_some_and(|live| !live.contains(agent)));
+            said
         })
         .collect()
 }

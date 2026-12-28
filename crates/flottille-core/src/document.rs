@@ -36,6 +36,8 @@ pub struct Document {
     pub project: String,
     pub title: String,
     pub kind: String,
+    /// What it is about, in one line; none when it has no paragraph.
+    pub line: Option<String>,
     /// Its last version, whose text is the document's.
     pub version: Version,
     /// The passages both wrote, not chosen yet.
@@ -93,11 +95,24 @@ impl Document {
             "project": Some(&self.project).filter(|project| !project.is_empty()),
             "title": self.title,
             "kind": self.kind,
+            "line": self.line,
             "version": self.version.to_json(),
             "choices": self.choices.len(),
             "created_at": self.created_at,
         })
     }
+}
+
+/// Writes `text` in the file the user named, and no other: one that is there stays
+/// (`AlreadyExists`) unless they said to write `over` it.
+pub fn export(to: &std::path::Path, text: &str, over: bool) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    match over {
+        true => options.create(true).truncate(true),
+        false => options.create_new(true),
+    };
+    std::io::Write::write_all(&mut options.open(to)?, text.as_bytes())
 }
 
 /// A text of the agent's as it is kept, or why it cannot be one.

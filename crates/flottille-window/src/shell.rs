@@ -3,6 +3,8 @@
 //! again only the parts a change touches.
 
 use crate::a11y::Told as _;
+use crate::document_share::DocumentRemoval;
+use crate::documents::Document;
 use crate::glyphs;
 use crate::state::{AgentState, Status};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -514,6 +516,12 @@ pub struct Shell {
     arrangement: Arrangement,
     /// The quick switcher (Ctrl K): sessions, projects and actions found by what is typed.
     switcher: Entity<Switcher>,
+    /// The confirmation that a document is removed.
+    document_removal: Entity<DocumentRemoval>,
+    /// The document to open once the page of who handed it shows, and that page.
+    document_wanted: Option<(Selection, String)>,
+    /// The state of a closed session no list has any more, known by a document it handed.
+    closed_status: Entity<crate::state::Status>,
     /// What the window knows of the parts of Flottille it draws in its places (Specs).
     extensions: Entity<Registry>,
     /// The open spec's page; made again for another spec.
@@ -1284,6 +1292,10 @@ impl Shell {
             let this = this.clone();
             cx.new(|cx| Switcher::new(this, window, cx))
         };
+        let document_removal = {
+            let this = this.clone();
+            cx.new(|cx| DocumentRemoval::new(this, cx))
+        };
         let bot_notebook = cx.new(|_| crate::bots::BotNotebook::new());
         let bot_memory = cx.new(|_| crate::bots::BotMemory::new());
         let bot_done = cx.new(|_| crate::done::BotDone::default());
@@ -1317,6 +1329,12 @@ impl Shell {
             );
             modals.add_view("bot-done", &bot_done, crate::done::BotDone::is_open, cx);
             modals.add_view(switcher::SWITCHER, &switcher, Switcher::is_open, cx);
+            modals.add_view(
+                crate::document_share::REMOVAL,
+                &document_removal,
+                DocumentRemoval::is_open,
+                cx,
+            );
         });
         let extensions = cx.new(|_| Registry::new(this.clone().into()));
         let reading = extensions.clone();
@@ -1483,6 +1501,9 @@ impl Shell {
             seeking: None,
             arrangement: Arrangement::default(),
             switcher,
+            document_removal,
+            document_wanted: None,
+            closed_status: cx.new(|_| crate::state::Status::new(crate::state::AgentState::Stopped)),
             extensions,
             spec_page: None,
             remote,
@@ -2445,7 +2466,8 @@ impl Shell {
                 .elsewhere(id)
                 .and_then(|session| session.elsewhere.as_ref())
                 .filter(|there| !there.here)
-                .map(|there| there.machine.clone()),
+                .map(|there| there.machine.clone())
+                .or_else(|| self.closed_there(id)?.machine.clone()),
             // The list has a group for a project another machine only has: this machine's own
             // read says whether it is this one's.
             Selection::Project(project) => match self.start_on(project, cx) {
@@ -3859,7 +3881,10 @@ impl Shell {
                     (started.project.clone(), None, None, None, None)
                 }
                 _ => (
-                    self.snapshot.elsewhere(id)?.project.clone(),
+                    match self.snapshot.elsewhere(id) {
+                        Some(session) => session.project.clone(),
+                        None => self.closed_there(id)?.project.clone().unwrap_or_default(),
+                    },
                     None,
                     None,
                     None,
@@ -4019,7 +4044,67 @@ impl Shell {
             .elsewhere(id)
             .and_then(|session| session.elsewhere.as_ref())
             .filter(|there| !there.here)
-            .map_or_else(|| id.to_owned(), |there| there.agent.clone())
+            .map(|there| there.agent.clone())
+            .or_else(|| Some(self.closed_there(id)?.agent.clone()))
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    /// A document of the closed session `id` of another machine, whose list has it no more: all
+    /// this machine knows of it.
+    fn closed_there(&self, id: &str) -> Option<&Document> {
+        let there = id.contains('@') && self.snapshot.elsewhere(id).is_none();
+        self.snapshot.document_of_closed(id).filter(|_| there)
+    }
+
+    /// Opens a document on the page of the bot or the session that handed it, closed or not.
+    pub fn open_document(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.snapshot.documents.iter().find(|one| one.id == id);
+        let Some(page) = found.map(|found| self.snapshot.page_of_document(found)) else {
+            return;
+        };
+        self.document_wanted = Some((page.clone(), id.to_owned()));
+        self.open(page, window, cx);
+    }
+
+    /// Opens the document waited for once its page shows; another page chosen meanwhile drops it.
+    fn show_document_wanted(&mut self, cx: &mut Context<Self>) {
+        let Some((selection, id)) = self.document_wanted.clone() else {
+            return;
+        };
+        if self.selected.as_ref() != Some(&selection) {
+            self.document_wanted = None;
+            return;
+        }
+        if let Some(page) = self.session_page.clone() {
+            self.document_wanted = None;
+            page.update(cx, |page, cx| {
+                page.open_document(&id, crate::documents::Showing::Text, cx)
+            });
+        }
+    }
+
+    /// Asks before `document` is removed.
+    pub fn ask_document_removal(&mut self, document: Document, cx: &mut Context<Self>) {
+        self.document_removal
+            .update(cx, |removal, cx| removal.ask(document, cx));
+    }
+
+    /// Removes `document`, confirmed, on its machine.
+    pub(crate) fn remove_document(
+        &mut self,
+        document: Document,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let machine = document.machine.clone();
+        self.reach_then(machine.clone(), window, cx, move |shell, window, cx| {
+            shell.ensure_pages(machine.as_deref(), window, cx);
+            if let Some(asks) = shell.actions_of(machine.as_deref()) {
+                let then = crate::extensions::Then::DocumentRemoved(document.title);
+                let params = serde_json::json!({"document": document.id});
+                asks.ask_document(false, "document.remove", params, then);
+            }
+        });
     }
 
     /// The row of the session `agent` an answer names: another machine's answers name its own
@@ -6476,6 +6561,20 @@ impl Shell {
                 }
             }
             Outcome::Asked {
+                then: crate::extensions::Then::DocumentRemoved(title),
+                answer,
+            } => {
+                let said = match answer
+                    .map(|answer| answer["unreachable"].as_str().map(str::to_owned))
+                {
+                    Ok(None) => gpui_design_system::Toast::success("Removed ").quoted_title(&title),
+                    Ok(Some(why)) | Err(why) => gpui_design_system::Toast::failure("Not removed: ")
+                        .quoted_title(&title)
+                        .detail(why),
+                };
+                gpui_design_system::toast(said, cx);
+            }
+            Outcome::Asked {
                 then: crate::extensions::Then::Tunnels(then),
                 answer,
             } => self
@@ -7354,6 +7453,12 @@ impl Shell {
             tracked: project.tracked,
             machines: self.machine_sessions(&row, cx),
         };
+        let closed: Vec<Document> = (self.snapshot.documents.iter())
+            .filter(|document| document.closed && document.project.as_deref() == Some(&row))
+            .cloned()
+            .collect();
+        let documents = page.read(cx).documents().clone();
+        documents.update(cx, |list, cx| list.set(closed, cx));
         page.update(cx, |page, cx| page.set(data, cx));
         let default = (project.provider.clone(), project.model.clone());
         let asking = match self.start_on(&row, cx) {
@@ -8432,6 +8537,7 @@ impl Shell {
                     });
                     self.hold_shown_page(cx);
                 }
+                self.show_document_wanted(cx);
                 self.say_reading(cx);
                 self.refresh_project(cx);
             }
@@ -9904,6 +10010,7 @@ impl Shell {
             main.show(page, forms, session, project_settings, cx)
         });
         self.hold_shown_page(cx);
+        self.show_document_wanted(cx);
         self.say_reading(cx);
         self.refresh_project(cx);
     }
@@ -10026,6 +10133,31 @@ impl Shell {
                     .chain(self.standing.iter())
                     .map(|page| page.read(cx))
                     .find(|page| page.id() == agent);
+                // One closed, known by the documents it handed.
+                if self
+                    .snapshot
+                    .session(id)
+                    .is_none_or(|_| !self.sessions.contains_key(id))
+                    && self.snapshot.elsewhere(id).is_none()
+                    && let Some(document) = self.snapshot.document_of_closed(id)
+                    && (document.machine.is_some() || self.snapshot.session(id).is_some())
+                {
+                    let title = match self.snapshot.session(id) {
+                        Some(session) => session.title.clone(),
+                        None => {
+                            (document.author.clone()).unwrap_or_else(|| "Closed session".into())
+                        }
+                    };
+                    return Page::Session {
+                        id: id.clone(),
+                        header: title.clone(),
+                        title,
+                        place: self.snapshot.session(id).and_then(|s| s.place.clone()),
+                        status: open
+                            .map_or(&self.closed_status, |page| page.status())
+                            .clone(),
+                    };
+                }
                 // Another machine's session: its row of the one list is its page's title.
                 if agent != *id
                     && let Some(row) = self.snapshot.elsewhere(id)

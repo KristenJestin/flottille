@@ -3,6 +3,7 @@
 //! corrections, once, beside their next message. Both write the same text; what each wrote is
 //! merged passage by passage (`flottille_core::document::merge`) and no version is lost.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flottille_core::agent::{Agent, new_id};
@@ -87,13 +88,14 @@ fn write(
         at: now_ms(),
         characters: text.text.chars().count(),
     };
+    document.line = reading::line(&text.text);
     still_asked(daemon, |store| {
         let mut events = Vec::new();
         if by == By::Agent {
             let data = json!({"agent": document.agent, "document": document.id,
                 "title": document.title, "kind": document.kind,
                 "version": document.version.number, "said": document.version.said,
-                "line": reading::line(&text.text)});
+                "line": document.line});
             events.push((HANDED, data, Some(document.agent.as_str())));
         }
         events.push((CHANGED, said_changed(&document), None));
@@ -217,7 +219,15 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             crate::fits::made_place(asked.cursor.as_deref())?;
             let documents = daemon
                 .read(|store| store.documents(asked.agent.as_deref(), asked.project.as_deref()))?;
-            let mut documents: Vec<Value> = documents.iter().map(Document::to_json).collect();
+            let closed = closed_here(daemon, &documents)?;
+            let mut documents: Vec<Value> = documents
+                .iter()
+                .map(|document| {
+                    let mut said = document.to_json();
+                    said["closed"] = json!(closed.contains(document.agent.as_str()));
+                    said
+                })
+                .collect();
             // Every machine's, as its copy here says it.
             let asked_of = |document: &Value| {
                 let is = |key: &str, asked: &Option<String>| {
@@ -225,8 +235,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 };
                 is("agent", &asked.agent) && is("project", &asked.project)
             };
-            let away = crate::documents_away::copies(daemon, None);
-            documents.extend(away.iter().map(|away| away.to_json()).filter(asked_of));
+            let away = crate::documents_away::listed(daemon);
+            documents.extend(away.into_iter().filter(asked_of));
             documents.sort_by_key(|document| std::cmp::Reverse(document["version"]["at"].as_u64()));
             // Its pages are by creation: the last change moves, and would skip one.
             let page = crate::fits::page(
@@ -300,6 +310,24 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             format!("unknown method `{method}`"),
         )),
     }
+}
+
+/// Those of the agents that handed `documents` that are closed for good, or no longer known.
+fn closed_here<'a>(
+    daemon: &Daemon,
+    documents: &'a [Document],
+) -> Result<HashSet<&'a str>, Failure> {
+    let agents: HashSet<&str> = documents.iter().map(|one| one.agent.as_str()).collect();
+    let closed = daemon.read(|store| {
+        let mut closed = HashSet::new();
+        for id in agents {
+            if store.agent(id)?.is_none_or(|agent| agent.state.is_final()) {
+                closed.insert(id);
+            }
+        }
+        Ok(closed)
+    })?;
+    Ok(closed)
 }
 
 fn found(daemon: &Daemon, id: &str) -> Result<Now, Failure> {
@@ -630,6 +658,7 @@ fn hand(daemon: &Daemon, grant: &Grant, masks: &Masks, call: Call) -> Result<Str
         project: agent.project,
         title,
         kind,
+        line: None,
         version: Version {
             number: 1,
             by: By::Agent,

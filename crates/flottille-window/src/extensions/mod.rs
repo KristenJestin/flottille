@@ -286,6 +286,8 @@ pub enum Then {
     Done(crate::done::Then),
     /// A document's page: the shell gives the answer to the session's page that asked.
     Documents(crate::document_page::Then),
+    /// A document of that title was to be removed: the shell says what came of it.
+    DocumentRemoved(String),
 }
 
 /// How long the events that change what is listed must stop before it is read again: a switch
@@ -658,6 +660,7 @@ impl Registry {
             | Then::Memory(_)
             | Then::Done(_)
             | Then::Documents(_)
+            | Then::DocumentRemoved(_)
             | Then::Bot(_) => {}
         }
     }

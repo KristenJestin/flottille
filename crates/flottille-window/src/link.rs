@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::actions::Outcome;
 use crate::conversation::sections;
+use crate::documents::Document;
 use crate::model::{self, Answers, Snapshot};
 use crate::refresh::{self, Lists};
 
@@ -1533,6 +1534,7 @@ fn read(
     // A daemon of before has no bot, and none is said missing; nor has it routines.
     let bots = part(conn, refresh::BOTS, "bot.list", json!({}))?;
     let routines = part(conn, refresh::ROUTINES, "routine.list", json!({}))?;
+    let documents = part(conn, refresh::DOCUMENTS, "document.list", json!({}))?;
     // Those kept are as old as their own read, whenever they are shown (#2517).
     let (bots_from, bots_read_at) = match due.have(refresh::BOTS) {
         true => (from, (!missing.have(refresh::BOTS)).then_some(begun)),
@@ -1584,6 +1586,7 @@ fn read(
     if !routines.is_null() {
         snapshot.set_routines(&routines);
     }
+    snapshot.documents = Document::all(&documents);
     snapshot.desktop_why = desktop_why.clone();
     snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
     snapshot.not_read = unread;
@@ -1601,6 +1604,7 @@ fn read(
             ("notifications.list", notifications),
             ("bot.list", bots),
             ("routine.list", routines),
+            ("document.list", documents),
         ]),
         needs: Some(needs_user),
         bots_from,

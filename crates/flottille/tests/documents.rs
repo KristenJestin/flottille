@@ -359,6 +359,8 @@ fn a_document_stays_when_its_session_closes() {
     let user = user();
     let (session, mcp) = session(&user);
     let id = handed(&user, &mcp, PLAN);
+    let listed = user.call("document.list", json!({})).unwrap();
+    assert_eq!(listed["documents"][0]["closed"], false);
 
     user.call("agent.stop", json!({"agent": session})).unwrap();
     eventually("its end", || {
@@ -369,6 +371,11 @@ fn a_document_stays_when_its_session_closes() {
         .call("document.list", json!({"project": "app"}))
         .unwrap();
     assert_eq!(listed["documents"][0]["id"], id.as_str());
+    assert_eq!(listed["documents"][0]["closed"], true);
+    assert_eq!(
+        listed["documents"][0]["line"].as_str(),
+        flottille_core::document::reading::line(PLAN).as_deref()
+    );
     // The user still corrects it, and only they remove it.
     correct(&user, &id, "# Plan\n\nWe wait.\n");
     assert_eq!(show(&user, &id)["text"], "# Plan\n\nWe wait.\n");

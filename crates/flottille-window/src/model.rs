@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::documents::Document;
+use crate::shell::Selection;
 use crate::state::AgentState;
 use flottille_core::workspace::{Action, FetchOutcome, Step, StepState, Workspace as Record};
 use flottille_protocol::offers::Offers;
@@ -58,6 +60,10 @@ pub struct Snapshot {
     /// The usage limits two or more of its sessions and bots wait on, each said once for them all
     /// ([`Snapshot::gather_limits`]).
     pub limits: Vec<AccountLine>,
+    /// The documents bots and sessions handed, every machine's, the last changed first: what the
+    /// switcher finds, and a project lists once their session is closed. One of another machine has
+    /// the project of its row here.
+    pub documents: Vec<Document>,
 }
 
 /// What a project's routines hold on one machine: its runs under way, its results not opened.
@@ -324,6 +330,28 @@ impl Snapshot {
     /// Takes the bots as `bot.list` answered them.
     pub fn set_bots(&mut self, answer: &Value) {
         self.bots = list(answer, "bots").iter().filter_map(Bot::of).collect();
+    }
+
+    /// The page a document is read on: of the bot or the session that handed it.
+    pub fn page_of_document(&self, document: &Document) -> Selection {
+        let agent = &document.agent;
+        match &document.machine {
+            _ if self.bot(agent).is_some() => Selection::Bot(agent.clone()),
+            Some(machine) => Selection::Session(elsewhere_id(machine, agent)),
+            None => Selection::Session(agent.clone()),
+        }
+    }
+
+    /// A document of the closed session whose page is `id`: what is known of it once no list of
+    /// sessions has it.
+    pub fn document_of_closed(&self, id: &str) -> Option<&Document> {
+        self.documents.iter().find(|document| {
+            document.closed
+                && match &document.machine {
+                    Some(machine) => elsewhere_id(machine, &document.agent) == id,
+                    None => document.agent == id,
+                }
+        })
     }
 
     /// The bot of this id.
@@ -2139,6 +2167,7 @@ impl Snapshot {
             bots_read_at: None,
             routines: Vec::new(),
             limits: Vec::new(),
+            documents: Vec::new(),
         };
         snapshot.carry_launched();
         snapshot
@@ -2914,6 +2943,14 @@ impl Snapshot {
             };
             if let Some(index) = at.get(&(there.machine.clone(), session.project.clone())) {
                 session.project = groups[*index].key.clone();
+            }
+        }
+        for document in &mut self.documents {
+            let (Some(machine), Some(project)) = (&document.machine, &document.project) else {
+                continue;
+            };
+            if let Some(index) = at.get(&(machine.clone(), project.clone())) {
+                document.project = Some(groups[*index].key.clone());
             }
         }
         self.homes = homes;
