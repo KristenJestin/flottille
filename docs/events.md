@@ -717,7 +717,8 @@ that was made, changed or removed there, when it is one bot, and is left out oth
 
 ### `bot.state`
 
-`{"bot", "state", "expression", "unread_since"}`, and `machine` for a bot of another machine:
+`{"bot", "state", "expression", "unread_since"}`, and `machine` for a bot of another machine, with
+`quota_changed`, whether what it waits for (`quota` of `bot.list`) is another:
 `working`, `at_rest` or `offline`, the expression its face shows and, for `unread`, when the
 newest message not seen came, else `null` (`docs/protocol.md`, "The bot methods"). Said when one
 changes: something of the bot's that waits for the user (a question, a request held for them, a
@@ -1325,6 +1326,7 @@ An agent's wait for its account's usage limit began, changed or ended (`docs/des
 | `reset_at` | While it waits: the reset, in milliseconds since the epoch; `null` when it is not known. |
 | `resume` | While it waits: the user's choice for this session, `null` to follow the setting. |
 | `limited_at` | While it waits: when the provider said it. |
+| `again_at` | While it waits: when it tries again, for one refused alone, by no limit of its account's; else `null`. |
 | `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` (it was let go, and waits again if it is refused) or `the quota reset`. |
 
 #### `agent.compaction_failed`

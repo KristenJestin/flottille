@@ -382,10 +382,27 @@ fn behind(theirs: &str, ours: &str) -> Option<bool> {
 /// Whether a machine of build `theirs` has every face of this version: from 0.7.4, its first
 /// betas included, or one built from the sources, which says their number.
 fn knows_every_face(theirs: &str) -> bool {
+    is_from(theirs, (0, 7, 4))
+}
+
+/// Whether a machine of build `theirs` takes the wait of a bot at its usage limit with its face.
+fn knows_waits(theirs: &str) -> bool {
+    is_from(theirs, (0, 7, 7))
+}
+
+fn is_from(theirs: &str, version: (u64, u64, u64)) -> bool {
     semver::Version::parse(number(theirs)).is_ok_and(|theirs| {
         let theirs = (theirs.major, theirs.minor, theirs.patch);
-        theirs >= (0, 7, 4) || theirs == (0, 1, 0)
+        theirs >= version || theirs == (0, 1, 0)
     })
+}
+
+/// `list` without what a build before 0.7.7 refuses.
+fn without_waits(mut list: flottille_link::FaceList) -> flottille_link::FaceList {
+    for face in &mut list.faces {
+        face.quota = None;
+    }
+    list
 }
 
 /// `list` as a build before 0.7.4 takes it.
@@ -883,10 +900,15 @@ impl Remote {
             link.clone(),
             self.faces.subscribe(),
             // A build before 0.7.4 has no face for what is new since, and refuses a list whose
-            // faces say since when.
-            match knows_every_face(&link.theirs().flottille) {
-                true => MachineMessage::Faces,
-                false => |list: flottille_link::FaceList| MachineMessage::Faces(before(list)),
+            // faces say since when; one before 0.7.7, one that says what a bot waits for.
+            match &link.theirs().flottille {
+                theirs if knows_waits(theirs) => MachineMessage::Faces,
+                theirs if knows_every_face(theirs) => {
+                    |list: flottille_link::FaceList| MachineMessage::Faces(without_waits(list))
+                }
+                _ => |list: flottille_link::FaceList| {
+                    MachineMessage::Faces(before(without_waits(list)))
+                },
             },
             Some((
                 name.to_owned(),
@@ -1508,10 +1530,14 @@ impl Remote {
                 .iter()
                 .find(|bot| bot.id == face.bot)
                 .map_or("at_rest", |bot| bot.state.as_str());
+            // What it waits for is in the list of bots, which a client then reads again.
+            let was = before.iter().find(|was| was.bot == face.bot);
+            let waits = was.and_then(|was| was.quota.as_ref()) != face.quota.as_ref();
             let _ = daemon.emit(
                 "bot.state",
                 json!({"bot": face.bot, "machine": member.name, "state": state,
-                    "expression": face.expression, "unread_since": face.unread_since}),
+                    "expression": face.expression, "unread_since": face.unread_since,
+                    "quota_changed": waits}),
             );
         }
         Ok(json!({}))
@@ -1970,7 +1996,7 @@ const MOST_FOLLOWED: usize = 100;
 /// Each session of another machine's list with what its ghost holds of its line and of what its
 /// tree follows (`line`, `subscriptions`, `sub_agents`), as that machine's `agent.list` and
 /// `subscription.list` say them: its row there says its place, its subject, its runs, whom it
-/// waits on (`blocked`), the last run it followed that ended (`run`) and whether the user keeps
+/// waits on (`blocked`), its usage limit (`quota`), the last run it followed that ended (`run`) and whether the user keeps
 /// it open (`pinned`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
 /// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
 /// stays the list's to say. Of its tree, only the sub-agents that follow something, and those
@@ -2034,6 +2060,7 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
                 "run",
                 "browsers",
                 "pinned",
+                "quota",
             ],
         );
         // How its machine titles it, unless it was named since the ghost was read.
@@ -2153,6 +2180,9 @@ pub(crate) fn faces_of(daemon: &Daemon) -> Option<flottille_link::FaceList> {
         faces: crate::bots::faces(daemon)
             .into_iter()
             .map(|(bot, face)| flottille_link::LightFace {
+                quota: Some(crate::bots::quota(daemon, &bot))
+                    .filter(Value::is_object)
+                    .map(|quota| quota.to_string()),
                 bot,
                 expression: face.expression.to_owned(),
                 unread_since: face.unread_since,
@@ -2385,6 +2415,9 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
                 "state": state,
                 "expression": expression,
                 "unread_since": face.and_then(|face| face.unread_since),
+                "quota": face
+                    .and_then(|face| serde_json::from_str(face.quota.as_deref()?).ok())
+                    .unwrap_or(Value::Null),
                 "mode": bot.mode,
                 "machine": name,
                 "default": bot.default,
@@ -5615,6 +5648,23 @@ mod tests {
         assert_eq!(said("Docs", same), Value::Null);
         let before = json!({"id": "a1", "title": "Docs"});
         assert_eq!(said("Docs", before), Value::Null);
+    }
+
+    #[test]
+    fn what_a_bot_waits_for_is_sent_to_a_machine_that_reads_it_alone() {
+        assert!(knows_waits("0.7.7-beta.1") && knows_waits("0.8.0"));
+        assert!(!knows_waits("0.7.6"));
+        let faces = flottille_link::FaceList {
+            faces: vec![flottille_link::LightFace {
+                bot: "b1".into(),
+                expression: "blocked".into(),
+                unread_since: None,
+                quota: Some(json!({"reset_at": 1, "resume": true}).to_string()),
+            }],
+        };
+        assert_eq!(faces.check(), Ok(()));
+        let sent = serde_json::to_string(&without_waits(faces)).unwrap();
+        assert!(!sent.contains("quota"), "{sent}");
     }
 
     #[test]

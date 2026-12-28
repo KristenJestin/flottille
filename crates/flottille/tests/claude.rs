@@ -1272,7 +1272,7 @@ fn claudes_usage_windows_are_shown_as_codexs() {
     assert!(
         text.lines()
             .any(|line| line.starts_with("  5-hour limit: 67% used, resets ")
-                && line.contains(" · Weekly limit: 11% used, resets on ")),
+                && line.contains(" · Weekly limit: 11% used, resets ")),
         "{text}"
     );
 

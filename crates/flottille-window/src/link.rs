@@ -473,7 +473,8 @@ impl Seen {
                 unread_since,
             },
         );
-        was.is_some_and(|was| was.state == state)
+        let waits = event.data["quota_changed"] == true;
+        was.is_some_and(|was| was.state == state && !waits)
             .then_some(BotFace {
                 machine,
                 bot,

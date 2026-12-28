@@ -53,6 +53,7 @@ pub mod items;
 pub mod kept;
 pub mod leads;
 pub mod leaves;
+pub mod limit_bar;
 pub mod link;
 pub mod links_card;
 pub mod listens;

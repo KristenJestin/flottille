@@ -586,6 +586,8 @@ const UNREAD: &str = "Something new";
 pub struct Shown {
     pub status: BotStatus,
     pub launched: Launched,
+    /// It waits alone for its usage limit to be over: until when, in its row's words.
+    pub waits: Option<String>,
     /// A message it told waits to be seen: an unread notification of its conversation.
     pub unread: bool,
     pub icon: Entity<StateIcon>,
@@ -596,6 +598,7 @@ impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
         self.status == other.status
             && self.launched == other.launched
+            && self.waits == other.waits
             && self.unread == other.unread
             && self.icon == other.icon
             && self.menu == other.menu
@@ -975,14 +978,19 @@ impl Render for BotsSection {
                 .justify_center()
                 .child(leading)
                 .test_support();
-            // How many sessions it launched are open, its state being its mark's to say (#2112):
+            // Until when it waits at its usage limit, else how many sessions it launched are open,
+            // its state being its mark's to say (#2112):
             // the line unfolds with the first and folds away with the last, the count cross-fading.
             let line_id = bot_row_line_id(&bot.id);
             let changes = ElementId::Name(format!("bot-row-sessions-{}", bot.id).into());
             let ink = p.faint;
             let line = gpui_design_system::presence_of(
                 ElementId::Name(format!("bot-row-line-block-{}", bot.id).into()),
-                launched.said().map(SharedString::from),
+                shown
+                    .as_ref()
+                    .and_then(|shown| shown.waits.clone())
+                    .or_else(|| launched.said())
+                    .map(SharedString::from),
                 move |said| {
                     changing(changes, said.clone(), move |count| {
                         div()

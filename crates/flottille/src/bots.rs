@@ -293,23 +293,37 @@ fn list(daemon: &Daemon) -> Result<Vec<Value>, Failure> {
     Ok(bots
         .iter()
         .zip(expressions(daemon, &ids))
-        .map(|(bot, face)| shown_as(bot, face))
+        .map(|(bot, face)| shown_as(daemon, bot, face))
         .collect())
 }
 
 /// The bot as the protocol shows it: its settings, its state, its look as a client draws it, and
 /// the expression the window draws its face with.
 pub fn shown(daemon: &Daemon, bot: &Bot) -> Value {
-    shown_as(bot, expressions(daemon, std::slice::from_ref(&bot.id))[0])
+    shown_as(
+        daemon,
+        bot,
+        expressions(daemon, std::slice::from_ref(&bot.id))[0],
+    )
 }
 
-fn shown_as(bot: &Bot, face: Shows) -> Value {
+fn shown_as(daemon: &Daemon, bot: &Bot, face: Shows) -> Value {
     let mut shown = bot.to_json();
     shown["state"] = face.state.as_str().into();
     shown["expression"] = face.expression.into();
     shown["unread_since"] = face.unread_since.into();
     shown["appearance"] = bot.look.appearance();
+    shown["quota"] = quota(daemon, &bot.id);
     shown
+}
+
+/// The wait of the bot `id` for its usage limit to be over, as a session's says it (`quota`); `null`
+/// when it does not wait.
+pub fn quota(daemon: &Daemon, id: &str) -> Value {
+    match daemon.read(|store| store.agent(id)) {
+        Ok(Some(agent)) if !agent.state.is_final() => crate::quota::shown(daemon, &agent),
+        _ => Value::Null,
+    }
 }
 
 /// What a bot is said to be: its state, what its face shows, and, for a message the user has not

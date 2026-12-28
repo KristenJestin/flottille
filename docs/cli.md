@@ -254,7 +254,7 @@ and says them (Codex, Claude for its active account), what is used of each and w
 $ flottille provider list
 claude: enabled, its agents can run
 codex: enabled, its agents can run
-  5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on 28 Dec 2026, 09:00
+  5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets Monday 28 December, 09:00
 opencode: disabled
 Auto judge: claude (haiku), picked by Flottille: change it in Settings, or choose no judge there.
 New session mode: Auto.

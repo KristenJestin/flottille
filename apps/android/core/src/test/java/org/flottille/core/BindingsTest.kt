@@ -107,6 +107,13 @@ class BindingsTest {
         fun told(at: String, twelve: Boolean = false) = FlottilleCore.timeSaid(at(at), at("2026-12-23T20:00"), zone, twelve)
         assertEquals("16:12", told("2026-12-23T16:12"))
         assertEquals("Yesterday 6:40 PM", told("2026-12-22T18:40", twelve = true))
+        // The line of a usage limit, its two instants and the provider's words.
+        fun limit(ended: String?, sentence: String? = null) = FlottilleCore.limitSaid(
+            LimitKept(at("2026-12-23T10:42"), ended?.let { at(it) }, resumed = true, sentence = sentence), at("2026-12-23T20:00"), zone, false,
+        )
+        assertEquals("Usage limit reached · 10:42", limit(null))
+        assertEquals("Usage limit reached · 10:42 · add funds to continue", limit(null, "add funds to continue"))
+        assertEquals("Usage limit reached · 10:42 · resumed Sun 27 Dec, 13:00", limit("2026-12-27T13:00"))
     }
 
     @Test
