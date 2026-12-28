@@ -814,8 +814,10 @@ async fn add_runner_as(
         while let Some(pushed) = session.next().await {
             if let Pushed::List(list) = pushed
                 && let Ok(checked) = device.take(list)
+                // One that is off (`turned_off`) hears nothing.
+                && let Some(members) = members.lock().unwrap().as_mut()
             {
-                *members.lock().unwrap() = Some(checked);
+                *members = checked;
             }
         }
     });
@@ -8103,20 +8105,14 @@ async fn a_message_a_machine_could_not_keep_is_taken_back_without_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_kept_by_a_machine_no_longer_the_user_s_is_taken_back_and_says_so() {
     let place = Place::new().await;
-    let (laptop, phone, _) = with_a_laptop_off(&place).await;
+    let (_laptop, phone, _) = with_a_laptop_off(&place).await;
     write(&phone, "Ship it.", vec![]).await.unwrap();
     eventually(|| !brought(&place.runner, "laptop").is_empty()).await;
-    // The new list brings the laptop back, whose clock refuses what the phone signs.
-    let ahead = SystemTime::now() + Duration::from_secs(60);
-    *laptop.requests.lock().unwrap() = Requests::new(ahead);
     place
         .served
         .with_hub(|hub| hub.remove("server").map(drop))
         .unwrap();
-    until(&phone, "the server gone, the laptop back", |view| {
-        view.machines.len() == 1 && view.messages.iter().all(|it| it.why.is_some())
-    })
-    .await;
+    until(&phone, "the server gone", |view| view.machines.len() == 1).await;
     let view = phone.view();
     assert_eq!(view.messages.len(), 1, "{view:#?}");
     let message = view.messages[0].id;
