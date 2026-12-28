@@ -112,46 +112,16 @@ pub struct Correction {
     keep: Option<u64>,
 }
 
-/// The client that asks the document `id`: this machine's, or one carried to the machine it is
-/// on, with the last copy of it here, which is what is read while that machine is off.
-fn asking(paths: &Paths, id: &str) -> Result<(Client, Option<Value>)> {
-    let mut client = Client::connect_or_start(paths)?;
-    let Ok(copy) = client.request("document.show", json!({"document": id})) else {
-        // Said by what is asked next.
-        return Ok((client, None));
-    };
-    match copy["document"]["machine"].as_str() {
-        None => Ok((client, None)),
-        Some(machine) => {
-            let there = Client::connect_on(paths, Some(machine))?.ok_or("the daemon stopped")?;
-            Ok((there, Some(copy)))
-        }
-    }
-}
-
-/// `document.show`, asked where the document is; its last copy here when that machine does not
-/// answer and the version asked is the one it has.
-fn read_there(paths: &Paths, id: &str, version: Option<u64>) -> Result<Value> {
-    let (mut client, copy) = asking(paths, id)?;
-    let asked = json!({"document": id, "version": version});
-    match (client.request("document.show", asked), copy) {
-        (Err(why), Some(copy)) if version.is_none() || version == copy["version"].as_u64() => {
-            eprintln!("{why}: this is its last copy here.");
-            Ok(copy)
-        }
-        (shown, _) => shown,
-    }
-}
-
 pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
+    let mut client = Client::connect_or_start(paths)?;
     match action {
         DocumentAction::List {
             agent,
             project,
             json,
         } => {
-            let mut listed = Client::connect_or_start(paths)?
-                .whole("document.list", json!({"agent": agent, "project": project}))?;
+            let mut listed =
+                client.whole("document.list", json!({"agent": agent, "project": project}))?;
             // Read by pages, they come by creation.
             if let Some(documents) = listed["documents"].as_array_mut() {
                 documents.sort_by_key(|document| Reverse(document["version"]["at"].as_u64()));
@@ -169,7 +139,10 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
             version,
             json,
         } => {
-            let shown = read_there(paths, &document, version)?;
+            let shown = client.request(
+                "document.show",
+                json!({"document": document, "version": version}),
+            )?;
             // Beside the text, never in it: what is printed may go to a file.
             if !json {
                 eprintln!(
@@ -202,9 +175,7 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
             });
         }
         DocumentAction::History { document, json } => {
-            let history = asking(paths, &document)?
-                .0
-                .request("document.history", json!({"document": document}))?;
+            let history = client.request("document.history", json!({"document": document}))?;
             say(json, &history, || {
                 let mut lines = vec![line(&history["document"])];
                 if let Some(dropped) = history["dropped"].as_u64().filter(|dropped| *dropped > 0) {
@@ -220,7 +191,7 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
             to,
             json,
         } => {
-            let compared = asking(paths, &document)?.0.request(
+            let compared = client.request(
                 "document.compare",
                 json!({"document": document, "from": from, "to": to}),
             )?;
@@ -231,14 +202,11 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
             version,
             json,
         } => {
-            let restored = asking(paths, &document)?.0.request(
+            let restored = client.request(
                 "document.restore",
                 json!({"document": document, "version": version}),
             )?;
-            say(json, &restored, || match kept(&restored) {
-                Some(kept) => kept,
-                None => line(&restored["document"]),
-            });
+            say(json, &restored, || line(&restored["document"]));
         }
         DocumentAction::Export {
             document,
@@ -247,7 +215,10 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
             force,
             json,
         } => {
-            let shown = read_there(paths, &document, version)?;
+            let shown = client.request(
+                "document.show",
+                json!({"document": document, "version": version}),
+            )?;
             export(&to, text(&shown["text"]), force)?;
             let written = json!({"document": document, "version": shown["version"],
                 "file": std::path::absolute(&to).unwrap_or(to)});
@@ -270,31 +241,29 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
                 (Some(file), ..) => {
                     let written = read(&file)?;
                     let Some(since) = since else {
-                        let last = read_there(paths, &document, None)?["version"].clone();
+                        let asked = json!({"document": document});
+                        let last = client.request("document.show", asked)?["version"].clone();
                         return Err(format!(
                             "say the version the file was written from: --since {last} for the \
                              last one"
                         )
                         .into());
                     };
-                    let shown = read_there(paths, &document, Some(since))?;
+                    let asked = json!({"document": document, "version": since});
+                    let shown = client.request("document.show", asked)?;
                     let from = text(&shown["text"]);
-                    let (mut client, _) = asking(paths, &document)?;
                     client.request(
                         "document.edit",
                         json!({"document": document, "text": written, "from": from, "apart": true}),
                     )?
                 }
-                (None, take, keep) => asking(paths, &document)?.0.request(
+                (None, take, keep) => client.request(
                     "document.choose",
                     json!({"document": document, "choice": take.or(keep),
                         "take": take.is_some()}),
                 )?,
             };
             say(json, &edited, || {
-                if let Some(kept) = kept(&edited) {
-                    return kept;
-                }
                 let mut said = line(&edited["document"]);
                 if edited["masked"] == true {
                     said.push_str("\nWhat looked like a secret in it was masked.");
@@ -306,20 +275,11 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
             });
         }
         DocumentAction::Remove { document, json } => {
-            let removed = asking(paths, &document)?
-                .0
-                .request("document.remove", json!({"document": document}))?;
+            let removed = client.request("document.remove", json!({"document": document}))?;
             say(json, &removed, || format!("Removed {document}."));
         }
     }
     Ok(())
-}
-
-/// What is said when the document's machine is off: what the user wrote waits here, and is made
-/// there once it is back.
-fn kept(answer: &Value) -> Option<String> {
-    let why = answer["waits"].as_str()?;
-    Some(format!("Kept here until its machine is back: {why}."))
 }
 
 /// Writes the file the user named, and no other: one that is there stays unless they said so.
@@ -375,18 +335,12 @@ fn line(document: &Value) -> String {
         (None, Some(project)) => format!(", from {project}"),
         (None, None) => String::new(),
     };
-    let on = match (document["machine"].as_str(), document["waiting"].as_u64()) {
-        (None, _) => String::new(),
-        (Some(machine), None | Some(0)) => format!(", on {machine}"),
-        (Some(machine), Some(1)) => format!(", on {machine}, 1 correction waits for it"),
-        (Some(machine), Some(count)) => format!(", on {machine}, {count} corrections wait for it"),
-    };
     let left = match document["choices"].as_u64().unwrap_or(0) {
         0 => String::new(),
         left => format!(", {left} to choose"),
     };
     format!(
-        "{} {} ({}{from}{on}): {}{left}",
+        "{} {} ({}{from}): {}{left}",
         text(&document["id"]),
         text(&document["title"]),
         text(&document["kind"]),

@@ -1,7 +1,8 @@
 //! A client that finds a daemon starting waits for it instead of starting another (#1741): the
 //! daemon holds its lock before it listens, which a store's migration makes long, and every client
 //! that spawned `flottille daemon` meanwhile only added a line, "a daemon is already running", to
-//! the log. The starting daemon is played by the test: it holds the lock, and listens later.
+//! the log. The starting daemon is played by the test: it holds the lock, and listens later. One
+//! whose disk is slow is waited for as long as it lives, one that died is said at once (#2562).
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -235,4 +236,129 @@ fn a_lock_held_by_no_live_process_is_taken_over() {
     );
     let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(answer.is_object(), "{answer}");
+}
+
+/// Until the daemon a client started holds its lock.
+fn until_locked(user: &common::User) {
+    let lock = runtime(user).join("daemon.lock");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !File::open(&lock).is_ok_and(|lock| lock.try_lock_shared().is_err()) {
+        assert!(Instant::now() < deadline, "no daemon took its lock");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The disk stalls as the daemon opens its store, for longer than a client once waited (10 s):
+/// the client that started it and one that never starts any wait for it, say once that Flottille
+/// is starting, and are answered by that very daemon.
+#[test]
+fn a_daemon_slow_to_open_its_store_is_waited_for() {
+    let slow = tempfile::tempdir().unwrap();
+    let slow = slow.path().join("slow");
+    std::fs::write(&slow, "").unwrap();
+    let user =
+        common::User::new().with_env("FLOTTILLE_TEST_SLOW_DISK_FILE", slow.to_str().unwrap());
+    let mut client = status(&user);
+    until_locked(&user);
+    let mut other = user
+        .command(&["status", "--json", "--no-start"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    std::thread::sleep(Duration::from_secs(12));
+    let early = (client.try_wait().unwrap(), other.try_wait().unwrap());
+    let daemon = std::fs::read_to_string(runtime(&user).join("daemon.lock")).unwrap();
+    std::fs::remove_file(&slow).unwrap();
+
+    assert_eq!(early, (None, None), "a client gave up");
+    for client in [client, other] {
+        let output = ended_within(client, Duration::from_secs(30)).expect("it did not answer");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}");
+        assert_eq!(said.matches("Flottille is starting…").count(), 1, "{said}");
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(answer["pid"].to_string(), daemon.trim(), "{answer}");
+    }
+}
+
+/// A store that cannot be opened ends the daemon: the client says so at once, with why, rather
+/// than start it again and again.
+#[test]
+fn a_daemon_that_dies_as_it_starts_is_said_at_once() {
+    let user = common::User::new();
+    let state = user.path("state/flottille");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&state)
+        .unwrap();
+    std::fs::write(
+        state.join("flottille.db"),
+        "no database at all\n".repeat(400),
+    )
+    .unwrap();
+
+    let began = Instant::now();
+    let output = ended_within(status(&user), Duration::from_secs(30)).expect("it did not end");
+    let took = began.elapsed();
+
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("did not start"), "{said}");
+    assert!(
+        said.contains("not a database"),
+        "it does not say why: {said}"
+    );
+    assert!(took < Duration::from_secs(8), "said after {took:?}");
+    assert_eq!(log(&user).matches("not a database").count(), 1);
+}
+
+/// A daemon that waits for another one, which still holds the store, is not slow: it is said at
+/// once, with why, and is there once the other one went.
+#[test]
+fn a_daemon_that_waits_for_another_one_s_store_is_said() {
+    let user = common::User::new();
+    let state = user.path("state/flottille");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&state)
+        .unwrap();
+    std::fs::write(state.join("store.lock"), "4242\n").unwrap();
+    let store = File::open(state.join("store.lock")).unwrap();
+    store.try_lock().unwrap();
+
+    let output = ended_within(status(&user), Duration::from_secs(30)).expect("it did not end");
+
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("Waiting for another Flottille"), "{said}");
+    assert!(said.contains("(pid 4242)"), "{said}");
+    assert!(!said.contains("Flottille is starting"), "{said}");
+    drop(store);
+    assert!(user.status()["pid"].is_u64());
+}
+
+/// A daemon that holds its lock and never answers is not waited for without an end.
+#[test]
+fn a_daemon_that_never_answers_is_said_in_the_end() {
+    let user = common::User::new();
+    let _lock = hold_lock(&user);
+    for (line, code) in [
+        (&["status", "--json"][..], 1),
+        (&["status", "--json", "--no-start"], 3),
+    ] {
+        let client = user
+            .command(line)
+            .env("FLOTTILLE_START_WAIT_MS", "4000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = ended_within(client, Duration::from_secs(9)).expect("it did not end");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{said}");
+        assert_eq!(said.matches("Flottille is starting…").count(), 1, "{said}");
+        assert_eq!(said.contains("within 4 s"), code == 1, "{said}");
+    }
 }

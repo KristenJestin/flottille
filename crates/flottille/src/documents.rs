@@ -10,9 +10,8 @@ use flottille_core::document::merge::{self, Both, Changed, Choice};
 use flottille_core::document::{
     self, By, Document, KIND_CHARS, SAID_CHARS, TITLE_CHARS, Text, Version,
 };
-use flottille_core::protocol::Event;
 use flottille_core::secrets;
-use flottille_core::store::{Store, now_ms};
+use flottille_core::store::now_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -87,32 +86,19 @@ fn write(
         at: now_ms(),
         characters: text.text.chars().count(),
     };
-    still_asked(daemon, |store| {
+    daemon.write_all(|store| {
+        store.write_document(&document, &text, known)?;
         let mut events = Vec::new();
         if by == By::Agent {
             let data = json!({"agent": document.agent, "document": document.id,
                 "title": document.title, "kind": document.kind,
                 "version": document.version.number, "said": document.version.said});
-            events.push((HANDED, data, Some(document.agent.as_str())));
+            events.push(store.append_agent_event(&document.agent, HANDED, data, false)?);
         }
-        events.push((CHANGED, said_changed(&document), None));
-        store.write_document(&document, &text, known, events)
+        events.push(store.append_event(CHANGED, said_changed(&document))?);
+        Ok(((), events))
     })?;
     Ok(document)
-}
-
-/// Writes a change, unless its client was told it did not answer: it may have asked again. Looked
-/// at with the store held, so that a change is written before whoever was told so reads the store,
-/// or never.
-fn still_asked(
-    daemon: &Daemon,
-    write: impl FnOnce(&mut Store) -> flottille_core::Result<Vec<Event>>,
-) -> Result<(), Failure> {
-    crate::across::held_here("FLOTTILLE_TEST_HELD_DOCUMENT_FILE");
-    daemon.write_all(|store| match crate::turn::still_asked() {
-        Ok(()) => Ok((Ok(()), write(store)?)),
-        Err(lost) => Ok((Err(lost), Vec::new())),
-    })?
 }
 
 impl Now {
@@ -216,26 +202,12 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             crate::fits::made_place(asked.cursor.as_deref())?;
             let documents = daemon
                 .read(|store| store.documents(asked.agent.as_deref(), asked.project.as_deref()))?;
-            let mut documents: Vec<Value> = documents.iter().map(Document::to_json).collect();
-            // Every machine's, as its copy here says it.
-            let asked_of = |document: &Value| {
-                let is = |key: &str, asked: &Option<String>| {
-                    asked.as_deref().is_none_or(|asked| document[key] == asked)
-                };
-                is("agent", &asked.agent) && is("project", &asked.project)
-            };
-            let away = crate::documents_away::copies(daemon, None);
-            documents.extend(away.iter().map(|away| away.to_json()).filter(asked_of));
-            documents.sort_by_key(|document| std::cmp::Reverse(document["version"]["at"].as_u64()));
             // Its pages are by creation: the last change moves, and would skip one.
             let page = crate::fits::page(
                 documents,
                 asked.cursor.as_deref(),
-                |document| {
-                    let made = document["created_at"].as_u64().unwrap_or_default();
-                    crate::fits::made_at(made, document["id"].as_str().unwrap_or_default())
-                },
-                Value::clone,
+                |document| crate::fits::made_at(document.created_at, &document.id),
+                Document::to_json,
             );
             Ok(crate::fits::answer("documents", page))
         }
@@ -298,16 +270,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
 }
 
 fn found(daemon: &Daemon, id: &str) -> Result<Now, Failure> {
-    read(daemon, id)?.ok_or_else(|| {
-        // What is done to one of another machine is done there.
-        match crate::documents_away::copies(daemon, Some(id)).pop() {
-            Some(away) => Failure::refused(format!(
-                "the document {id} is on {}: ask it there (--machine {})",
-                away.machine, away.machine
-            )),
-            None => Failure::new("not-found", format!("there is no document {id}")),
-        }
-    })
+    read(daemon, id)?.ok_or_else(|| Failure::new("not-found", format!("there is no document {id}")))
 }
 
 fn version(daemon: &Daemon, id: &str, number: u64) -> Result<Text, Failure> {
@@ -322,11 +285,6 @@ fn version(daemon: &Daemon, id: &str, number: u64) -> Result<Text, Failure> {
 }
 
 fn show(daemon: &Daemon, asked: Named) -> Result<Value, Failure> {
-    if read(daemon, &asked.document)?.is_none()
-        && let Some(away) = crate::documents_away::show(daemon, &asked.document, asked.version)
-    {
-        return away;
-    }
     let now = found(daemon, &asked.document)?;
     let last = now.document.version.number;
     let number = asked.version.unwrap_or(last);
@@ -373,7 +331,7 @@ fn compare(daemon: &Daemon, asked: Compare) -> Result<Value, Failure> {
 }
 
 /// A text of the user's, masked as their messages are.
-pub(crate) fn of_user(text: &str) -> String {
+fn of_user(text: &str) -> String {
     merge::normal(&secrets::mask(text, &std::env::vars_os().collect()))
 }
 
@@ -459,9 +417,12 @@ fn choose(daemon: &Daemon, asked: Choose) -> Result<Value, Failure> {
     }
     if !asked.take {
         now.document.choices.retain(|choice| !there(choice));
-        still_asked(daemon, |store| {
-            let said = (CHANGED, said_changed(&now.document));
-            Ok(vec![store.set_document_choices(&now.document, said)?])
+        daemon.write(|store| {
+            store.set_document_choices(&now.document)?;
+            Ok((
+                (),
+                store.append_event(CHANGED, said_changed(&now.document))?,
+            ))
         })?;
         return Ok(json!({"document": now.document.to_json(), "changed": false}));
     }

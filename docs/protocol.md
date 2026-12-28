@@ -18,7 +18,8 @@ it (`docs/design.md` §3, §11).
   daemon started while another still holds the store (one whose runtime folder was removed, which
   is stopping its agents) waits for it to exit before it opens the store: it never kills, settles
   or resumes the agents of a daemon still alive, and it takes over, as at any start, what that one
-  left.
+  left. Meanwhile `daemon.held-up`, in the runtime folder, holds its pid and the other's: a client
+  says so rather than take it for a slow start (`docs/cli.md`).
 - The daemon and its agents end with the user's last session, unless `loginctl enable-linger` keeps
   the runtime folder. The socket and the lock carry the sticky bit, so that a cleanup of files
   untouched for 6 hours does not remove them.
@@ -4157,7 +4158,8 @@ machine, which this daemon tells that machine; none for another page). Answers `
 belongs to **the connection that tells it** and goes with it: a window that closes, or dies, is no
 longer there, and the daemon counts the user as away. The window says it again on any change, and
 every 30 seconds, so that a daemon that started again is told; a focus not said again for 75 seconds
-(a window that hangs) counts as away. Only a client of this machine (`local`). With a focused window
+(a window that hangs) counts as away. A client says it is focused once it follows the events
+(`events.watch`), which is how it hears of what to draw. Only a client of this machine (`local`). With a focused window
 the daemon sends no system notification: it says `notification.rang` (`docs/events.md`) and the
 window draws a toast; for the session the window shows, it rings nothing (`docs/design.md`, §11).
 
@@ -4514,12 +4516,7 @@ Every change emits `routine.changed`, each run's outcome `routine.ran`, each res
 
 ### The document methods
 
-The documents bots and sessions hand their user (`docs/documents.md`). `document.list` and
-`document.show` give those of the user's other machines too, from their last copy here, with
-`machine`, its name, and `waiting`, how many of the user's writes wait for it; any other method is
-asked of the document's machine, and refused here naming it. `document.edit` with its `from`,
-`document.choose` and `document.restore` sent to a machine that is off wait here and are answered
-`{"waits": why}`; a choice its last copy here does not have is `not-found` at once. A
+The documents bots and sessions hand their user (`docs/documents.md`), on this machine. A
 **document** is `{"id", "agent", "author", "project", "title", "kind", "version", "choices",
 "created_at"}`: `author` the name of who handed it (null for a session with no title), `project`
 null for a bot's, `version` its last **version**, `choices` how many passages are left to choose. A
@@ -4561,8 +4558,7 @@ written from: when the document says something else by now, the two are merged a
 is left to choose; without it, `text` is what the document says. Answers `{"document", "changed",
 "masked", "over"?}`: `changed` false when it says that already, `masked` when something of the text
 looked like a secret, `over` why the document is past its bounds with what both wrote. `refused`
-when the user's own words are past the bounds of `docs/documents.md`. One that waited for its
-machine is always `apart`.
+when the user's own words are past the bounds of `docs/documents.md`.
 
 #### `document.choose`
 

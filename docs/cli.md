@@ -1,9 +1,15 @@
 # The command line
 
 `flottille` is a client of the daemon's socket (`docs/protocol.md`): every command asks the daemon
-what it needs, and starts it in the background when nobody listens. It waits 10 seconds for the
-daemon to listen, and as long as the daemon migrates its store first (the first start after an
-update, on a large store), up to 5 minutes: the daemon leaves `daemon.updating` with its pid in
+what it needs, and starts it in the background when nobody listens. It waits for the daemon to
+listen as long as that one is alive and holds its lock, however slow its disk is, 5 minutes at most
+(`FLOTTILLE_START_WAIT_MS`), and says "Flottille is starting…" once on the standard error after 3
+seconds; Ctrl+C ends the wait. A daemon that ends as it starts (a store it cannot open, a crash) is
+said at once, with why. One that waits for another daemon, which still holds the store, to stop
+leaves `daemon.held-up` with its pid and the other's in the runtime folder: the command says
+"Waiting for another Flottille to stop, which holds the store…" at once, and gives up after 10
+seconds, naming the other. A daemon that migrates its store first (the first start after an
+update, on a large store) is waited for up to 5 minutes too: the daemon leaves `daemon.updating` with its pid in
 the runtime folder meanwhile, and the command says "Updating the store…" once on the standard
 error. A daemon that stops and lets its bots compact before it goes (`docs/bots.md`, "Its
 compaction": 90 seconds in all) leaves `daemon.finishing` the same way: the command waits for it
@@ -1999,9 +2005,8 @@ Forgets the routine and its history; the sessions of its runs stay, as any sessi
 
 ## Documents
 
-What your bots and sessions hand you to keep and correct (`docs/documents.md`), on every machine of
-yours: each command is asked of the document's own. While that one is off, `show` and `export` read
-its last copy here, and what `edit` and `restore` write waits here until it is back.
+What your bots and sessions hand you to keep and correct (`docs/documents.md`). Each command is
+asked of this machine, or of the one `--machine` names.
 
 ### `flottille document list [--agent <id>] [--project <project>] [--json]`
 
@@ -2483,7 +2488,8 @@ work happens (`main`, the project folder, and its workspaces), the sessions in e
 bell counting what waits for you. It starts the daemon like any command when nobody listens, and
 when the daemon goes away it connects again and catches up with the events it missed. While the
 daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
-while it finishes before it goes (its bots compacting), "Restarting in a moment…".
+while it finishes before it goes (its bots compacting), or is slow to start (3 seconds and more, 5
+minutes at most), "Restarting in a moment…".
 
 The window writes its own log, `$XDG_STATE_HOME/flottille/window.log` (moved to `window.log.1`
 past half a megabyte, the one before dropped), masked as every log is: its connections to the

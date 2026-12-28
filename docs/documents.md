@@ -5,9 +5,10 @@ as the conversation goes on. A **document** is a text it hands instead: Markdown
 and keeps, each version of it kept too (#2248, decided with the maintainer on a prototype,
 2026-12-22).
 
-**Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
-the documents of the user's other machines. **Not yet**: the window, then Share, the search and the
-phone.
+**Built** (#2387): the store, the versions, the merge, the agent's tool, the command line.
+**Not yet**: a document of a machine that is off (its last copy read, a correction that waits for
+its return), the window, then Share, the search and the phone. A document of another machine is
+reached as everything there is while it is on: `flottille --machine <name> document …`.
 
 ## Where it is
 
@@ -41,8 +42,10 @@ it, a table's head its rows. A passage is the same one in two texts when it is u
 in both; under another, only when it has three words at least and says the same, for `None.` is
 written under many. A title put over lines, or taken out from over them, changes nothing of them:
 they are matched by what stood there, whatever their length, when all of them are there. A table is
-known by its rows too, whatever its columns are called. Each goes in what holds it, wherever that one went: what one adds to a section
-the other moved goes with the section.
+known by its rows too, whatever its columns are called. A title put at another level, with
+most of what is under it, is the same title, at the level of the one who changed it. Each goes in
+what holds it, wherever that one went: what one adds to a section the other moved goes with the
+section.
 
 | The user | The agent | The document says | Left to choose |
 |---|---|---|---|
@@ -57,10 +60,14 @@ the other moved goes with the section.
 | added one | added one at the same place | both, the user's first | |
 | added one | added one at the same place that says nearly the same (four words of five) | the user's | the agent's |
 | added or changed one | says the same words under the same title, or anywhere with three words or more | it once, where the agent has it | |
+| moved it | added one after it | both, the agent's after it where the user put it | |
+| put a title at another level | wrote under it | the title at the user's level, with what the agent wrote | |
+| put a title at another level | changed its words, or put it at a third level | the user's title | the agent's |
 | wrote in a section | took the section out | its title, with what the user wrote | taking the title out |
 | deleted a section, a list, a table, an item with what is under it | added a passage there | nothing there | the agent's passage |
 
-Two passages that share no word are never one written again: one deleted, one added.
+Two passages that share no word are never one written again: one deleted, one added. Of many
+written again under one title (more than 40,000 pairs), each is looked for near its place only.
 
 What is left to choose stays until the user takes the agent's words or keeps theirs, writes one or
 the other themselves, or the agent no longer says it. Each has a number, never given to another
@@ -79,36 +86,6 @@ memory, never writes over the user's words. (Decided in the review of #2394.)
 
 One case is left as it is: a passage the user **added**, that the agent words otherwise in a whole
 text, is two passages, nothing saying that one is the other; quoted, it is one.
-
-## Machines are one
-
-- **A document stays on its machine**, and each of the user's other machines keeps its last copy
-  (`document_copies`): once a link to a runner is made it asks for those that changed since
-  (`MachineMessage::Documents`), then has each as it changes for as long as the link lasts. The copy
-  only reflects, and goes when the document does, when its machine is no runner of the user's any
-  more, and with all the others when this machine leaves the hub. 500 a machine and 32 MiB of texts,
-  the last changed.
-- **The list is every machine's**, each with its machine.
-- **It is read, corrected, compared and removed there**: `flottille document` asks its machine, by
-  itself. While that machine is off its last copy is read, and it is said.
-- **What the user writes waits** while its machine is off, as a message of theirs to it does
-  (`docs/remote.md`, "What the user writes to a machine that is off"), 30 days at most: a correction,
-  a passage chosen (kept or taken), a version restored. The copy reads with them meanwhile, and until
-  the text that has them is back from that machine.
-  - A correction carries the text it was written from, so it is merged there with what was written
-    since, by the very code of one machine, always as a version of its own.
-  - A version restored is on its machine alone (a copy is of the last one): the copy says that
-    something waits, and reads as before until then. The passages the waiting corrections leave to
-    choose are numbered there: they are chosen once they are merged.
-  - Each is served there once, that machine restarted or not: sent again because its answer was lost,
-    a correction does not go over what was written since, and a choice or a version restored is not
-    said to be dropped.
-  - Its removal, and the older versions, are asked there: refused until that machine is back.
-- **A correction dropped is never lost**: its document was removed there meanwhile, that machine did
-  not link for 30 days, or refused it. Its text is left as a Markdown file in Flottille's data
-  (`$XDG_DATA_HOME/flottille/corrections/`, the user's only), and the notice names the document and
-  the file.
-- A machine of before (0.7.x) has no document and refuses the question: nothing is asked again.
 
 ## What the agent reads
 

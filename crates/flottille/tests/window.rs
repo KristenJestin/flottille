@@ -544,6 +544,12 @@ fn the_shell_drawn_again_leaves_the_project_s_composer_as_it_is(cx: &mut TestApp
             break;
         }
     }
+    // An answer that came late (a draft that is none, places that are the same) updates the composer
+    // and changes nothing of it: the next frame of the shell builds it once for that, and is drawn
+    // before the count.
+    composer.update(cx, |_, _| {});
+    shell.update(cx, |_, cx| cx.notify());
+    settle(cx);
     let before = renders(cx);
 
     // The shell is drawn again at each change of the sessions, its sidebar's rows: the composer
@@ -4742,7 +4748,11 @@ fn choosing_the_other_and_a_model_starts_the_session_on_them_and_the_tree_shows_
 
     let page = session_page(&shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
-    let shown = user.call("agent.show", json!({"agent": lead})).unwrap()["agent"].clone();
+    let shown = || user.call("agent.show", json!({"agent": lead})).unwrap()["agent"].clone();
+    until(&shell, cx, "the agent took its model", |_| {
+        shown()["taken"]["model"].is_string()
+    });
+    let shown = shown();
     assert_eq!(shown["provider"], "opencode");
     // open/small is OpenCode's default: picked, it is asked by its name.
     assert_eq!(shown["chosen"]["model"], "open/small");
@@ -5192,7 +5202,8 @@ fn click_when_drawn(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str)
     settle(cx);
 }
 
-/// Sends a task from the composer: what the session started on, as the daemon shows it.
+/// Sends a task from the composer: what the session started on, as the daemon shows it once the
+/// agent took it (its page opens before).
 fn start_from_composer(
     shell: &Entity<Shell>,
     user: &User,
@@ -5211,7 +5222,11 @@ fn start_from_composer(
     });
     let page = session_page(shell, cx);
     let lead = page.read_with(cx, |p, _| p.id().to_owned());
-    user.call("agent.show", json!({"agent": lead})).unwrap()["agent"].clone()
+    let shown = || user.call("agent.show", json!({"agent": lead})).unwrap()["agent"].clone();
+    until(shell, cx, "the agent took its model", |_| {
+        shown()["taken"]["model"].is_string()
+    });
+    shown()
 }
 
 #[gpui_kit::test]
@@ -15658,7 +15673,10 @@ fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_chang
         })
     };
     // Left for another tab and come back, then Escape: neither opens it.
-    for (line, leave) in [("cargo test --all", true), ("cargo test --lib", false)] {
+    for (toast, line, leave) in [
+        ("toast-1", "cargo test --all", true),
+        ("toast-2", "cargo test --lib", false),
+    ] {
         held.lock().unwrap().insert("task.edit");
         open(cx);
         let field = section.read_with(cx, |s, _| s.line_field().unwrap().clone());
@@ -15700,6 +15718,9 @@ fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_chang
         until(&shell, cx, "the task saved is listed", |cx| {
             tasks_listed(&shell, cx)[0].line == line
         });
+        // The list says so by the event alone: the save is over once its answer came too, which the
+        // next one would hold back again.
+        until(&shell, cx, "the save is answered", |cx| drawn(toast, cx));
         settle(cx);
         assert!(!shown(cx).0, "it does not open over what is shown now");
     }
