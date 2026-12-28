@@ -386,7 +386,10 @@ from one to the other. It does so for a reason, never to talk.
   something, is judged in **the stricter of the two bots' modes**, on every machine: asked by a bot in
   Ask, a bot in Full asks the user, and the card says why (`asked by Ada, in Ask`); a bot in Ask gains
   nothing from one in Full. **The bound ends with that turn**: at rest, for its next routine or its next
-  message, the bot has its own mode. What it does in the turn keeps it: a session, a bot or a routine it
+  message, the bot has its own mode. A turn that was cut, that a usage limit or a failure stopped, or
+  in which its session was replaced is not over: the one that goes on with it is bound as it was,
+  however many tries there are, and whatever else it reads with it, a message of the user's included.
+  What it does in the turn keeps it: a session, a bot or a routine it
   starts takes that mode at most, an agent of its started or written to for the other, on whatever machine, keeps the bound for
   its life, a call held for the user in it is done under the bound whenever they allow it, and what it writes to a third bot is said in that mode, so that it goes round by nobody.
   Its other agents are not concerned.
