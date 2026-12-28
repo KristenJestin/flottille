@@ -29,6 +29,8 @@ flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+# The accents a search leaves out, as the kit's does: in the lock already.
+unicode-normalization = "0.1.26"
 # The boundary to Kotlin (`docs/remote.md`, "The Android app"): a dependency of weight, said in the
 # pull request that brought it. Its default feature reads `cargo metadata`, which the generator
 # needs and the library does not.

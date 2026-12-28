@@ -26,6 +26,7 @@ use flottille_protocol::work::{self, Row};
 use crate::corrections::DocumentAside;
 use crate::documents::{DocumentCard, DocumentView, Read, Shown};
 use crate::face::FaceLook;
+use crate::known::{Known, KnownDocument, KnownDocuments};
 use crate::listens::ListenView;
 use crate::tunnel::{TunnelEnd, TunnelView};
 use serde_json::Value;
@@ -78,6 +79,10 @@ pub struct ViewState {
     /// Words the user wrote in a document that no machine took, the first set aside first: shown
     /// until they let them go.
     pub asides: Vec<DocumentAside>,
+    /// Moves each time what the machines list of the documents does: what is asked of them
+    /// (`Core::closed_documents`, `Core::known_document`, `Core::find`) is asked again.
+    #[uniffi(default = 0)]
+    pub documents_changed: u64,
 }
 
 /// A runner of the user's.
@@ -160,6 +165,10 @@ pub struct ProjectView {
     /// window's sidebar says it (#1893): its group at the bottom of its sessions, empty when
     /// nothing runs and every result was opened. A routine's run is no row of `sessions`.
     pub routines: String,
+    /// How many documents its closed sessions handed, on every machine: `Core::closed_documents`
+    /// lists them.
+    #[uniffi(default = 0)]
+    pub documents: u32,
 }
 
 /// A root session of a runner, tagged with that machine.
@@ -812,6 +821,8 @@ pub(crate) struct View {
     said: Vec<String>,
     /// What [`View::say_once`] said.
     told: std::collections::HashSet<String>,
+    /// The documents of every machine, as each lists them.
+    known: KnownDocuments,
     /// The documents read last, by machine and id, the oldest first: in memory alone.
     read: Vec<(String, String, Read)>,
     /// The document a page shows, as it was given last: what a correction is drawn on.
@@ -958,6 +969,17 @@ struct RoutineHeld {
     project: String,
     running: bool,
     results: u64,
+}
+
+/// A session as the search names it.
+pub(crate) struct NamedSession {
+    pub machine: String,
+    pub agent: String,
+    pub name: String,
+    /// Its other names: the key of what it is about, its title.
+    pub also: String,
+    pub project: String,
+    pub last: u64,
 }
 
 /// What a session says of the launch it came from.
@@ -1129,6 +1151,7 @@ impl View {
         self.sessions.retain(|(of, _), _| of != machine);
         self.bots.retain(|(of, _), _| of != machine);
         self.listed.remove(machine);
+        self.known.forget(machine);
         self.workspaces.retain(|(of, _, _), _| of != machine);
         self.children.retain(|(of, _), _| of != machine);
         self.parents.retain(|(of, _), _| of != machine);
@@ -1150,6 +1173,8 @@ impl View {
             if view.state != state {
                 view.since = now_millis();
                 view.state = state;
+                // What it lists gives way to the last copies of the others, or takes their place.
+                self.known.changed += 1;
             }
             view.online = view.state == PeerState::Online.to_string();
             view.through_hub = view.online && through_hub;
@@ -1465,31 +1490,118 @@ impl View {
         }
     }
 
-    /// A document of the followed session is no longer what it was (`document.changed`), or it is
-    /// removed.
+    /// A document of `machine`, or the copy it keeps of another's, is no longer what it was
+    /// (`document.changed`), or it is removed.
     fn document_changed(&mut self, machine: &str, data: &Value) {
         let document = &data["document"];
-        // Another machine's, as this one keeps its copy: its own machine says it.
+        // Several copies of another machine's: the list is read again (`Core`'s watch).
         let Some(id) = document["id"].as_str() else {
             return;
         };
-        if !document["machine"].is_null() {
-            return;
+        if data["removed"] == true {
+            return self.document_removed(document["machine"].as_str().unwrap_or(machine), id);
         }
-        let removed = data["removed"] == true;
-        if removed {
-            self.read.retain(|(of, it, _)| of != machine || it != id);
-        }
-        if let Some(followed) = self
-            .followed
-            .as_mut()
-            .filter(|f| f.machine == machine && document["agent"] == f.agent.as_str())
+        self.known.is_now(machine, document);
+        // The followed page's own machine says it, no copy does.
+        if document["machine"].is_null()
+            && let Some(followed) = self
+                .followed
+                .as_mut()
+                .filter(|f| f.machine == machine && document["agent"] == f.agent.as_str())
         {
-            match removed {
-                true => followed.documents.remove(id),
-                false => followed.documents.insert(id.to_owned(), document.clone()),
-            };
+            followed.documents.insert(id.to_owned(), document.clone());
         }
+    }
+
+    /// The document `id` of `machine` is there no more.
+    pub(crate) fn document_removed(&mut self, machine: &str, id: &str) {
+        self.known.removed(machine, id);
+        self.read.retain(|(of, it, _)| of != machine || it != id);
+        if let Some(followed) = self.followed.as_mut().filter(|f| f.machine == machine) {
+            followed.documents.remove(id);
+        }
+    }
+
+    /// What `machine` lists of the documents, its own and the copies it keeps (`document.list`).
+    pub(crate) fn documents_listed(&mut self, machine: &str, listed: &Value) {
+        self.known.listed(machine, listed);
+    }
+
+    /// Every document of the user's machines once, the last changed first.
+    pub(crate) fn known_documents(&self) -> Vec<Known<'_>> {
+        let is_there = |machine: &str| self.machines.iter().any(|view| view.name == machine);
+        self.known.all(is_there, |machine| self.is_online(machine))
+    }
+
+    pub(crate) fn known_document(&self, machine: &str, id: &str) -> Option<KnownDocument> {
+        let mut known = self.known_documents().into_iter();
+        known
+            .find(|one| one.machine == machine && one.text("id") == id)?
+            .view()
+    }
+
+    /// The documents of the closed sessions of `project`, on every machine.
+    pub(crate) fn closed_documents(&self, project: &str) -> Vec<KnownDocument> {
+        let known = self.known_documents().into_iter();
+        known
+            .filter(|one| one.closed && one.text("project") == project)
+            .filter_map(|one| one.view())
+            .collect()
+    }
+
+    /// Whether `machine`, which answers, has no document `id` any more.
+    pub(crate) fn document_is_gone(&self, machine: &str, id: &str) -> bool {
+        self.is_online(machine) && self.known.is_gone(machine, id)
+    }
+
+    /// Whether the phone has a page for `agent`: a bot's, a session's, or one of a session's agents'.
+    pub(crate) fn has_page(&self, machine: &str, agent: &str) -> bool {
+        let key = (machine.to_owned(), agent.to_owned());
+        self.bots.contains_key(&key)
+            || self.sessions.contains_key(&key)
+            || self.children.contains_key(&key)
+    }
+
+    /// The sessions the search looks in, each as its row or its page names it.
+    pub(crate) fn named_sessions(&self) -> Vec<NamedSession> {
+        let pilots = self.pilots();
+        // What leads others is named by its own title (`headerLine` of the app).
+        let leads: HashSet<&(String, String)> = pilots
+            .iter()
+            .filter(|(led, pilot)| {
+                let (led, pilot) = (&self.sessions[*led], &self.sessions[*pilot]);
+                led.state != "ended" && led.state != "failed" && led.project == pilot.project
+            })
+            .map(|(_, pilot)| pilot)
+            .collect();
+        let sessions = self.sessions.iter();
+        sessions
+            .filter(|((machine, agent), session)| {
+                !session.routine || self.needs_user(machine, agent)
+            })
+            .map(|(key, session)| {
+                let subject = session.subject.as_ref();
+                let named = subject
+                    .filter(|it| !session.renamed && !leads.contains(key) && it.kind != "free");
+                let name = named.map_or(&session.title, |subject| &subject.line);
+                let also = subject.map(|it| format!("{} ", it.key)).unwrap_or_default();
+                NamedSession {
+                    machine: key.0.clone(),
+                    agent: key.1.clone(),
+                    name: name.clone(),
+                    also: also + &session.title,
+                    project: session.project.clone(),
+                    last: session.last,
+                }
+            })
+            .collect()
+    }
+
+    /// The bots, each with its machine, its id and its name.
+    pub(crate) fn named_bots(&self) -> Vec<(String, String, String)> {
+        let bots = self.bots.iter();
+        bots.map(|((machine, id), bot)| (machine.clone(), id.clone(), bot.name.clone()))
+            .collect()
     }
 
     /// Whether `machine` was not reachable `within` ms ago already: it is not waited for.
@@ -1738,7 +1850,11 @@ impl View {
         match name {
             "document.changed" => self.document_changed(machine, data),
             "agent.quota" if data["limited"] != true => self.waits(machine, &agent, None),
-            "agent.ended" | "agent.failed" => self.waits(machine, &agent, None),
+            "agent.ended" | "agent.failed" => {
+                self.waits(machine, &agent, None);
+                self.known.closed(machine, &agent, true);
+            }
+            "agent.resumed" => self.known.closed(machine, &agent, false),
             "project.added" => {
                 if let Some(project) = data["name"].as_str() {
                     self.listed
@@ -1841,6 +1957,7 @@ impl View {
             "bot.removed" => {
                 if let Some(id) = data["bot"].as_str() {
                     self.bots.remove(&(machine.to_owned(), id.to_owned()));
+                    self.known.closed(machine, id, true);
                 }
             }
             "bot_task.changed" => {
@@ -2567,6 +2684,15 @@ impl View {
                 projects.entry(project).or_default();
             }
         }
+        let known = self.known_documents();
+        let mut documents: BTreeMap<&str, u32> = BTreeMap::new();
+        for one in known.iter().filter(|one| one.closed) {
+            let project = one.text("project");
+            if !project.is_empty() {
+                *documents.entry(project).or_default() += 1;
+                projects.entry(project).or_default();
+            }
+        }
         let projects = projects
             .into_iter()
             .map(|(name, mut sessions)| {
@@ -2578,6 +2704,7 @@ impl View {
                         .get(name)
                         .and_then(Waiting::said)
                         .unwrap_or_default(),
+                    documents: documents.get(name).copied().unwrap_or_default(),
                 }
             })
             .collect();
@@ -2640,6 +2767,7 @@ impl View {
             dismissed: self.dismissed.clone(),
             said: self.said.clone(),
             asides: self.asides.clone(),
+            documents_changed: self.known.changed,
             listed: self.listed_projects(),
             workspaces: self
                 .workspaces

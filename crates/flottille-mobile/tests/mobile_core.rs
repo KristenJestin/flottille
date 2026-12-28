@@ -6326,10 +6326,11 @@ async fn the_phone_lists_the_documents_of_a_bot() {
     };
     let view = until(&phone, "its documents", |view| listed(view).len() == 2).await;
     assert!(the_page(&view).documents_read);
-    assert_eq!(
-        params_of(&runner.taken("document.list")[0])["agent"],
-        json!("b1")
-    );
+    // The machine's whole list as it links, then the bot's own.
+    let asked: Vec<Value> = (runner.taken("document.list").iter())
+        .map(params_of)
+        .collect();
+    assert_eq!(asked, [json!({}), json!({"agent": "b1"})]);
     assert_eq!(
         listed(&view),
         [
@@ -6923,11 +6924,214 @@ async fn a_machine_of_before_lists_no_document_and_nothing_is_said_of_it() {
         "unknown method `document.list`",
     );
     let phone = with_a_bot(&place).await;
-    assert_eq!(place.runner.taken("document.list").len(), 1);
+    assert_eq!(place.runner.taken("document.list").len(), 2);
     tokio::time::sleep(Duration::from_millis(200)).await;
     let view = phone.view();
     assert!(!the_page(&view).documents_read);
     assert_eq!(view.said, Vec::<String>::new());
+    place.served.stop().await;
+}
+
+/// A document of the session `agent` of `app`, changed `at`.
+fn handed(id: &str, title: &str, agent: &str, at: u64, closed: bool) -> Value {
+    json!({"id": id, "agent": agent, "author": "Fix the login", "project": "app", "title": title,
+        "kind": "plan", "version": {"number": 1, "by": "agent", "said": "First version",
+        "at": at, "characters": 40}, "choices": 0, "created_at": 1,
+        "line": "What the export needs.", "closed": closed})
+}
+
+/// The last copy of a document of `machine`.
+fn copy_of(mut document: Value, machine: &str) -> Value {
+    document["machine"] = json!(machine);
+    document
+}
+
+/// The titles and the machines of the documents of the closed sessions of `app`.
+fn closed(phone: &Core) -> Vec<(String, String)> {
+    let known = phone.closed_documents("app".into()).into_iter();
+    known.map(|it| (it.document.title, it.machine)).collect()
+}
+
+fn named(title: &str, machine: &str) -> (String, String) {
+    (title.to_owned(), machine.to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_finds_a_document() {
+    let place = Place::new().await;
+    let laptop = place.runner("laptop", 2).await;
+    laptop.answer("agent.list", json!({"agents": [a1("ask", "idle")]}));
+    laptop.answer(
+        "document.list",
+        json!({"documents": [handed("d1", "Plan of the export", "a1", 5_000, false)]}),
+    );
+    place.runner.answer(
+        "document.list",
+        json!({"documents": [
+            handed("d2", "The week", "gone", 6_000, true),
+            copy_of(handed("d1", "Plan of the export", "a1", 5_000, false), "laptop"),
+        ]}),
+    );
+    place.runner.answer(
+        "bot.list",
+        json!({"bots": [{"id": "b1", "name": "Plan", "look": {}, "state": "at_rest",
+            "created_at": 1}]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let found = |query: &str| -> Vec<(String, String, bool)> {
+        let found = phone.find(query.into()).into_iter();
+        found
+            .map(|it| {
+                let title: String = it.title.iter().map(|one| one.words.as_str()).collect();
+                (format!("{}: {title}", it.group), it.machine, it.page)
+            })
+            .collect()
+    };
+    eventually(|| found("export").len() == 2 && found("login").len() == 3).await;
+
+    let of = |title: &str, machine: &str, page| (title.to_owned(), machine.to_owned(), page);
+    // Once, whoever keeps a copy; and by what it is about, the title that says it first.
+    let export = [
+        of("Documents: Plan of the export", "laptop", true),
+        of("Documents: The week", "server", false),
+    ];
+    assert_eq!(found("EXPORT"), export);
+    // The documents, then the sessions, then the bots.
+    assert_eq!(
+        found("login"),
+        [
+            of("Documents: The week", "server", false),
+            of("Documents: Plan of the export", "laptop", true),
+            of("Sessions: Fix the login", "laptop", true),
+        ]
+    );
+    assert_eq!(
+        found("plan").last(),
+        Some(&of("Bots: Plan", "server", true))
+    );
+    let first = &phone.find("export".into())[0];
+    assert_eq!(first.line, "Plan · Fix the login · on laptop");
+    assert_eq!(
+        (first.agent.as_str(), first.document.as_str()),
+        ("a1", "d1")
+    );
+    let typed: Vec<&str> = (first.title.iter())
+        .filter(|one| one.typed)
+        .map(|one| one.words.as_str())
+        .collect();
+    assert_eq!(typed, ["export"]);
+    assert!(found("  ").is_empty() && found("nowhere").is_empty());
+
+    // Its machine off, it is found still.
+    turned_off(&phone, &laptop).await;
+    assert_eq!(found("export"), export);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_documents_of_a_closed_session_are_in_its_project() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let laptop = place.runner("laptop", 2).await;
+    runner.answer("agent.list", json!({"agents": [a1("ask", "idle")]}));
+    runner.answer(
+        "document.list",
+        json!({"documents": [
+            handed("d1", "The week", "a1", 6_000, false),
+            copy_of(handed("d3", "Its copy", "gone", 9_000, true), "laptop"),
+        ]}),
+    );
+    laptop.answer(
+        "document.list",
+        json!({"documents": [handed("d2", "Plan", "gone", 5_000, true)]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let count = |view: &ViewState| {
+        let mut projects = view.projects.iter();
+        projects
+            .find(|it| it.name == "app")
+            .map_or(0, |it| it.documents)
+    };
+    // The laptop answers: what it says itself, not the copy another keeps.
+    until(&phone, "the closed one", |view| {
+        count(view) == 1 && closed(&phone) == [named("Plan", "laptop")]
+    })
+    .await;
+    runner.watched().await;
+
+    // The session is closed: what it handed joins them, the last changed first.
+    let before = phone.view().documents_changed;
+    runner.emit("agent.ended", json!({"agent": "a1", "reason": "closed"}));
+    let view = until(&phone, "both", |view| count(view) == 2).await;
+    assert!(view.documents_changed > before);
+    let both = [named("The week", "server"), named("Plan", "laptop")];
+    assert_eq!(closed(&phone), both);
+
+    // Changed since, it is still one of them; the user goes on with the session, it is not.
+    let mut corrected = handed("d1", "The week in app", "a1", 7_000, false);
+    corrected.as_object_mut().unwrap().remove("closed");
+    runner.emit("document.changed", json!({"document": corrected}));
+    until(&phone, "its new title", |_| {
+        closed(&phone)[0] == named("The week in app", "server")
+    })
+    .await;
+    runner.emit("agent.resumed", json!({"agent": "a1"}));
+    until(&phone, "it goes on", |view| count(view) == 1).await;
+
+    // The laptop off, its last copies are listed, one of which another machine alone knows.
+    turned_off(&phone, &laptop).await;
+    until(&phone, "its copies", |view| count(view) == 2).await;
+    assert_eq!(
+        closed(&phone),
+        [named("Its copy", "laptop"), named("Plan", "laptop")]
+    );
+    // Several changed there: the list is read again.
+    runner.answer("document.list", json!({"documents": []}));
+    runner.emit("document.changed", json!({"machine": "laptop"}));
+    until(&phone, "read again", |view| count(view) == 1).await;
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_removes_a_document_once_confirmed() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let laptop = place.runner("laptop", 2).await;
+    laptop.answer(
+        "document.list",
+        json!({"documents": [handed("d1", "Plan", "gone", 5_000, true)]}),
+    );
+    runner.answer(
+        "document.list",
+        json!({"documents": [copy_of(handed("d1", "Plan", "gone", 5_000, true), "laptop")]}),
+    );
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "it is listed", |_| {
+        closed(&phone) == [named("Plan", "laptop")]
+    })
+    .await;
+    laptop.watched().await;
+    let remove = || phone.remove_document("laptop".into(), "d1".into());
+
+    laptop.refuse_as("document.remove", "refused", "the store is full");
+    assert!(remove().await.is_err());
+    assert_eq!(closed(&phone).len(), 1, "refused, it is there still");
+    laptop.refusals.lock().unwrap().clear();
+
+    remove().await.unwrap();
+    assert_eq!(
+        params_of(laptop.taken("document.remove").last().unwrap()),
+        json!({"document": "d1"})
+    );
+    assert!(closed(&phone).is_empty(), "nor is the copy listed");
+    assert!(phone.known_document("laptop".into(), "d1".into()).is_none());
+    assert!(phone.document_is_gone("laptop".into(), "d1".into()));
+    assert!(runner.taken("document.remove").is_empty());
+
+    // It is removed there: a machine that is off refuses, and nothing is said to be gone.
+    turned_off(&phone, &laptop).await;
+    assert!(remove().await.is_err());
+    assert!(!phone.document_is_gone("laptop".into(), "d1".into()));
     place.served.stop().await;
 }
 
