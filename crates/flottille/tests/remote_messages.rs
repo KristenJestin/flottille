@@ -49,9 +49,15 @@ fn nonce(line: &str) -> Value {
     line["signed"]["nonce"].clone()
 }
 
-/// The phone takes back on pc the message `line` it left there: whether it is.
+/// The phone takes back on pc the message `line` it left there for the server: whether it is.
 fn taken_back(phone: &Machine, pc: &Machine, line: &str) -> Value {
-    let asked = json!({"nonce": nonce(line)});
+    let machines = pc.remote()["machines"].as_array().unwrap().clone();
+    let server = machines.iter().find(|it| it["name"] == "server").unwrap();
+    let key: flottille_link::PublicKey = serde_json::from_value(server["key"].clone()).unwrap();
+    let key: String = (key.as_bytes().iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let asked = json!({"machine": key, "nonce": nonce(line)});
     let asked = signed(&phone.device(), "back", "pc", "remote.take_back", asked);
     let said = on_its_own_link(phone, pc, "pc", &[&asked]).remove(0);
     assert!(said["error"].is_null(), "{said}");
@@ -146,9 +152,12 @@ fn a_message_taken_back_from_the_machine_that_keeps_it_is_never_sent() {
     );
     left(&phone, &pc, &[&one, &two]);
 
+    // Its answer lost, it is asked again; left there again since, on its way as it was taken back,
+    // it is not kept.
     assert_eq!(taken_back(&phone, &pc, &one), true);
-    // It is no longer there to take.
-    assert_eq!(taken_back(&phone, &pc, &one), false);
+    assert_eq!(taken_back(&phone, &pc, &one), true);
+    let late = on_its_own_link(&phone, &pc, "pc", &[&one]).remove(0);
+    assert!(late["error"].is_object(), "{late}");
 
     server.user.status();
     eventually("the other is read", || {
@@ -182,4 +191,123 @@ fn a_message_that_left_and_was_not_answered_is_not_said_taken_back() {
 
     Held::Before.release(&server);
     eventually("it is read", || read(&server, &id).contains("Ship it."));
+}
+
+/// What pc says of what it kept: nothing of what a device keeps too.
+fn said_nothing(pc: &Machine) {
+    let said = pc.user.watch(&["--after", "0"]);
+    let said = said.within(std::time::Duration::from_secs(2));
+    let dropped = |event: &Value| event["name"] == "remote.delivery_dropped";
+    assert!(!said.iter().any(dropped), "{said:?}");
+}
+
+#[test]
+fn what_a_removed_phone_left_blocks_nothing_that_waits_behind_it() {
+    let (_hub, pc, server, phone) = with_a_phone();
+    let id = session(&server);
+    off(&server);
+    pc.wait_for("server", "offline");
+    left(
+        &phone,
+        &pc,
+        &[&message(&phone, "1", &id, "From the phone.")],
+    );
+    let mine = json!({"agent": id, "message": "From pc.", "delivery": "user-0a"});
+    let mine = pc.raw(&signed(&pc.device(), "1", "server", "agent.send", mine));
+    assert!(mine["result"]["waits"].is_string(), "{mine}");
+
+    let removed = pc.user.run(&["remote", "remove", "laptop"]);
+    assert!(removed.status.success(), "{}", pc.log());
+    pc.wait_for_member("laptop", false);
+    server.user.status();
+
+    eventually("what waits behind it is read", || {
+        read(&server, &id).contains("From pc.")
+    });
+    assert!(!read(&server, &id).contains("From the phone."));
+    said_nothing(&pc);
+}
+
+#[test]
+fn a_message_refused_is_said_by_the_phone_alone() {
+    let (_hub, pc, server, phone) = with_a_phone();
+    let id = session(&server);
+    server
+        .user
+        .call("agent.stop", json!({"agent": id}))
+        .unwrap();
+    off(&server);
+    pc.wait_for("server", "offline");
+    let line = message(&phone, "1", &id, "Ship it.");
+    left(&phone, &pc, &[&line]);
+    server.user.status();
+    pc.wait_for("server", "online");
+    eventually("pc has nothing left for the server", || {
+        let store = rusqlite::Connection::open(pc.user.path("state/flottille/flottille.db"));
+        let count = "SELECT count(*) FROM outbox WHERE id LIKE 'write-%'";
+        let left: i64 = store
+            .unwrap()
+            .query_row(count, [], |row| row.get(0))
+            .unwrap();
+        left == 0
+    });
+    said_nothing(&pc);
+    // Its machine never had it.
+    assert_eq!(taken_back(&phone, &pc, &line), true);
+}
+
+#[test]
+fn a_message_goes_after_those_that_wait_in_its_conversation() {
+    let (_hub, pc, server, phone) = with_a_phone();
+    let id = session(&server);
+    off(&server);
+    pc.wait_for("server", "offline");
+    left(&phone, &pc, &[&message(&phone, "1", &id, "First.")]);
+    Held::Before.hold(&server);
+    server.user.status();
+    // pc is linked, and is sending the first.
+    Held::Before.reached(&server);
+
+    // One of the phone's, which reaches pc alone, then one of pc's own window.
+    left(&phone, &pc, &[&message(&phone, "2", &id, "Second.")]);
+    let third = json!({"agent": id, "message": "Third.", "delivery": "user-0a"});
+    let third = pc.raw(&signed(&pc.device(), "3", "server", "agent.send", third));
+    let why = third["result"]["waits"].as_str().unwrap_or_default();
+    assert_eq!(
+        why, "server has yet to take what was written before",
+        "{third}"
+    );
+
+    Held::Before.release(&server);
+    eventually("the last is read", || read(&server, &id).contains("Third."));
+    let read = read(&server, &id);
+    let at = |text: &str| read.find(text).unwrap();
+    assert!(
+        at("First.") < at("Second.") && at("Second.") < at("Third."),
+        "{read}"
+    );
+}
+
+#[test]
+fn a_message_carried_at_once_whose_answer_is_lost_waits_and_is_not_said_taken_back() {
+    let (_hub, pc, server, phone) = with_a_phone();
+    let id = session(&server);
+    let line = message(&phone, "1", &id, "Ship it.");
+    Held::Before.hold(&server);
+    let said = std::thread::scope(|scope| {
+        let said = scope.spawn(|| on_its_own_link(&phone, &pc, "pc", &[&line]).remove(0));
+        Held::Before.reached(&server);
+        let pid = server.user.status()["pid"].as_u64().unwrap();
+        // SAFETY: kill has no memory precondition; the process is the daemon this test started.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        said.join().unwrap()
+    });
+    assert!(said["result"]["waits"].is_string(), "{said}");
+    // The server may have had it.
+    assert_eq!(taken_back(&phone, &pc, &line), false);
+
+    Held::Before.release(&server);
+    server.user.status();
+    eventually("it is read", || read(&server, &id).contains("Ship it."));
+    assert_eq!(read(&server, &id).matches("Ship it.").count(), 1);
 }

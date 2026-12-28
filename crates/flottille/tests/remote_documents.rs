@@ -1326,11 +1326,8 @@ fn a_correction_refused_is_refused_again_whoever_brings_it() {
     let kept = on_its_own_link(&phone, &pc, "pc", &[&late]).remove(0);
     assert!(kept["result"]["waits"].is_string(), "{kept}");
     server.user.status();
-    eventually("pc says it was refused", || {
-        let said = pc.user.watch(&["--after", "0"]).within(WATCHED);
-        said.iter()
-            .any(|event| event["name"] == "remote.delivery_dropped")
-    });
+    // What comes of it is the phone's to say, which has it too.
+    all_taken(&pc);
     let again = on_its_own_link(&phone, &server, "server", &[&late]).remove(0);
     let why = again["error"]["message"].as_str().unwrap_or_default();
     assert!(why.contains("has no version 9"), "{again}");

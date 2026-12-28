@@ -1397,18 +1397,9 @@ pub(crate) fn keep_write(
     request: flottille_link::Request,
     alone: bool,
 ) -> Result<(), String> {
-    // Named by its nonce, which no other request has: each command numbers its own from 1, and one
-    // kept under another's number would take its place.
-    let nonce: String = request
-        .signed
-        .nonce
-        .0
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
     let mut outgoing = Outgoing {
         seq: 0,
-        id: format!("write-{}-{nonce}", &machine[..machine.len().min(16)]),
+        id: write_id(machine, &request),
         machine: machine.to_owned(),
         name: name.to_owned(),
         launch: String::new(),
@@ -1420,6 +1411,9 @@ pub(crate) fn keep_write(
     daemon
         .write(|store| {
             let kept = store.outgoing(Some(machine))?;
+            if alone && store.left_is_back(&hex(&request.signed.nonce.0))? {
+                return Ok((Err("it was taken back".to_owned()), None));
+            }
             // Left here twice, its answer lost: it keeps its place.
             if alone && kept.iter().any(|kept| kept.id == outgoing.id) {
                 return Ok((Ok(()), None));
@@ -1445,7 +1439,7 @@ pub(crate) fn keep_write(
             }
             store.replace_outgoing(std::slice::from_ref(&outgoing.id), &outgoing)?;
             if alone {
-                store.outgoing_stands(&outgoing.id)?;
+                store.outgoing_is_left(&outgoing.id)?;
             }
             Ok((Ok(()), None))
         })
@@ -1455,26 +1449,81 @@ pub(crate) fn keep_write(
     Ok(())
 }
 
-/// The user takes back a message they left here for a machine that is off, by the number `nonce` of
-/// its request: whether it never left. One that did may be read there, and one that is no longer
-/// kept was.
-pub(crate) fn take_back(daemon: &Daemon, nonce: &str) -> flottille_core::Result<bool> {
-    let taken = daemon.write(|store| {
-        let kept = store.outgoing_named(None, "write-")?;
-        let left = kept.iter().find(|outgoing| {
-            let message = serde_json::from_value(outgoing.message.clone());
-            matches!(message, Ok(MachineMessage::Write(request))
-                if hex(&request.signed.nonce.0) == nonce
-                    && !crate::documents_away::is_document_s(&request))
-        });
-        let taken = match left {
-            Some(outgoing) => store.take_outgoing_back(&outgoing.id)?,
-            None => false,
-        };
-        Ok((taken, None))
-    })?;
+/// What the user wrote for the machine of key `machine`, as it is kept: by its nonce, which no other
+/// request has. Each command numbers its own from 1, and one kept under another's number would take
+/// its place.
+fn write_id(machine: &str, request: &flottille_link::Request) -> String {
+    let nonce = hex(&request.signed.nonce.0);
+    format!("write-{}-{nonce}", &machine[..machine.len().min(16)])
+}
+
+/// Until when the machine of a request signed at `at` may take it.
+fn left_until(at: u64) -> u64 {
+    let lasts = flottille_link::CLOSE_LASTS + Duration::from_secs(60 * 60);
+    at.saturating_add(lasts.as_millis() as u64)
+}
+
+/// The user takes back a message a device of theirs left here for the machine of key `machine`, by
+/// the number `nonce` of its request: whether it was not sent, nor will be.
+pub(crate) fn take_back(
+    daemon: &Daemon,
+    machine: &str,
+    nonce: &str,
+) -> flottille_core::Result<bool> {
+    let id = format!("write-{}-{nonce}", &machine[..machine.len().min(16)]);
+    let until = left_until(now_ms());
+    let taken = daemon.write(|store| Ok((store.take_left_back(&id, nonce, until)?, None)))?;
     SENT.notify_waiters();
     Ok(taken)
+}
+
+/// What a device left here, `request`, went to its machine, which took it or may have.
+pub(crate) fn left_went(daemon: &Daemon, request: &flottille_link::Request) {
+    let (nonce, until) = (
+        hex(&request.signed.nonce.0),
+        left_until(request.signed.at.max(now_ms())),
+    );
+    let _ = daemon.write(|store| store.left_went(&nonce, until).map(|()| ((), None)));
+}
+
+/// Keeps `request`, which a device left here and which went to its machine as it was asked, no answer
+/// come: sent again, and its machine may have it.
+pub(crate) fn keep_sent(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    name: &str,
+    request: flottille_link::Request,
+) -> Result<(), String> {
+    left_went(daemon, &request);
+    keep_write(daemon, machine, name, request, true)
+}
+
+/// The request a device of the user's left here that is kept as `outgoing`, and whether it went to
+/// its machine; none for what no device but this one has.
+fn left(daemon: &Daemon, outgoing: &Outgoing) -> Option<(flottille_link::Request, bool)> {
+    if !outgoing.id.starts_with("write-") {
+        return None;
+    }
+    let left = daemon.read(|store| store.left_outgoing()).ok()?;
+    let went = *left.get(&outgoing.id)?;
+    match serde_json::from_value(outgoing.message.clone()).ok()? {
+        MachineMessage::Write(request) => Some((*request, went)),
+        _ => None,
+    }
+}
+
+/// Forgets what a device that is none of `members` any more left here: its machine would never take
+/// it, and what follows it would wait.
+pub(crate) fn forget_left(daemon: &Arc<Daemon>, members: &flottille_link::Members) {
+    let kept = daemon.read(|store| store.outgoing_named(None, "write-"));
+    for outgoing in kept.unwrap_or_default() {
+        if let Some((request, _)) = left(daemon, &outgoing)
+            && members.get(&request.signed.device).is_none()
+        {
+            forget(daemon, &outgoing.id);
+            crate::documents_away::say(daemon, &outgoing);
+        }
+    }
 }
 
 /// The sessions whose close waits to be sent, each by its machine's key and its id there.
@@ -1547,7 +1596,7 @@ pub(crate) fn send_kept(daemon: &Arc<Daemon>, machine: &str) {
 /// What is kept later is not waited for; nor is what that machine cannot take now (`later`), whose
 /// time to be sent again is kept, or what waits for a link: the sending stops, and the call goes
 /// as it would. Nor is a sending that lasts beyond `LIVE_WAIT`.
-async fn before_live(daemon: &Arc<Daemon>, machine: &str) {
+pub(crate) async fn before_live(daemon: &Arc<Daemon>, machine: &str) {
     let wait = match playing_short_live_wait() {
         true => Duration::from_secs(1),
         false => LIVE_WAIT,
@@ -1639,6 +1688,14 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     return;
                 }
             }
+            let left = left(daemon, &outgoing);
+            if let Some((request, _)) = &left
+                && let Ok((members, _)) = remote.listed()
+                && members.get(&request.signed.device).is_none()
+            {
+                forget_left(daemon, &members);
+                continue;
+            }
             match crate::documents_away::leaves(daemon, &outgoing) {
                 Ok(true) => {}
                 // Read again: another has its place, before those that follow.
@@ -1710,6 +1767,9 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                         }
                     }
                     stop_taken(daemon, machine, &outgoing);
+                    if let Some((request, _)) = &left {
+                        left_went(daemon, request);
+                    }
                     if !crate::documents_away::taken(daemon, &outgoing, &answer) {
                         forget(daemon, &outgoing.id);
                     }
@@ -1721,6 +1781,15 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                         "flottille daemon: {name} refused a message kept for it, which is \
                          dropped: {reason}"
                     );
+                    // Its device has it still, brings it itself, and says what comes of it.
+                    if let Some((request, _)) = &left {
+                        let nonce = hex(&request.signed.nonce.0);
+                        let _ =
+                            daemon.write(|store| store.left_refused(&nonce).map(|()| ((), None)));
+                        forget(daemon, &outgoing.id);
+                        crate::documents_away::say(daemon, &outgoing);
+                        continue;
+                    }
                     // The user's words are in a file before they are nowhere else.
                     let words = match crate::documents_away::leave_words(daemon, &outgoing) {
                         Ok(words) => words,
@@ -2047,6 +2116,15 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         .iter()
         .filter(|outgoing| outgoing.at < before)
     {
+        // Its device keeps it too, and says that it was not sent.
+        if let Some((request, went)) = left(daemon, outgoing) {
+            if went {
+                left_went(daemon, &request);
+            }
+            forget(daemon, &outgoing.id);
+            crate::documents_away::say(daemon, outgoing);
+            continue;
+        }
         match crate::documents_away::leave_words(daemon, outgoing) {
             Ok(file) => {
                 note_dropped(daemon, outgoing, None, file.as_deref());

@@ -608,18 +608,27 @@ fn params_of(request: &Request) -> Value {
     serde_json::from_str(&request.signed.params).unwrap_or_default()
 }
 
-/// Whether something waits already for the machine of key `machine` in the document `request`
-/// writes in.
+/// Whether something waits already for the machine of key `machine` in the document, or in the
+/// conversation, `request` writes in.
 pub(crate) fn follows(daemon: &Daemon, machine: &str, request: &Request) -> bool {
-    if !is_document_s(request) {
-        return false;
-    }
-    let document = &params_of(request)["document"];
+    let of = |request: &Request| {
+        let params = params_of(request);
+        let keys = ["document", "bot", "agent"];
+        let named = keys.iter().find_map(|key| params[*key].as_str());
+        named.map(str::to_owned)
+    };
+    let asked = of(request);
     let waiting = daemon
-        .read(|store| store.outgoing(Some(machine)))
+        .read(|store| store.outgoing_named(Some(machine), "write-"))
         .unwrap_or_default();
-    let mut writes = waiting.iter().filter_map(write_of);
-    writes.any(|before| before.params["document"] == *document)
+    waiting.iter().any(|outgoing| {
+        let before = match serde_json::from_value(outgoing.message.clone()) {
+            Ok(MachineMessage::Write(before)) => of(&before),
+            Ok(MachineMessage::Corrected(both)) => of(&both.last),
+            _ => None,
+        };
+        before.is_some() && before == asked
+    })
 }
 
 /// Whether `request` may wait for the machine of key `machine`, named `name`: a choice is one its

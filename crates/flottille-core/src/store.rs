@@ -1,7 +1,7 @@
 //! The store: one SQLite file, its schema brought up to date by numbered migrations.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -2262,6 +2262,19 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- served there, and nothing takes its place any more. Those kept before may have.
     ALTER TABLE outbox ADD COLUMN sent INTEGER NOT NULL DEFAULT 0;
     UPDATE outbox SET sent = 1;
+"#,
+    ),
+    (
+        "left_writes",
+        r#"
+    -- What became of what a device of the user's left here for another machine, and may ask after:
+    -- by the number of its request, whether it was sent (1) or taken back (0). `until`: when that
+    -- machine takes it no more.
+    CREATE TABLE left_writes (
+        nonce TEXT PRIMARY KEY,
+        until INTEGER NOT NULL,
+        sent  INTEGER NOT NULL
+    ) STRICT;
 "#,
     ),
 ];
@@ -6977,28 +6990,92 @@ impl Store {
     /// The message kept as `id` leaves for its machine now: from then on nothing takes its place.
     /// False when it is no longer kept.
     pub fn outgoing_leaves(&mut self, id: &str) -> Result<bool> {
-        let kept = self
-            .connection
-            .execute("UPDATE outbox SET sent = 1 WHERE id = ?1", params![id])?;
+        let kept = self.connection.execute(
+            "UPDATE outbox SET sent = sent | 1 WHERE id = ?1",
+            params![id],
+        )?;
         Ok(kept > 0)
     }
 
-    /// Nothing takes the place of the message kept as `id`, which its device keeps too, though it did
-    /// not leave.
-    pub fn outgoing_stands(&mut self, id: &str) -> Result<()> {
-        self.connection
-            .execute("UPDATE outbox SET sent = 2 WHERE id = ?1", params![id])?;
+    /// The message kept as `id` is kept by the device that left it too, which may bring it itself:
+    /// nothing takes its place, and what becomes of it is that device's to say.
+    pub fn outgoing_is_left(&mut self, id: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE outbox SET sent = sent | 2 WHERE id = ?1",
+            params![id],
+        )?;
         Ok(())
     }
 
-    /// Forgets the message kept as `id` unless it left for its machine, which may have it then:
-    /// whether it did not.
-    pub fn take_outgoing_back(&mut self, id: &str) -> Result<bool> {
-        let taken = self.connection.execute(
-            "DELETE FROM outbox WHERE id = ?1 AND sent <> 1",
-            params![id],
+    /// The messages a device left here ([`Store::outgoing_is_left`]), by their ids: whether each
+    /// left this machine, which its own may have then.
+    pub fn left_outgoing(&self) -> Result<BTreeMap<String, bool>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id, sent & 1 FROM outbox WHERE sent & 2 <> 0")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Takes back what a device left here as `id`, by the number `nonce` of its request: whether it
+    /// was not sent, nor will be. Asked again it says the same, until `until`.
+    pub fn take_left_back(&mut self, id: &str, nonce: &str, until: u64) -> Result<bool> {
+        let transaction = self.connection.transaction()?;
+        let known: Option<bool> = transaction
+            .query_row(
+                "SELECT sent FROM left_writes WHERE nonce = ?1",
+                params![nonce],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let went: Option<bool> = transaction
+            .query_row(
+                "SELECT sent & 1 FROM outbox WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if known == Some(true) || went == Some(true) {
+            return Ok(false);
+        }
+        transaction.execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
+        // One still on its way here is not kept once it comes.
+        transaction.execute(
+            "INSERT OR REPLACE INTO left_writes (nonce, until, sent) VALUES (?1, ?2, 0)",
+            params![nonce, until as i64],
         )?;
-        Ok(taken > 0)
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// What a device left here, by the number `nonce` of its request, was sent to its machine.
+    pub fn left_went(&self, nonce: &str, until: u64) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO left_writes (nonce, until, sent) VALUES (?1, ?2, 1)",
+            params![nonce, until as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Its machine refused what a device left here, by the number `nonce` of its request: it never
+    /// had it.
+    pub fn left_refused(&self, nonce: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM left_writes WHERE nonce = ?1", params![nonce])?;
+        Ok(())
+    }
+
+    /// Whether the device that left the request `nonce` here took it back.
+    pub fn left_is_back(&self, nonce: &str) -> Result<bool> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT 1 FROM left_writes WHERE nonce = ?1 AND sent = 0",
+                params![nonce],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     /// Keeps `outgoing` in the very place of the message kept as `id`, which never left. False, and
@@ -15040,6 +15117,39 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(waiting(&store), [("c".into(), 3), ("b".into(), 2)]);
+    }
+
+    #[test]
+    fn what_a_device_left_is_taken_back_unless_it_was_sent_and_says_so_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        for id in ["a", "b"] {
+            store.keep_outgoing(&kept(id, "m1", 1)).unwrap();
+            store.outgoing_is_left(id).unwrap();
+        }
+        assert!(
+            !store
+                .take_place_of_outgoing("a", &kept("c", "m1", 3))
+                .unwrap()
+        );
+        assert!(store.outgoing_leaves("b").unwrap());
+        let left = [("a".to_owned(), false), ("b".to_owned(), true)];
+        assert_eq!(store.left_outgoing().unwrap(), left.into());
+
+        // Its answer lost, it is asked again.
+        for _ in 0..2 {
+            assert!(store.take_left_back("a", "aa", 10).unwrap());
+            assert!(!store.take_left_back("b", "bb", 10).unwrap());
+        }
+        assert!(store.left_is_back("aa").unwrap());
+        // Taken by its machine since, it is still not taken back; one that never came never will.
+        store.left_went("bb", 10).unwrap();
+        store.forget_outgoing("b").unwrap();
+        assert!(!store.take_left_back("b", "bb", 10).unwrap());
+        assert!(!store.left_is_back("bb").unwrap());
+        assert!(store.take_left_back("c", "cc", 10).unwrap());
+        assert!(store.left_is_back("cc").unwrap());
+        store.forget_served_writes(11).unwrap();
+        assert!(!store.left_is_back("cc").unwrap());
     }
 
     #[test]

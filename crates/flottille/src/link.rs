@@ -3878,7 +3878,8 @@ impl Drop for Writing<'_> {
 
 impl Remote {
     /// Forgets the last copies of the documents of each machine that is no runner among the members
-    /// any more; of every one once this machine `left` the hub.
+    /// any more, and what a device that is no member left here; of every one once this machine
+    /// `left` the hub.
     pub(crate) fn cut_documents(self: &Arc<Self>, left: bool) {
         let Some(daemon) = self.daemon() else {
             return;
@@ -3891,6 +3892,9 @@ impl Remote {
                 (false, None) => return,
             };
             crate::documents_away::forget_but(&daemon, &runners);
+            if let Ok((members, _)) = remote.listed() {
+                crate::across::forget_left(&daemon, &members);
+            }
         });
     }
 
@@ -5128,8 +5132,8 @@ pub(crate) async fn forward(
     let queued = link.is_ok();
     let waits = match link {
         Err(offline) => Some(offline),
-        // Just back: what is written in a document goes after what waits for it, never before,
-        // where words of before would be merged over newer ones.
+        // Just back: what is written in a document, or a conversation, goes after what waits for it,
+        // never before, where words of before would be merged over newer ones.
         Ok(_) => kept_write(&request)
             .filter(|kept| crate::documents_away::follows(&daemon, &hex_of(&peer.key), kept))
             .map(|_| format!("{machine} has yet to take what was written before")),
@@ -5164,6 +5168,27 @@ pub(crate) async fn forward(
         send(error("unavailable", offline)).await;
         return false;
     }
+    // Its pictures sent before it, a message cannot wait behind those of its conversation: it does
+    // until they are sent.
+    if let Ok(sent) = serde_json::from_value::<flottille_link::Request>(request.clone())
+        && flottille_link::KEPT_WRITES.contains(&sent.signed.method.as_str())
+        && crate::documents_away::follows(&daemon, &hex_of(&peer.key), &sent)
+    {
+        crate::across::before_live(&daemon, &hex_of(&peer.key)).await;
+    }
+    // What its device leaves here is kept once it was sent and not answered: sent again, it is taken
+    // once, and its device is told that it waits, not that it may be lost.
+    let unanswered = async |why: String| {
+        let Some(kept) = kept_write(&request).filter(|_| alone) else {
+            return error("unavailable", why);
+        };
+        let (keeping, key, name) = (daemon.clone(), hex_of(&peer.key), peer.name.clone());
+        let keep = move || crate::across::keep_sent(&keeping, &key, &name, kept);
+        match crate::timings::spawn_blocking(keep).await {
+            Ok(Ok(())) => Answer::result(id.clone().unwrap_or_default(), json!({"waits": why})),
+            _ => error("unavailable", why),
+        }
+    };
     let message = Message::Client(request.clone());
     // A client link kept may be gone unnoticed: dialled again once.
     let mut tries = 0;
@@ -5215,6 +5240,9 @@ pub(crate) async fn forward(
                     let (daemon, result) = (daemon.clone(), result.clone());
                     let key = hex_of(&peer.key);
                     let kept = crate::timings::spawn_blocking(move || {
+                        if alone {
+                            crate::across::left_went(&daemon, &written);
+                        }
                         crate::documents_away::answered(&daemon, &key, &written, &result)
                     });
                     let _ = kept.await;
@@ -5228,16 +5256,13 @@ pub(crate) async fn forward(
                 return false;
             }
             Some(Err(why)) if !answered => {
-                send(error("unavailable", why.to_string())).await;
+                send(unanswered(why.to_string()).await).await;
                 return false;
             }
             Some(Err(_)) | None if answered => return true,
             Some(Err(_)) | None => {
-                send(error(
-                    "unavailable",
-                    format!("the link to {machine} ended before it answered"),
-                ))
-                .await;
+                let why = format!("the link to {machine} ended before it answered");
+                send(unanswered(why).await).await;
                 return false;
             }
         }
@@ -5439,7 +5464,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         }
         "remote.take_back" => {
             let nonce: String = param(&params, "nonce")?;
-            crate::timings::spawn_blocking(move || crate::across::take_back(&daemon, &nonce))
+            let machine: String = param(&params, "machine")?;
+            let taking = move || crate::across::take_back(&daemon, &machine, &nonce);
+            crate::timings::spawn_blocking(taking)
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|taken| taken.map_err(|error| error.to_string()))

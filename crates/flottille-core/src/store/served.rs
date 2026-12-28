@@ -96,8 +96,12 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets those that can no longer be sent again at `now`.
+    /// Forgets those that can no longer be sent again at `now`, and what became of those left here.
     pub fn forget_served_writes(&self, now: u64) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM left_writes WHERE until < ?1",
+            params![now as i64],
+        )?;
         self.connection.execute(
             "DELETE FROM served_writes WHERE until < ?1",
             params![now as i64],
