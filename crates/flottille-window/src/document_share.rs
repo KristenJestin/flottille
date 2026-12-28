@@ -271,6 +271,8 @@ impl Render for Ask {
             |_, mut ask, window, cx| ask.paint(window, cx),
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
     }
 }

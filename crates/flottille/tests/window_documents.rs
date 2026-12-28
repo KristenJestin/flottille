@@ -2955,6 +2955,11 @@ fn a_document_of_an_open_session_is_removed_from_its_rail(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn a_document_of_a_closed_session_of_another_machine_is_the_same(cx: &mut TestAppContext) {
     let there = week_there();
+    // The same project on both: one row, one page.
+    for user in [&there.pc.user, &there.server.user] {
+        let origin = ["remote", "add", "origin", "https://forge.test/team/app.git"];
+        user.git(&user.path("work/app"), &origin);
+    }
     let (_, id) = closed_week(&there.server.user);
     let said = |key: &str| {
         let listed = there.pc.user.call("document.list", json!({})).unwrap();

@@ -872,7 +872,7 @@ chosen, or the document removed.
 
 | Field | |
 |---|---|
-| `document` | The document, as `document.list` gives it. |
+| `document` | The document, as `document.list` gives it, without `closed`. |
 | `removed` | `true` when the user removed it; not there otherwise. |
 
 The copy of one of another machine says it too when it reads otherwise, a correction that starts to

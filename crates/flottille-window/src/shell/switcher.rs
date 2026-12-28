@@ -832,7 +832,12 @@ impl Switcher {
         for target in &self.corpus {
             let found = match target {
                 Target::Document { document } if !query.is_empty() => {
-                    let words = [&document.author, &document.machine, &document.line];
+                    let words = [
+                        &document.author,
+                        &document.project,
+                        &document.machine,
+                        &document.line,
+                    ];
                     let words = words.into_iter().flatten().map(String::as_str);
                     let words: Vec<&str> =
                         [document.kind.as_str()].into_iter().chain(words).collect();
@@ -957,7 +962,9 @@ fn built(target: &Target, found: &Match, now: u64) -> Found {
     let (title, line, icon, session, then) = match target {
         Target::Document { document } => {
             let on = document.machine.as_ref().map(|name| format!("on {name}"));
-            let from = [Some(capital(&document.kind)), document.author.clone(), on];
+            // One with no title yet is told by its project.
+            let who = document.author.clone().or(document.project.clone());
+            let from = [Some(capital(&document.kind)), who, on];
             (
                 &document.title,
                 from.into_iter().flatten().collect::<Vec<_>>().join(" · "),
