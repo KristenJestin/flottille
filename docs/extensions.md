@@ -211,6 +211,12 @@ before the first message delivers it at its next start) and `tell` (a delivery o
 | **Composer command** | the user typed `/<word>` in a session's composer: run by Flottille, never sent to the agent | Review (`/review`) |
 | **Decide** | the gate holds a call to judge in a tree in Auto. Synchronous: the gate waits for the answer (`allow`, or no verdict, which asks), within the call's time limit. At most one active extension may decide | the judge |
 
+As built, a Composer command is done once, on every machine, its daemon restarted meanwhile
+included (#2559): it is kept as it is taken (a delivery `begun`), its end is written in the same
+transaction as its work (the agent it launches, or the change the extension says, `command_done`),
+and what a daemon left `begun` is run again as the next one starts (`extensions::resume_commands`).
+One that cannot be (nothing left to review) is said in the session's conversation, with why.
+
 As built, the Core event trigger is the declaration's `heard`: each event name of the core with
 its handler, which the core calls with the event's data once a round of the items stored it
 (`extensions::heard`, from the items' `flush`); the handler checks that its extension is active
