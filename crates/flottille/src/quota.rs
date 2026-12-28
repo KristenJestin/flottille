@@ -367,6 +367,8 @@ pub fn limited(daemon: &Daemon, agent: &Agent) -> bool {
         .read(|store| store.quota_wait(&agent.id))
         .is_ok_and(|wait| wait.is_some_and(|wait| !wait.going))
         || limit_of(&limits(daemon), agent).is_some()
+            // About to run on another account, it is not at the limit of this one.
+            && crate::agents::account_to_come(daemon, &agent.id).is_none()
 }
 
 /// What the parent of `child`, stopped by its usage limit, is told of it: once, not at each try.
@@ -635,6 +637,8 @@ pub fn near(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Value {
         .filter(|window| used(window) >= Some(flottille_protocol::usage_limits::NEAR_PERCENT))
         .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
         .max_by_key(|window| used(window));
+    // About to run on another account, this one's says nothing of it.
+    let near = near.filter(|_| crate::agents::account_to_come(daemon, &agent.id).is_none());
     near.map_or(Value::Null, |window| {
         json!({"limit": flottille_protocol::words::limit_name(window["minutes"].as_u64()),
             "used": window["used_percent"], "reset_at": window["resets_at"],

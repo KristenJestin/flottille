@@ -26,10 +26,12 @@ fn user() -> User {
     let tell = json!({"mcp": {"tool": "tell", "arguments": {"text": "Noted."}}});
     user.fake_script(json!({"images": true, "turns": [
         {"when": "<cut_message", "do": [tell]},
+        {"when": "may answer now", "do": [{"hold": "release"}, tell]},
+        {"when": "Check the totals", "do": [{"hold": "child"}]},
         {"when": "ship the export", "do": [limit()]},
         {"when": "think long", "do": [{"hold": "release"}, tell]},
         {"when": "", "do": [tell]},
-    ]}));
+    ], "models": ["fake-small", "fake-large"]}));
     // The first account's sign-in.
     let claude = user.path("home/.claude");
     std::fs::create_dir_all(&claude).unwrap();
@@ -142,14 +144,19 @@ fn a_bot_runs_on_the_account_its_settings_say() {
 
     set(&user, &id, json!("work")).unwrap();
 
+    // Nothing waits for it: it is not woken, and its page already names the account chosen.
     on(&user, &id, "work");
-    eventually("its new session", || folders(&user).len() == 2);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(folders(&user).len(), 1, "no turn for a change alone");
+
+    answered(&user, &id, "good evening");
+    assert_eq!(folders(&user).len(), 2);
     assert_eq!(folders(&user)[1].as_deref(), Some(work.as_str()));
     // The same bot: its conversation goes on, in a session that is told what was said.
-    eventually("its first turn there", || prompts(&user).len() == 2);
     let told = &prompts(&user)[1];
     assert!(told.contains("the user changed the account"), "{told}");
     assert!(told.contains("my lucky number is 12"), "{told}");
+    assert!(told.contains("good evening"), "{told}");
     let shown = show(&user, &id);
     assert_eq!(shown["account"], "work");
     let offered: Vec<_> = shown["accounts"].as_array().unwrap().iter().collect();
@@ -172,16 +179,24 @@ fn a_bot_runs_on_the_account_its_settings_say() {
 #[test]
 fn a_bot_on_the_active_account_follows_it() {
     let user = user();
-    account(&user, "work");
+    let work = account(&user, "work");
     let follows = bot(&user, "Ada");
     let named = bot(&user, "Grace");
     set(&user, &named, json!("Default")).unwrap();
     answered(&user, &follows, "good morning");
 
-    activate(&user, "work");
+    let taken = user
+        .call(
+            "provider.set_account",
+            json!({"provider": "claude", "name": "work"}),
+        )
+        .unwrap();
 
+    assert_eq!(taken["bots"], 1, "{taken}");
     on(&user, &follows, "work");
     assert_eq!(agent(&user, &named)["account"], "Default");
+    answered(&user, &follows, "good evening");
+    assert_eq!(folders(&user).last(), Some(&Some(work)));
     // Given back to the active one, a bot is on it at once, though it never spoke.
     set(&user, &named, Value::Null).unwrap();
     on(&user, &named, "work");
@@ -208,15 +223,13 @@ fn a_bot_in_a_turn_changes_its_account_once_it_ended() {
     set(&user, &id, json!("work")).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(folders(&user).len(), 1, "its turn is not cut");
-    assert_eq!(agent(&user, &id)["account"], "Default");
 
+    send(&user, &id, "good evening");
     std::fs::write(user.path("fake/release"), "").unwrap();
-    on(&user, &id, "work");
-    eventually("its new session", || {
-        folders(&user).last() == Some(&Some(work.clone()))
-    });
-    // Its turn ended well: it is not given again.
     eventually("its first turn there", || prompts(&user).len() == 2);
+    on(&user, &id, "work");
+    assert_eq!(folders(&user).last(), Some(&Some(work)));
+    // Its turn ended well: it is not given again.
     assert!(!prompts(&user)[1].contains("<cut_message"));
 }
 
@@ -278,8 +291,314 @@ fn a_limited_bot_goes_on_when_its_account_changes() {
     assert!(user.run(&["daemon", "stop"]).status.success());
     user.status();
     std::thread::sleep(Duration::from_secs(1));
-    let ada_s = |prompt: &&String| !prompt.contains("continue where you stopped");
-    assert_eq!(prompts(&user).iter().filter(ada_s).count(), 5);
+    assert_eq!(prompts(&user).len(), 5);
+}
+
+/// The blocks of what is given again, in every prompt taken: each as many times as it was given.
+fn given_again(user: &User) -> Vec<String> {
+    let prompts = prompts(user).concat();
+    let blocks = prompts.split("<cut_message").skip(1);
+    blocks
+        .map(|block| block.split("</cut_message>").next().unwrap().to_owned())
+        .collect()
+}
+
+/// How many of the prompts taken had a picture.
+fn pictured(user: &User) -> usize {
+    let has = |prompt: &&String| prompt.contains("\"type\":\"image\"");
+    prompts(user).iter().filter(has).count()
+}
+
+fn times(blocks: &[String], text: &str) -> usize {
+    blocks.iter().filter(|block| block.contains(text)).count()
+}
+
+/// The agents started from now on take `ms` to open: what a prompt taken waits for.
+fn slow_to_open(user: &User, ms: u64) {
+    let file = user.path("fake/script.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut script: Value = serde_json::from_str(&text).unwrap();
+    script["init_wait"] = json!(ms);
+    std::fs::write(&file, script.to_string()).unwrap();
+}
+
+#[test]
+fn an_account_saved_with_a_model_and_a_role_is_taken() {
+    let user = user();
+    let work = account(&user, "work");
+    let ada = limited(&user);
+
+    user.call(
+        "bot.set",
+        json!({"bot": ada, "account": "work", "role": "Ship what I name.",
+            "models": {"bot": "fake-large"}}),
+    )
+    .unwrap();
+
+    eventually("she goes on there", || {
+        folders(&user).last() == Some(&Some(work.clone())) && prompts(&user).len() == 5
+    });
+    assert_eq!(times(&given_again(&user), "ship the export"), 1);
+    assert_eq!(show(&user, &ada)["quota"], Value::Null);
+}
+
+#[test]
+fn two_changes_in_a_row_give_the_refused_message_once() {
+    let user = user();
+    let work = account(&user, "work");
+    let home = account(&user, "home");
+    let ada = limited(&user);
+    slow_to_open(&user, 1500);
+
+    set(&user, &ada, json!("work")).unwrap();
+    eventually("the first one starts", || {
+        folders(&user).last() == Some(&Some(work.clone()))
+    });
+    set(&user, &ada, json!("home")).unwrap();
+
+    eventually("she goes on on the second", || {
+        folders(&user).last() == Some(&Some(home.clone())) && prompts(&user).len() == 5
+    });
+    assert_eq!(times(&given_again(&user), "ship the export"), 1);
+    assert_eq!(pictured(&user), 2, "refused, then given again");
+}
+
+#[test]
+fn the_active_account_changed_twice_gives_the_refused_message_once() {
+    let user = user();
+    let work = account(&user, "work");
+    let home = account(&user, "home");
+    limited(&user);
+    slow_to_open(&user, 1500);
+
+    activate(&user, "work");
+    eventually("the first one starts", || {
+        folders(&user).last() == Some(&Some(work.clone()))
+    });
+    activate(&user, "home");
+
+    eventually("she goes on on the second", || {
+        folders(&user).last() == Some(&Some(home.clone())) && prompts(&user).len() == 5
+    });
+    assert_eq!(times(&given_again(&user), "ship the export"), 1);
+    assert_eq!(pictured(&user), 2);
+}
+
+#[test]
+fn a_message_written_just_before_the_change_loses_nothing() {
+    let user = user();
+    account(&user, "work");
+    let ada = limited(&user);
+    // Its process let go, the next takes a while to open: the message is taken, not yet read.
+    user.call("bot.set", json!({"bot": ada, "role": "Ship what I name."}))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    slow_to_open(&user, 1500);
+    send(&user, &ada, "and its header");
+    eventually("it starts", || agent(&user, &ada)["state"] == "starting");
+
+    set(&user, &ada, json!("work")).unwrap();
+
+    eventually("it goes on", || prompts(&user).len() == 5);
+    let first = &prompts(&user)[3];
+    assert!(first.contains("and its header"), "{first}");
+    assert_eq!(times(&given_again(&user), "ship the export"), 1);
+    assert_eq!(pictured(&user), 2);
+}
+
+#[test]
+fn a_message_written_while_the_new_session_is_prepared_loses_nothing() {
+    let user = user();
+    account(&user, "work");
+    let ada = limited(&user);
+    slow_to_open(&user, 1500);
+
+    set(&user, &ada, json!("work")).unwrap();
+    send(&user, &ada, "and its header");
+
+    eventually("it goes on", || prompts(&user).len() >= 5);
+    std::thread::sleep(Duration::from_millis(500));
+    let after = prompts(&user).split_off(3).concat();
+    assert!(after.contains("and its header"), "{after}");
+    assert_eq!(times(&given_again(&user), "ship the export"), 1);
+    assert_eq!(pictured(&user), 2);
+}
+
+#[test]
+fn a_daemon_killed_in_a_try_after_the_change_gives_nothing_twice() {
+    let user = user();
+    account(&user, "work");
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let ada = bot(&user, "Ada");
+    user.call("bot.set", json!({"bot": ada, "mode": "full"}))
+        .unwrap();
+    let opened = user.received_requests("session/new").len();
+    answered(&user, &ada, "good morning");
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let opened = user.received_requests("session/new").len();
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Totals", "brief": "Check the totals.",
+            "project": "app"}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let (url, authorization) = server_of(&user, opened);
+    let child = Mcp::initialize(&url, &authorization);
+    eventually("its first turn", || {
+        prompts(&user)
+            .iter()
+            .any(|p| p.contains("Check the totals."))
+    });
+    send(&user, &ada, "ship the export");
+    eventually("her limit", || show(&user, &ada)["quota"].is_object());
+    let told = child.call("report", json!({"text": "The totals are right."}));
+    assert!(!told.error, "{}", told.text);
+    // She tries, with the report, and the user changes her account meanwhile.
+    user.call("agent.quota_try", json!({"agent": ada})).unwrap();
+    let tries = |p: &String| p.contains("The totals are right.") && p.contains("may answer now");
+    eventually("the try", || prompts(&user).iter().any(tries));
+    set(&user, &ada, json!("work")).unwrap();
+    let pid = user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let gone = || !std::path::Path::new(&format!("/proc/{pid}")).exists();
+    eventually("the daemon is gone", gone);
+    user.status();
+
+    eventually("she goes on", || {
+        times(&given_again(&user), "The totals are right.") > 0
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let given = given_again(&user);
+    assert_eq!(times(&given, "The totals are right."), 1, "{given:#?}");
+    assert_eq!(times(&given, "ship the export"), 1, "{given:#?}");
+}
+
+#[test]
+fn no_bot_is_moved_to_an_account_that_is_not_signed_in() {
+    let user = user();
+    let work = account(&user, "work");
+    let sign_in = user.path("claude-work/.credentials.json");
+    std::fs::remove_file(&sign_in).unwrap();
+    let id = bot(&user, "Ada");
+    answered(&user, &id, "good morning");
+
+    activate(&user, "work");
+    answered(&user, &id, "good evening");
+    assert!(folders(&user).iter().all(Option::is_none), "it stays");
+    assert_eq!(agent(&user, &id)["state_reason"], Value::Null);
+
+    // Signed in: nothing says it, and it moves with its next turn.
+    std::fs::write(&sign_in, "not even JSON").unwrap();
+    answered(&user, &id, "good night");
+    assert_eq!(folders(&user).last(), Some(&Some(work)));
+}
+
+#[test]
+fn a_limited_bot_goes_on_once_the_account_it_waits_for_is_signed_in() {
+    let user = user();
+    let work = account(&user, "work");
+    let sign_in = user.path("claude-work/.credentials.json");
+    std::fs::remove_file(&sign_in).unwrap();
+    let ada = limited(&user);
+    activate(&user, "work");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(prompts(&user).len(), 3, "it waits where it is");
+    assert!(show(&user, &ada)["quota"].is_object());
+
+    std::fs::write(&sign_in, "not even JSON").unwrap();
+    user.call("test.advance", json!({"ms": 1000})).unwrap();
+
+    eventually("she goes on", || prompts(&user).len() == 5);
+    assert_eq!(folders(&user).last(), Some(&Some(work)));
+    assert_eq!(times(&given_again(&user), "ship the export"), 1);
+}
+
+#[test]
+fn a_change_of_account_wakes_no_bot_and_lets_the_one_it_leaves_be_removed() {
+    let user = user();
+    account(&user, "work");
+    activate(&user, "work");
+    let id = bot(&user, "Ada");
+    answered(&user, &id, "good morning");
+
+    activate(&user, "Default");
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(prompts(&user).len(), 1, "it is not woken");
+    assert_eq!(agent(&user, &id)["account"], "Default");
+    user.call(
+        "provider.remove_account",
+        json!({"provider": "claude", "name": "work"}),
+    )
+    .unwrap();
+    // Nor does a restart wake it.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    user.status();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(prompts(&user).len(), 1);
+    answered(&user, &id, "good evening");
+    assert_eq!(folders(&user).last(), Some(&None));
+}
+
+#[test]
+fn what_goes_to_another_account_is_masked_of_the_secrets_of_its_place() {
+    let user = user();
+    account(&user, "work");
+    let ada = bot(&user, "Ada");
+    let secret = "invented-token-4417-value";
+    std::fs::write(
+        user.path(&format!("data/flottille/bots/{ada}/.env")),
+        format!("API_TOKEN={secret}\n"),
+    )
+    .unwrap();
+    send(&user, &ada, &format!("ship the export with {secret}"));
+    eventually("her limit", || show(&user, &ada)["quota"].is_object());
+
+    set(&user, &ada, json!("work")).unwrap();
+
+    eventually("she goes on", || prompts(&user).len() == 2);
+    let given = &prompts(&user)[1];
+    assert_eq!(times(&given_again(&user), "ship the export"), 1);
+    assert!(!given.contains(secret), "{given}");
+}
+
+#[test]
+fn a_bot_whose_new_account_is_limited_too_keeps_what_waits_for_a_third() {
+    let user = user();
+    let work = account(&user, "work");
+    let home = account(&user, "home");
+    let ada = limited(&user);
+    let tell = json!({"mcp": {"tool": "tell", "arguments": {"text": "Noted."}}});
+    user.fake_script(json!({"images": true, "turns": [
+        {"when": "<cut_message", "times": 1, "do": [limit()]},
+        {"when": "", "do": [tell]},
+    ]}));
+
+    set(&user, &ada, json!("work")).unwrap();
+    eventually("she is refused there too", || {
+        show(&user, &ada)["quota"]["account"] == "Claude · work"
+    });
+    assert_eq!(folders(&user).last(), Some(&Some(work)));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(prompts(&user).len(), 4, "the other bot's message waits");
+
+    set(&user, &ada, json!("home")).unwrap();
+    eventually("she goes on", || prompts(&user).len() == 6);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(prompts(&user).len(), 6);
+    assert_eq!(folders(&user).last(), Some(&Some(home)));
+    // Once to each account that had it to do.
+    assert_eq!(times(&given_again(&user), "ship the export"), 2);
+    assert_eq!(pictured(&user), 3);
+    assert!(prompts(&user)[5].contains("The import is merged."));
 }
 
 #[test]

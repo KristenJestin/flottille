@@ -986,8 +986,13 @@ it said it. With one account there is nothing to choose, and nothing is shown.
   keeps the account it was on, which its settings then name when it is not the active one.
 - **It stays the same bot**: its id, its conversation, its memory and its tasks; its agent goes on
   in a new session there, from its last checkpoint, the user's messages and its latest ones, as after
-  a session that was lost (`docs/agents.md`, "A change of account"). At once at rest, else once its
-  turn ended.
+  a session that was lost (`docs/agents.md`, "A change of account").
+- **A change wakes no bot**: one with nothing to do takes the account chosen with its next turn. Its
+  settings, `bot show` and its page name it from now on, and the account it leaves can be removed.
+  At its usage limit, or with something waiting, it goes on there at once; in a turn, once it ended.
+- **No bot is moved to an account that cannot run now**: made active before it is signed in, say. The
+  bot stays on the one it has, its settings say `Work 1 · not signed in`, and it moves by itself with
+  the next thing it has to do once the user signed in.
 - **At its usage limit, the change ends its wait**: it goes on at once with the message that limit
   refused and all that waited, once. The bar over its composer leads there: its "⋯" has the bot's
   settings, which open on its account, while there is another.

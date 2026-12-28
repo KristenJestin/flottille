@@ -113,6 +113,9 @@ pub enum Order {
     /// started meanwhile with it goes on.
     CutFor(String),
     Stop,
+    /// Its process is let go once no turn runs, to be started again on what changed: its task goes
+    /// on, and loses no order.
+    Release,
     /// Its session is let go and a new one replaces it, for this reason. The parent was told.
     Replace(String),
     /// Its conversation was summarised (`compaction`): a new session goes on from the summary.
@@ -898,6 +901,10 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 }
             };
             let mut shown = agent.to_json();
+            // The one the user chose, which it takes with its next turn.
+            if let Some(next) = daemon.read(|store| store.next_account(&agent.id))? {
+                shown["account"] = next.into();
+            }
             shown["tools_outdated"] = daemon.mcp.outdated(&agent.id).into();
             shown["tools_reload"] = reloading(daemon, &agent.id).into();
             shown["led_by"] = json!(agent.launched_by.as_ref().filter(|_| agent.led));
@@ -1868,29 +1875,91 @@ const ITS_ACCOUNT: &str = "the user changed the account you run on";
 
 /// Has the agent `id` run on `account` of its provider from now on, by its name (`docs/agents.md`,
 /// "A change of account"): only the user asks it. A session of its provider's cannot follow from
-/// one account to another, so a new one replaces it: at once at rest or at its usage limit, whose
-/// wait ends, else once its turn ended. The account is the caller's to check. An agent that ended
-/// changes once it is started again.
-pub fn change_account(daemon: &Arc<Daemon>, id: &str, account: &str) -> Result<(), Failure> {
+/// one account to another, so a new one replaces it, once the agent has something to do: at once
+/// when something waits for it or it is at its usage limit, whose wait ends, never in a turn. One
+/// that has nothing to do is not woken for it, and one that never spoke has no session to replace.
+/// While the account cannot run, the agent stays on the one it has. Whether it is to change.
+pub fn change_account(daemon: &Arc<Daemon>, id: &str, account: &str) -> Result<bool, Failure> {
+    let runs = runs_on(daemon, id, account);
     let changes = daemon.write(|store| {
-        Ok((
-            store.ask_account(id, account)?,
-            None::<flottille_core::protocol::Event>,
-        ))
+        let changes = store.ask_account(id, account)?;
+        let silent = changes
+            && runs
+            && store
+                .agent(id)?
+                .is_some_and(|agent| agent.state == AgentState::Idle && agent.native_id.is_none())
+            && !something_to_do(store, id, true)?
+            && store.last_agent_events(id, "agent.prompted", 1)?.is_empty();
+        let event = match silent {
+            true => store.take_account(id, account)?,
+            false => None,
+        };
+        Ok((changes, event))
     })?;
-    if changes && !has_ended(daemon, id) {
-        order(daemon, id, Order::Ring);
-    }
-    Ok(())
+    ring_to_change(daemon, id);
+    Ok(changes)
 }
 
-/// The account the agent is to change to now, no turn running: not while its conversation is
-/// compacted, which starts a new session of its own first.
-fn next_account(daemon: &Daemon, id: &str) -> Option<String> {
+/// Whether an agent of the provider of `id` can run on `account` now.
+fn runs_on(daemon: &Daemon, id: &str, account: &str) -> bool {
+    let agent = daemon.read(|store| store.agent(id)).ok().flatten();
+    agent.is_some_and(|agent| {
+        crate::accounts::cannot_run(&daemon.paths, &agent.provider, account).is_none()
+    })
+}
+
+/// Whether the agent has a turn to take: something is queued for it (which `wakes` it, when only
+/// that counts), or it waits at its usage limit.
+fn something_to_do(store: &Store, id: &str, wakes: bool) -> flottille_core::Result<bool> {
+    let queued = store.deliveries(id, "queued")?;
+    let queued = queued
+        .iter()
+        .any(|delivery| !wakes || !deliveries::rings_nobody(&delivery.kind, &delivery.id));
+    Ok(queued || store.quota_wait(id)?.is_some())
+}
+
+/// The account the agent is to change to, when it can run now: until then it stays on its own.
+pub fn account_to_come(daemon: &Daemon, id: &str) -> Option<String> {
     let account = daemon.read(|store| store.next_account(id)).ok().flatten()?;
+    runs_on(daemon, id, &account).then_some(account)
+}
+
+/// The account the agent is to change to now, no turn running and something to do (`taken`: a
+/// prompt was already taken for it): not while its conversation is compacted, which starts a new
+/// session of its own first.
+fn next_account(daemon: &Daemon, id: &str, taken: bool) -> Option<String> {
+    daemon.read(|store| store.next_account(id)).ok().flatten()?;
+    let does = taken
+        || daemon
+            .read(|store| something_to_do(store, id, false))
+            .unwrap_or(false);
     let compacts =
         crate::compaction::running(daemon, id) || crate::compaction::bot::compacts(daemon, id);
-    (!compacts).then_some(account)
+    account_to_come(daemon, id).filter(|_| does && !compacts)
+}
+
+/// Rings the agent when it has something to do on the account it is to change to.
+fn ring_to_change(daemon: &Arc<Daemon>, id: &str) {
+    let ready = daemon
+        .read(|store| {
+            Ok(store.next_account(id)?.is_some()
+                && store
+                    .agent(id)?
+                    .is_some_and(|agent| agent.state == AgentState::Idle)
+                && something_to_do(store, id, true)?)
+        })
+        .unwrap_or(false);
+    if ready && account_to_come(daemon, id).is_some() {
+        order(daemon, id, Order::Ring);
+    }
+}
+
+/// From the sweep: an account that could not run and can now, which nothing says, takes the agents
+/// that wait for it.
+pub fn change_accounts(daemon: &Arc<Daemon>) {
+    for id in daemon.read(Store::to_change_account).unwrap_or_default() {
+        ring_to_change(daemon, &id);
+    }
 }
 
 /// The agent runs on `account` from now on, in a new session. Whether it goes on.
@@ -1956,7 +2025,7 @@ pub fn release(daemon: &Daemon, id: &str) {
         .flatten()
         .is_some_and(|agent| matches!(agent.state, AgentState::Working | AgentState::Starting));
     if !working {
-        tell(daemon, id, Order::Stop);
+        tell(daemon, id, Order::Release);
     }
 }
 
@@ -2249,7 +2318,7 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
     // Rung since its folder did not answer: what waits is tried again.
     let mut rung = false;
     loop {
-        if let Some(account) = next_account(&daemon, &id) {
+        if let Some(account) = next_account(&daemon, &id, !turns.queued.is_empty()) {
             // A prompt taken and played by no process is given back with the rest.
             turns.queued.clear();
             turns.waits_for = None;
@@ -2292,8 +2361,9 @@ async fn agent_life(daemon: Arc<Daemon>, id: String, mut orders: mpsc::Unbounded
                         turns.waits_for = dead;
                         continue;
                     }
-                    // No turn runs to be cut: what the user wrote is the next one.
-                    Some(Order::Ring | Order::Cut(_) | Order::CutFor(_)) => {
+                    // No turn runs to be cut: what the user wrote is the next one. Nor is there a
+                    // process to let go.
+                    Some(Order::Ring | Order::Release | Order::Cut(_) | Order::CutFor(_)) => {
                         turns.waits_for = dead.filter(|_| !answers);
                         rung = turns.waits_for.is_some();
                         continue;
@@ -2426,7 +2496,7 @@ async fn seen_to_answer(
             order = orders.recv() => match order {
                 None | Some(Order::Stop) => return None,
                 // What was delivered goes with what woke it (`started_with`), or waits with it.
-                Some(Order::Ring | Order::Cut(_) | Order::CutFor(_)) => {}
+                Some(Order::Ring | Order::Release | Order::Cut(_) | Order::CutFor(_)) => {}
                 Some(order) => later.push(order),
             },
         }
@@ -2885,16 +2955,7 @@ async fn fresh(
             Some(bot) => crate::memory::digest::of_bot(daemon, &bot).await,
             None => None,
         };
-        let (resume, digest) = match account {
-            Some(_) => (
-                handed(daemon, id, resume).await,
-                match digest {
-                    Some(digest) => Some(handed(daemon, id, digest).await),
-                    None => None,
-                },
-            ),
-            None => (resume, digest),
-        };
+        let to = to(daemon, id, account).await;
         return renew(
             daemon,
             id,
@@ -2904,7 +2965,7 @@ async fn fresh(
             resume,
             true,
             digest.as_deref(),
-            account,
+            to.as_ref(),
         );
     }
     let Some(compacted) = summarised(daemon, id, orders).await else {
@@ -2915,10 +2976,8 @@ async fn fresh(
         .map(|settings| crate::compaction::kept_now(daemon, id, &settings))
         .unwrap_or(crate::compaction::KEPT);
     // Read before the new session starts: what the old one said is what is kept.
-    let mut resume = crate::compaction::fresh_body(daemon, id, &reason, summary, kept);
-    if account.is_some() {
-        resume = handed(daemon, id, resume).await;
-    }
+    let resume = crate::compaction::fresh_body(daemon, id, &reason, summary, kept);
+    let to = to(daemon, id, account).await;
     let told = tell.then(|| {
         let from = match summary {
             Some(_) => "its first message, a summary of its conversation and its latest messages",
@@ -2935,7 +2994,7 @@ async fn fresh(
         resume.clone(),
         false,
         None,
-        account,
+        to.as_ref(),
     );
     if let Some(compacted) = &compacted {
         match goes_on {
@@ -2946,16 +3005,32 @@ async fn fresh(
     goes_on
 }
 
-/// `text`, what the session of the agent on another account starts from, masked of the secrets of
-/// its place too.
-async fn handed(daemon: &Daemon, id: &str, text: String) -> String {
+/// The account a new session is started on, and what masks all it starts from: the secrets of the
+/// agent's place too, or why they cannot be read.
+struct To<'a> {
+    account: &'a str,
+    masks: Result<mcp::Masks, String>,
+}
+
+impl To<'_> {
+    fn handed(&self, text: &str) -> String {
+        match &self.masks {
+            Ok(masks) => masks.text(text),
+            Err(why) => mcp::unshown(why),
+        }
+    }
+}
+
+async fn to<'a>(daemon: &Daemon, id: &str, account: Option<&'a str>) -> Option<To<'a>> {
+    let account = account?;
     let grant = find(daemon, id)
         .map_err(|failure| failure.message)
         .and_then(|agent| mcp::grant_of(daemon, &agent));
-    match grant {
-        Ok(grant) => mcp::masked_aside(&text, &grant.place).await,
-        Err(why) => mcp::unshown(&why),
-    }
+    let masks = match grant {
+        Ok(grant) => mcp::Masks::read(&grant.place).await,
+        Err(why) => Err(why),
+    };
+    Some(To { account, masks })
 }
 
 /// The summary of the agent's conversation for its new session, when a compactor is set: the
@@ -2996,7 +3071,7 @@ async fn summarised(
                 Some(Order::Ring) if waits && !crate::compaction::running(daemon, id) => {
                     return Some(None);
                 }
-                Some(Order::Compact(_) | Order::Ring | Order::Replace(_) | Order::Cut(_) | Order::CutFor(_)) => {}
+                Some(Order::Compact(_) | Order::Ring | Order::Release | Order::Replace(_) | Order::Cut(_) | Order::CutFor(_)) => {}
             },
         }
     }
@@ -3056,8 +3131,9 @@ fn replayed(id: String, compacted: bool) -> String {
 
 /// A new session replaces the agent's: what its last turn did not take is given back, its first
 /// message is delivered again and `resume` after it, and its parent is told `told`. `replay`
-/// marks what is sent again as no news to the conversation (a compaction's). On `account` when that
-/// is what changes: what the limit of the old one refused is given again. All of it but its parent's
+/// marks what is sent again as no news to the conversation (a compaction's). On another account (`to`)
+/// when that is what changes: what the limit of the old one refused is given again, and all of it
+/// is masked. All of it but its parent's
 /// news is one write: a daemon killed leaves the old session or the new one whole. Whether it goes on.
 #[allow(clippy::too_many_arguments)]
 fn renew(
@@ -3069,7 +3145,7 @@ fn renew(
     resume: String,
     replay: bool,
     digest: Option<&str>,
-    account: Option<&str>,
+    to: Option<&To<'_>>,
 ) -> bool {
     let reason = secrets::mask(reason, &std::env::vars_os().collect());
     let Ok(Some(before)) = daemon.read(|store| store.agent(id)) else {
@@ -3089,7 +3165,7 @@ fn renew(
         // The wait for its reset is over with the account that had it.
         format!("quota-{id}-"),
     ];
-    let superseded: Vec<&str> = superseded[..if account.is_some() { 6 } else { 5 }]
+    let superseded: Vec<&str> = superseded[..if to.is_some() { 6 } else { 5 }]
         .iter()
         .map(String::as_str)
         .collect();
@@ -3135,8 +3211,11 @@ fn renew(
     }
     let id_of_it = replayed(format!("resume-{id}-{epoch}"), replay);
     give("resume", id_of_it, &resume, Vec::new());
-    if account.is_some() {
-        given.extend(of_the_old_account(daemon, &before, epoch));
+    if let Some(to) = to {
+        given.extend(crate::cut_turn::left_behind(daemon, &before, epoch));
+        for delivery in &mut given {
+            delivery.body = to.handed(&delivery.body);
+        }
     }
     let renewed = daemon.write_all(|store| {
         store.renew_agent(&Renewal {
@@ -3144,7 +3223,7 @@ fn renew(
             reason: &reason,
             counted,
             keeps_questions: keeps,
-            account,
+            account: to.map(|to| to.account),
             superseded: &superseded,
             given: &given,
         })
@@ -3181,34 +3260,6 @@ fn renew(
         );
     }
     true
-}
-
-/// What the new session `epoch` of `agent`, on another account, is given after its start: the turn
-/// the usage limit refused, its pictures with it, and one that was cut and not taken up yet.
-fn of_the_old_account(daemon: &Daemon, agent: &Agent, epoch: u64) -> Vec<approval::Delivery> {
-    let stopped = daemon
-        .read(|store| store.quota_wait(&agent.id))
-        .is_ok_and(|wait| wait.is_some_and(|wait| wait.stopped));
-    let refused = stopped.then(|| {
-        crate::cut_turn::refused_again(
-            daemon,
-            agent,
-            epoch,
-            "Your provider refused your last turn, its usage limit reached",
-        )
-    });
-    let waiting = daemon
-        .read(|store| store.deliveries(&agent.id, "queued"))
-        .unwrap_or_default();
-    let cut = waiting
-        .into_iter()
-        .filter(|delivery| crate::cut_turn::takes_up(&delivery.id))
-        .enumerate()
-        .map(|(at, delivery)| approval::Delivery {
-            id: format!("resume-{}-{epoch}-cut-{at}", agent.id),
-            ..delivery
-        });
-    cut.chain(refused).collect()
 }
 
 /// The agent failed: it and its tree end, and its parent is told.
@@ -3789,8 +3840,8 @@ impl acp::Events for Recorder {
         reloading(&self.daemon, &self.agent)
     }
 
-    fn changes_account(&self) -> bool {
-        next_account(&self.daemon, &self.agent).is_some()
+    fn changes_account(&self, taken: bool) -> bool {
+        next_account(&self.daemon, &self.agent, taken).is_some()
     }
 
     fn image(&self, name: &str) -> Option<(&'static str, String)> {
@@ -4029,8 +4080,7 @@ fn kill_left(store: &Store, pid: u32, started: u64) {
 /// something queued is rung. A working agent's prompt was sent (it is working once its prompt is
 /// asked): it is taken as sent, and the agent is told its turn was cut and given again what it held
 /// (`cut_turn`). Any other agent's was not sent yet (a starting one's, or one
-/// taken by a daemon killed before its process started): it is given back. One whose account was to
-/// change changes now.
+/// taken by a daemon killed before its process started): it is given back.
 pub fn settle_at_start(daemon: &Arc<Daemon>) {
     let agents = match daemon.read(Store::agents) {
         Ok(agents) => agents,
@@ -4068,11 +4118,8 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
         }
         if !agent.state.is_final()
             && daemon
-                .read(|store| {
-                    Ok(!store.deliveries(&agent.id, "queued")?.is_empty()
-                        || store.next_account(&agent.id)?.is_some())
-                })
-                .unwrap_or(false)
+                .read(|store| store.deliveries(&agent.id, "queued"))
+                .is_ok_and(|queued| !queued.is_empty())
         {
             deliveries::ring(daemon, &agent.id);
         }

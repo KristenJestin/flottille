@@ -1414,15 +1414,22 @@ A session of a provider's cannot follow from one account to another: Claude Code
 account's folder. So an agent changes its account by a replacement (`agents::change_account`),
 whatever the agent; today a bot's settings alone ask it (`docs/bots.md`, "Its account"). It is not
 counted against the limit of replacements. The new session starts from what a replacement's does,
-masked of the secrets of the agent's place too, and the agent is told that the user changed the
+all of it masked of the secrets of the agent's place too, and the agent is told that the user changed the
 account it runs on, never which one.
 
-- **When**: at once at rest or at its usage limit; else once its turn ended, as a change of model,
-  and once a compaction under way ended.
+- **When** it has something to do: at once at its usage limit or with something queued; else with
+  its next turn, since a change wakes nobody. Never in a turn, as a change of model, nor during a
+  compaction. The account asked is kept meanwhile (`agent.show` names it), and the one it leaves can
+  be removed while it is at rest.
+- **Never to an account that cannot run now** (not there, not signed in): the agent stays on the one
+  it has. Nothing says a sign-in, so it is looked at again before each turn, and at each sweep for an
+  agent that waits.
 - **What waited goes on there, once**: the wait for the old account's limit is over, whatever was
-  chosen for its reset. The turn that limit refused, and those refused before it in a row, are given
-  again with their pictures, as a turn that was cut ("A death"): what the agent went on after is
-  only quoted. What was queued goes with it.
+  chosen for its reset. The last turn, when that limit refused it (with those refused before it in a
+  row) or when it was cut and not taken up yet, is given again with its pictures, in one message built
+  from the events, whatever became of the wait: a second change, a message of the user's or a restart
+  in between loses nothing of it and gives nothing twice. What the agent went on after is only quoted.
+  What was queued goes with it.
 - **One write**: a daemon killed at any point leaves the agent on the old account, which waits and
   changes when the daemon is back, or on the new one with all it starts from.
 

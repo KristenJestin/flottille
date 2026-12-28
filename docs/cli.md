@@ -1840,8 +1840,8 @@ the days after which a task of the bot's that has not moved wakes it, 1 to 30, 3
 past which it compacts at rest whatever its window, 20000 at least, 120000 until set
 (`docs/bots.md`, "Its compaction"). `--apart on` sets it apart from your other bots: it writes to
 none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots between them").
-`--account` has it run on that account of its provider, one signed in, at once or once its turn
-ended, and `--active-account` on the active one, whichever it is (`docs/bots.md`, "Its account");
+`--account` has it run on that account of its provider, one signed in, from its next
+turn on, at once when something waits, and `--active-account` on the active one, whichever it is (`docs/bots.md`, "Its account");
 `flottille bot show` lists them, each with how much of it is used, `*` before the one chosen.
 
 ### `flottille bot listens [<bot>]`

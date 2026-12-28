@@ -194,14 +194,16 @@ fn too_large(daemon: &Daemon, agent: &str) -> bool {
     super::usage(daemon, agent).is_some_and(|(used, size)| used >= most(daemon, agent, size))
 }
 
-/// Whether a turn of the bot's compaction may run now: it has not ended, and no usage limit stops
-/// it, which that turn would hit too.
+/// Whether a turn of the bot's compaction may run now: it has not ended, no usage limit stops
+/// it, which that turn would hit too, and it is not about to run on another account, in a new
+/// session.
 fn may_run(daemon: &Daemon, agent: &str) -> bool {
     daemon
         .read(|store| store.agent(agent))
         .ok()
         .flatten()
         .is_some_and(|found| !found.state.is_final() && !crate::quota::limited(daemon, &found))
+        && crate::agents::account_to_come(daemon, agent).is_none()
 }
 
 /// Whether the bot compacts now, whatever waits for it: compaction automatic, its context past the
@@ -430,7 +432,7 @@ fn resting(daemon: &Daemon, agent: &Agent) -> bool {
             .unwrap()
             .contains_key(&agent.id)
         && nothing_waits(daemon, &agent.id)
-        && !crate::quota::limited(daemon, agent)
+        && may_run(daemon, &agent.id)
 }
 
 /// The bot at rest (`super::at_rest`): once the user is quiet it compacts when it is due, or the

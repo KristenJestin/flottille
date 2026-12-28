@@ -1811,8 +1811,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         }
         "provider.add_account" | "provider.remove_account" | "provider.set_account" => {
             // The user's choice only: no tool of an agent reaches these methods.
-            let answer = crate::accounts::call(&daemon, method, params)?;
-            crate::bots::follow_active_account(&daemon);
+            let mut answer = crate::accounts::call(&daemon, method, params)?;
+            answer["bots"] = crate::bots::follow_active_account(&daemon).into();
             Ok(answer)
         }
         "provider.judge_noticed" => {

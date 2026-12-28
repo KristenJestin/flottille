@@ -134,7 +134,7 @@ pub enum BotAction {
         #[arg(long, value_parser = ["on", "off"])]
         apart: Option<String>,
         /// The account of its provider it runs on, by its name (`flottille bot show` lists them):
-        /// it goes on there at once, or once its turn ended
+        /// it goes on there with its next turn, at once when something waits
         #[arg(long, conflicts_with = "active_account")]
         account: Option<String>,
         /// Run on the active account, whichever it is

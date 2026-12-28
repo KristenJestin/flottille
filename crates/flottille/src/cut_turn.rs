@@ -134,7 +134,7 @@ fn is_over(daemon: &Daemon, delivery: &Delivery) -> bool {
 /// and given again what that turn held.
 pub fn take_up(daemon: &Arc<Daemon>, agent: &Agent, why: &str) {
     let held = held(daemon, agent, prompts);
-    let (body, images) = given_again(why, held);
+    let (body, images) = given_again(why, held, Some(QUOTED_CHARS));
     deliveries::deliver_message(
         daemon,
         &agent.id,
@@ -146,9 +146,29 @@ pub fn take_up(daemon: &Arc<Daemon>, agent: &Agent, why: &str) {
     );
 }
 
-/// The same for the last turn of `agent`, which its usage limit refused, on another account, whose
-/// session `epoch` has none of what was said: what takes it up, not delivered yet.
-pub fn refused_again(daemon: &Daemon, agent: &Agent, epoch: u64, why: &str) -> Delivery {
+/// What `agent` was given last and never answered, for its session `epoch` on another account, which
+/// has none of what was said: the turn a usage limit refused, with those refused before it, or one
+/// that was cut and not taken up yet. One delivery of it, built from what happened: what was still
+/// to take up those turns says the same, and goes. `None` when its last turn ended well.
+pub fn left_behind(daemon: &Daemon, agent: &Agent, epoch: u64) -> Option<Delivery> {
+    let (refused, cut) = daemon
+        .read(|store| {
+            let last = |name: &str| store.last_agent_events(&agent.id, name, 1);
+            let prompted = last("agent.prompted")?.first().map(|event| event.seq);
+            let limited = last("agent.provider_limit")?.first().map(|event| event.seq);
+            let mut waiting = store.deliveries(&agent.id, "queued")?;
+            waiting.extend(store.deliveries(&agent.id, "sending")?);
+            Ok((
+                prompted.is_some() && limited > prompted,
+                waiting.iter().any(|delivery| takes_up(&delivery.id)),
+            ))
+        })
+        .ok()?;
+    let why = match (refused, cut) {
+        (true, _) => "Your provider refused your last turn, its usage limit reached",
+        (false, true) => "Your session was stopped",
+        (false, false) => return None,
+    };
     let first = format!("brief-{}-", agent.id);
     let resume = format!("resume-{}-", agent.id);
     let mut held = held(daemon, agent, with_before);
@@ -160,15 +180,19 @@ pub fn refused_again(daemon: &Daemon, agent: &Agent, epoch: u64, why: &str) -> D
             && !id.starts_with(&resume)
             && !crate::memory::digest::is_digest(&agent.id, id)
     });
-    let (body, images) = given_again(why, held);
-    deliveries::delivery_of(
+    // All of it was given back, and goes by itself.
+    if held.is_empty() && !cut {
+        return None;
+    }
+    let (body, images) = given_again(why, held, None);
+    Some(deliveries::delivery_of(
         &agent.id,
         "resume",
         Some(id_of(agent, epoch)),
         &Message::plain(&body),
         approval::BETWEEN_TURNS,
         images,
-    )
+    ))
 }
 
 fn id_of(agent: &Agent, epoch: u64) -> String {
@@ -194,8 +218,9 @@ fn held(
     held
 }
 
-/// The words that take up a turn cut for `why`, which `held` that, and its pictures.
-fn given_again(why: &str, held: Vec<Given>) -> (String, Vec<String>) {
+/// The words that take up a turn cut for `why`, which `held` that, and its pictures. What was told
+/// already is quoted at `most` that long; whole, its pictures with it, for a session that never had it.
+fn given_again(why: &str, held: Vec<Given>, most: Option<usize>) -> (String, Vec<String>) {
     let (read, again): (Vec<Given>, Vec<Given>) = held.into_iter().partition(|given| given.read);
     let mut body = format!(
         "{why}, and your last turn was cut: check the real state of your place, then go on."
@@ -219,12 +244,14 @@ fn given_again(why: &str, held: Vec<Given>) -> (String, Vec<String>) {
             body.push_str(&format!(
                 "\n- {}: \"{}\"",
                 given.delivery.kind,
-                crate::mcp::cut(&words.join(" "), QUOTED_CHARS)
+                crate::mcp::cut(&words.join(" "), most.unwrap_or(usize::MAX))
             ));
         }
     }
+    let quoted = read.into_iter().filter(|_| most.is_none());
     let images = again
         .into_iter()
+        .chain(quoted)
         .flat_map(|given| given.delivery.images)
         .collect();
     (body, images)

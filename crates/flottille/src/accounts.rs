@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
+use flottille_core::agent::AgentState;
 use flottille_core::paths::Paths;
 use flottille_core::provider::{self, Account, DEFAULT_ACCOUNT, Settings, WITH_ACCOUNTS};
 use serde_json::{Value, json};
@@ -320,6 +321,28 @@ pub fn folder(paths: &Paths, account: Option<&str>) -> Result<Option<PathBuf>, S
     Ok(Some(account.folder.clone()))
 }
 
+/// Why an agent of `provider` cannot run on `account` now, `None` when it can: this machine has it,
+/// signed in, or something else signs the first one in (a variable of the environment).
+pub fn cannot_run(paths: &Paths, provider: &str, account: &str) -> Option<String> {
+    if let Err(why) = folder(paths, Some(account)) {
+        return Some(why);
+    }
+    let provider = crate::providers::get(provider)?;
+    let runs = account != DEFAULT_ACCOUNT
+        || crate::providers::overridden(provider).is_some()
+        || provider
+            .api_keys
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+        || default_folder().as_deref().is_some_and(signed_in);
+    (!runs).then(|| {
+        format!(
+            "{SIGNED_OUT}{account} is not signed in: sign in to it in a terminal (claude, then \
+             /login), {START_AGAIN}"
+        )
+    })
+}
+
 /// The account a turn of an agent on `provider` is counted on: its tree's for Claude, the first
 /// one for an agent of before; none, empty, for another provider.
 pub fn counted(provider: &str, account: Option<&str>) -> String {
@@ -440,10 +463,14 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     // holds it; nobody stops it, and it changes account.
                     let mut bots = Vec::new();
                     for bot in store.bot_records()? {
-                        let on = [store.next_account(&bot.id)?, bot.account];
-                        if !bot.state.is_final()
-                            && on.iter().any(|on| on.as_deref() == Some(name.as_str()))
-                        {
+                        let next = store.next_account(&bot.id)?;
+                        // At rest and about to change, it runs on the one it leaves no more.
+                        let leaves = bot.state == AgentState::Idle
+                            && next.as_deref().is_some_and(|next| {
+                                next != name && cannot_run(&paths, &provider, next).is_none()
+                            });
+                        let on = bot.account.as_deref() == Some(name.as_str()) && !leaves;
+                        if !bot.state.is_final() && (on || next.as_deref() == Some(name.as_str())) {
                             let named = store.bot(&bot.id)?.map(|bot| bot.name);
                             bots.push(format!("{} ({})", bot.id, named.unwrap_or_default()));
                         }

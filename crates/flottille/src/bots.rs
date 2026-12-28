@@ -749,18 +749,20 @@ fn account_checked(daemon: &Daemon, bot: &str, account: Option<&str>) -> Result<
     if !WITH_ACCOUNTS.contains(&record.provider.as_str()) {
         return Err(Failure::refused("only Claude has accounts"));
     }
-    crate::accounts::folder(&daemon.paths, Some(account))
-        .map(|_| ())
-        .map_err(|why| {
-            Failure::refused(why.replace(crate::accounts::START_AGAIN, "then choose it again"))
-        })
+    match crate::accounts::cannot_run(&daemon.paths, &record.provider, account) {
+        None => Ok(()),
+        Some(why) => Err(Failure::refused(
+            why.replace(crate::accounts::START_AGAIN, "then choose it again"),
+        )),
+    }
 }
 
-/// Has `bot` run on the account its settings say, the active one when they name none.
-fn on_its_account(daemon: &Arc<Daemon>, bot: &Bot) -> Result<(), Failure> {
+/// Has `bot` run on the account its settings say, the active one when they name none. Whether it is
+/// to change.
+fn on_its_account(daemon: &Arc<Daemon>, bot: &Bot) -> Result<bool, Failure> {
     let record = crate::agents::find(daemon, &bot.id)?;
     if !WITH_ACCOUNTS.contains(&record.provider.as_str()) {
-        return Ok(());
+        return Ok(false);
     }
     let account = match &bot.account {
         Some(account) => account.clone(),
@@ -769,14 +771,18 @@ fn on_its_account(daemon: &Arc<Daemon>, bot: &Bot) -> Result<(), Failure> {
     crate::agents::change_account(daemon, &bot.id, &account)
 }
 
-/// The active account may be another one: the bots that name none run on it from now on.
-pub fn follow_active_account(daemon: &Arc<Daemon>) {
+/// The active account may be another one: the bots that name none run on it from now on. How many
+/// follow it.
+pub fn follow_active_account(daemon: &Arc<Daemon>) -> usize {
     let bots = daemon.read(|store| store.bots()).unwrap_or_default();
+    let mut follow = 0;
     for bot in bots.iter().filter(|bot| bot.account.is_none()) {
-        if let Err(failure) = on_its_account(daemon, bot) {
-            eprintln!("flottille daemon: bot {}: {}", bot.id, failure.message);
+        match on_its_account(daemon, bot) {
+            Ok(changes) => follow += usize::from(changes),
+            Err(failure) => eprintln!("flottille daemon: bot {}: {}", bot.id, failure.message),
         }
     }
+    follow
 }
 
 /// A bot of before the accounts were its settings' keeps the one it runs on: named when it is not

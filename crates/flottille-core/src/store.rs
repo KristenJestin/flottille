@@ -2188,6 +2188,7 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- The account an agent is about to run on, once its turn ended (`docs/agents.md`, "A change of
     -- account"): NULL while none was asked.
     ALTER TABLE agents ADD COLUMN next_account TEXT;
+    CREATE INDEX agents_to_change_account ON agents (id) WHERE next_account IS NOT NULL;
 "#,
     ),
 ];
@@ -8076,6 +8077,15 @@ impl Store {
     /// The account the agent is about to run on, once its turn ended.
     pub fn next_account(&self, id: &str) -> Result<Option<String>> {
         next_account_in(&self.connection, id)
+    }
+
+    /// The agents about to run on another account.
+    pub fn to_change_account(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id FROM agents WHERE next_account IS NOT NULL")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The agent, which said nothing yet, runs on `account` from now on: no session of its is to
