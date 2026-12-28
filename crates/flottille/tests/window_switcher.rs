@@ -734,7 +734,7 @@ fn ctrl_k_does_nothing_while_a_dialog_is_open(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_project_s_settings_and_the_bell_are_actions(cx: &mut TestAppContext) {
+fn a_project_s_settings_and_the_notifications_settings_are_actions(cx: &mut TestAppContext) {
     let world = world();
     let (shell, cx) = ready(&world, cx);
     open_with_keys(&shell, cx);
@@ -759,12 +759,15 @@ fn a_project_s_settings_and_the_bell_are_actions(cx: &mut TestAppContext) {
     open_with_keys(&shell, cx);
     cx.simulate_input("notifications");
     settle(cx);
-    assert_eq!(marked(&shell, cx), Some(action_key("Notifications")));
+    assert_eq!(
+        marked(&shell, cx),
+        Some(action_key("Settings: Notifications"))
+    );
     cx.simulate_keystrokes("enter");
     settle(cx);
-    assert!(
-        shell.read_with(cx, |shell, _| shell.bell_open()),
-        "the bell's list is open"
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Settings)
     );
 }
 
@@ -1148,8 +1151,7 @@ fn two_machines() -> (
 }
 
 /// The label of the element `id` drawn inside the element `scope`, none while `scope` itself is
-/// not drawn: a group of the bell comes with its notification, which the daemon tells apart from
-/// the bot's state.
+/// not drawn.
 fn label_in(
     cx: &mut VisualTestContext,
     scope: &str,
@@ -1280,7 +1282,7 @@ fn the_mark_of_a_bot_s_machine_follows_it_while_the_switcher_is_open(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn a_bot_that_asks_shows_it_on_its_face_in_the_switcher_and_the_bell(cx: &mut TestAppContext) {
+fn a_bot_that_asks_shows_it_on_its_face_in_the_switcher(cx: &mut TestAppContext) {
     let user = user();
     user.fake_script(json!({"turns": [{"when": "ship it", "do": [
         {"mcp": {"tool": "ask", "arguments": {"question": "Merge the export now?"}}},
@@ -1306,19 +1308,10 @@ fn a_bot_that_asks_shows_it_on_its_face_in_the_switcher_and_the_bell(cx: &mut Te
     until(&shell, cx, "its face asks in the switcher", |cx| {
         label_in(cx, &scope, face.clone()).as_deref() == Some("Asking a question")
     });
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    cx.update(|window, cx| window.click("bell", cx));
-    let scope = format!("bell-group-{id}-avatar");
-    until(&shell, cx, "its face asks in the bell", |cx| {
-        label_in(cx, &scope, face.clone()).as_deref() == Some("Asking a question")
-    });
 }
 
 #[gpui_kit::test]
-fn a_bot_whose_request_waits_after_its_turn_asks_in_the_switcher_and_the_bell(
-    cx: &mut TestAppContext,
-) {
+fn a_bot_whose_request_waits_after_its_turn_asks_in_the_switcher(cx: &mut TestAppContext) {
     use common::mcp::{Mcp, server_of};
     let user = user();
     user.fake_script(json!({"turns": [{"when": "hello", "do": [{"say": "Hello."}]}]}));
@@ -1364,13 +1357,6 @@ fn a_bot_whose_request_waits_after_its_turn_asks_in_the_switcher_and_the_bell(
     let face = flottille_window::bots::avatar_face_id(&id);
     let scope = format!("switcher-bot-{id}");
     until(&shell, cx, "its face asks in the switcher", |cx| {
-        label_in(cx, &scope, face.clone()).as_deref() == Some("Asking a question")
-    });
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    cx.update(|window, cx| window.click("bell", cx));
-    let scope = format!("bell-group-{id}-avatar");
-    until(&shell, cx, "its face asks in the bell", |cx| {
         label_in(cx, &scope, face.clone()).as_deref() == Some("Asking a question")
     });
 }

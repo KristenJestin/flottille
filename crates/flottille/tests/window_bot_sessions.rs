@@ -225,7 +225,7 @@ fn the_bots_row_says_only_how_many_sessions_it_launched_are_open(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn a_bot_whose_request_waits_after_its_turn_asks_in_its_row_header_bell_and_switcher(
+fn a_bot_whose_request_waits_after_its_turn_asks_in_its_row_header_and_switcher(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -265,7 +265,7 @@ fn a_bot_whose_request_waits_after_its_turn_asks_in_its_row_header_bell_and_swit
     until(&shell, cx, "its faces asking", |cx| {
         both(cx, "Asking a question")
     });
-    // The bell's and the switcher's avatars draw the bot as the daemon says it: asking.
+    // The switcher's avatar draws the bot as the daemon says it: asking.
     let said = shell.read_with(cx, |shell, _| {
         shell
             .snapshot()

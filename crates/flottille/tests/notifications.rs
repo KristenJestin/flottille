@@ -318,6 +318,42 @@ fn mark_all_read_empties_the_count() {
     assert_eq!(answer["notifications"].as_array().unwrap().len(), 2);
 }
 
+/// What the bell of a window of 0.7.6 asks and reads, which later windows have no list of (#2625).
+#[test]
+fn a_window_of_before_still_reads_its_bell() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (id, mcp) = root(&user, "hello");
+    let number = held(&user, &mcp);
+    titled(&user, &format!("Request #{number} waits for you"));
+
+    let answer = listed(&user, json!({}));
+    assert_eq!(answer["unread"], json!({"needs_you": 1, "new": 0}));
+    let row = &answer["notifications"][0];
+    for key in ["id", "at"] {
+        assert!(row[key].is_u64(), "{key}: {row}");
+    }
+    for key in ["kind", "session", "project", "title", "excerpt"] {
+        assert!(row[key].is_string(), "{key}: {row}");
+    }
+    for key in ["resolved", "needs_you"] {
+        assert!(row[key].is_boolean(), "{key}: {row}");
+    }
+
+    // Its three ways to mark read: a row, a session, all.
+    for params in [
+        json!({"ids": [row["id"]]}),
+        json!({"session": id}),
+        json!({"all": true}),
+    ] {
+        user.call("notifications.read", params).unwrap();
+    }
+    assert_eq!(
+        listed(&user, json!({}))["unread"],
+        json!({"needs_you": 0, "new": 0})
+    );
+}
+
 #[test]
 fn two_clients_see_the_same_read_state() {
     let user = User::with_fake_agent();

@@ -2707,19 +2707,23 @@ fn another_machine_s_settings_follow_a_change_made_there(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn another_machine_s_bell_follows_its_new_notices(cx: &mut TestAppContext) {
+fn another_machine_s_new_notices_are_followed(cx: &mut TestAppContext) {
     let (_hub, pc, server, _here, _there) = two_machines();
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
-    shell.update(cx, |shell, cx| shell.toggle_bell(cx));
     settle(&shell, cx);
-    let order =
-        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.bell_list().read(cx).order());
+    let order = |cx: &mut VisualTestContext| -> Vec<String> {
+        shell.read_with(cx, |s, _| {
+            (s.bell_items().into_iter())
+                .map(|(_, item)| item.key)
+                .collect()
+        })
+    };
     let before = order(cx);
     relay.take();
 
-    // A session of the server reports there, started by another client: its notice comes into
-    // the open list.
+    // A session of the server reports there, started by another client: its notice comes
+    // to this window.
     server.user.fake_script(json!({"turns": [
         {"when": "REPORT", "do": [
             {"mcp": {"tool": "report", "arguments": {"text": "The notes are filed."}}},
@@ -2733,7 +2737,7 @@ fn another_machine_s_bell_follows_its_new_notices(cx: &mut TestAppContext) {
             json!({"project": "harbor", "message": "REPORT the notes"}),
         )
         .unwrap();
-    until(&shell, cx, "the bell lists the server's new notice", |cx| {
+    until(&shell, cx, "the window has the server's new notice", |cx| {
         order(cx)
             .iter()
             .any(|key| key.ends_with("@server") && !before.contains(key))
@@ -2835,16 +2839,18 @@ fn a_change_made_while_the_link_to_another_machine_was_down_is_shown_once_it_is_
 }
 
 #[gpui_kit::test]
-fn another_machine_s_notices_reach_the_bell_while_its_providers_are_being_read(
-    cx: &mut TestAppContext,
-) {
+fn another_machine_s_notices_come_while_its_providers_are_being_read(cx: &mut TestAppContext) {
     let (_hub, pc, server, _here, _there) = two_machines();
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
-    shell.update(cx, |shell, cx| shell.toggle_bell(cx));
     settle(&shell, cx);
-    let order =
-        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.bell_list().read(cx).order());
+    let order = |cx: &mut VisualTestContext| -> Vec<String> {
+        shell.read_with(cx, |s, _| {
+            (s.bell_items().into_iter())
+                .map(|(_, item)| item.key)
+                .collect()
+        })
+    };
     let before = order(cx);
 
     // The server is slow to list its providers, and one of them changes there.
@@ -2866,7 +2872,7 @@ fn another_machine_s_notices_reach_the_bell_while_its_providers_are_being_read(
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // A session of the server reports meanwhile: its notice comes into the bell at once, not
+    // A session of the server reports meanwhile: its notice comes at once, not
     // once the providers are read.
     server.user.fake_script(json!({"turns": [
         {"when": "REPORT", "do": [
@@ -2892,7 +2898,7 @@ fn another_machine_s_notices_reach_the_bell_while_its_providers_are_being_read(
         }
         assert!(
             Instant::now() < deadline,
-            "the bell waited for the server's providers"
+            "it waited for the server's providers"
         );
         std::thread::sleep(Duration::from_millis(10));
     }

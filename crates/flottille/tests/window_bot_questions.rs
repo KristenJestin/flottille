@@ -1,7 +1,6 @@
 //! A bot's questions in the window (#1961, `docs/bots.md`, "Its questions"): its `ask` is the real
 //! ask card in its conversation, with its questions, their options and "Something else…"; the
-//! bell gathers it under the bot's avatar and name and its badge counts it as needing the user;
-//! the bot's row says how many of its questions wait. On GPUI's test platform in front of a real
+//! bot's row says that it needs the user. On GPUI's test platform in front of a real
 //! daemon with its own temporary HOME and XDG folders, a fake agent and a throwaway repository. No
 //! window opens on a screen.
 
@@ -192,12 +191,12 @@ fn asked<'a>(
     (id, shell, cx)
 }
 
-fn bell_unresolved(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> usize {
+fn unresolved(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> usize {
     shell.read_with(cx, |s, _| {
         s.snapshot()
             .bell
             .iter()
-            // What the bot tells the user is in the bell too (#2048): its questions are counted.
+            // What the bot tells the user is kept too (#2048): its questions are counted.
             .filter(|item| item.kind == "question")
             .filter(|item| item.session.as_deref() == Some(id) && !item.resolved)
             .count()
@@ -229,25 +228,16 @@ fn a_bots_ask_with_two_questions_is_one_card_with_both_their_options_and_somethi
 }
 
 #[gpui_kit::test]
-fn the_bots_question_is_in_the_bell_under_its_avatar_and_name_and_counted_as_needing_you(
-    cx: &mut TestAppContext,
-) {
+fn the_bots_question_is_kept_and_counted_as_waiting_for_you(cx: &mut TestAppContext) {
     let user = user();
     let (id, shell, cx) = asked(&user, "ship it", 1, cx);
 
-    until(&shell, cx, "the bell's item", |cx| {
-        bell_unresolved(&shell, &id, cx) == 1
+    until(&shell, cx, "its notification", |cx| {
+        unresolved(&shell, &id, cx) == 1
     });
-    until(&shell, cx, "the badge", |cx| {
-        shell.read_with(cx, |s, cx| s.top().read(cx).counts().0) == 1
+    until(&shell, cx, "the count", |cx| {
+        shell.read_with(cx, |s, cx| s.top().read(cx).waiting()) == 1
     });
-    let titles = shell.read_with(cx, |s, cx| s.bell_sessions(cx));
-    assert_eq!(titles, ["Ada"]);
-    click(&shell, cx, "bell");
-    until(&shell, cx, "its group", |cx| {
-        label(cx, flottille_window::shell::bell_group_title_id(&id)).as_deref() == Some("Ada")
-    });
-    assert!(has(cx, format!("bell-group-{id}-avatar")));
 }
 
 #[gpui_kit::test]
@@ -275,7 +265,7 @@ fn answering_the_bots_card_gives_it_one_message_and_folds_the_card(cx: &mut Test
     until(&shell, cx, "the card folded to its answered form", |cx| {
         !has(cx, format!("ask-{ask}-question-text"))
             && has(cx, format!("ask-{ask}-answered-0"))
-            && bell_unresolved(&shell, &id, cx) == 0
+            && unresolved(&shell, &id, cx) == 0
     });
     assert_eq!(
         label(cx, format!("ask-{ask}-answered-0-answer")).as_deref(),
@@ -302,8 +292,8 @@ fn answering_the_bots_card_gives_it_one_message_and_folds_the_card(cx: &mut Test
 fn a_message_in_the_bots_composer_leaves_its_asks_open(cx: &mut TestAppContext) {
     let user = user();
     let (id, shell, cx) = asked(&user, "ask twice", 2, cx);
-    until(&shell, cx, "both in the bell", |cx| {
-        bell_unresolved(&shell, &id, cx) == 2
+    until(&shell, cx, "both kept", |cx| {
+        unresolved(&shell, &id, cx) == 2
     });
 
     send(&shell, &id, "Bars, blue", cx);
@@ -314,7 +304,7 @@ fn a_message_in_the_bots_composer_leaves_its_asks_open(cx: &mut TestAppContext) 
             .any(|r| r["params"]["prompt"].to_string().contains("Bars, blue"))
     });
     settle(&shell, cx);
-    assert_eq!(bell_unresolved(&shell, &id, cx), 2);
+    assert_eq!(unresolved(&shell, &id, cx), 2);
 }
 
 #[gpui_kit::test]
@@ -417,36 +407,19 @@ fn another_machines_bot_asks_and_its_card_answered_here_reaches_it(cx: &mut Test
         .user
         .call("bot.send", json!({"bot": id, "message": "ship it"}))
         .unwrap();
-    let there = flottille_window::model::elsewhere_id("server", &id);
     let (shell, cx) = window_signing(&pc, cx);
     until(&shell, cx, "the server's bot listed", |cx| {
         has(cx, flottille_window::bots::bot_row_id(&id))
     });
 
-    // The bell here groups it under the bot's name and avatar; its row says it needs you.
-    until(&shell, cx, "the bell's group, under the bot", |cx| {
-        shell.read_with(cx, |s, cx| s.bell_sessions(cx)) == ["Ada"]
-    });
+    // Its row says it needs you.
     let dot = gpui_kit::ElementId::Name(format!("bot-row-{id}-mark").into());
     until(&shell, cx, "the row says it needs you", |cx| {
         cx.update(|window, _| window.try_find(dot.clone()).is_some())
     });
-    click(&shell, cx, "bell");
-    until(&shell, cx, "its group's title and avatar", |cx| {
-        label(cx, flottille_window::shell::bell_group_title_id(&there)).as_deref() == Some("Ada")
-            && has(cx, format!("bell-group-{there}-avatar"))
-    });
 
     // A click on its row opens the bot's page, its card there.
-    let row = server.user.call("notifications.list", json!({})).unwrap()["notifications"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["kind"] == "question")
-        .expect("the server's notification")["id"]
-        .as_u64()
-        .unwrap();
-    click(&shell, cx, format!("bell-n-{row}@server"));
+    click(&shell, cx, flottille_window::bots::bot_row_id(&id));
     until(&shell, cx, "the bot's page with its card", |cx| {
         asks(&shell, cx).len() == 1
     });

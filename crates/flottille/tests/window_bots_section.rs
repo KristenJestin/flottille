@@ -871,8 +871,8 @@ fn the_page_avatar_stands_from_the_name_as_the_prototype_s(cx: &mut TestAppConte
     );
 }
 
-/// The faces of the bot `id` on its row and on its page's header, and the one the bell and the
-/// switcher draw it with.
+/// The faces of the bot `id` on its row and on its page's header, and the one the
+/// switcher draws it with.
 fn faces(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> [Option<String>; 3] {
     use flottille_window::bots::{face_expression, page_face_id, row_face_id};
     let said = shell.read_with(cx, |shell, _| {

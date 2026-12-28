@@ -1041,31 +1041,23 @@ fn removing_a_routine_is_asked_once_in_the_dialog_of_the_window(cx: &mut TestApp
 fn a_routine_notification_opens_the_result_page(cx: &mut TestAppContext) {
     let user = user();
     add(&user, "Tickets to review", LIST_REVIEWS, json!({}));
+    user.call(
+        "notifications.set_settings",
+        json!({"kinds": {"routine": "ring"}}),
+    )
+    .unwrap();
+
+    // The window is on no page of the project: the notification's toast leads there.
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, _| window.activate_window());
+    until(&shell, cx, "the daemon knows the window is focused", |_| {
+        user.call("notifications.status", json!({})).unwrap()["window"]["focused"] == true
+    });
     let run = run_now(&user, "Tickets to review");
     assert_eq!(unread(&user, "Tickets to review"), 1);
-
-    // The window is on no page of the project: the notification's row leads there.
-    let (shell, cx) = window(&user, cx);
-    until(
-        &shell,
-        cx,
-        "the bell has the routine's notification",
-        |cx| {
-            shell.read_with(cx, |s, _| {
-                s.snapshot().bell.iter().any(|n| n.kind == "routine")
-            })
-        },
-    );
-    let key = shell.read_with(cx, |s, _| {
-        s.snapshot()
-            .bell
-            .iter()
-            .find(|n| n.kind == "routine")
-            .unwrap()
-            .key
-            .clone()
-    });
-    shell.update_in(cx, |s, window, cx| s.choose(&key, window, cx));
+    until(&shell, cx, "the toast", |cx| present(cx, "toast-1-open"));
+    settle(cx);
+    click(cx, "toast-1-open");
     until(&shell, cx, "the result page shows", |cx| {
         present(cx, "result-report")
     });
@@ -1486,17 +1478,18 @@ fn a_routine_never_shows_the_editor_of_the_one_before(cx: &mut TestAppContext) {
                 == 2
         })
     });
-    let key = shell.read_with(cx, |s, _| {
+    let session = shell.read_with(cx, |s, _| {
         s.snapshot()
             .bell
             .iter()
             .filter(|n| n.kind == "routine" && n.label == "Evenings")
             .min_by_key(|n| n.id)
+            .and_then(|n| n.session.clone())
             .unwrap()
-            .key
-            .clone()
     });
-    shell.update_in(cx, |s, window, cx| s.choose(&key, window, cx));
+    shell.update_in(cx, |s, window, cx| {
+        s.open_routine_notified("app", &session, "Evenings", window, cx)
+    });
     until(&shell, cx, "the other's page shows", |cx| {
         label(cx, "routine-trigger").is_some_and(|said| said.contains("18:30"))
     });

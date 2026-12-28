@@ -69,8 +69,6 @@ pub enum Do {
     Services,
     /// What is new since the version last run, the dialog.
     WhatsNew,
-    /// The bell's list: what waits for the user.
-    Bell,
 }
 
 /// An entry of the list of actions.
@@ -115,12 +113,6 @@ pub fn actions(projects: &[String], features: &[(String, String)], bots: &[Bot])
             words: "create",
             icon: glyphs::BOT,
             then: Do::NewBot,
-        },
-        Action {
-            title: "Notifications".into(),
-            words: "bell notifications unread waiting requests questions",
-            icon: Icon::Bell,
-            then: Do::Bell,
         },
         Action {
             title: "Settings".into(),
@@ -194,11 +186,6 @@ impl Do {
             Do::SettingsAt(at) => shell.open_settings_at(at.clone(), window, cx),
             Do::ProjectSettings(project) => {
                 shell.open(Selection::ProjectSettings(project.clone()), window, cx)
-            }
-            Do::Bell => {
-                if !shell.bell_open() {
-                    shell.toggle_bell(cx);
-                }
             }
         }
     }

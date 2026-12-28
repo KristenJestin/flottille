@@ -330,7 +330,7 @@ fn two_projects_with_their_sessions_in_one_list_each_appear_in_the_tree(cx: &mut
 }
 
 #[gpui_kit::test]
-fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_bell_count_goes_up(
+fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_count_goes_up(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -340,7 +340,7 @@ fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_be
     until(&shell, cx, "the session is shown", |cx| {
         cx.update(|window, _| window.try_find(session_id(&id)).is_some())
     });
-    assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).count()), 0);
+    assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).waiting()), 0);
 
     // Fold the project (its chevron: its name opens its page and folds nothing).
     cx.update(|window, cx| window.click(gpui_design_system::toggle_id(project_id("atlas")), cx));
@@ -356,7 +356,7 @@ fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_be
         Some(AgentState::NeedsYou),
         "folding never hides what waits"
     );
-    assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).count()), 1);
+    assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).waiting()), 1);
     cx.update(|window, cx| window.render_frame(cx));
     let shown = cx.update(|window, _| window.find_all(icon_id(AgentState::NeedsYou)).len());
     assert_eq!(
@@ -366,35 +366,7 @@ fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_be
 }
 
 #[gpui_kit::test]
-fn choosing_an_item_of_the_bell_opens_its_session(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "atlas");
-    let other = start(&user, "atlas", None, "Tidy the aliases");
-    let id = start(&user, "atlas", None, "Sessions expire too early");
-    send(&user, &id, "read the env");
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    until(&shell, cx, "the bell counts the request", |cx| {
-        shell.read_with(cx, |s, cx| s.top().read(cx).count()) == 1
-    });
-    cx.update(|window, cx| window.click(session_id(&other), cx));
-    cx.update(|window, cx| window.click("bell", cx));
-    assert!(shell.read_with(cx, |s, _| s.bell_open()));
-    // Its rows unfold into the list as it rises (#185).
-    settle(cx);
-    let key = shell.read_with(cx, |s, _| s.snapshot().bell[0].key.clone());
-    cx.update(|window, cx| window.click(format!("bell-{key}"), cx));
-    assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Session(id))
-    );
-    assert!(
-        !shell.read_with(cx, |s, _| s.bell_open()),
-        "a choice closes the list"
-    );
-}
-
-#[gpui_kit::test]
-fn a_root_s_question_marks_its_session_and_rings_the_bell_until_the_user_writes(
+fn a_root_s_question_marks_its_session_and_is_counted_until_the_user_writes(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -406,19 +378,19 @@ fn a_root_s_question_marks_its_session_and_rings_the_bell_until_the_user_writes(
     });
 
     send(&user, &id, "ask me");
-    // The mark comes from `agent.trees` and the bell from `agent.list` and the question's own
+    // The mark comes from `agent.trees` and the count from `agent.list` and the question's own
     // read: one snapshot can hold the first and not yet the others.
     until(&shell, cx, "the question waits for the user", |cx| {
         mark_of(&shell, &id, cx) == Some(AgentState::NeedsYou)
             && shell.read_with(cx, |s, cx| {
-                s.top().read(cx).count() == 1
+                s.top().read(cx).waiting() == 1
                     && s.snapshot()
                         .bell
                         .first()
                         .is_some_and(|item| item.detail == "Which database?")
             })
     });
-    assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).count()), 1);
+    assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).waiting()), 1);
     let item = shell.read_with(cx, |s, _| s.snapshot().bell[0].clone());
     assert_eq!(item.session.as_deref(), Some(id.as_str()));
     assert_eq!(item.detail, "Which database?");
@@ -432,7 +404,7 @@ fn a_root_s_question_marks_its_session_and_rings_the_bell_until_the_user_writes(
     )
     .unwrap();
     until(&shell, cx, "the answer is taken", |cx| {
-        shell.read_with(cx, |s, cx| s.top().read(cx).count()) == 0
+        shell.read_with(cx, |s, cx| s.top().read(cx).waiting()) == 0
             && mark_of(&shell, &id, cx) != Some(AgentState::NeedsYou)
     });
 }
@@ -7809,25 +7781,6 @@ fn forward_with_a_modal_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn back_with_the_bell_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "atlas");
-    project(&user, "bravo");
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
-    open_project(&shell, "bravo", cx);
-    cx.update(|window, cx| window.click("bell", cx));
-    assert!(shell.read_with(cx, |s, _| s.bell_open()));
-
-    back(cx);
-    assert!(!shell.read_with(cx, |s, _| s.bell_open()));
-    assert_eq!(
-        selected(&shell, cx),
-        Some(Selection::Project("bravo".into()))
-    );
-}
-
-#[gpui_kit::test]
 fn back_with_the_tree_drawer_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
@@ -7847,7 +7800,7 @@ fn back_with_the_tree_drawer_open_closes_it_and_goes_nowhere(cx: &mut TestAppCon
     );
 }
 
-/// A key press of the window's history with a list, modal, drawer or bell open: it closes that
+/// A key press of the window's history with a list, modal or drawer open: it closes that
 /// first and goes nowhere, as the mouse's buttons do.
 #[gpui_kit::test]
 fn alt_left_with_a_dropdown_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
@@ -7900,25 +7853,6 @@ fn alt_right_with_a_modal_open_closes_it_and_goes_nowhere(cx: &mut TestAppContex
         "the key only closed the modal"
     );
     cx.simulate_keystrokes("alt-right");
-    assert_eq!(
-        selected(&shell, cx),
-        Some(Selection::Project("bravo".into()))
-    );
-}
-
-#[gpui_kit::test]
-fn alt_left_with_the_bell_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "atlas");
-    project(&user, "bravo");
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
-    open_project(&shell, "bravo", cx);
-    cx.update(|window, cx| window.click("bell", cx));
-    assert!(shell.read_with(cx, |s, _| s.bell_open()));
-
-    cx.simulate_keystrokes("alt-left");
-    assert!(!shell.read_with(cx, |s, _| s.bell_open()));
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Project("bravo".into()))
@@ -12457,38 +12391,6 @@ fn a_setup_step_moved_down_slides_instead_of_jumping(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(y_of("setup-step-1", cx), first);
     assert_eq!(y_of("setup-step-2", cx), second);
-}
-
-#[gpui_kit::test]
-fn the_bell_s_list_rises_in_and_fades_out_instead_of_appearing_and_vanishing(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    project(&user, "atlas");
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    settle(cx);
-    cx.update(|window, cx| window.click("bell", cx));
-    run_for(Duration::from_millis(32), cx);
-    let rising = y_of("bell-list", cx);
-    run_for(Duration::from_millis(600), cx);
-    let open = y_of("bell-list", cx);
-    assert!(
-        rising > open + 1.0,
-        "it rises into place: {rising} → {open}"
-    );
-
-    shell.update(cx, |shell, cx| shell.toggle_bell(cx));
-    assert!(!shell.read_with(cx, |s, _| s.bell_open()));
-    run_for(Duration::from_millis(32), cx);
-    assert!(
-        cx.update(|window, _| window.try_find("bell-list").is_some()),
-        "it stays drawn while it fades"
-    );
-    run_for(Duration::from_millis(600), cx);
-    assert!(
-        cx.update(|window, _| window.try_find("bell-list").is_none()),
-        "and is gone once it has"
-    );
 }
 
 // ── Runs and approvals in the rail (#137) ──────────────────────────────────────────────────────

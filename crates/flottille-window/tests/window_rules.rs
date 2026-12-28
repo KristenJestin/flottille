@@ -258,9 +258,9 @@ fn every_dialog_of_the_window_says_it_is_open() {
     );
 }
 
-/// What the shell draws itself: the top bar, the sidebar (and its drawer), the page, the bell's
-/// list, the host of the dialogs and the toasts.
-const SHELL_DRAWS: [&str; 7] = ["top", "sidebar", "main", "left", "bell", "modals", "toasts"];
+/// What the shell draws itself: the top bar, the sidebar (and its drawer), the page, the host of
+/// the dialogs and the toasts.
+const SHELL_DRAWS: [&str; 6] = ["top", "sidebar", "main", "left", "modals", "toasts"];
 
 /// The views the shell draws that are none of [`SHELL_DRAWS`]: a dialog beside the host.
 fn drawn_beside_the_host(source: &str) -> Vec<(usize, String)> {

@@ -2088,7 +2088,7 @@ at once. `flottille inbox` stays what it was: the agents' view of the stored eve
 ### `flottille notifications read <id|--all>`
 
 Marks a notification read by its number, or all of them with `--all`, and says how many changed.
-The window's bell follows (`notifications.changed`). Reading a request does not answer it.
+The window follows (`notifications.changed`). Reading a request does not answer it.
 
 ### `flottille notifications settings [--project <name>] [options] [--json]`
 
@@ -2120,7 +2120,7 @@ print the settings as they are then:
   or off.
 
 `--json` prints what `notifications.settings` answers. The window's Settings, Notifications tab,
-the project's Notifications section and the bell's Do not disturb do the same.
+Do not disturb included, and the project's Notifications section do the same.
 
 ```
 $ flottille notifications settings --kind report=centre --quiet 22:00-08:00
@@ -2340,8 +2340,8 @@ The exception force-push is withdrawn: the rule stops agent ce034b165403 again.
 ### `flottille window`
 
 Opens the window, one more client of the daemon (`docs/design.md` §10): your projects, where their
-work happens (`main`, the project folder, and its workspaces), the sessions in each place, and a
-bell counting what waits for you. It starts the daemon like any command when nobody listens, and
+work happens (`main`, the project folder, and its workspaces), the sessions in each place, and
+which of them wait for you. It starts the daemon like any command when nobody listens, and
 when the daemon goes away it connects again and catches up with the events it missed. While the
 daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
 while it finishes before it goes (its bots compacting), or is slow to start (3 seconds and more, 5
@@ -2373,8 +2373,10 @@ the socket cannot be made in that folder (it cannot be written), the window says
 anyway. On Linux the launcher of the desktop runs this command
 (`docs/releases.md`, "The launcher entry").
 
-The bell counts and lists the requests you hold (`flottille approvals`) and the roots' questions
-you have not answered yet; choosing one opens its session. A session is marked `NEEDS YOU` when the
+The requests you hold (`flottille approvals`) and the roots' questions
+you have not answered yet are on the rows of their sessions; in a narrow window, the button that
+opens the sidebar counts them. The window has no list of the notifications: `flottille
+notifications` is one. A session is marked `NEEDS YOU` when the
 daemon says its root needs you, as `flottille status` does: the window decides none of this, it
 shows the daemon's state. A session is marked running while an agent of its tree starts or works;
 otherwise it shows how long ago its tree was last active.

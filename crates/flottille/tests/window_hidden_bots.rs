@@ -211,8 +211,8 @@ fn general_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     settle(shell, cx);
 }
 
-/// The questions of the bot `id` the bell holds, unanswered.
-fn bell_questions(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> usize {
+/// The questions of the bot `id` the window holds, unanswered.
+fn questions_kept(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> usize {
     shell.read_with(cx, |s, _| {
         s.snapshot()
             .bell
@@ -392,7 +392,7 @@ fn hiding_the_only_bot_opens_the_first_projects_page(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_question_of_a_hidden_bot_is_still_in_the_bell_and_rings(cx: &mut TestAppContext) {
+fn a_hidden_bot_is_back_in_the_sidebar_while_a_question_of_it_waits(cx: &mut TestAppContext) {
     let user = user();
     let ada = made(&user, "Ada", false);
     user.call("bot.hide", json!({"bot": ada})).unwrap();
@@ -406,13 +406,17 @@ fn a_question_of_a_hidden_bot_is_still_in_the_bell_and_rings(cx: &mut TestAppCon
     user.call("bot.send", json!({"bot": ada, "message": "ship it"}))
         .unwrap();
 
-    until(&shell, cx, "its question in the bell", |cx| {
-        bell_questions(&shell, &ada, cx) == 1
+    until(&shell, cx, "its question is counted", |cx| {
+        questions_kept(&shell, &ada, cx) == 1
+            && shell.read_with(cx, |s, cx| s.top().read(cx).waiting()) == 1
     });
-    until(&shell, cx, "the badge counts it", |cx| {
-        shell.read_with(cx, |s, cx| s.top().read(cx).counts().0) == 1
+    until(&shell, cx, "its row, which says it", |cx| {
+        present(cx, bot_row_id(&ada)) && present(cx, format!("bot-row-{ada}-mark"))
     });
-    assert!(!present(cx, bot_row_id(&ada)), "still hidden");
+    assert!(
+        shell.read_with(cx, |s, _| s.is_bot_hidden(&ada)),
+        "the choice is kept"
+    );
 }
 
 #[gpui_kit::test]
@@ -779,28 +783,6 @@ fn removing_a_hidden_bot_takes_it_out_of_the_hidden_list(cx: &mut TestAppContext
     });
     until(&shell, cx, "the window too", |cx| {
         shell.read_with(cx, |s, _| s.hidden_bots().is_empty())
-    });
-}
-
-#[gpui_kit::test]
-fn a_hidden_bot_s_question_is_said_in_the_bell(cx: &mut TestAppContext) {
-    let user = user();
-    let ada = made(&user, "Ada", false);
-    user.call("bot.hide", json!({"bot": ada})).unwrap();
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project's row", |cx| {
-        present(cx, project_id("app"))
-    });
-    user.call("bot.send", json!({"bot": ada, "message": "ship it"}))
-        .unwrap();
-    until(&shell, cx, "the bell says its question", |cx| {
-        crate::window_notifications::bell_said(&shell, cx)
-            .iter()
-            .any(|(group, title, why)| {
-                [group, title, why]
-                    .iter()
-                    .any(|said| said.contains("Ada") || said.contains("Merge the export"))
-            })
     });
 }
 

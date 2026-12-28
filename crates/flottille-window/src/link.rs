@@ -182,8 +182,8 @@ pub enum Update {
     /// Where workspaces go was chosen (a project's own when it names one, the default of every
     /// project when `None`), from any client: the sections read it again.
     WorkspacesFolderChanged { project: Option<String> },
-    /// What rings, or when, was changed, from any client: the tab, the project's section and the
-    /// bell's Do not disturb read it again.
+    /// What rings, or when, was changed, from any client: the tab and the project's section read it
+    /// again.
     NotificationSettingsChanged,
     /// An agent created or changed a ticket or a pull request.
     Forged(model::Forged),

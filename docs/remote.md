@@ -716,7 +716,7 @@ shows of it is what it read while it was on.
 machine the window shows a page of has its own connections, made at the first need with the device
 key (read once for the window), then kept open while the window runs and made again with a backoff
 when they break; this machine's own connection is never cut to show another one, and the list,
-its folds stay this machine's whatever page is shown, and the bell holds every machine's (#1280). What the window holds of a
+its folds stay this machine's whatever page is shown, and what waits is every machine's (#1280). What the window holds of a
 machine is kept apart, by machine: its Settings and each of their sections, the parts of Flottille
 it runs, its providers, the forms and pages of its projects (another machine may have a project of
 the same name). A page of machine A never shows a value of machine B: what B answers fills B's
@@ -3118,7 +3118,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   the mark not following the row's fill.
 
 - **The window reads the device key at its start once the user has another runner** (#1280): the
-  bell follows every machine, so its links need the key before any page of another machine is
+  window follows what waits on every machine, so its links need the key before any page of another machine is
   shown, where it was read only then. A locked keyring holds those links until it is unlocked; the
   rest of the window does not wait. A key that cannot be read is said once (a toast) and read again
   at the next news of the machines.
@@ -3127,7 +3127,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   whose list does not say it; the group is asked again each time it opens. A machine
   that is off has its rows taken out rather than shown as last read, so the group never lists what
   it cannot open.
-- **A machine whose role is not known yet has no bell link** (#1280): the bell follows runners only,
+- **A machine whose role is not known yet has no bell link** (#1280): the window follows runners only,
   and one whose role the list has not said yet joins once it says runner.
 - **Another machine can run a shared project's session when it is an online runner that offers the
   project** (#1266): what agents it has signed in is not looked at, so that a machine is not left
@@ -3350,8 +3350,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
 - **A page of another machine is that machine's, and nothing else switches** (#1271, replacing
   #1182's "the whole window goes to that machine"): Settings' and Add project's choosers, and
   opening a session or a project there, show that machine's page on its own connections, kept
-  open; the sidebar and its folds are this machine's one list, whatever page is shown, and the
-  bell and "Ended" hold every machine's (#1280).
+  open; the sidebar and its folds are this machine's one list, whatever page is shown, and
+  what waits and "Ended" are every machine's (#1280).
   Going to that machine's whole read for one page was slow (seconds behind a link of 150 ms a
   round trip) and showed the previous machine's values meanwhile.
 - **`project.folders` lists one folder's folders at a time** (#1182), from the machine's home: the
@@ -3393,18 +3393,19 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   asked for a vault entry; `running` while a turn runs in its tree, `idle` otherwise.
 - Opening a session of another machine shows its page only (#1271): the list stays this
   machine's.
-- **The bell and "Ended" hold every machine's** (#1280). The window follows each other runner that
-  is online: its notification centre by a light link of its own (made once the device key is read, signed as every
+- **What waits, and "Ended", are every machine's** (#1280). The window follows each other runner that
+  is online: its notification centre by a light link of its own, the bell link (named for the list
+  the window had, #2625; made once the device key is read, signed as every
   request to that machine, and reading `notifications.list` at each connection and on each
-  `notifications.*` event of that machine, and `provider.list` on each `provider.*` event, so while the bell's list is open too): the bell lists that machine's notifications beside this
-  one's, each session's heading saying `on server`, and its badge and counts add them. Choosing one
-  opens that machine's page of its session, and opening that page, or **Mark all read**, marks them
+  `notifications.*` event of that machine, and `provider.list` on each `provider.*` event): that machine's
+  notifications light its bots' rows, count with this one's, and are said by the same toasts, which
+  name it (`docs/design.md` §10). Opening that machine's page of a session marks its notifications
   read on that machine (`notifications.read`); the request or question is answered on that page,
   so on its machine. "Ended" asks each other machine for its ended roots (`agent.list`, and each
   one's brief for its title, the latest 50) when the window first reaches it and each time the
   group is opened, one read at a time (a session gone between the list and its brief is left out);
   a row of it opens that machine's page of the session. A machine that goes off has its link ended
-  and asked no more until it is back: its notifications leave the bell and its counts, its rows
+  and asked no more until it is back: its notifications are no longer counted, its rows
   leave "Ended", and the group says it once, by one line (`server is offline since 22:14: its ended
   sessions are not listed`). A link the other machine does not answer is dialled again with a
   growing wait (up to five seconds), which starts over only once it was read; a notification not
@@ -4145,7 +4146,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
 
 - **A thing to notify is decided once, at its 30 seconds** (#827): told then, or dropped when a
   client had an input in the last 2 minutes; it does not ring later if the user then goes away. A
-  row the user has not read is still in the window's bell and the phone's list. What is decided is
+  row the user has not read is still in the phone's list and in `flottille notifications`. What is decided is
   kept in memory: after a restart of the daemon, what came before is never told.
 - **Only an input counts as the user being there** (#827): a window that is focused and untouched
   for 2 minutes is away, as the issue says it ("had an input"); the focus is told to the hub

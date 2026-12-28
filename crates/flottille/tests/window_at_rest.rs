@@ -1582,9 +1582,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_feature_s_page_with_a_value_se
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_with_the_notification_centre_open_and_closed(
-    cx: &mut TestAppContext,
-) {
+fn the_window_draws_no_frame_at_rest_with_something_that_waits_counted(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     // The agent asks a question and ends its turn: one notification that needs the user.
     user.fake_script(json!({"turns": [{"when": "hello", "do": [
@@ -1592,89 +1590,17 @@ fn the_window_draws_no_frame_at_rest_with_the_notification_centre_open_and_close
         {"say": "Waiting."}]}]}));
     idle_session(&user);
     let (shell, cx) = window(&user, cx);
-    let unread = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| s.top().read(cx).count())
-    };
-    until(&shell, cx, "the bell counts the question", |cx| {
-        unread(&shell, cx) == 1
+    // Its sidebar a drawer, the button that opens it has the count.
+    cx.simulate_resize(gpui_kit::size(px(700.), px(900.)));
+    until(&shell, cx, "the question is counted", |cx| {
+        shell.read_with(cx, |s, cx| s.top().read(cx).waiting()) == 1
     });
     settle(&shell, cx);
     past_the_pulse(&shell, cx);
     assert_eq!(
         frames_at_rest(&shell, cx),
         (0, 0),
-        "closed: (frames drawn, frames asked)"
-    );
-
-    cx.update(|window, cx| window.click("bell", cx));
-    until(&shell, cx, "the panel lists the notification", |cx| {
-        cx.update(|window, _| window.try_find("bell-list").is_some())
-    });
-    settle(&shell, cx);
-    past_the_pulse(&shell, cx);
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "open, one unread: (frames drawn, frames asked)"
-    );
-
-    // Read, the row's fade ends and the panel stays still.
-    cx.update(|window, cx| window.click("bell-mark-all", cx));
-    until(&shell, cx, "nothing is unread", |cx| {
-        unread(&shell, cx) == 0
-    });
-    settle(&shell, cx);
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "open, all read: (frames drawn, frames asked)"
-    );
-
-    cx.update(|window, cx| window.click("bell", cx));
-    settle(&shell, cx);
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "closed again: (frames drawn, frames asked)"
-    );
-}
-
-#[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_with_a_bots_messages_in_the_bell(cx: &mut TestAppContext) {
-    let user = User::with_fake_agent();
-    let tell = |n: u32| json!({"mcp": {"tool": "tell", "arguments": {"text": format!("**Step {n}** done.")}}});
-    user.fake_script(json!({"turns": [{"when": "three steps", "do": [
-        tell(1), tell(2), tell(3), {"say": "Told the user."}]}]}));
-    idle_session(&user);
-    let bot = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
-        )
-        .unwrap()["bot"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    user.call("bot.send", json!({"bot": bot, "message": "three steps"}))
-        .unwrap();
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the three", |cx| {
-        shell.read_with(cx, |s, cx| s.top().read(cx).count()) == 3
-    });
-
-    cx.update(|window, cx| window.click("bell", cx));
-    until(
-        &shell,
-        cx,
-        "the panel says the bot's messages in one line",
-        |cx| cx.update(|window, _| window.try_find(format!("bell-told-{bot}")).is_some()),
-    );
-    settle(&shell, cx);
-    past_the_pulse(&shell, cx);
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "open: (frames drawn, frames asked)"
+        "(frames drawn, frames asked)"
     );
 }
 
@@ -1711,35 +1637,36 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_notifications_tab(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_the_bell_s_do_not_disturb_on_and_off(
-    cx: &mut TestAppContext,
-) {
+fn the_window_draws_no_frame_at_rest_on_do_not_disturb_on_and_off(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
     let (shell, cx) = window(&user, cx);
     let dnd = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| s.bell_list().read(cx).do_not_disturb())
+        shell.read_with(cx, |s, cx| {
+            let page = s.main().read(cx).settings_page()?.read(cx);
+            page.notifications().read(cx).shown().map(|s| s.dnd_on)
+        })
     };
-    until(&shell, cx, "the bell knows Do not disturb", |cx| {
+    shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-notifications", cx));
+    until(&shell, cx, "the tab shows Do not disturb", |cx| {
         dnd(&shell, cx).is_some()
-    });
-    cx.update(|window, cx| window.click("bell", cx));
-    until(&shell, cx, "the panel shows Do not disturb", |cx| {
-        cx.update(|window, _| window.try_find("bell-dnd-switch").is_some())
+            && cx.update(|window, _| window.try_find("notify-dnd-switch").is_some())
     });
     settle(&shell, cx);
     past_the_pulse(&shell, cx);
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "off");
 
-    cx.update(|window, cx| window.click("bell-dnd-switch", cx));
-    until(&shell, cx, "the bell says it is on", |cx| {
+    cx.update(|window, cx| window.click("notify-dnd-switch", cx));
+    until(&shell, cx, "the tab says it is on", |cx| {
         dnd(&shell, cx) == Some(true)
     });
     settle(&shell, cx);
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "on");
 
-    cx.update(|window, cx| window.click("bell-dnd-switch", cx));
-    until(&shell, cx, "the bell says it is off", |cx| {
+    cx.update(|window, cx| window.click("notify-dnd-switch", cx));
+    until(&shell, cx, "the tab says it is off", |cx| {
         dnd(&shell, cx) == Some(false)
     });
     settle(&shell, cx);

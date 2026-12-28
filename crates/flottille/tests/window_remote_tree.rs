@@ -2115,37 +2115,28 @@ fn noted_read(machine: &Machine, id: u64) -> bool {
 }
 
 #[gpui_kit::test]
-fn the_bell_holds_a_request_of_another_machine(cx: &mut TestAppContext) {
+fn a_request_of_another_machine_is_counted_and_read_by_opening_its_page(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
-    let (_pilot, mcp) = root(&pc, "ask");
+    let (pilot, mcp) = root(&pc, "ask");
     let agent = held_on_server(&mcp, &server);
     let id = request_noted(&server, &agent);
 
-    // On pc's window, the bell holds what waits on server, said of server.
+    // On pc's window, what waits on server is counted, and the row of the session that leads it
+    // there says so.
     let (shell, cx, row) = the_led_row(&pc, &agent, cx);
-    shell.update(cx, |shell, cx| shell.toggle_bell(cx));
-    let key = format!("n-{id}@server");
-    until(&shell, cx, "the bell holds server's request", |cx| {
-        shell.read_with(cx, |s, cx| s.bell_list().read(cx).order().contains(&key))
+    until(&shell, cx, "server's request is counted", |cx| {
+        noted_here(&shell, id, cx) && shell.read_with(cx, |s, cx| s.top().read(cx).waiting()) > 0
     });
-    // Its row unfolds into the open panel, from nothing.
-    let item = format!("bell-item-{key}");
-    let coming = heights(cx, &item).into_iter().fold(f32::MAX, f32::min);
-    settle(&shell, cx);
-    let full = heights(cx, &item).into_iter().fold(0., f32::max);
-    assert!(coming < full, "the row unfolds: {coming} of {full}");
-    let titles = shell.read_with(cx, |s, cx| s.bell_sessions(cx));
-    assert!(
-        titles
-            .iter()
-            .any(|title| title == "Finish the export · on server"),
-        "{titles:?}"
-    );
-    let counts = label(cx, gpui_kit::ElementId::Name("bell-counts".into())).unwrap_or_default();
-    assert!(counts.contains("need you"), "{counts}");
+    until(&shell, cx, "its pilot's row says it", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.session(&pilot).and_then(|r| r.read(cx).mark())
+        }) == Some(flottille_window::state::AgentState::NeedsYou)
+    });
 
-    // Chosen, it opens server's page of its session, and it is read there.
-    shell.update_in(cx, |shell, window, cx| shell.choose(&key, window, cx));
+    // Its page opened, it is read there.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Selection::Session(row.clone()), window, cx)
+    });
     until(&shell, cx, "server's page of the session", |cx| {
         shell.read_with(cx, |s, _| {
             s.machine_shown().as_deref() == Some("server")
@@ -2155,6 +2146,14 @@ fn the_bell_holds_a_request_of_another_machine(cx: &mut TestAppContext) {
     eventually("server says its notification was read", || {
         noted_read(&server, id)
     });
+}
+
+/// Whether the window of pc holds the notification `id` of server.
+fn noted_here(shell: &Entity<Shell>, id: u64, cx: &mut VisualTestContext) -> bool {
+    let key = format!("n-{id}@server");
+    shell.read_with(cx, |s, _| {
+        (s.bell_items().iter()).any(|(_, item)| item.key == key)
+    })
 }
 
 /// A session the user starts on `server` in `app`, its first turn ended, then ended: its id.
@@ -2283,10 +2282,10 @@ fn server_off(pc: &Machine, server: &Machine, shell: &Entity<Shell>, cx: &mut Vi
 }
 
 #[gpui_kit::test]
-fn an_off_machine_s_bell_is_not_asked_again_and_again(cx: &mut TestAppContext) {
+fn an_off_machine_is_not_asked_again_and_again(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
-    until(&shell, cx, "the bell and Ended read the server", |cx| {
+    until(&shell, cx, "its notifications and Ended are read", |cx| {
         shell.read_with(cx, |s, _| s.bell_reached("server"))
     });
 
@@ -2308,35 +2307,23 @@ fn an_off_machine_s_bell_is_not_asked_again_and_again(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_off_machine_s_notifications_leave_the_bell(cx: &mut TestAppContext) {
+fn an_off_machine_s_notifications_are_no_longer_counted(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     let (_pilot, mcp) = root(&pc, "ask");
     let agent = held_on_server(&mcp, &server);
     let id = request_noted(&server, &agent);
     let (shell, cx, _row) = the_led_row(&pc, &agent, cx);
-    shell.update(cx, |shell, cx| shell.toggle_bell(cx));
-    let key = format!("n-{id}@server");
-    until(&shell, cx, "the bell holds server's request", |cx| {
-        shell.read_with(cx, |s, cx| s.bell_list().read(cx).order().contains(&key))
+    let waiting =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.top().read(cx).waiting());
+    until(&shell, cx, "server's request is counted", |cx| {
+        noted_here(&shell, id, cx) && waiting(cx) > 0
     });
-    settle(&shell, cx);
-    let counts = shell.read_with(cx, |s, cx| s.bell_list().read(cx).counts());
+    let before = waiting(cx);
 
-    // Off, its request leaves the bell, folding away, and is no longer counted.
     server_off(&pc, &server, &shell, cx);
-    until(&shell, cx, "server's request leaves the bell", |cx| {
-        !shell.read_with(cx, |s, cx| s.bell_list().read(cx).order().contains(&key))
+    until(&shell, cx, "server's request is counted no more", |cx| {
+        !noted_here(&shell, id, cx) && waiting(cx) < before
     });
-    let item = format!("bell-item-{key}");
-    let going = heights(cx, &item);
-    assert!(
-        going.iter().any(|height| *height > 0.),
-        "the row folds away, it does not vanish: {going:?}"
-    );
-    settle(&shell, cx);
-    assert!(heights(cx, &item).is_empty(), "gone once folded");
-    let now = shell.read_with(cx, |s, cx| s.bell_list().read(cx).counts());
-    assert!(now.0 < counts.0, "{counts:?} then {now:?}");
 }
 
 #[gpui_kit::test]
@@ -2344,7 +2331,7 @@ fn opening_ended_twice_reads_each_machine_once(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     ended_on_server(&server);
     let (shell, cx) = window(&pc, cx);
-    until(&shell, cx, "the bell and Ended read the server", |cx| {
+    until(&shell, cx, "its notifications and Ended are read", |cx| {
         shell.read_with(cx, |s, _| s.bell_reached("server"))
     });
     settle(&shell, cx);
@@ -2383,26 +2370,6 @@ fn an_ended_row_of_another_machine_opens_that_machine_s_page(cx: &mut TestAppCon
             s.machine_shown().as_deref() == Some("server")
                 && s.selected() == Some(&Selection::Session(row.clone()))
         })
-    });
-}
-
-#[gpui_kit::test]
-fn mark_all_read_marks_read_on_the_other_machine(cx: &mut TestAppContext) {
-    let (_hub, pc, server) = pc_and_server();
-    let (_pilot, mcp) = root(&pc, "ask");
-    let agent = held_on_server(&mcp, &server);
-    let id = request_noted(&server, &agent);
-    let (shell, cx, _row) = the_led_row(&pc, &agent, cx);
-    shell.update(cx, |shell, cx| shell.toggle_bell(cx));
-    let key = format!("n-{id}@server");
-    until(&shell, cx, "the bell holds server's request", |cx| {
-        shell.read_with(cx, |s, cx| s.bell_list().read(cx).order().contains(&key))
-    });
-    settle(&shell, cx);
-
-    cx.update(|window, cx| window.click("bell-mark-all", cx));
-    eventually("server says its notification was read", || {
-        noted_read(&server, id)
     });
 }
 
