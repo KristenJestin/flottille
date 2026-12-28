@@ -28,7 +28,12 @@ fn pc_of(user: User) -> (TestHub, Machine, Machine) {
 
 /// pc, the machine of `user`, and the server, paired as `role`.
 fn linked(user: User, role: &str) -> (TestHub, Machine, Machine) {
-    let server = holding(User::with_fake_agent());
+    linked_to(user, User::with_fake_agent(), role)
+}
+
+/// [`linked`], the server being the machine of `server`.
+fn linked_to(user: User, server: User, role: &str) -> (TestHub, Machine, Machine) {
+    let server = holding(server);
     server.fake_script(json!({"turns": [{"when": "", "do": [{"say": "Ready."}]}]}));
     let (hub, pc, server) = (TestHub::new(), Machine::of(user), Machine::of(server));
     set_up(&hub, &pc);
@@ -1399,4 +1404,38 @@ fn a_correction_that_waited_on_its_device_leaves_what_was_written_since_a_versio
             version("user", &both)
         ]
     );
+}
+
+#[test]
+fn a_document_of_another_machine_is_sent_by_it_with_its_own_sign_in() {
+    let pc = User::with_fake_agent().with_fake_gh();
+    let server = User::with_fake_agent().with_fake_gh();
+    let (_hub, pc, server) = linked_to(pc, server, "runner");
+    let origin = ["remote", "add", "origin", "git@github.com:acme/app.git"];
+    server.user.git(&server.user.path("work/app"), &origin);
+    server
+        .user
+        .call(
+            "project.set_settings",
+            json!({"name": "app", "repositories": [{"path": ".",
+                "forge": {"kind": "github", "repository": "acme/app"}}],
+                "tracker": {"kind": "github", "repository": "."}}),
+        )
+        .unwrap();
+    server
+        .user
+        .gh_script(json!({"issues": {"acme/app": {"21": {"number": 21,
+        "title": "Keep the old export?", "state": "OPEN", "body": "", "comments": []}}}}));
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).is_some());
+
+    let (ok, said) = run(&pc, &["document", "send", &id, "--ticket", "21", "--post"]);
+
+    assert!(ok && said.contains("Sent to ticket #21 of app"), "{said}");
+    let comments = |machine: &Machine| {
+        let calls = machine.user.gh_received();
+        let comments = calls.iter().filter(|call| call["args"][1] == "comment");
+        comments.count()
+    };
+    assert_eq!((comments(&server), comments(&pc)), (1, 0));
 }

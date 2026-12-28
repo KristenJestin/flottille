@@ -1,5 +1,5 @@
 //! `flottille document`: the documents the user's bots and sessions handed them (`docs/cli.md`,
-//! "Documents"): listed, read, compared, corrected, restored, written to a file, removed.
+//! "Documents"): listed, read, compared, corrected, restored, written to a file, sent, removed.
 
 use std::cmp::Reverse;
 use std::io::Read;
@@ -78,6 +78,27 @@ pub enum DocumentAction {
         #[arg(long)]
         json: bool,
     },
+    /// Send a document to a ticket or a pull request, as a comment of yours: says the exact text,
+    /// and sends it with `--post` alone
+    Send {
+        document: String,
+        #[command(flatten)]
+        to: Target,
+        /// The project of the ticket or the pull request; the document's own when left out
+        #[arg(long)]
+        project: Option<String>,
+        /// The machine of that project; the document's own when left out
+        #[arg(long)]
+        machine: Option<String>,
+        /// The repository of the pull request, when the project has several
+        #[arg(long, value_name = "PATH", requires = "pull")]
+        repository: Option<String>,
+        /// Post it: everyone who reads the ticket or the pull request sees it
+        #[arg(long)]
+        post: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Correct a document, or choose where you and its author both wrote
     Edit {
         document: String,
@@ -96,6 +117,17 @@ pub enum DocumentAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub struct Target {
+    /// The ticket: `12` or `ABC-12`
+    #[arg(long, value_name = "N")]
+    ticket: Option<String>,
+    /// The pull request: `12`
+    #[arg(long, value_name = "N")]
+    pull: Option<String>,
 }
 
 #[derive(Args)]
@@ -260,6 +292,75 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
                 )
             });
         }
+        DocumentAction::Send {
+            document,
+            to,
+            project,
+            machine,
+            repository,
+            post,
+            json,
+        } => {
+            let shown = read_there(paths, &document, None)?;
+            let of = &shown["document"];
+            let Some(project) = project.or_else(|| of["project"].as_str().map(str::to_owned))
+            else {
+                return Err(
+                    "a bot's document has no project: say whose ticket or pull request it \
+                            is, with --project <project>"
+                        .into(),
+                );
+            };
+            // Its own machine says none of itself: the copy here names it.
+            let copy = asking(paths, &document)?.1.unwrap_or_default();
+            let its = copy["document"]["machine"].as_str().map(str::to_owned);
+            let machine = machine.or(its);
+            let mut client = match machine {
+                Some(machine) => {
+                    Client::connect_on(paths, Some(&machine))?.ok_or("the daemon stopped")?
+                }
+                None => Client::connect_or_start(paths)?,
+            };
+            let (kind, id) = match (to.ticket, to.pull) {
+                (Some(ticket), _) => ("ticket", ticket),
+                (None, pull) => ("pull", pull.unwrap_or_default()),
+            };
+            let mut asked = json!({"project": project, "kind": kind, "id": id,
+                "repository": repository, "text": text(&shown["text"])});
+            let mut sent = client.request("items.comment", asked.clone())?;
+            if post {
+                if let Some(problem) = sent["problem"].as_str() {
+                    return Err(format!("nothing was sent: {}", what_is_left(problem)).into());
+                }
+                asked["text"] = sent["text"].clone();
+                asked["post"] = json!(true);
+                sent = client.request("items.comment", asked)?;
+            }
+            say(json, &sent, || {
+                let on = format!(
+                    "{} {} of {project}",
+                    if kind == "pull" {
+                        "pull request"
+                    } else {
+                        "ticket"
+                    },
+                    text(&sent["reference"])
+                );
+                let link = sent["url"].as_str().map(|url| format!(": {url}"));
+                let link = link.unwrap_or_default();
+                match (post, sent["problem"].as_str()) {
+                    (true, _) => format!("Sent to {on}{link}"),
+                    (false, Some(problem)) => {
+                        format!("It cannot go to {on}: {}", what_is_left(problem))
+                    }
+                    (false, None) => format!(
+                        "{}\n\nNot sent: this is what goes to {on}{link}, with --post. Everyone \
+                         who reads it will see it.",
+                        text(&sent["text"])
+                    ),
+                }
+            });
+        }
         DocumentAction::Edit {
             document,
             with,
@@ -323,6 +424,14 @@ fn kept(answer: &Value) -> Option<String> {
         true => format!("Kept here, sent in its turn: {why}."),
         false => format!("Kept here until its machine is back: {why}."),
     })
+}
+
+/// Why a document cannot be sent as it is, with what is left to do.
+fn what_is_left(problem: &str) -> String {
+    format!(
+        "{problem}. `flottille document export` writes it to a file, to attach there or to take a \
+         part of."
+    )
 }
 
 /// Writes the file the user named, and no other: one that is there stays unless they said so.

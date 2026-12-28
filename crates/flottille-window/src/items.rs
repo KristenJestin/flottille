@@ -166,17 +166,17 @@ impl ItemRow {
         }
     }
 
-    fn closed(&self) -> bool {
+    pub(crate) fn closed(&self) -> bool {
         matches!(self.state.as_str(), "merged" | "closed")
     }
 
     /// What a search finds beside the title: the number with its hash, as it is typed or said.
-    fn context(&self) -> String {
+    pub(crate) fn context(&self) -> String {
         format!("{} {}", self.label(), self.key)
     }
 
     /// Its state in words: a Jira status when it has one.
-    fn state_said(&self) -> String {
+    pub(crate) fn state_said(&self) -> String {
         self.status.clone().unwrap_or_else(|| self.state.clone())
     }
 

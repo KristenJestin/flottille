@@ -49,6 +49,45 @@ fn block_quote(text: &str) -> String {
         .join("\n")
 }
 
+/// The last line of a passage quoted from a document: its title, the version read, and whether the
+/// user corrected it since. The agent reads it, and so does the window, which goes back to the
+/// document by it: a machine, a draft or a phone of before refuses a field it does not know.
+pub fn of_document(title: &str, version: u64, corrected: bool) -> String {
+    let since = if corrected { CORRECTED } else { "" };
+    format!("{FROM_DOCUMENT}{title}{VERSION}{version}{since}.")
+}
+
+const FROM_DOCUMENT: &str = "From the document «";
+const VERSION: &str = "», version ";
+const CORRECTED: &str = ", which I corrected since";
+
+/// The document a passage was quoted from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FromDocument {
+    pub title: String,
+    pub version: u64,
+    /// The passage alone, without the line that names its document.
+    pub passage: String,
+}
+
+impl FromDocument {
+    /// What [`of_document`] wrote at the end of `quote`; none for a passage of a message.
+    pub fn of(quote: &Quote) -> Option<FromDocument> {
+        if quote.from.is_some() {
+            return None;
+        }
+        let (passage, line) = quote.text.rsplit_once("\n\n")?;
+        let line = line.strip_prefix(FROM_DOCUMENT)?.strip_suffix('.')?;
+        let line = line.strip_suffix(CORRECTED).unwrap_or(line);
+        let (title, version) = line.rsplit_once(VERSION)?;
+        Some(FromDocument {
+            title: title.to_owned(),
+            version: version.parse().ok()?,
+            passage: passage.to_owned(),
+        })
+    }
+}
+
 /// The marker of the quote `number` (from 1) in a message's text: where its chip stands.
 pub fn marker(number: usize) -> String {
     format!("[Quote {number}]")
@@ -206,6 +245,31 @@ mod tests {
             answer: answer.into(),
             from: None,
         }
+    }
+
+    #[test]
+    fn a_passage_of_a_document_says_where_it_is_from() {
+        for (title, corrected) in [("The week", false), ("A «quoted», version 3", true)] {
+            let line = of_document(title, 2, corrected);
+            let quoted = quote(&format!("Two merged.\n\nOne waits.\n\n{line}"), "");
+            let from = FromDocument::of(&quoted).unwrap();
+            assert_eq!((from.title.as_str(), from.version), (title, 2));
+            assert_eq!(from.passage, "Two merged.\n\nOne waits.");
+        }
+        assert_eq!(
+            FromDocument::of(&quote("Two merged.\n\nOne waits.", "")),
+            None
+        );
+        // A message that says such a line is a message's passage.
+        let mut said = quote(
+            &format!("Read it.\n\n{}", of_document("The week", 1, false)),
+            "",
+        );
+        said.from = Some(Source {
+            agent: "ag1".into(),
+            seq: 7,
+        });
+        assert_eq!(FromDocument::of(&said), None);
     }
 
     #[test]

@@ -322,6 +322,8 @@ again on its own (#257):
   and `mine_unknown`: why its last round could not tell the user's items, `null` when it could.
 - `items.show {project, kind, id, repository?}`: one stored item, its texts included.
 - `items.refresh {project}`: a round now; answers the sources as they stand after it.
+- `items.comment {project, kind, id, repository?, text, post?}`: the user's own comment, a document
+  they send (`documents.md`, "Out of its page"); without `post`, the exact text that would go.
 
 ## Not yet
 

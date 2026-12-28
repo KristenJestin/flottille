@@ -315,6 +315,17 @@ impl Written {
             return;
         };
         self.news = None;
+        self.light(lit, cx);
+    }
+
+    /// Where the passages `quoted` are written, by their words; none when they are not there.
+    pub(crate) fn places_of(&self, quoted: &str, cx: &mut App) -> Option<Range<usize>> {
+        let quoted = cx.new(|cx| Written::field_on(quoted, cx));
+        places(&self.seen, &seen(&quoted, cx))
+    }
+
+    /// Fills the passages `lit` a moment.
+    pub(crate) fn light(&mut self, lit: HashSet<usize>, cx: &mut Context<DocumentPage>) {
         self.lit = lit.clone();
         self.field.update(cx, |field, cx| field.set_lit(lit, cx));
         self.unlight = Some(cx.spawn(async move |page, cx| {
@@ -377,6 +388,24 @@ impl Written {
         self.field
             .update(cx, |field, cx| field.set_under(cards, cx));
     }
+}
+
+/// Where the passages `quoted` are among `said`: the first of them that holds its words (a part of
+/// a passage may have been selected), with the most of the others after it.
+fn places(said: &[Seen], quoted: &[Seen]) -> Option<Range<usize>> {
+    let quoted: Vec<&str> = (quoted.iter().map(|(_, words)| words.trim()))
+        .filter(|words| !words.is_empty())
+        .collect();
+    let first = quoted.first()?;
+    let follows = |at: usize| {
+        let there = said[at..].iter().zip(&quoted);
+        there.take_while(|((_, words), quoted)| words.contains(*quoted))
+    };
+    let starts = (0..said.len()).filter(|at| said[*at].1.contains(first));
+    let whole = |at: usize| said[at].1.trim() == *first;
+    let best =
+        starts.max_by_key(|at| (follows(*at).count(), whole(*at), std::cmp::Reverse(*at)))?;
+    Some(best..best + follows(best).count())
 }
 
 fn seen(field: &Entity<MarkdownField>, cx: &App) -> Vec<Seen> {

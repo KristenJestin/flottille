@@ -59,6 +59,7 @@ mod yaml;
 pub(crate) use events::offer;
 pub(crate) use events::same_pull;
 pub use events::{EVENTS, target_named};
+pub(crate) use markdown::for_bitbucket;
 
 /// How long a state read stays fresh, and how often a watched workspace is read again.
 pub const EVERY_MS: u64 = 60_000;
@@ -1522,6 +1523,10 @@ pub(crate) struct ForgeCall {
     /// (`posts::record_change`). Never an argument of the agent's.
     #[serde(skip)]
     pub(crate) agent: String,
+    /// comment: at the user's gesture ([`post_comment`]), recorded by the id the forge gave, never
+    /// by its words. Never an argument of the agent's.
+    #[serde(skip)]
+    by_id_only: bool,
     /// edit, merge: what the gate let through with the call (`stacked::read_before`): the
     /// repository, the workspace's base and the branch the pull request goes into, the same
     /// when no base moves. Never an argument of the agent's.
@@ -3459,7 +3464,9 @@ async fn forge_note(
     };
     match (action, body) {
         ("comment", Some(body)) => {
-            crate::posts::record_comment(daemon, on, id, body);
+            if id.is_some() || !asked.by_id_only {
+                crate::posts::record_comment(daemon, on, id, body);
+            }
             Outcome::Done(format!(
                 "{note}The comment was posted on pull request #{number} of {slug}."
             ))
@@ -3501,6 +3508,32 @@ async fn forge_note(
             }
             Outcome::Done(said)
         }
+    }
+}
+
+/// Posts `body` as a comment of the pull request `number` of `repository`, a path of the project's,
+/// at the user's gesture: the same write as the agents' `forge comment`, read back the same way when
+/// it is cut off, so that there is one path to a forge.
+pub(crate) async fn post_comment(
+    daemon: &Arc<Daemon>,
+    project: &Project,
+    (repository, number): (&str, u64),
+    body: &str,
+) -> Result<(), Undone> {
+    let args = json!({"action": "comment", "repository": repository, "number": number,
+        "body": body});
+    let mut asked: ForgeCall = serde_json::from_value(args).map_err(|error| error.to_string())?;
+    asked.by_id_only = true;
+    let place = Place::main(project, project.folder.clone());
+    let posted = forge_note(daemon, "", &place, asked).await;
+    daemon.forges.wrote();
+    match posted {
+        Outcome::Done(_) => Ok(()),
+        Outcome::Unknown(why) => Err(Undone::Unknown(why)),
+        Outcome::Refused(why)
+        | Outcome::Invalid(why)
+        | Outcome::Failed(why)
+        | Outcome::Held(why) => Err(Undone::Failed(why)),
     }
 }
 

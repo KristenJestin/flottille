@@ -81,6 +81,7 @@ mod inactive;
 mod inbox;
 mod inbox_command;
 mod incidents;
+mod item_comment;
 mod items;
 mod judge;
 mod landlock;

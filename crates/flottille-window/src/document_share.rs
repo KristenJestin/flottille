@@ -1,9 +1,10 @@
 //! A document leaves its page (`docs/documents.md`, "In the window"): Share copies it or saves it
-//! as Markdown where the user says, the button by a passage selected quotes it to its agent, and
+//! as Markdown where the user says, or sends it (`document_send.rs`), the button by a passage selected quotes it to its agent, and
 //! the one confirmation that removes a document, whichever list asked for it.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_design_system::{Dropdown, FloatingAction, Icon, Menu, MenuItem, Toast, space, toast};
 use gpui_kit::{
@@ -13,6 +14,7 @@ use gpui_kit::{
 };
 
 use crate::document_page::DocumentPage;
+use crate::document_send::Subject;
 use crate::documents::Document;
 use crate::shell::Shell;
 
@@ -20,6 +22,7 @@ use crate::shell::Shell;
 pub const SHARE: &str = "document-share";
 pub const COPY: &str = "document-share-copy";
 pub const SAVE: &str = "document-share-save";
+pub const SEND: &str = "document-share-send";
 pub const REPLACE: &str = "document-replace";
 /// The button by the passage selected.
 pub const ASK: &str = "document-ask";
@@ -27,7 +30,7 @@ pub const ASK: &str = "document-ask";
 pub const REMOVAL: &str = "document-removal";
 
 /// How wide Share's list is.
-const LIST: Pixels = px(240.);
+const LIST: Pixels = px(300.);
 /// How far under a passage its button stands when there is no room over it.
 const UNDER: Pixels = px(8.);
 
@@ -89,6 +92,38 @@ impl Share {
         if let Some((_, text)) = self.text(cx) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             toast(Toast::success("Copied as Markdown"), cx);
+        }
+    }
+
+    /// Asks which ticket or pull request it goes to (`document_send.rs`).
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(cx);
+        let Some(page) = self.page.upgrade() else {
+            return;
+        };
+        let (Some((title, text)), Some((document, version))) =
+            (self.text(cx), page.read(cx).listed(cx))
+        else {
+            return;
+        };
+        let this = cx.entity().downgrade();
+        let subject = Subject {
+            title,
+            version,
+            text,
+            save: Rc::new(move |_, cx| {
+                this.update(cx, |this, cx| this.save(cx)).ok();
+            }),
+        };
+        let (machine, _) = page.read(cx).there();
+        let session = page.read(cx).session_page();
+        let shell = session
+            .upgrade()
+            .and_then(|session| session.read(cx).shell().upgrade());
+        if let Some(shell) = shell {
+            shell.update(cx, |shell, cx| {
+                shell.send_document(subject, document.project, machine, window, cx)
+            });
         }
     }
 
@@ -157,6 +192,27 @@ impl Share {
     }
 }
 
+impl Share {
+    fn send_entry(&self, read: bool, cx: &Context<Self>) -> MenuItem {
+        let entry = MenuItem::new(SEND, "Send to a ticket or a pull request…").leading(Icon::Send);
+        let page = self.page.upgrade();
+        // A session's goes by its machine, where its project is; a bot's by that of the project.
+        let off = page.as_ref().and_then(|page| {
+            let page = page.read(cx);
+            let (document, _) = page.listed(cx)?;
+            page.there().1.filter(|_| document.project.is_some())
+        });
+        let this = cx.entity().downgrade();
+        match (read, off) {
+            (false, _) => entry.disabled("Its text is being read"),
+            (true, Some(off)) => entry.disabled(format!("{off}: it is sent from there")),
+            (true, None) => entry.on_click(move |window, cx| {
+                this.update(cx, |this, cx| this.send(window, cx)).ok();
+            }),
+        }
+    }
+}
+
 impl Render for Share {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let read = self.text(cx).is_some();
@@ -181,7 +237,8 @@ impl Render for Share {
             .item(entry(
                 MenuItem::new(SAVE, "Save as Markdown…").leading(Icon::File),
                 Share::save,
-            ));
+            ))
+            .item(self.send_entry(read, cx));
         let this = cx.entity().downgrade();
         let list = list.on_toggle(move |_, cx| {
             this.update(cx, |this, cx| this.toggle(cx)).ok();

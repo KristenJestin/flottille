@@ -239,13 +239,14 @@ pub const COMMANDS: &[(&str, Place)] = &[
     // The rail's Documents section lists them, a card of the conversation too; the document opens
     // beside it, its versions at its right: what one changed, any two compared, one restored.
     // Its text is corrected where it is read, and the words of a passage both wrote chosen there.
-    // Share saves it to a file; its row in the rail and in its project's list removes it.
+    // Share saves it to a file and sends it to a ticket or a pull request; its row in the rail and in its project's list removes it.
     ("document list", Window(&["document.list"])),
     ("document show", Window(&["document.show"])),
     ("document history", Window(&["document.history"])),
     ("document compare", Window(&["document.compare"])),
     ("document restore", Window(&["document.restore"])),
     ("document export", Window(&["document.show"])),
+    ("document send", Window(&["items.comment"])),
     (
         "document edit",
         Window(&["document.edit", "document.choose"]),
