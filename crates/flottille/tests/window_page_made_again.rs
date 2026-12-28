@@ -140,17 +140,6 @@ fn toasted(shell: &Entity<Shell>, title: &str, cx: &mut VisualTestContext) -> bo
     })
 }
 
-/// What the field in `boxed` holds, while the dialog `form` is open: copied as the user would.
-fn copied(form: &str, boxed: &str, cx: &mut VisualTestContext) -> Option<String> {
-    if !present(form, cx) || !present(boxed, cx) {
-        return None;
-    }
-    click(boxed, cx);
-    cx.simulate_keystrokes("ctrl-a ctrl-c");
-    let text = cx.read_from_clipboard().and_then(|item| item.text());
-    Some(text.unwrap_or_default())
-}
-
 type Typed = Box<dyn Fn(&Entity<Shell>, &mut VisualTestContext) -> Option<String>>;
 type Act = Box<dyn Fn(&Entity<Shell>, &mut VisualTestContext)>;
 
