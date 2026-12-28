@@ -80,7 +80,8 @@ enum class ButtonKind { Primary, Secondary, Ghost, Danger }
 
 /**
  * A button: its fill and ink fade over [Motion.HOVER] as it is pressed or disabled, and it sinks
- * to [Motion.PRESSED] over [Motion.PRESS]. Its label is always visible.
+ * to [Motion.PRESSED] over [Motion.PRESS]. Its label is always visible. A [compact] one is the size
+ * of a line of small words, for a button inside one.
  */
 @Composable
 fun FButton(
@@ -89,6 +90,7 @@ fun FButton(
     modifier: Modifier = Modifier,
     kind: ButtonKind = ButtonKind.Secondary,
     enabled: Boolean = true,
+    compact: Boolean = false,
 ) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
@@ -113,12 +115,12 @@ fun FButton(
             .alpha(enabledAlpha)
             .background(background, RoundedCornerShape(10.dp))
             .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = Space.Lg, vertical = Space.Md),
+            .then(if (compact) Modifier.heightIn(min = 32.dp).padding(horizontal = Space.Sm) else Modifier.padding(horizontal = Space.Lg, vertical = Space.Md)),
         contentAlignment = Alignment.Center,
     ) {
         // A label that changes (Start, Starting…) cross-fades, never jumps.
         Crossfade(targetState = text, animationSpec = Motion.spec(Motion.HOVER), label = "button label") { shown ->
-            Label(shown, style = Type.Body.copy(fontWeight = FontWeight.Medium), color = inked)
+            Label(shown, style = (if (compact) Type.Label else Type.Body).copy(fontWeight = FontWeight.Medium), color = inked)
         }
     }
 }
@@ -228,7 +230,11 @@ fun Tag(
     }
 }
 
-/** A message that unfolds and fades in, and folds away and fades out, with the gap around it. */
+/**
+ * A message that unfolds and fades in, and folds away and fades out, with the gap around it. What
+ * [failed] is in the red of a failure, the rest in the quiet look of a card; one that takes the
+ * place of the other fades from its colours.
+ */
 @Composable
 fun Message(text: String?, modifier: Modifier = Modifier, tag: String = "message", failed: Boolean = true) {
     val palette = LocalPalette.current
@@ -238,19 +244,27 @@ fun Message(text: String?, modifier: Modifier = Modifier, tag: String = "message
         enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
         exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
     ) {
-        // The last text stays while it folds away.
+        // The last text stays while it folds away, in the colours it was said in.
         var shown by remember { mutableStateOf(text.orEmpty()) }
-        if (text != null) shown = text
+        var red by remember { mutableStateOf(failed) }
+        if (text != null) {
+            shown = text
+            red = failed
+        }
+        val fill by animateColorAsState(if (red) palette.failBg else palette.card, Motion.spec(Motion.HOVER), label = "message fill")
+        val line by animateColorAsState(if (red) palette.failLine else palette.line, Motion.spec(Motion.HOVER), label = "message line")
+        val ink by animateColorAsState(if (red) palette.fail else palette.text, Motion.spec(Motion.HOVER), label = "message ink")
         Box(
             Modifier
                 .padding(vertical = Space.Xs)
                 .fillMaxWidth()
-                .background(if (failed) palette.failBg else palette.card, RoundedCornerShape(10.dp))
-                .border(BorderStroke(1.dp, if (failed) palette.failLine else palette.line), RoundedCornerShape(10.dp))
+                .background(fill, RoundedCornerShape(10.dp))
+                .border(BorderStroke(1.dp, line), RoundedCornerShape(10.dp))
                 .padding(Space.Md)
-                .testTag(tag),
+                .testTag(tag)
+                .semantics { set(FillColour, fill) },
         ) {
-            Label(shown, style = Type.Label, color = if (failed) palette.fail else palette.text)
+            Label(shown, style = Type.Label, color = ink)
         }
     }
 }

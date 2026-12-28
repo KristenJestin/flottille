@@ -117,6 +117,27 @@ class BindingsTest {
     }
 
     @Test
+    fun a_usage_limit_is_said_on_the_phone_s_clock() {
+        val zone = java.time.ZoneId.of("Europe/Paris")
+        fun at(text: String) = java.time.LocalDateTime.parse(text).atZone(zone).toInstant().toEpochMilli()
+        // The clocks go back between the two: the reset has its own offset.
+        val now = at("2026-10-22T20:00")
+        val wait = """{"reset_at":${at("2026-10-27T13:00")},"resume":true,"limited_at":1,"limit":"Weekly","account":"Claude","waiting":3}"""
+        assertEquals(
+            LimitBarSaid(
+                "Usage limit reached", "Weekly · resumes Tuesday 27 October, 13:00", LimitAct.DontResume, "Don't resume",
+                waiting = "3 things wait for Ada",
+            ),
+            FlottilleCore.limitBarSaid("""{"wait":$wait,"ran":false}""", "Ada", now, zone, false),
+        )
+        assertNull(FlottilleCore.limitBarSaid("""{"ran":false}""", "", now, zone, false))
+        val said = FlottilleCore.limitsSaid(listOf(LimitWaiter("a1", wait), LimitWaiter("b1", wait, "Ada")), now, zone, true)
+        assertEquals("1 session and Ada resume", said.lines.single().who)
+        assertEquals("Tuesday 27 October, 1:00 PM", said.lines.single().until)
+        assertEquals(listOf("a1" to "", "b1" to ""), said.rows.map { it.id to it.said })
+    }
+
+    @Test
     fun a_panic_kept_is_read_once_at_the_next_start() {
         val folder = folder()
         assertNull(FlottilleCore.lastPanic(folder))
