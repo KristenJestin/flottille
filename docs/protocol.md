@@ -301,6 +301,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `remote.pair` | local |
 | `remote.declare` | local |
 | `remote.close` | local |
+| `remote.take_back` | drive |
 | `remote.settings` | local |
 | `remote.configure` | local |
 | `client.presence` | local |
@@ -2065,6 +2066,9 @@ was removed on 2026-11-21).
   of a session is kept once. `refused` for a request for this machine, for a method other than
   `agent.stop`, for a session not named, for a name that is no machine of the user's, or when 100
   messages wait for that machine already. A local method: never over a link.
+- `remote.take_back {nonce}` takes back a message (`agent.send`, `bot.send`) a phone left on this
+  machine for one that is off, by the number of its signed request: `{"taken_back"}`, false when it
+  left for its machine already, which may have read it, or is not kept here.
 - `remote.change {change}` carries a member's signed change of the list (`flottille_link::Change`:
   a removal, a renaming, an icon and colour), signed by the client after `remote.members`' `head`.
   A member's addition is refused: a device is paired on the hub. It answers `remote.members` once

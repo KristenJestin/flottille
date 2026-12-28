@@ -180,6 +180,8 @@ pub const METHODS: &[(&str, Class)] = &[
     // As `remote.pair`: the declaration of this machine by the device that paired.
     ("remote.declare", Local),
     ("remote.close", Local),
+    // What a phone left here, which it takes back over its link.
+    ("remote.take_back", Drive),
     // Whether remote is on, and its change: the machine's own user, never another machine's
     // device (a link could turn the machine off from afar).
     ("remote.settings", Local),

@@ -590,9 +590,10 @@ pub(crate) fn goes_on(kept: &[Outgoing], request: &Request) -> Option<(String, M
 }
 
 /// Whether `outgoing` is still to be sent, now that it leaves: a correction may have taken the
-/// place of one of a document since it was read, and none does from now on.
+/// place of one of a document since it was read, or the user a message back, and none does from now
+/// on.
 pub(crate) fn leaves(daemon: &Daemon, outgoing: &Outgoing) -> flottille_core::Result<bool> {
-    if write_of(outgoing).is_none() {
+    if !outgoing.id.starts_with("write-") {
         return Ok(true);
     }
     daemon.write(|store| store.outgoing_leaves(&outgoing.id).map(|kept| (kept, None)))

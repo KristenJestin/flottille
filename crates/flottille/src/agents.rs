@@ -345,6 +345,17 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             // Its launcher talks to a child: the user answers what it asks (`agent.answer`) and
             // has no input (#1537).
             refuse_any_child(daemon, &agent, "writes to it")?;
+            // Brought again (its answer lost, or by another machine that kept it too), it was taken,
+            // whatever became of its session since.
+            if let Some(id) = &asked.delivery
+                && let Some(known) = daemon.read(|store| store.delivery(id))?
+                && known.agent == agent.id
+            {
+                let after = daemon.read(Store::last_seq)?;
+                let mut sent = json!({"agent": agent.to_json(), "after": after, "delivery": id});
+                say_what_it_waits_for(daemon, &agent.id, &mut sent);
+                return Ok(sent);
+            }
             refuse_final(&agent)?;
             let upload = asked.upload.take();
             take_upload(

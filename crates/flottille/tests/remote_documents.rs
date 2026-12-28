@@ -92,7 +92,7 @@ fn listed(machine: &Machine) -> Vec<Value> {
         .clone()
 }
 
-fn off(machine: &Machine) {
+pub(crate) fn off(machine: &Machine) {
     let stopped = machine.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", machine.log());
 }
@@ -814,7 +814,12 @@ fn a_version_restored_while_its_machine_is_off_waits_for_it() {
 
 /// What a device of the user's that is no machine of theirs (a phone) is answered on its own link
 /// to `machine`, for each of `lines` in turn; `laptop` holds its keys, its own daemon stopped.
-fn on_its_own_link(laptop: &Machine, machine: &Machine, name: &str, lines: &[&str]) -> Vec<Value> {
+pub(crate) fn on_its_own_link(
+    laptop: &Machine,
+    machine: &Machine,
+    name: &str,
+    lines: &[&str],
+) -> Vec<Value> {
     let key: PublicKey = serde_json::from_value(machine.remote()["this"]["key"].clone()).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1268,14 +1273,19 @@ fn a_correction_sent_again_is_not_gathered_with_the_next() {
 }
 
 /// `method` for the server, signed by `key` ten minutes ago: past what a request of now may be.
-fn signed_before(key: &flottille_link::DeviceKey, id: &str, method: &str, params: Value) -> String {
+pub(crate) fn signed_before(
+    key: &flottille_link::DeviceKey,
+    id: &str,
+    method: &str,
+    params: Value,
+) -> String {
     let at = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
     let request = flottille_link::Request::sign(key, id, "server", method, &params, at).unwrap();
     serde_json::to_string(&request).unwrap()
 }
 
 /// pc, the server and a phone of the user's, paired as `laptop`, its own daemon stopped.
-fn with_a_phone() -> (TestHub, Machine, Machine, Machine) {
+pub(crate) fn with_a_phone() -> (TestHub, Machine, Machine, Machine) {
     let (hub, pc, server) = pc_and_server();
     let phone = Machine::new();
     pair(&hub, &phone, "laptop", "controller");

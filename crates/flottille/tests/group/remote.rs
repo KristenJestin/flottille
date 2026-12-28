@@ -103,6 +103,8 @@ mod remote_listed_state;
 mod remote_machines_told;
 #[path = "../remote_memory.rs"]
 mod remote_memory;
+#[path = "../remote_messages.rs"]
+mod remote_messages;
 #[path = "../remote_phone.rs"]
 mod remote_phone;
 #[path = "../remote_project_needs.rs"]

@@ -5437,6 +5437,15 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             })?
             .map_err(Failure::refused)
         }
+        "remote.take_back" => {
+            let nonce: String = param(&params, "nonce")?;
+            crate::timings::spawn_blocking(move || crate::across::take_back(&daemon, &nonce))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|taken| taken.map_err(|error| error.to_string()))
+                .map(|taken| json!({"taken_back": taken}))
+                .map_err(|why| Failure::new(flottille_protocol::code::UNAVAILABLE, why))
+        }
         "remote.members" => control_of(&remote)?.members().map_err(Failure::refused),
         "remote.change" => {
             let change: flottille_link::Change = param(&params, "change")?;

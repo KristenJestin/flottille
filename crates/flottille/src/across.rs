@@ -1445,8 +1445,7 @@ pub(crate) fn keep_write(
             }
             store.replace_outgoing(std::slice::from_ref(&outgoing.id), &outgoing)?;
             if alone {
-                // As one that left: nothing takes its place.
-                store.outgoing_leaves(&outgoing.id)?;
+                store.outgoing_stands(&outgoing.id)?;
             }
             Ok((Ok(()), None))
         })
@@ -1454,6 +1453,28 @@ pub(crate) fn keep_write(
     crate::documents_away::say(daemon, &outgoing);
     send_kept(daemon, machine);
     Ok(())
+}
+
+/// The user takes back a message they left here for a machine that is off, by the number `nonce` of
+/// its request: whether it never left. One that did may be read there, and one that is no longer
+/// kept was.
+pub(crate) fn take_back(daemon: &Daemon, nonce: &str) -> flottille_core::Result<bool> {
+    let taken = daemon.write(|store| {
+        let kept = store.outgoing_named(None, "write-")?;
+        let left = kept.iter().find(|outgoing| {
+            let message = serde_json::from_value(outgoing.message.clone());
+            matches!(message, Ok(MachineMessage::Write(request))
+                if hex(&request.signed.nonce.0) == nonce
+                    && !crate::documents_away::is_document_s(&request))
+        });
+        let taken = match left {
+            Some(outgoing) => store.take_outgoing_back(&outgoing.id)?,
+            None => false,
+        };
+        Ok((taken, None))
+    })?;
+    SENT.notify_waiters();
+    Ok(taken)
 }
 
 /// The sessions whose close waits to be sent, each by its machine's key and its id there.

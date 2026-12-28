@@ -6983,6 +6983,24 @@ impl Store {
         Ok(kept > 0)
     }
 
+    /// Nothing takes the place of the message kept as `id`, which its device keeps too, though it did
+    /// not leave.
+    pub fn outgoing_stands(&mut self, id: &str) -> Result<()> {
+        self.connection
+            .execute("UPDATE outbox SET sent = 2 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Forgets the message kept as `id` unless it left for its machine, which may have it then:
+    /// whether it did not.
+    pub fn take_outgoing_back(&mut self, id: &str) -> Result<bool> {
+        let taken = self.connection.execute(
+            "DELETE FROM outbox WHERE id = ?1 AND sent <> 1",
+            params![id],
+        )?;
+        Ok(taken > 0)
+    }
+
     /// Keeps `outgoing` in the very place of the message kept as `id`, which never left. False, and
     /// nothing is kept, when it did, or is no longer kept.
     pub fn take_place_of_outgoing(&mut self, id: &str, outgoing: &Outgoing) -> Result<bool> {
