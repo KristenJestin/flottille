@@ -10,7 +10,7 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Icon, Item, Listing, Palette, Skeleton, Type as _, awaiting, changing, fade, hoverable, icon,
-    palette, presence, presence_of, space, turning,
+    palette, presence, presence_of, space, tipped, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -21,6 +21,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::a11y::Told as _;
+use crate::model::Blocked;
 use crate::shell::Shell;
 use crate::state::{AgentState, Pill, StateIcon, Status};
 
@@ -71,6 +72,8 @@ pub struct Task {
     pub reason: Option<String>,
     /// The days it had not moved when its bot was last woken for it, while it still has not.
     pub stuck_days: Option<u64>,
+    /// Whom it waits for, other than the user (#2614); a daemon of before says none.
+    pub waits_for: Option<Blocked>,
     /// What the last session its bot stopped left it (#2077).
     pub handoff: Option<Handoff>,
 }
@@ -201,10 +204,28 @@ impl Task {
                 .zip(text_of(&value["proof_file"]["name"])),
             reason: text_of(&value["reason"]),
             stuck_days: value["stuck_days"].as_u64(),
+            waits_for: Blocked::of(&value["waits_for"]),
             handoff: Handoff::of(&value["handoff"]),
         }
     }
+
+    /// Where it stands among the open ones of the rail.
+    fn rank(&self) -> u8 {
+        words::task_rail_rank(&self.state, self.stuck_days, self.waits_for.is_some())
+    }
+
+    /// Whom it waits for, said in place of its state (`Waits for Maya · review of #12`): none while
+    /// it waits for the user, which comes first.
+    fn waits_said(&self) -> Option<String> {
+        self.waits_for
+            .as_ref()
+            .filter(|_| self.rank() == WAITS_RANK)
+            .map(|wait| words::task_waits_said(&wait.by, &wait.why))
+    }
 }
+
+/// The rank of a task that waits for someone other than the user.
+const WAITS_RANK: u8 = 3;
 
 impl Tasks {
     pub fn of(answer: &Value) -> Tasks {
@@ -355,6 +376,15 @@ pub fn card_launched_by_id(task: u64) -> ElementId {
 /// The fades of a line's or a card's words that change: what a test reads the cross-fade by.
 pub fn task_title_fade_id(task: u64) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-title-fade").into())
+}
+/// Whom a task waits for, on its line in the rail in place of its state's pill, and what for:
+/// `Waits for Maya · review of #12`, its two parts `<id>-names`, never cut, and `<id>-why`.
+pub fn task_waits_id(task: u64) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-waits").into())
+}
+/// The same on its card, under its title.
+pub fn card_waits_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-waits").into())
 }
 /// The tickets and pull requests a task's line says under its title.
 pub fn task_refs_id(task: u64) -> ElementId {
@@ -773,6 +803,78 @@ fn proof_row(
     )
 }
 
+/// The height of the line that says whom a task waits for, its tooltip's anchor.
+const WAITS_LINE: f32 = 16.;
+
+/// The least room what a task waits for keeps beside the names: under it, it takes a line.
+const WHY_LEAST: f32 = 64.;
+
+/// Whom a task waits for, on a line in the ink of a session's row that waits for someone: the names
+/// whole, wrapping when they must, and what for cut with an ellipsis; no line starts with the dot. With the person's mark on the
+/// card (`card`), where it is read; in the rail the line above has both. It unfolds and fades in as
+/// it comes, cross-fades as it changes and folds away.
+fn waits_line(
+    id: ElementId,
+    said: Option<SharedString>,
+    card: bool,
+    p: Palette,
+) -> gpui_design_system::PresenceOf {
+    let line = id.clone();
+    let child = move |part: &str| ElementId::Name(format!("{line}-{part}").into());
+    presence_of(child("shown"), said, move |said| {
+        changing(child("fade"), said, move |said| {
+            let whole = said.to_string();
+            let (names, why) = whole.split_once(" · ").unwrap_or((&whole, ""));
+            let line = div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .gap_x(space::XS)
+                .text_size(px(11.5))
+                .text_color(p.away)
+                .child(
+                    div()
+                        .id(child("names"))
+                        .flex_none()
+                        .max_w_full()
+                        .child(SharedString::from(format!("{names} ·")))
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .id(child("why"))
+                        .flex_1()
+                        .min_w(px(WHY_LEAST))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(SharedString::from(why.to_owned()))
+                        .test_support(),
+                );
+            match card {
+                true => div()
+                    .pt(space::XS)
+                    .flex()
+                    .items_start()
+                    .gap(space::XS)
+                    .child(
+                        icon(crate::glyphs::PERSON)
+                            .mt(px(3.))
+                            .size(px(13.))
+                            .flex_none()
+                            .text_color(p.away),
+                    )
+                    .child(line.reads(said).test_support())
+                    .into_any_element(),
+                false => line.noted(said).test_support().into_any_element(),
+            }
+        })
+        .into_any_element()
+    })
+}
+
 /// A session's row on a task's card, a link to its page (`docs/bots.md`, "Its tasks"): its mark,
 /// its title, `{project} · {model}`, then on the right its pull request as a link (else its
 /// ticket) and its pill when it ended, failed or waits for the user, else its state in words.
@@ -1003,12 +1105,11 @@ impl TaskList {
     }
 
     /// The state the mark of `task` is drawn with, when it is a state's icon (in progress, or
-    /// waiting for the user); `None` for a dot.
+    /// waiting for the user or someone else); `None` for a dot.
     pub fn task_mark(&self, task: u64, cx: &App) -> Option<AgentState> {
         let (status, _) = self.marks.get(&format!("task:{task}"))?;
         let open = self.tasks.open.iter().find(|t| t.id == task)?;
-        matches!(words::task_rail_rank(&open.state, open.stuck_days), 0 | 2)
-            .then(|| status.read(cx).state())
+        matches!(open.rank(), 0 | 2 | WAITS_RANK).then(|| status.read(cx).state())
     }
 
     /// The task shown from its card, where its line is drawn once it stays there: the rail
@@ -1065,7 +1166,7 @@ impl TaskList {
     /// The open tasks in the order the rail lists them.
     pub fn ordered(&self) -> Vec<Task> {
         let mut open: Vec<(usize, Task)> = self.tasks.open.iter().cloned().enumerate().collect();
-        open.sort_by_key(|(at, task)| (words::task_rail_rank(&task.state, task.stuck_days), *at));
+        open.sort_by_key(|(at, task)| (task.rank(), *at));
         open.into_iter().map(|(_, task)| task).collect()
     }
 }
@@ -1178,10 +1279,11 @@ fn item_link(
 
 /// The colour of an open task's state in the rail.
 fn rail_colour(task: &Task, p: &Palette) -> gpui_kit::Hsla {
-    match words::task_rail_rank(&task.state, task.stuck_days) {
+    match task.rank() {
         0 => p.wait,
         1 => p.fail,
         2 => p.acc,
+        WAITS_RANK => p.away,
         _ => p.faint,
     }
 }
@@ -1341,7 +1443,15 @@ impl Render for TaskList {
                     .into_any_element()
                 })
                 .collect();
-            let state = SharedString::from(words::task_rail_state(&task.state, task.stuck_days));
+            // Whom it waits for takes the place of its state.
+            let waits = task.waits_said().map(SharedString::from);
+            let state = waits.clone().unwrap_or_else(|| {
+                SharedString::from(words::task_rail_state(&task.state, task.stuck_days))
+            });
+            let pill = match waits {
+                Some(_) => SharedString::default(),
+                None => state.clone(),
+            };
             let title = SharedString::from(task.title.clone());
             let colour = rail_colour(&task, &p);
             let refs = SharedString::from(refs_of(&task).join(", "));
@@ -1400,15 +1510,17 @@ impl Render for TaskList {
             let toggles = cx.entity().downgrade();
             // Its state's mark: a dot in the state's colour, which fades back in as it changes.
             // Its state's mark: the spinner while it is in progress, the pulsing dot while it waits
-            // for the user, a dot in its state's ink else; it fades back in as its state changes.
-            let rank = words::task_rail_rank(&task.state, task.stuck_days);
+            // for the user, a person while it waits for someone else, a dot in its state's ink
+            // else; it fades back in as its state changes.
+            let rank = task.rank();
             let state_icon = match rank {
                 0 => Some(self.mark(format!("task:{id}"), AgentState::NeedsYou, cx)),
                 2 => Some(self.mark(format!("task:{id}"), AgentState::Running, cx)),
+                WAITS_RANK => Some(self.mark(format!("task:{id}"), AgentState::Blocked, cx)),
                 _ => None,
             };
             // To do has the prototype's hollow mark; what does not move its filled dot.
-            let hollow = rank == 3;
+            let hollow = rank == 4;
             let mark = changing(
                 ElementId::Name(format!("bot-task-{id}-mark").into()),
                 state.clone(),
@@ -1435,6 +1547,22 @@ impl Render for TaskList {
                 },
             );
             let (pill_ink, pill_bg) = rail_pill(rank, &p);
+            // Whom it waits for, whole and since when in a tooltip, as a session's.
+            let tip = task
+                .waits_for
+                .as_ref()
+                .map(|wait| crate::session::blocked_line(wait, true))
+                .unwrap_or_default();
+            let waits = tipped(
+                div()
+                    .id(ElementId::Name(format!("bot-task-{id}-waits-tip").into()))
+                    .child(waits_line(task_waits_id(id), waits, false, p)),
+                tip,
+                WAITS_LINE,
+                window,
+                cx,
+            )
+            .into_any_element();
             let line = div()
                 .id(task_line_id(id))
                 .aria_expanded(unfolded)
@@ -1467,33 +1595,53 @@ impl Render for TaskList {
                                 .into_any_element()
                         }))
                         .child(
+                            // One child of the column: a task that waits for nobody has no gap for
+                            // its line.
                             div()
                                 .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .mono(12.)
-                                .text_color(p.faint)
-                                .child(changing(
-                                    ElementId::Name(format!("bot-task-{id}-refs-fade").into()),
-                                    refs.clone(),
-                                    move |refs| {
-                                        div()
-                                            .id(task_refs_id(id))
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap(space::XS)
-                                            .mr(space::SM * refs_shown)
-                                            .noted(refs.clone())
-                                            .children(ref_links)
-                                            .test_support()
-                                            .into_any_element()
-                                    },
-                                ))
-                                // Its state, the prototype's small tinted pill.
-                                .child(changing(task_state_fade_id(id), state, move |state| {
-                                    rail_tag(task_state_id(id), state, pill_ink, pill_bg)
-                                })),
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .mono(12.)
+                                        .text_color(p.faint)
+                                        .child(changing(
+                                            ElementId::Name(
+                                                format!("bot-task-{id}-refs-fade").into(),
+                                            ),
+                                            refs.clone(),
+                                            move |refs| {
+                                                div()
+                                                    .id(task_refs_id(id))
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap(space::XS)
+                                                    .mr(space::SM * refs_shown)
+                                                    .noted(refs.clone())
+                                                    .children(ref_links)
+                                                    .test_support()
+                                                    .into_any_element()
+                                            },
+                                        ))
+                                        // Its state, the prototype's small tinted pill.
+                                        .child(changing(
+                                            task_state_fade_id(id),
+                                            pill,
+                                            move |state| match state.is_empty() {
+                                                true => div().into_any_element(),
+                                                false => rail_tag(
+                                                    task_state_id(id),
+                                                    state,
+                                                    pill_ink,
+                                                    pill_bg,
+                                                ),
+                                            },
+                                        )),
+                                )
+                                .child(waits),
                         ),
                 )
                 .child(
@@ -1660,6 +1808,7 @@ pub fn card(
         proof_file: None,
         reason: None,
         stuck_days: None,
+        waits_for: None,
         handoff: None,
     });
     parts.sessions.sync(
@@ -1669,7 +1818,15 @@ pub fn card(
         now,
         reduce,
     );
-    let state = SharedString::from(words::task_state_said(&task.state));
+    // Whom it waits for is said under its title, in place of its state unless the user comes first.
+    let state = match task.waits_said() {
+        Some(_) => SharedString::default(),
+        None => SharedString::from(words::task_state_said(&task.state)),
+    };
+    let waits = task
+        .waits_for
+        .as_ref()
+        .map(|wait| SharedString::from(words::task_waits_said(&wait.by, &wait.why)));
     let colour = state_colour(&task.state, &p);
     let counted = SharedString::from(sessions_line(&task.sessions));
     let rows: Vec<(String, TaskSession, gpui_design_system::listing::Placement)> = parts
@@ -1873,6 +2030,9 @@ pub fn card(
                                     .h(px(12.)),
                             ),
                             changing(card_state_fade_id(id), state, move |state| {
+                                if state.is_empty() {
+                                    return div().into_any_element();
+                                }
                                 div()
                                     .flex()
                                     .justify_end()
@@ -1924,6 +2084,7 @@ pub fn card(
                         )),
                 ),
         )
+        .child(waits_line(card_waits_id(id), waits, true, p))
         // A card with no session says no line of them: it unfolds with its first.
         .child(presence(
             ElementId::Name(format!("task-card-{id}-sessions-line").into()),
@@ -2109,6 +2270,23 @@ mod tests {
             "proof_file": {"shown": 12, "name": "logo.svg"}}));
         assert_eq!(kept.bot, "b1");
         assert_eq!(kept.proof_file, Some((12, "logo.svg".into())));
+    }
+
+    #[test]
+    fn a_task_of_a_daemon_of_before_waits_for_nobody() {
+        let before = Task::of(&serde_json::json!({"id": 1, "title": "Fix",
+            "state": "in_progress"}));
+        assert_eq!((before.rank(), before.waits_said()), (2, None));
+        let mut waits = Task::of(&serde_json::json!({"id": 1, "title": "Fix",
+            "state": "in_progress",
+            "waits_for": {"by": ["Maya"], "why": "review of #12", "since": 7}}));
+        assert_eq!(
+            waits.waits_said().as_deref(),
+            Some("Waits for Maya · review of #12")
+        );
+        // The user comes first.
+        waits.state = "waiting_for_you".into();
+        assert_eq!((waits.rank(), waits.waits_said()), (0, None));
     }
 
     #[test]

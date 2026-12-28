@@ -982,12 +982,12 @@ const SERVED: [Definition; 45] = [
     Definition {
         name: "bot_task",
         title: "Your tasks",
-        description: "Your tracking of the work, which the user sees and never manages. add a task \
-            per subject the user names (title; to_do). update moves its state and adds a pull or a \
-            ticket (remove takes one off). done only with proof: a link, a file's full path, the \
-            id of a session that reported or a run that ended well; dropped only with reason, \
-            one line. attach adds sessions, which work for you until detach or the task ends; \
-            one launched with task is attached. reopen puts one done or dropped back.",
+        description: "The user's view of your work. add a task per subject they name. update moves \
+            its state and adds a pull or a ticket (remove takes one off). waits_for says whom it \
+            waits for, never the user, and why for what (review of #12), until its next state. done \
+            only with proof: a link, a file's full path, the id of a session that reported or a run \
+            that ended well; dropped only with reason. attach adds sessions, which work for you \
+            until detach or the task ends. reopen puts one done or dropped back.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -995,14 +995,16 @@ const SERVED: [Definition; 45] = [
             json!({"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["add", "update", "attach", "detach", "reopen"]},
                 "task": {"type": "integer", "description": "Except add: the task's id."},
-                "title": {"type": "string", "description": "One line."},
+                "title": {"type": "string"},
                 "state": {"type": "string", "enum": ["to_do", "in_progress", "waiting_for_you", "done", "dropped"]},
                 "sessions": {"type": "array", "items": {"type": "string"}, "description": "Session ids."},
                 "pull": {"type": "string", "description": "A link or a number."},
                 "ticket": {"type": "string", "description": "A key or a link."},
                 "remove": {"type": "string"},
                 "proof": {"type": "string"},
-                "reason": {"type": "string"}
+                "reason": {"type": "string"},
+                "waits_for": {"type": "array", "items": {"type": "string"}},
+                "why": {"type": "string"}
             }, "required": ["action"], "additionalProperties": false})
         },
     },

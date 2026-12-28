@@ -2194,6 +2194,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "bot_task_waits_for",
+        r#"
+    -- Whom a bot's task waits for, other than the user (#2614, `docs/bots.md`, "Its tasks"): JSON,
+    -- `by` the names, `why`, `since` and whether the bot was told that it lasts. Its state stays
+    -- `in_progress`, which a former build reads. NULL while it waits for nobody else.
+    ALTER TABLE bot_tasks ADD COLUMN waits_for TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

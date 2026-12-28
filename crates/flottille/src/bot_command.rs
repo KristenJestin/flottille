@@ -174,6 +174,13 @@ pub enum BotAction {
         #[arg(long, requires = "sheet")]
         json: bool,
     },
+    /// A bot's open tasks, in the order of its rail: where each stands, whom it waits for
+    Tasks {
+        /// Its name or its id
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// What the bots listen to of what your programs announce: each subscription, with its last
     /// events
     Listens {
@@ -524,6 +531,10 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             std::io::Write::flush(&mut out)?;
         }
+        BotAction::Tasks { bot, json } => {
+            let listed = client()?.request("bot.tasks", json!({"bot": bot}))?;
+            say(json, &listed, || tasks_text(&listed));
+        }
         BotAction::Listens { bot, json } => {
             let mut client = client()?;
             let listed = client.request("bot.listens", json!({"bot": bot}))?;
@@ -733,6 +744,48 @@ fn say(json: bool, answer: &Value, text: impl FnOnce() -> String) {
     } else {
         println!("{}", text());
     }
+}
+
+/// The open tasks of `bot.tasks`, a line each, as the bot's rail orders and says them.
+fn tasks_text(listed: &Value) -> String {
+    use flottille_protocol::words;
+    let texts = |list: &Value| -> Vec<String> {
+        let list = list.as_array().into_iter().flatten();
+        list.filter_map(|text| text.as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut lines: Vec<(u8, String)> = Vec::new();
+    for task in listed["open"].as_array().into_iter().flatten() {
+        let state = task["state"].as_str().unwrap_or_default();
+        let stuck = task["stuck_days"].as_u64();
+        let wait = &task["waits_for"];
+        let by = texts(&wait["by"]);
+        let rank = words::task_rail_rank(state, stuck, !by.is_empty());
+        let mut said = words::task_rail_state(state, stuck);
+        if !by.is_empty() {
+            let whom = words::task_waits_said(&by, wait["why"].as_str().unwrap_or_default());
+            let since = crate::session_read::shown_date(wait["since"].as_u64().unwrap_or_default());
+            // The user comes first when it waits for them too.
+            said = match state {
+                "waiting_for_you" => format!("{said}. {whom}, since {since}"),
+                _ => format!("{whom}, since {since}"),
+            };
+        }
+        let mut held = texts(&task["tickets"]);
+        held.extend(texts(&task["pulls"]));
+        let held = match held.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", held.join(", ")),
+        };
+        let title = task["title"].as_str().unwrap_or_default();
+        lines.push((rank, format!("{}  {title}{held}: {said}", task["id"])));
+    }
+    if lines.is_empty() {
+        return words::NO_OPEN_TASK.to_owned();
+    }
+    lines.sort_by_key(|(rank, _)| *rank);
+    let lines: Vec<String> = lines.into_iter().map(|(_, line)| line).collect();
+    lines.join("\n")
 }
 
 /// The subscriptions `bot.listens` answered, each with its last events, under the name of its bot.
