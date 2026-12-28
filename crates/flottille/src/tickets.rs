@@ -51,7 +51,6 @@ mod versions;
 mod worklog;
 pub(crate) mod worklogs;
 
-pub(crate) use events::item_of;
 pub use events::{EVENTS, offer, reference_of, target_named};
 pub use links::checked as checked_links;
 pub use milestones::says as milestone_says;
