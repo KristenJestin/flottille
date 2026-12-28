@@ -3368,7 +3368,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-alpha.feat-2554-field-selection.90#f28034da159184f3447357bfe080a0ff1ffbdac5"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-beta.89#c7a8a55609a0546d72e093457b0c6783d2d106f0"
 dependencies = [
  "gpui-kit",
  "markdown",
