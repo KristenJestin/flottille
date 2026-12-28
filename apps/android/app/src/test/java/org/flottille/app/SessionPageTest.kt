@@ -807,6 +807,29 @@ class SessionPageTest {
     }
 
     @Test
+    fun a_message_sent_from_a_page_scrolled_up_brings_its_end_in_sight() {
+        val phone = phone(long())
+        start(phone)
+        open()
+        repeat(3) { rule.onNodeWithTag("conversation").performTouchInput { swipeDown() } }
+        rule.waitForIdle()
+        assertTrue("scrolled up", !shown("entry:40"))
+
+        rule.onNodeWithTag("composer").performTextInput("And the tests")
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertTrue("its end is in sight", shown("entry:40"))
+
+        // The message, then its answer, are followed.
+        update(phone) { it.copy(entries = it.entries + Entry(41, "user", "And the tests")) }
+        rule.waitForIdle()
+        assertTrue(shown("entry:41"))
+        update(phone) { it.copy(entries = it.entries + Entry(42, "agent", "They pass")) }
+        rule.waitForIdle()
+        assertTrue(shown("entry:42"))
+    }
+
+    @Test
     fun a_conversation_scrolled_up_is_not_moved() {
         val phone = phone(long())
         start(phone)

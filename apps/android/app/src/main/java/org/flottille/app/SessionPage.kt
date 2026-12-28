@@ -327,6 +327,8 @@ fun SessionPage(
     // never as queued, and the bot's face listens meanwhile (#2118).
     val sending = remember(key) { mutableStateListOf<Sending>() }
     var sent by remember(key) { mutableStateOf(0) }
+    // How many messages the user wrote here: each brings the end of the conversation in sight.
+    var wrote by remember(key) { mutableStateOf(0) }
     // Each message of the user's the conversation shows is one of them, read: the others stay where
     // they are, in their order (#2439).
     val said = page?.entries.orEmpty().filter { it.kind == "user" }
@@ -626,7 +628,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, messagePictures, bot?.showWork == true, zone, at, opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, wrote, messagePictures, bot?.showWork == true, zone, at, opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -709,7 +711,10 @@ fun SessionPage(
                         val drawn = docked.layoutInfo.visibleItemsInfo.map { it.key }
                         asks.map { it.asked }.filter { "ask:$it" in drawn }
                     },
-                    onSent = { parts -> sending += Sending(sent++, parts, page.entries.maxOfOrNull { it.seq } ?: 0L) },
+                    onSent = { parts ->
+                        wrote += 1
+                        if (bot != null) sending += Sending(sent++, parts, page.entries.maxOfOrNull { it.seq } ?: 0L)
+                    },
                 )
             }
         }
@@ -1043,6 +1048,8 @@ private fun ConversationList(
     phone: Phone,
     key: SessionKey,
     page: Conversation,
+    /** How many messages the user wrote here, each of which brings its end in sight. */
+    wrote: Int,
     pictures: MessagePictures,
     /** A bot's "Show its work": its work ([Entry.work]) is drawn only when it is on. */
     showWork: Boolean,
@@ -1122,6 +1129,16 @@ private fun ConversationList(
         }.collect { (count, more, last) ->
             if (following && more && !dragged && count > 0) state.scrollToItem(count - 1, last?.second ?: 0)
         }
+    }
+    // A message sent is asking to see it, and what answers it (#2613): the page goes to its end from
+    // wherever it was, and follows it until the user drags it away.
+    LaunchedEffect(wrote) {
+        if (wrote == 0) return@LaunchedEffect
+        val end = { (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0) }
+        state.animateScrollToItem(end())
+        // A last line taller than the page: its end, not its start.
+        if (state.canScrollForward) state.animateScrollToItem(end(), state.layoutInfo.visibleItemsInfo.lastOrNull()?.size ?: 0)
+        following = true
     }
     // See its work, or Hide its work, on the message [told]: what led to it unfolds above it, or folds
     // away. Its end is not followed meanwhile: what the user reads is where the work starts.
@@ -1916,10 +1933,10 @@ private fun Composer(
                     drafts[draft] = ""
                     if (toBot) {
                         phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
-                        onSent(parts(text, kept))
                     } else {
                         phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
                     }
+                    onSent(parts(text, kept))
                 }
                 text = ""
                 attached.removeAll(going)

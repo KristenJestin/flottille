@@ -263,8 +263,6 @@ Flottille's own tools:
   most 60 characters, in its first turn and again while that turn lasts, until the user renames
   it; called in a later turn the user started it answers their request to rename the session and is
   the user's title (`docs/tools.md`, "The session's title").
-- `document {action, …}` (a root, a bot): hands its user a text to keep and correct, and its next
-  versions, merged with what the user wrote (`docs/documents.md`).
 - `agent_send {agent_id, message}`: a message to one of the caller's children.
 - `agent_status {agent_id?, action?, detail?, after?}`: for one child or all of them: state, what
   it is doing now (thinking, in a tool call, which command runs and for how long, waiting for
@@ -2221,7 +2219,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   `docs/bots.md`), each under the one sent before it. **Its place is chosen once, as it is sent**
   (#2439): there when a turn runs, the bot tidies its memory or something waits there already, else in
   the conversation, where it stays even if the daemon holds it after all. Read, it leaves the list in
-  the very frame the conversation draws it in, its room folding away empty: never drawn twice,
+  the very frame the conversation draws it in, its room folding away empty: never drawn twice.
+  Wherever the conversation was scrolled, sending scrolls it to its end, as the button back to the
+  end does, and what comes after is followed (#2613). It waits there,
   until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and

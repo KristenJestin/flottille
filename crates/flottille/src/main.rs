@@ -52,8 +52,6 @@ mod deliveries;
 mod desktop;
 mod developer;
 mod display;
-mod document_command;
-mod documents;
 mod done;
 mod done_command;
 mod drafts;
@@ -305,11 +303,6 @@ enum Command {
     Routine {
         #[command(subcommand)]
         action: Box<routine_command::RoutineAction>,
-    },
-    /// The documents your bots and sessions handed you: read, corrected, compared, exported
-    Document {
-        #[command(subcommand)]
-        action: document_command::DocumentAction,
     },
     /// The memory of the work: what Flottille recorded of each project, and its switches
     Memory {
@@ -954,7 +947,6 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Service { action } => service_command::run(&paths, action)?,
         Command::Bot { action } => bot_command::run(&paths, *action)?,
         Command::Routine { action } => routine_command::run(&paths, *action)?,
-        Command::Document { action } => document_command::run(&paths, action)?,
         Command::Memory { action } => memory_command::run(&paths, *action)?,
         Command::Approvals {
             number: Some(number),
