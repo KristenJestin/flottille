@@ -67,12 +67,14 @@ pub use documents::{DocumentCopy, TakenWrite};
 mod memory;
 mod memory_corrections;
 mod routines;
+mod served;
 pub use bots::WatchElsewhere;
 pub use memory::{
     Global, HubCopy, NoteBatch, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain,
     written_plain,
 };
 pub use routines::{Listed, NewRun};
+pub use served::{Served, serving};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Travel {
@@ -2236,6 +2238,28 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
     -- How many times a document was written, its choices included.
     ALTER TABLE documents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+"#,
+    ),
+    (
+        "served_writes",
+        r#"
+    -- What the user wrote on another machine while this one was off, and this one served
+    -- (`docs/remote.md`): the number of each request, written with what it changed, so that one sent
+    -- again is not served again. `until`: when it can no longer come; `refused`: why, if it was.
+    CREATE TABLE served_writes (
+        nonce   TEXT PRIMARY KEY,
+        until   INTEGER NOT NULL,
+        refused TEXT
+    ) STRICT;
+"#,
+    ),
+    (
+        "outbox_sent",
+        r#"
+    -- Whether a message kept for another machine left this one, its answer known or not: it may be
+    -- served there, and nothing takes its place any more. Those kept before may have.
+    ALTER TABLE outbox ADD COLUMN sent INTEGER NOT NULL DEFAULT 0;
+    UPDATE outbox SET sent = 1;
 "#,
     ),
 ];
@@ -6966,6 +6990,32 @@ impl Store {
         Ok(())
     }
 
+    /// The message kept as `id` leaves for its machine now: from then on nothing takes its place.
+    /// False when it is no longer kept.
+    pub fn outgoing_leaves(&mut self, id: &str) -> Result<bool> {
+        let kept = self
+            .connection
+            .execute("UPDATE outbox SET sent = 1 WHERE id = ?1", params![id])?;
+        Ok(kept > 0)
+    }
+
+    /// Keeps `outgoing` in the very place of the message kept as `id`, which never left. False, and
+    /// nothing is kept, when it did, or is no longer kept.
+    pub fn take_place_of_outgoing(&mut self, id: &str, outgoing: &Outgoing) -> Result<bool> {
+        let taken = self.connection.execute(
+            "UPDATE outbox SET id = ?2, name = ?3, message = ?4, at = ?5 \
+             WHERE id = ?1 AND sent = 0",
+            params![
+                id,
+                outgoing.id,
+                outgoing.name,
+                outgoing.message.to_string(),
+                outgoing.at as i64,
+            ],
+        )?;
+        Ok(taken > 0)
+    }
+
     /// Forgets the messages kept since before `before`, those of id `but` aside, and gives them.
     pub fn drop_outgoing_before(&mut self, before: u64, but: &[String]) -> Result<Vec<Outgoing>> {
         let old: Vec<Outgoing> = self
@@ -9052,6 +9102,7 @@ fn append_event(connection: &Connection, name: &str, data: Value) -> Result<Even
         params![at, name, text],
         |row| row.get(0),
     )?;
+    served::mark(connection)?;
     Ok(Event {
         seq,
         at,
@@ -14943,6 +14994,42 @@ mod tests {
         let waiting = store.outgoing(Some("m1")).unwrap();
         assert_eq!(waiting.len(), 1, "{waiting:?}");
         assert_eq!((waiting[0].id.as_str(), waiting[0].at), ("close-a1", 1));
+    }
+
+    #[test]
+    fn a_message_takes_the_place_of_one_that_never_left_alone() {
+        let mut store = Store::open_in_memory().unwrap();
+        for (id, at) in [("a", 1), ("b", 2)] {
+            store.keep_outgoing(&kept(id, "m1", at)).unwrap();
+        }
+        let waiting = |store: &Store| {
+            let kept = store.outgoing(None).unwrap();
+            kept.into_iter()
+                .map(|kept| (kept.id, kept.at))
+                .collect::<Vec<_>>()
+        };
+
+        assert!(
+            store
+                .take_place_of_outgoing("a", &kept("c", "m1", 3))
+                .unwrap()
+        );
+        assert_eq!(waiting(&store), [("c".into(), 3), ("b".into(), 2)]);
+        // The one replaced is not sent, and is replaced no more.
+        assert!(!store.outgoing_leaves("a").unwrap());
+        assert!(
+            !store
+                .take_place_of_outgoing("a", &kept("d", "m1", 4))
+                .unwrap()
+        );
+
+        assert!(store.outgoing_leaves("c").unwrap());
+        assert!(
+            !store
+                .take_place_of_outgoing("c", &kept("d", "m1", 4))
+                .unwrap()
+        );
+        assert_eq!(waiting(&store), [("c".into(), 3), ("b".into(), 2)]);
     }
 
     #[test]

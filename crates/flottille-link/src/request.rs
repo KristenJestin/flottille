@@ -387,8 +387,8 @@ pub const KEPT_WRITES: [&str; 5] = [
 /// Checks a message the user wrote while `machine`, this one, was off, kept by another machine
 /// and sent when it linked again: signed by a member that may write (a runner or a controller),
 /// for this machine, one of [`KEPT_WRITES`], and counting for `CLOSE_LASTS` from when it was
-/// signed, by `now`. Its nonce is not checked here: the receiver serves it once (`ClosesServed`),
-/// and a message that names its delivery is stored once whatever the times it comes.
+/// signed, by `now`. Its nonce is not checked here: the receiver serves it once, by its store
+/// (`flottille_core::store::Served`).
 pub fn kept_write(
     request: &Request,
     machine: &str,
@@ -427,6 +427,51 @@ pub fn kept_write(
         return refused("is older than thirty days");
     }
     Ok(member.clone())
+}
+
+/// Corrections of a document that waited together for its machine, each written from the one before,
+/// as the one they make: what the last says, written from what the first was. Both as the user's
+/// device signed them; the last is the one served, by its number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Corrected {
+    pub first: Request,
+    pub last: Request,
+}
+
+impl Corrected {
+    /// Refused unless both are corrections of one document, for one machine, by one device. The
+    /// last is checked besides as any message kept ([`kept_write`]).
+    pub fn check(&self) -> Result<(), RequestError> {
+        let (first, last) = (&self.first, &self.last);
+        let of = |request: &Request| {
+            let params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();
+            let from = params["from"].is_string();
+            let document = params["document"].as_str().map(str::to_owned);
+            document.filter(|_| from && request.signed.method == "document.edit")
+        };
+        let one = first.is_signed()
+            && first.signed.device == last.signed.device
+            && first.machine == last.machine
+            && of(first).is_some()
+            && of(first) == of(last);
+        match one {
+            true => Ok(()),
+            false => Err(RequestError(
+                "the corrections are not one device's, of one document".to_owned(),
+            )),
+        }
+    }
+
+    /// The parameters of the correction they make.
+    pub fn params(&self) -> Value {
+        let read = |request: &Request| -> Value {
+            serde_json::from_str(&request.signed.params).unwrap_or_default()
+        };
+        let mut params = read(&self.last);
+        params["from"] = read(&self.first)["from"].take();
+        params
+    }
 }
 
 /// How many closes served a machine remembers; past it, the oldest are let go.

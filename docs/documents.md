@@ -84,8 +84,9 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
 ## Machines are one
 
 - **A document stays on its machine**, and each of the user's other machines keeps its last copy
-  (`document_copies`): once a link to a runner is made it asks for those that changed since
-  (`MachineMessage::Documents`), then has each as it changes for as long as the link lasts. The copy
+  (`document_copies`): as soon as it is linked to that machine and knows it as a runner, whichever
+  comes last, it asks for those that changed since (`MachineMessage::Documents`), then has each as
+  it changes for as long as both last; made a runner again, it is asked again. The copy
   only reflects, and goes when the document does, when its machine is no runner of the user's any
   more, and with all the others when this machine leaves the hub. 500 a machine and 32 MiB of texts,
   the last changed.
@@ -98,11 +99,20 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
   the text that has them is back from that machine.
   - A correction carries the text it was written from, so it is merged there with what was written
     since, by the very code of one machine, always as a version of its own.
+  - **What they go on writing is one version there**, as on one machine (#2579): a correction written
+    from the one that waits takes its place, in the order it had, and what is sent is the last text,
+    written from what the first was. Not one from a file, nor one that drops most of the words of the
+    one that waits, nor one after a passage chosen or a version restored: each is a version of its
+    own, in the order it was written. One that left for its machine is never replaced, its answer
+    known or not. Two too long to travel together (1 MiB, the four texts) wait each on its own.
   - What is written of a document as its machine comes back goes after what waits for it already,
     never before: words of before are never merged over newer ones.
   - A version restored is on its machine alone (a copy is of the last one): the copy says that
     something waits, and reads as before until then. The passages the waiting corrections leave to
     choose are numbered there: they are chosen once they are merged.
+  - Each is served there once, that machine restarted or not: sent again because its answer was lost,
+    a correction does not go over what was written since, and a choice or a version restored is not
+    said to be dropped.
   - Its removal, and the older versions, are asked there: refused until that machine is back.
 - **A correction dropped is never lost**: its document was removed there meanwhile, that machine did
   not link for 30 days, or refused it. Its text is left as a Markdown file in Flottille's data

@@ -1856,10 +1856,10 @@ fn what_is_written_in_it_waits_and_is_merged_once_it_is_back(cx: &mut TestAppCon
     cx.simulate_input(" Really.");
     let mine = WEEK.replace("closed.", "closed. A calm week. Really.");
     copied(&there, |shown| shown["document"]["waiting"] == 1);
-    until(&shell, cx, "both wait", |_| {
+    until(&shell, cx, "both wait, as one", |_| {
         let asked = json!({"document": id});
         let shown = there.pc.user.call("document.show", asked).unwrap();
-        shown["document"]["waiting"] == 2 && shown["text"] == mine.as_str()
+        shown["document"]["waiting"] == 1 && shown["text"] == mine.as_str()
     });
     until(&shell, cx, "the header says it again", |cx| {
         label(cx, page::STATUS).as_deref() == Some(KEPT)
