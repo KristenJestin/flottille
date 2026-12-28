@@ -1948,7 +1948,8 @@ impl Snapshot {
                 let (busy, active_at, size, live) =
                     trees.get(id.as_str()).copied().unwrap_or_default();
                 // Between turns, it waits for its quota's reset.
-                let quota = (agent["state"] == "idle")
+                // A row of another machine says no state: its list does, and an off one shows none.
+                let quota = (agent["state"].is_null() || agent["state"] == "idle")
                     .then(|| Wait::of(&agent["quota"]))
                     .flatten();
                 // At rest, it waits on a person (`blocked`, as the daemon derives it).
@@ -3111,7 +3112,8 @@ mod tests {
         let agent = |id: &str| json!({"id": id, "parent": null, "project": "app", "state": "idle", "quota": quota});
         let mut machines = two_machines("online");
         let there = &mut machines.lists.machines[0].1[0];
-        there.line = agent(&there.id);
+        // Its line there, as its machine's ghost carries it: with no state.
+        there.line = json!({"id": there.id, "quota": quota});
         let row = elsewhere_id("server", &there.id);
         let read = || build(json!({"agents": [agent("r1")]}), json!({}), &[]);
 

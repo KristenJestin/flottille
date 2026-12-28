@@ -455,9 +455,11 @@ fn the_command_line_says_a_usage_limit_and_what_the_provider_says_to_do() {
 
     // No reset to wait for: the provider's sentence says what to do.
     let says = "Your org is out of usage · add funds to continue";
-    let other = started(&user, "funds");
-    eventually("its limit", || quota(&user, &other)["sentence"] == says);
-    let shown = ran(&["agent", "show", &other]);
+    let user = self::user();
+    let id = session(&user, "funds");
+    eventually("its limit", || quota(&user, &id)["sentence"] == says);
+    let shown = user.run(&["agent", "show", &id]).stdout;
+    let shown = String::from_utf8(shown).unwrap();
     assert!(shown.contains(says), "{shown}");
 }
 

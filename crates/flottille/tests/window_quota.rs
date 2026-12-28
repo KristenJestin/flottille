@@ -527,10 +527,12 @@ fn a_session_and_a_bot_of_another_machine_have_the_same_bar(cx: &mut TestAppCont
         until(&shell, cx, "its bar", |cx| {
             let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
             page.is_some_and(|page| {
-                bar(&page, cx).as_ref() == Some(&words) && visible(cx, "limit-dont-resume")
+                page.read_with(cx, |page, _| page.id() == its.as_str())
+                    && bar(&page, cx).as_ref() == Some(&words)
             })
         });
         settle(cx);
+        assert!(visible(cx, "limit-dont-resume"));
         cx.update(|window, cx| window.click("limit-dont-resume", cx));
         until(&shell, cx, "its machine takes the choice", |_| {
             quota(&server.user, its)["resume"] == false

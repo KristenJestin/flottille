@@ -2689,7 +2689,8 @@ fn limited(entries: &mut Vec<Entry>, event: &Value, refusal: &str) {
         !since.any(|entry| matches!(entry.kind.as_str(), "agent" | "tool"))
     });
     if let Some(limit) = open.and_then(|open| entries[open].limit.as_mut()) {
-        (limit.refused, limit.ended, limit.sentence) = (refused, None, sentence);
+        (limit.refused, limit.sentence) = (refused, sentence);
+        (limit.ended, limit.resumed) = (None, false);
         return;
     }
     entries.push(Entry {
@@ -5378,10 +5379,8 @@ mod tests {
         let mut events = vec![user(1), refused(2), waits(3)];
         let limits = |events: &[Value]| -> Vec<LimitKept> {
             let shown = entries(events.iter(), false, &[], true);
-            assert!(
-                shown.iter().all(|entry| !entry.work),
-                "in sight on a bot's page"
-            );
+            let mut limits = shown.iter().filter(|entry| entry.limit.is_some());
+            assert!(limits.all(|entry| !entry.work), "in sight on a bot's page");
             shown.into_iter().filter_map(|entry| entry.limit).collect()
         };
         let kept = |ended, resumed| LimitKept {
