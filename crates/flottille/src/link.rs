@@ -3619,6 +3619,62 @@ impl Remote {
 }
 
 impl Remote {
+    /// The answer to what the user wrote on the device `from` (a phone, which holds no outbox of a
+    /// daemon's) and that is no request of now for this machine; none for one refused as it was.
+    /// What it wrote for a machine that is off waits here as if it were written here (`forward`);
+    /// what it kept in a document of this one is served as another machine's outbox is (`written`).
+    async fn kept_by(
+        self: &Arc<Self>,
+        from: &PublicKey,
+        request: &Value,
+    ) -> Option<flottille_core::protocol::Message> {
+        let kept = kept_write(request)?;
+        let (members, name) = self.listed().ok()?;
+        flottille_link::kept_write(&kept, &kept.machine, &members, wall_now()).ok()?;
+        if kept.machine != name {
+            let (out, mut said) = tokio::sync::mpsc::channel(1);
+            forward(self.daemon()?, request.clone(), out, true).await;
+            return said.recv().await;
+        }
+        // A message says itself which delivery it is; a document remembers what wrote in it.
+        if !crate::documents_away::is_document_s(&kept) {
+            return None;
+        }
+        Some(self.once(from, kept, true).await)
+    }
+
+    /// The answer to `write`, what the user wrote in a document of this machine, which `waited` or
+    /// is written now: served once, whoever brings it, and refused as it was the first time.
+    async fn once(
+        self: &Arc<Self>,
+        from: &PublicKey,
+        write: flottille_link::Request,
+        waited: bool,
+    ) -> flottille_core::protocol::Message {
+        use crate::across::Refused;
+        use flottille_core::protocol::Message as Answer;
+        use flottille_protocol::code;
+        let id = write.id.clone();
+        let params: Value = serde_json::from_str(&write.signed.params).unwrap_or_default();
+        match self.written(from, write, None, waited).await {
+            Ok(taken) => Answer::result(id, taken),
+            Err(Refused::Now(why)) => Answer::error(Some(id), code::UNAVAILABLE, why),
+            Err(Refused::Never(why)) => {
+                let document = params["document"].as_str().unwrap_or_default();
+                let there = self.daemon().is_none_or(|daemon| {
+                    let read = daemon.read(|store| store.document_revision(document));
+                    !matches!(read, Ok(None))
+                });
+                let code = if there {
+                    code::REFUSED
+                } else {
+                    code::NOT_FOUND
+                };
+                Answer::error(Some(id), code, why)
+            }
+        }
+    }
+
     /// Answers `received`, which holds what [`Remote::written`] serves.
     async fn take_written(
         self: Arc<Self>,
@@ -3627,7 +3683,7 @@ impl Remote {
         corrected: Option<flottille_link::Corrected>,
         received: flottille_link::Received,
     ) {
-        let answered = self.written(&from, request, corrected).await;
+        let answered = self.written(&from, request, corrected, true).await;
         crate::across::held_while("FLOTTILLE_TEST_HELD_WRITE_FILE").await;
         received.answer(crate::across::answer_of(answered, "a message"));
     }
@@ -3635,12 +3691,14 @@ impl Remote {
     /// What the user wrote to a session or a bot of this machine while it was off, kept by
     /// another machine and sent now (`docs/remote.md`, "Machines are one"): served once, as the
     /// method it was signed as, through the very path a request of theirs takes. `corrected`: the
-    /// corrections it is the last of, served as the one they make.
+    /// corrections it is the last of, served as the one they make. One that has not `waited` is
+    /// answered whole, and is what its client asked.
     async fn written(
         self: &Arc<Self>,
         from: &PublicKey,
         request: flottille_link::Request,
         corrected: Option<flottille_link::Corrected>,
+        waited: bool,
     ) -> Result<Value, crate::across::Refused> {
         use crate::across::Refused;
         let Some(daemon) = self.daemon() else {
@@ -3709,7 +3767,7 @@ impl Remote {
             }
         };
         // It waited: whatever its client asked, the words before it stay in a version.
-        if request.signed.method == "document.edit" {
+        if waited && request.signed.method == "document.edit" {
             params["apart"] = json!(true);
         }
         let from = self.name_of(from).unwrap_or_default();
@@ -3743,7 +3801,10 @@ impl Remote {
             .unwrap_or_default();
         if answer["error"].is_null() && line.is_some() {
             answered(None);
-            return taken();
+            return match waited {
+                true => taken(),
+                false => Ok(answer["result"].clone()),
+            };
         }
         let why = answer["error"]["message"]
             .as_str()
@@ -4129,11 +4190,23 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
             let accepted = match remote.accept(&request) {
                 Ok(accepted) => accepted,
                 Err(refused) => {
-                    let _ = answer.send(&message_bytes(&refused)).await;
+                    let said = remote.kept_by(&link.peer(), &request).await;
+                    let said = said.unwrap_or(*refused);
+                    let _ = answer.send(&message_bytes(&said)).await;
                     answer.end().await;
                     return;
                 }
             };
+            // What the user writes in a document is remembered, as what another machine kept of
+            // them is: its answer may be lost, and both ways it is one request.
+            if let Some(write) = kept_write(&request)
+                && crate::documents_away::is_document_s(&write)
+            {
+                let said = remote.once(&link.peer(), write, false).await;
+                let _ = answer.send(&message_bytes(&said)).await;
+                answer.end().await;
+                return;
+            }
             // A tunnel is held open by its request, which its own module serves.
             if accepted.method.starts_with("tunnel.") {
                 crate::tunnel::serve(&remote, &link, accepted, &mut answer, &from).await;
@@ -4939,11 +5012,13 @@ fn kept_write(request: &Value) -> Option<flottille_link::Request> {
 /// What the user writes to a machine that is off (a message) waits here and is sent once it is
 /// back; anything else it sends there is refused. `true` when a watch the
 /// other machine answered ended with its link: the connection is to end, so that its client
-/// resumes it after the last event it saw.
+/// resumes it after the last event it saw. `alone`: its device keeps it too and may bring it itself, so
+/// that it waits here as it is, never made one with another.
 pub(crate) async fn forward(
     daemon: Arc<Daemon>,
     request: Value,
     out: tokio::sync::mpsc::Sender<flottille_core::protocol::Message>,
+    alone: bool,
 ) -> bool {
     use flottille_core::protocol::Message as Answer;
     let id = request["id"].as_str().map(str::to_owned);
@@ -5036,7 +5111,7 @@ pub(crate) async fn forward(
             let kept = crate::timings::spawn_blocking(move || {
                 crate::documents_away::may_wait(&keeping, &key, &name, &kept)
                     .map_err(|why| (flottille_protocol::code::NOT_FOUND, why))?;
-                crate::across::keep_write(&keeping, &key, &name, kept)
+                crate::across::keep_write(&keeping, &key, &name, kept, alone)
                     .map_err(|why| ("unavailable", why))
             });
             let waits = match kept.await {

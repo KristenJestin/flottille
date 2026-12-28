@@ -170,7 +170,17 @@ fun FlottilleApp(
                 joining = true
                 settings = false
                 updating = false
-                Drafts(context).clear()
+                val drafts = Drafts(context)
+                drafts.typed().forEach { setAside(phone, drafts, it, "This phone was removed from your hub before it was sent.") }
+                drafts.clear()
+            }
+        }
+        // What was typed in a document of a machine that is no longer the user's goes nowhere.
+        val machines = view.machines.map { it.name }
+        LaunchedEffect(view.joined, machines) {
+            if (view.joined) {
+                val drafts = Drafts(context)
+                drafts.typed().filter { it.machine !in machines }.forEach { setAside(phone, drafts, it, "${it.machine} is no longer one of your machines.") }
             }
         }
         // What of a share could not be taken is said once, as the other results are.
@@ -322,6 +332,7 @@ fun FlottilleApp(
                     if (updates != null) UpdatePage(updates, view.machines, onBack = { updating = false })
                 }
             }
+            AsideSheet(phone, view.asides, onToast = { toast = Toast(it) }, onDone = { toast = Toast(it, failed = false) })
             // A result, as a toast: it comes in and goes out, and goes by itself.
             Message(
                 toast?.words,

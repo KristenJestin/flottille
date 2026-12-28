@@ -892,8 +892,10 @@ to update rather than refuse each other's frames without saying why.
   (`docs/documents.md`, "Machines are one") has a number of its own. One that could not be served now
   (the store busy, the daemon stopping) and changed nothing is sent again later. An extension's
   command typed as a message (`/review`) is served once it is taken, and is then that machine's to do,
-  a restart included (`docs/extensions.md`, "Composer command", #2559). A message whose pictures
-  travel before it (an upload) cannot
+  a restart included (`docs/extensions.md`, "Composer command", #2559). **A phone** keeps its own: a
+  request of these it sends on its link to one machine for another that is off waits there the same way
+  (`Remote::kept_by`), checked as one of an outbox is: signed by a member that may write, within the
+  thirty days. A message whose pictures travel before it (an upload) cannot
   wait and is refused, as anything else the user sends there is (an answer to a request, a new
   session), with since when. **The close of a session** ("One list of every machine") is kept the
   same way.
@@ -2092,7 +2094,8 @@ library, and nothing of the core.
   is said, and the next one offered.
 - **What an update keeps**: the pairing (the device key opens under the same Keystore key), the
   settings, and the words written and not sent (`Drafts.kt`): a message, the first one of a new session,
-  an answer to a question; not the pictures, nor the quotes. A message's go as Send is tapped, and
+  an answer to a question, a passage of a document (`docs/documents.md`, "On the phone", which says when
+  it goes); not the pictures, nor the quotes. A message's go as Send is tapped, and
   come back only if the machine refuses it or does not answer, the page left meanwhile too; what was left for a month goes, and all of it when the
   phone leaves its hub. A message to a machine that is off is still refused, never queued.
 - **What an installed app holds for ever**: the address of the releases, the tag (`v…`), the APK's name

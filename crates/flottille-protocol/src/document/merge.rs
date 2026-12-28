@@ -2173,6 +2173,26 @@ impl Both {
         self.with(self.handed.clone(), merged.text, open, merged.choices)
     }
 
+    /// What the user wrote of it with `method` and `params` and waits, as its machine will make it. A
+    /// version restored is on that machine alone: it reads as it did until then.
+    pub fn written(mut self, method: &str, params: &Value) -> Both {
+        let text = |key: &str| params[key].as_str();
+        match (method, params["choice"].as_u64()) {
+            ("document.edit", _) => match (text("from"), text("text")) {
+                (Some(from), Some(text)) => self.corrected(from, text),
+                _ => self,
+            },
+            ("document.choose", Some(choice)) if params["take"] == true => {
+                self.took(choice).unwrap_or(self)
+            }
+            ("document.choose", Some(choice)) => {
+                self.choices.retain(|left| left.id != choice);
+                self
+            }
+            _ => self,
+        }
+    }
+
     /// The user takes the other words of the choice `id`; none when it is not there, or its
     /// passage no longer is.
     pub fn took(&self, id: u64) -> Option<Both> {

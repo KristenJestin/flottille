@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod field;
 pub mod merge;
 pub mod reading;
 

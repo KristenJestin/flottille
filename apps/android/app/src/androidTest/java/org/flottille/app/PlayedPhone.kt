@@ -259,10 +259,22 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
     override suspend fun documentVersion(machine: String, document: String, number: Long, against: org.flottille.core.DocumentAgainst): org.flottille.core.DocumentCompared =
         throw PhoneException("no document is handed on the played phone")
 
-    override suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) = Unit
+    override suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) = true
 
     override suspend fun restoreDocument(machine: String, document: String, number: Long): Long =
         throw PhoneException("no document is handed on the played phone")
+
+    override suspend fun correctDocument(machine: String, document: String, title: String, from: String, place: Int, words: String): org.flottille.core.DocumentCorrection =
+        throw PhoneException("no document is handed on the played phone")
+
+    override suspend fun documentTypedIn(machine: String, document: String, from: String): org.flottille.core.DocumentText =
+        throw PhoneException("no document is handed on the played phone")
+
+    override suspend fun correctionSettled(write: Long): org.flottille.core.DocumentSettled = org.flottille.core.DocumentSettled.Saved()
+
+    override suspend fun setWordsAside(title: String, words: String, why: String) = Unit
+
+    override suspend fun letAsideGo(aside: Long) = Unit
 
     override fun isLocal(url: String): Boolean =
         Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)

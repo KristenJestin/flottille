@@ -153,12 +153,24 @@ class RealPhone(
     override suspend fun removeListen(machine: String, listen: Long) = guarded { core.removeListen(machine, listen) }
 
     override suspend fun document(machine: String, document: String): DocumentText =
-        guarded { core.document(machine, document) }.let { read ->
-            DocumentText(
-                read.title, read.author, read.version.toLong(), read.byUser, read.at.toLong(), read.text, read.passages.map { it.toPassage() },
-                read.versions.map { DocumentVersion(it.number.toLong(), it.byUser, it.said, it.at.toLong()) }, read.lastCopy,
-            )
+        guarded { core.document(machine, document) }.toText()
+
+    override suspend fun documentTypedIn(machine: String, document: String, from: String): DocumentText =
+        guarded { core.documentTypedIn(machine, document, from) }.toText()
+
+    override suspend fun correctDocument(machine: String, document: String, title: String, from: String, place: Int, words: String): DocumentCorrection =
+        guarded { core.correctDocument(machine, document, title, from, place, words) }.let { DocumentCorrection(it.write.toLong(), it.text?.toText()) }
+
+    override suspend fun correctionSettled(write: Long): DocumentSettled =
+        when (val settled = guarded { core.correctionSettled(write) }) {
+            is org.flottille.core.ffi.DocumentSettled.Saved -> DocumentSettled.Saved(settled.notices)
+            is org.flottille.core.ffi.DocumentSettled.Waits -> DocumentSettled.Waits
+            is org.flottille.core.ffi.DocumentSettled.Aside -> DocumentSettled.Aside
         }
+
+    override suspend fun setWordsAside(title: String, words: String, why: String) = guarded { core.setWordsAside(title, words, why) }
+
+    override suspend fun letAsideGo(aside: Long) = guarded { core.letAsideGo(aside) }
 
     override suspend fun documentVersion(machine: String, document: String, number: Long, against: DocumentAgainst): DocumentCompared {
         val other = when (against) {
@@ -171,10 +183,10 @@ class RealPhone(
         }
     }
 
-    override suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) =
+    override suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean): Boolean =
         guarded { core.choosePassage(machine, document, choice, take) }
 
-    override suspend fun restoreDocument(machine: String, document: String, number: Long): Long =
+    override suspend fun restoreDocument(machine: String, document: String, number: Long): Long? =
         guarded { core.restoreDocument(machine, document, number) }
 
     override suspend fun reply(machine: String, bot: String, text: String, delivery: String) =
@@ -323,6 +335,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
         members = members.map { Member(it.name, it.role, it.icon, it.colour, it.you, it.addedBy) },
         said = said,
+        asides = asides.map { DocumentAside(it.id.toLong(), it.title, it.why, it.words) },
         conversation = conversation?.let { page ->
             Conversation(
                 machine = page.machine,
@@ -399,6 +412,12 @@ private fun org.flottille.core.ffi.DocumentPassage.toPassage() = DocumentPassage
     kind, level.toInt(), mark, markdown, words.map { it.toWords() },
     rows.map { row -> DocumentRow(row.cells.map { cell -> cell.map { it.toWords() } }, row.change) }, change, goesOn, more, widest, mine,
     choices.map { DocumentChoice(it.id.toLong(), it.said, it.other.map { piece -> DocumentPiece(piece.markdown, piece.level.toInt(), piece.mark) }, it.take, it.kept, it.taken) },
+    corrected, place.toInt(), written,
+)
+
+private fun org.flottille.core.ffi.DocumentText.toText() = DocumentText(
+    title, author, version.toLong(), byUser, at.toLong(), text, passages.map { it.toPassage() },
+    versions.map { DocumentVersion(it.number.toLong(), it.byUser, it.said, it.at.toLong()) }, lastCopy,
 )
 
 private fun org.flottille.core.ffi.DocumentWords.toWords() = DocumentWords(words, change)

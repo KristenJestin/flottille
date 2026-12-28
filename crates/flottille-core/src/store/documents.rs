@@ -44,6 +44,9 @@ pub struct TakenWrite {
     pub params: Value,
     /// The mark of the first copy that has it.
     pub mark: u64,
+    /// The number of its request; empty for one kept before this was.
+    #[serde(default)]
+    pub nonce: String,
 }
 
 fn copy_row(row: &rusqlite::Row) -> rusqlite::Result<DocumentCopy> {
@@ -555,6 +558,7 @@ mod tests {
             method: "document.edit".into(),
             params: serde_json::json!({"document": "d1"}),
             mark,
+            nonce: String::new(),
         };
         for mark in [4, 5, 6] {
             store

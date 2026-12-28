@@ -3,12 +3,21 @@ package org.flottille.app
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.filterToOne
 import androidx.compose.ui.test.getBoundsInRoot
@@ -21,14 +30,22 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
+import org.flottille.app.ui.Palette
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Document
 import org.flottille.core.DocumentAgainst
+import org.flottille.core.DocumentAside
 import org.flottille.core.DocumentCard
 import org.flottille.core.DocumentChoice
 import org.flottille.core.DocumentCompared
@@ -44,6 +61,7 @@ import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 import org.flottille.core.Quote
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -52,6 +70,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The documents a bot hands, on the phone (#2555, `docs/documents.md`, "On the phone"). */
 @RunWith(RobolectricTestRunner::class)
@@ -67,10 +86,10 @@ class DocumentsTest {
     private val week = DocumentText(
         "The week", "Ada", 2, byUser = false, at = now - 300_000, text = "# The week\n\nEleven **merged**.\n",
         passages = listOf(
-            DocumentPassage("title", 1, markdown = "# The week"),
-            DocumentPassage("text", markdown = "Eleven **merged**."),
+            DocumentPassage("title", 1, markdown = "# The week", corrected = true, written = "The week"),
+            DocumentPassage("text", markdown = "Eleven **merged**.", corrected = true, place = 1, written = "Eleven **merged**."),
             DocumentPassage("table", markdown = "| Project | Merged |\n|---|---|\n| app | 8 |"),
-            DocumentPassage("text", markdown = "We keep it.", mine = true, choices = listOf(choice)),
+            DocumentPassage("text", markdown = "We keep it.", mine = true, choices = listOf(choice), corrected = true, place = 4, written = "We keep it."),
         ),
         versions = listOf(DocumentVersion(1, false, "First version", now - 900_000), DocumentVersion(2, false, "Numbers added", now - 300_000)),
     )
@@ -114,9 +133,13 @@ class DocumentsTest {
         return phone
     }
 
+    private lateinit var back: OnBackPressedDispatcher
+    private var shows by mutableStateOf(true)
+
     private fun start(phone: FakePhone): FakePhone {
         rule.setContent {
-            FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = SessionKey("laptop", "b1"))
+            back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            if (shows) FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = SessionKey("laptop", "b1"))
         }
         rule.waitForIdle()
         return phone
@@ -130,6 +153,34 @@ class DocumentsTest {
     private fun says(tag: String, text: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).assertTextContains(text)
 
     private fun toasted(text: String) = rule.onNodeWithTag("toast").assertExists().also { rule.onNodeWithText(text).assertExists() }
+
+    /** What went well is said, and not in the red of a failure (#2570). */
+    private fun done(words: String) = rule.assertToast(words, if (dark()) Palette.Dark else Palette.Light, failed = false)
+
+    private fun dark() = RuntimeEnvironment.getApplication().resources.configuration.isNightModeActive
+
+    private fun type(words: String) {
+        rule.onNodeWithTag("passage-field").performTextReplacement(words)
+        rule.waitForIdle()
+    }
+
+    /** Typed at an earlier run of the app. */
+    private fun typed(typed: Typed) {
+        drafts().open(typed)
+        drafts().type(typed)
+    }
+
+    private fun changed(phone: FakePhone, version: Long) {
+        rule.runOnIdle {
+            phone.state.value = phone.state.value.let { view ->
+                val page = view.conversation!!
+                view.copy(conversation = page.copy(documents = page.documents.map { if (it.id == "d1") it.copy(version = version, at = now) else it }))
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    private fun drafts() = Drafts(RuntimeEnvironment.getApplication())
 
     private fun passage(text: String) = rule.onAllNodesWithTag("passage").filterToOne(hasText(text, substring = true))
 
@@ -155,9 +206,9 @@ class DocumentsTest {
         says("document-version", "Version 2")
         // No mark of its Markdown is left.
         passage("Eleven merged.").assertIsDisplayed()
-        // It is not corrected here yet, and says so.
-        passage("Eleven merged.").performClick()
-        toasted(CORRECTED_IN_WINDOW)
+        // A table is not corrected here, and says so.
+        passage("Project").performClick()
+        done(TABLE_IN_WINDOW)
 
         // Its versions: the last says what it changed, the first what it said.
         tap("document-versions")
@@ -175,7 +226,7 @@ class DocumentsTest {
         // That one put back is a new one.
         tap("document-restore")
         assertEquals(listOf(1L), phone.restored)
-        toasted("Version 1 is back, as version 3")
+        done("Version 1 is back, as version 3")
         rule.onNodeWithTag("document-compared").assertDoesNotExist()
         tap("document-back")
         rule.onNodeWithTag("document-page").assertDoesNotExist()
@@ -205,7 +256,7 @@ class DocumentsTest {
 
         tap("choice-take:4")
         assertEquals(listOf(4L to true), phone.chosen)
-        toasted("Ada's is in; yours is kept in version 2")
+        done("Ada's is in; yours is kept in version 2")
         rule.onNodeWithTag("choice:4").assertDoesNotExist()
         passage("I suggest dropping it.").assertIsDisplayed()
     }
@@ -216,7 +267,7 @@ class DocumentsTest {
         tap("document-open:d1")
         tap("choice-keep:4")
         assertEquals(listOf(4L to false), phone.chosen)
-        toasted("Yours stays; Ada's is kept in version 2")
+        done("Yours stays; Ada's is kept in version 2")
         rule.onNodeWithTag("choice:4").assertDoesNotExist()
         passage("We keep it.").assertIsDisplayed()
     }
@@ -252,11 +303,13 @@ class DocumentsTest {
         rule.onNodeWithTag("document-copy").assertDoesNotExist()
         // Its machine goes while it is read.
         link(phone, MachineState.Offline)
-        says("document-copy", "laptop is offline since 14:15: this is its last copy, from 14:10.")
+        says("document-copy", "laptop is offline since 14:15: this is its last copy, from 14:10. What you correct goes there once it is back.")
         passage("Eleven merged.").assertIsDisplayed()
-        // What both wrote is there to read, and chosen once that machine is back.
-        rule.onNodeWithTag("choice:4").assertIsDisplayed()
-        rule.onNodeWithTag("choice-keep:4").assertDoesNotExist()
+        // What both wrote is there to choose, for when that machine is back.
+        phone.waits = true
+        tap("choice-keep:4")
+        assertEquals(listOf(4L to false), phone.chosen)
+        rule.onNodeWithTag("choice:4").assertDoesNotExist()
         tap("document-versions")
         says("versions-away", "laptop is offline since 14:15, and the versions of this document are there alone.")
         // It is back: the document is its own again.
@@ -276,7 +329,7 @@ class DocumentsTest {
         val phone = start(phone())
         tap("document-open:d1")
         link(phone, MachineState.Offline, hub = "the hub does not answer")
-        says("document-copy", "laptop is not reachable: this is its last copy, from 14:10.")
+        says("document-copy", "laptop is not reachable: this is its last copy, from 14:10. What you correct goes there once it is back.")
     }
 
     /** The empty part of the header, the words said while it loads: a tap there is no tap on what is under. */
@@ -340,6 +393,270 @@ class DocumentsTest {
         assertTrue("it goes there little by little: $before $tops", tops.distinct().size > 4)
     }
 
+    @Test
+    fun a_passage_is_corrected_in_place_and_marked_in_the_margin() {
+        val phone = start(phone())
+        tap("document-open:d1")
+        val at = passage("Eleven merged.").getBoundsInRoot().top.value
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        // Where it stood, its Markdown typed, the caret at its end, the keyboard asked for.
+        val field = rule.onNodeWithTag("passage-field").assertIsFocused().assertTextEquals("Eleven **merged**.")
+        assertEquals(at, field.getBoundsInRoot().top.value, 12f)
+        rule.onNodeWithText("Correcting this passage").assertIsDisplayed()
+
+        // Cancelled, nothing of it stays.
+        type("Nothing.")
+        tap("correct-cancel")
+        rule.onNodeWithTag("passage-field").assertDoesNotExist()
+        rule.onNodeWithTag("correct-bar").assertDoesNotExist()
+        passage("Eleven merged.").assertIsDisplayed()
+        assertNull(drafts().typed("laptop", "d1"))
+
+        val settling = CompletableDeferred<Unit>()
+        phone.settling = settling
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        type("Twelve merged.")
+        tap("correct-done")
+        assertEquals(listOf(FakePhone.Corrected("d1", "The week", week.text, 1, "Twelve merged.")), phone.corrections)
+        rule.onNodeWithTag("passage-field").assertDoesNotExist()
+        passage("Twelve merged.").assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "You corrected this"))
+        says("document-saved", "Saving…")
+        rule.mainClock.autoAdvance = false
+        rule.runOnUiThread { settling.complete(Unit) }
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(600)
+        says("document-saved", "Saved")
+        rule.mainClock.autoAdvance = true
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag("document-saved", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+        assertNull(drafts().typed("laptop", "d1"))
+    }
+
+    /** Back closes the field, with what is typed in it, then the document; the arrow does both. */
+    @Test
+    fun back_closes_the_field_first_and_loses_nothing() {
+        val phone = start(phone())
+        tap("document-open:d1")
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        type("Twelve merged.")
+        rule.runOnUiThread { back.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("document-page").assertIsDisplayed()
+        assertEquals("Twelve merged.", phone.corrections.single().words)
+        passage("Twelve merged.").performClick()
+        rule.waitForIdle()
+        type("Thirteen merged.")
+        tap("document-back")
+        rule.onNodeWithTag("document-page").assertDoesNotExist()
+        assertEquals("Thirteen merged.", phone.corrections.last().words)
+        // Typed as it was, it is no correction.
+        tap("document-open:d1")
+        passage("Thirteen merged.").performClick()
+        rule.waitForIdle()
+        tap("correct-done")
+        assertEquals(2, phone.corrections.size)
+    }
+
+    @Test
+    fun what_was_typed_is_there_after_the_app_was_killed_and_goes_once_linked() {
+        // Typed in the text of before, which the bot changed since.
+        val former = week.copy(text = "# The week\n\nTen merged.\n", passages = listOf(DocumentPassage("text", markdown = "Ten merged.", corrected = true, place = 1, written = "Ten merged.")))
+        typed(Typed("laptop", "b1", "d1", "The week", former.text, 1, "Ten merged, and mine."))
+        val phone = phone()
+        phone.former[former.text] = former
+        start(phone)
+        tap("document-open:d1")
+        rule.onNodeWithTag("passage-field").assertTextEquals("Ten merged, and mine.")
+        // Not kept: it is in its field still, and says why.
+        phone.refusals["correctDocument"] = "it cannot be kept on this phone: no space left"
+        tap("correct-done")
+        toasted("Not saved: it cannot be kept on this phone: no space left")
+        rule.onNodeWithTag("passage-field").assertTextEquals("Ten merged, and mine.")
+        assertEquals("Ten merged, and mine.", drafts().typed("laptop", "d1")?.words)
+        phone.refusals.clear()
+        tap("correct-done")
+        assertEquals(FakePhone.Corrected("d1", "The week", former.text, 1, "Ten merged, and mine."), phone.corrections.single())
+        assertNull(drafts().typed("laptop", "d1"))
+        rule.onNodeWithTag("passage-field").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_version_that_comes_while_the_user_types_undoes_nothing() {
+        val phone = start(phone())
+        tap("document-open:d1")
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        type("Twelve")
+        phone.documents["d1"] = week.copy(version = 3, text = "Other.", passages = listOf(DocumentPassage("text", markdown = "Other.", corrected = true, written = "Other.")))
+        changed(phone, 3)
+        rule.onNodeWithTag("passage-field").assertIsFocused().assertTextEquals("Twelve")
+        passage("The week").assertIsDisplayed()
+        // Cancelled, the page is the version that came.
+        tap("correct-cancel")
+        says("document-version", "Version 3")
+        passage("Other.").assertIsDisplayed()
+        rule.onNodeWithText("The week").assertDoesNotExist()
+        assertEquals(emptyList<FakePhone.Corrected>(), phone.corrections)
+
+        // Done, it is written from the text it was typed in, and the page goes on from the version that came.
+        phone.documents["d1"] = week
+        changed(phone, 4)
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        type("Twelve merged.")
+        phone.documents["d1"] = week.copy(version = 3, text = "Other.", passages = listOf(DocumentPassage("text", markdown = "Other.", corrected = true, written = "Other.")))
+        changed(phone, 5)
+        tap("correct-done")
+        assertEquals(week.text, phone.corrections.single().from)
+        says("document-version", "Version 3")
+    }
+
+    @Test
+    fun a_correction_for_a_machine_that_is_off_waits_and_is_said() {
+        val phone = start(phone())
+        tap("document-open:d1")
+        link(phone, MachineState.Offline)
+        phone.waits = true
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        type("Twelve merged.")
+        tap("correct-done")
+        says("document-copy", "laptop is offline since 14:15: this is its last copy, from 14:10. What you correct goes there once it is back.")
+        passage("Twelve merged.").assertIsDisplayed()
+        rule.onNodeWithTag("document-saved", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("toast").assertDoesNotExist()
+        // Said online, and silent all the same.
+        link(phone, MachineState.Online)
+        passage("Twelve merged.").performClick()
+        rule.waitForIdle()
+        type("Thirteen merged.")
+        tap("correct-done")
+        toasted("Not saved yet: it is kept on this phone, and sent again")
+    }
+
+    @Test
+    fun words_no_machine_takes_are_said_until_the_user_lets_them_go() {
+        val phone = start(phone())
+        tap("document-open:d1")
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        type("Twelve merged.")
+        // Removed on its machine while it is typed.
+        phone.documents.clear()
+        rule.runOnIdle { phone.state.value = phone.state.value.let { it.copy(conversation = it.conversation!!.copy(documents = emptyList())) } }
+        rule.waitForIdle()
+        rule.onNodeWithTag("document-page").assertDoesNotExist()
+        says("aside-why", "What you wrote in “The week”. This document was removed.")
+        says("aside-words", "Twelve merged.")
+        assertEquals(1, phone.state.value.asides.size)
+        assertNull(drafts().typed("laptop", "d1"))
+        tap("aside-copy")
+        assertEquals("Twelve merged.", clipboard())
+        tap("aside-go")
+        rule.onNodeWithTag("aside-sheet").assertDoesNotExist()
+        assertEquals(emptyList<DocumentAside>(), phone.state.value.asides)
+    }
+
+    @Test
+    fun words_typed_as_the_phone_leaves_its_hub_are_said() {
+        typed(Typed("laptop", "b1", "d1", "The week", week.text, 1, "Twelve merged."))
+        typed(Typed("server", "b2", "d3", "Notes", "One.\n", 0, "Two."))
+        val phone = start(phone())
+        // The server is none of the user's machines any more.
+        says("aside-why", "What you wrote in “Notes”. server is no longer one of your machines.")
+        tap("aside-go")
+        rule.runOnIdle { phone.state.value = PhoneView(asides = phone.state.value.asides) }
+        rule.waitForIdle()
+        says("aside-words", "Twelve merged.")
+        assertEquals(emptyList<Typed>(), drafts().typed())
+    }
+
+    /** The page reads again while the text a draft was typed in is: the draft is placed all the same, and is never erased. */
+    @Test
+    fun a_draft_is_placed_though_the_document_changes_as_it_is() {
+        val former = week.copy(text = "Before.", passages = listOf(DocumentPassage("text", markdown = "Before.", corrected = true, written = "Before.")))
+        typed(Typed("laptop", "b1", "d1", "The week", former.text, 0, "Before, mine."))
+        val phone = phone()
+        phone.former[former.text] = former
+        val held = CompletableDeferred<Unit>()
+        phone.typedInHeld = held
+        start(phone)
+        tap("document-open:d1")
+        changed(phone, 3)
+        assertEquals("the first was let go", 2, phone.typedInAsked)
+        assertEquals("Before, mine.", drafts().typed("laptop", "d1")?.words)
+        held.complete(Unit)
+        rule.waitForIdle()
+        rule.onNodeWithTag("passage-field").assertTextEquals("Before, mine.")
+    }
+
+    /** What is typed is a draft once the user pauses, and as the page goes; the text it is typed in, once, as the field opens. */
+    @Test
+    fun what_is_typed_is_a_draft_once_the_user_pauses_and_as_the_page_goes() {
+        val phone = start(phone())
+        tap("document-open:d1")
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        assertNull("nothing is typed yet", drafts().typed("laptop", "d1"))
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithTag("passage-field").performTextReplacement("Twelve")
+        rule.mainClock.advanceTimeBy(100)
+        assertNull(drafts().typed("laptop", "d1"))
+        rule.mainClock.advanceTimeBy(400)
+        assertEquals("Twelve" to week.text, drafts().typed("laptop", "d1")?.let { it.words to it.from })
+        // Another page takes its place before the pause ends.
+        rule.onNodeWithTag("passage-field").performTextReplacement("Twelve merged.")
+        rule.runOnUiThread { shows = false }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertEquals("Twelve merged.", drafts().typed("laptop", "d1")?.words)
+        assertEquals(emptyList<FakePhone.Corrected>(), phone.corrections)
+    }
+
+    /** The line typed, Cancel and Done stay over the keyboard, with the largest text too. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(fontScale = 2f)
+    fun the_keyboard_hides_neither_the_line_typed_nor_the_buttons() {
+        lateinit var view: android.view.View
+        val long = (1..40).joinToString(" ") { "Sentence number $it of a long passage." }
+        val passages = List(12) { DocumentPassage("text", markdown = "Passage $it.", corrected = true, place = it, written = "Passage $it.") } +
+            DocumentPassage("text", markdown = long, corrected = true, place = 12, written = long)
+        val phone = phone(document = week.copy(passages = passages))
+        rule.setContent {
+            view = androidx.compose.ui.platform.LocalView.current
+            FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = SessionKey("laptop", "b1"))
+        }
+        rule.waitForIdle()
+        tap("document-open:d1")
+        rule.onNodeWithTag("document-text").performScrollToIndex(12)
+        rule.waitForIdle()
+        passage("Sentence number 1 of").performClick()
+        rule.waitForIdle()
+        val high = with(rule.density) { 320.dp.toPx() }.toInt()
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, high))
+            .setVisible(WindowInsetsCompat.Type.ime(), true)
+            .build()
+        rule.runOnUiThread { ViewCompat.dispatchApplyWindowInsets(view, insets) }
+        rule.waitForIdle()
+
+        val field = rule.onNodeWithTag("passage-field").fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        field.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        val caret = layouts.single().getCursorRect(field.config[SemanticsProperties.TextSelectionRange].end)
+        val list = rule.onNodeWithTag("document-text").fetchSemanticsNode().boundsInRoot
+        val line = field.positionInRoot.y + caret.bottom
+        assertTrue("the line at $line in $list", line <= list.bottom + 1f && line > list.top)
+        val page = rule.onNodeWithTag("document-page").fetchSemanticsNode().boundsInRoot
+        for (tag in listOf("correct-cancel", "correct-done")) {
+            val bounds = rule.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("$tag $bounds in $page", bounds.right <= page.right && bounds.bottom <= page.bottom)
+        }
+    }
+
     /** The second tap waits for the document to be read again, which has nothing left to choose. */
     @Test
     fun keep_then_take_at_once_is_one_choice() {
@@ -350,7 +667,7 @@ class DocumentsTest {
         tap("choice-keep:4")
         tap("choice-take:4")
         assertEquals(listOf(4L to false), phone.chosen)
-        toasted("Yours stays; Ada's is kept in version 2")
+        done("Yours stays; Ada's is kept in version 2")
         held.complete(Unit)
         rule.waitForIdle()
         rule.onNodeWithTag("choice:4").assertDoesNotExist()
@@ -410,6 +727,7 @@ class DocumentsTest {
         says("passage-words", "Eleven merged.")
         tap("passage-copy")
         assertEquals("Eleven merged.", clipboard())
+        done(COPIED)
         hold("Eleven merged.")
         tap("passage-quote")
         rule.onNodeWithTag("document-page").assertDoesNotExist()
@@ -444,6 +762,9 @@ class DocumentsTest {
         tap("document-compare-close")
         rule.onNodeWithTag("choice:4").assertIsDisplayed()
         rule.onNodeWithTag("choice-keep:4").assertDoesNotExist()
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("passage-field").assertDoesNotExist()
         hold("Eleven merged.")
         rule.onNodeWithTag("passage-quote").assertDoesNotExist()
         rule.onNodeWithTag("passage-copy").assertIsDisplayed()

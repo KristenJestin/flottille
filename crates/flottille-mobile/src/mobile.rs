@@ -129,7 +129,8 @@ const GONE: [&str; 3] = [
 ];
 /// Why a message whose words alone do not fit one frame of the link is refused: its pictures go in
 /// chunks, its words cannot.
-const TOO_BIG: &str = "this message is too big for the link: its words take 1 MiB at most";
+pub(crate) const TOO_BIG: &str =
+    "this message is too big for the link: its words take 1 MiB at most";
 /// A `before` past every event: the daemon then gives the latest page.
 const LATEST: u64 = i64::MAX as u64;
 
@@ -179,6 +180,7 @@ pub(crate) struct State {
     /// The notices handled, the oldest first, each its runner's machine key (`machine_id`) and its
     /// number: one sent again is dropped.
     noticed: VecDeque<(String, u64)>,
+    pub(crate) corrections: crate::corrections::Corrections,
 }
 
 impl Core {
@@ -326,6 +328,11 @@ impl Core {
         if let Some(lost) = lost {
             view.say(lost);
         }
+        let (corrections, unread) = crate::corrections::Corrections::read(&folder);
+        if let Some(unread) = unread {
+            view.say(unread);
+        }
+        view.asides(corrections.asides());
         let inner = Arc::new(Inner {
             folder,
             sealed,
@@ -340,6 +347,7 @@ impl Core {
                 dialling: None,
                 seen,
                 noticed,
+                corrections,
             }),
             ids: AtomicU64::new(1),
             connections: AtomicU64::new(1),
@@ -460,6 +468,7 @@ impl Core {
                 state.device = None;
                 state.key = None;
                 state.view.removed();
+                state.corrections_left(true);
                 drop(state);
                 drop(ended);
                 forgotten.map_err(|error| MobileError::new(format!("this device's files: {error}")))
@@ -1231,6 +1240,7 @@ impl Inner {
         state.device = Some(device);
         state.key = Some(Arc::new(key));
         state.endpoint = Arc::new(endpoint);
+        state.corrections_left(false);
         drop(state);
         drop(ended);
         Ok(())
@@ -1242,7 +1252,7 @@ impl Inner {
         }
     }
 
-    fn key(&self) -> Result<Arc<DeviceKey>, MobileError> {
+    pub(crate) fn key(&self) -> Result<Arc<DeviceKey>, MobileError> {
         self.state()
             .key
             .clone()
@@ -1266,6 +1276,7 @@ impl Inner {
                     state.view.forget(name);
                 }
                 state.view.members(&members, &own);
+                state.corrections_left(members.get(&own).is_none());
                 drop(state);
                 if let Err(error) = write_json(&self.folder.join(HUB_FILE), &kept) {
                     self.state().view.say(error.to_string());
@@ -1310,7 +1321,7 @@ impl Inner {
     }
 
     /// The runners of the list, by name, with their machine keys.
-    fn runners(state: &State) -> Vec<(String, PublicKey)> {
+    pub(crate) fn runners(state: &State) -> Vec<(String, PublicKey)> {
         let (Some(device), Some(key)) = (&state.device, &state.key) else {
             return Vec::new();
         };
@@ -1349,6 +1360,10 @@ impl Inner {
         }
     }
 
+    pub(crate) fn request_id(&self) -> String {
+        self.ids.fetch_add(1, Ordering::Relaxed).to_string()
+    }
+
     /// The link to `machine`, or why there is none.
     pub(crate) fn link_of(&self, machine: &str) -> Result<Link, MobileError> {
         let mut state = self.state();
@@ -1385,7 +1400,7 @@ impl Inner {
         params: Value,
     ) -> Result<flottille_link::Answers, MobileError> {
         let key = self.key()?;
-        let id = self.ids.fetch_add(1, Ordering::Relaxed).to_string();
+        let id = self.request_id();
         let request = Request::sign(&key, &id, machine, method, &params, SystemTime::now())
             .map_err(|error| MobileError::new(error.to_string()))?;
         let request = serde_json::to_value(&request).expect("a request is JSON");
@@ -2174,6 +2189,8 @@ async fn keep_linked(inner: Arc<Inner>, name: String, machine: PublicKey) {
         match link::dial(&endpoint, machine, &name).await {
             Ok(linked) => {
                 inner.online(&name, machine, Some(linked.clone()), PeerState::Online, "");
+                // What the user wrote there, and what this machine may keep for another.
+                inner.send_corrections();
                 if !loaded {
                     loaded = inner.load(&name, &linked).await.is_ok();
                 }
@@ -2333,7 +2350,7 @@ fn keep_seen(folder: &Path, seen: &BTreeMap<String, u64>) {
 }
 
 /// A machine key as `seen.json` names it: its bytes in hexadecimal.
-fn machine_id(key: &PublicKey) -> String {
+pub(crate) fn machine_id(key: &PublicKey) -> String {
     key.as_bytes()
         .iter()
         .map(|byte| format!("{byte:02x}"))

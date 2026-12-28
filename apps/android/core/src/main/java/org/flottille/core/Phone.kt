@@ -383,7 +383,29 @@ data class DocumentPassage(
     val widest: String = "",
     val mine: Boolean = false,
     val choices: List<DocumentChoice> = emptyList(),
+    /** Whether it is corrected here (a table is not): [written] is what is typed of it, [place] where it is in the text. */
+    val corrected: Boolean = false,
+    val place: Int = 0,
+    val written: String = "",
 )
+
+/** A passage corrected: [write] names it, 0 when it changed nothing; [text] is the document with it. */
+data class DocumentCorrection(val write: Long, val text: DocumentText?)
+
+/** What became of a correction. */
+sealed interface DocumentSettled {
+    /** Its machine has it; [notices] is what it says besides. */
+    data class Saved(val notices: List<String> = emptyList()) : DocumentSettled
+
+    /** Its machine does not answer: kept on the phone, it goes there once it does. */
+    data object Waits : DocumentSettled
+
+    /** No machine takes it: its words are in [PhoneView.asides]. */
+    data object Aside : DocumentSettled
+}
+
+/** Words the user wrote in the document [title] that no machine took, and [why]: shown until they let them go. */
+data class DocumentAside(val id: Long, val title: String, val why: String, val words: String)
 
 /** A passage of the other words of a choice: its [mark] and its [markdown], under [level] items. */
 data class DocumentPiece(val markdown: String, val level: Int = 0, val mark: String = "")
@@ -624,6 +646,8 @@ data class PhoneView(
     val workspaces: List<WorkspaceState> = emptyList(),
     val members: List<Member> = emptyList(),
     val said: List<String> = emptyList(),
+    /** What the user wrote in documents and no machine took, the first set aside first. */
+    val asides: List<DocumentAside> = emptyList(),
     /** The conversation the page on screen follows, none when no page is. */
     val conversation: Conversation? = null,
     /** What waits for the user's Allow or Deny, and the questions that wait for an answer. */
@@ -727,10 +751,28 @@ interface Phone {
     suspend fun documentVersion(machine: String, document: String, number: Long, against: DocumentAgainst): DocumentCompared
 
     /** Takes the other words of the passage [choice] both wrote ([take]), or keeps the user's. */
-    suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean)
+    suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean): Boolean
 
-    /** Puts the version [number] of a document back: the number of the new version. */
-    suspend fun restoreDocument(machine: String, document: String, number: Long): Long
+    /** Puts the version [number] of a document back: the number of the new version, 0 when its machine does not say it, null while it waits for that machine. */
+    suspend fun restoreDocument(machine: String, document: String, number: Long): Long?
+
+    /**
+     * The user made [words] of the passage [place] of [from], the text they read of the document [title]:
+     * kept on the phone as this returns, then sent to its machine whatever page is open.
+     */
+    suspend fun correctDocument(machine: String, document: String, title: String, from: String, place: Int, words: String): DocumentCorrection
+
+    /** The document as it said [from], the text a passage typed before the app went is written in. */
+    suspend fun documentTypedIn(machine: String, document: String, from: String): DocumentText
+
+    /** What became of the correction [write], once it is known. */
+    suspend fun correctionSettled(write: Long): DocumentSettled
+
+    /** [words] typed in the document [title] and not saved, which nothing takes any more: among [PhoneView.asides]. */
+    suspend fun setWordsAside(title: String, words: String, why: String)
+
+    /** The user let the words [aside] go. */
+    suspend fun letAsideGo(aside: Long)
 
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)

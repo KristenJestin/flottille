@@ -8,8 +8,8 @@ and keeps, each version of it kept too (#2248, decided with the maintainer on a 
 **Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
 the documents of the user's other machines; in the window (#2424, #2418, #2578) the card, the
 document read and corrected beside its conversation, its versions, the last copy of one whose machine
-is off; and on the phone (#2555) all of it read, chosen and shared. **Not yet**: Share and the search
-in the window; a passage corrected on the phone.
+is off; and on the phone (#2555, #2569) all of it read, corrected, chosen and shared. **Not yet**: in
+the window, Share and the search.
 
 ## Where it is
 
@@ -123,6 +123,11 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
     a correction does not go over what was written since, and a choice or a version restored is not
     said to be dropped.
   - Its removal, and the older versions, are asked there: refused until that machine is back.
+- **What a phone writes** is served once too, by the same memory (`served_writes`), whoever brings it.
+  A phone holds no outbox of a daemon's: what it writes for a machine that is off, another machine
+  takes from it on its own link and keeps as what is written there, each correction as it is: the
+  phone may bring it itself, under its own number, so it is never made one with another. One refused
+  is refused again with the same words, whichever way it comes.
 - **A correction dropped is never lost**: its document was removed there meanwhile, that machine did
   not link for 30 days, or refused it. Its text is left as a Markdown file in Flottille's data
   (`$XDG_DATA_HOME/flottille/corrections/`, the user's only), and the notice names the document and
@@ -220,12 +225,33 @@ As the maintainer validated it on a prototype (2026-12-27).
   newest of the copies the user's other machines keep and of what it read itself, held in memory
   alone, and says from when it is and what is known of the machine (`laptop is offline since
   14:05`; when the phone is the one cut from its hub, that it is not reachable, no more). The
-  versions, what is left to choose and Restore wait for that machine.
+  older versions are on that machine alone. What the user corrects, chooses or puts back meanwhile
+  waits for it.
 - **The rail** of a bot has Documents, as the window's, once its machine listed them; a session's
   are under its agents.
-- **Not corrected there yet**: a tap on a passage says that it is corrected in the window.
+- **A passage is corrected in place**: a tap opens its field where it stood, its Markdown typed
+  without what stands before it (an item's mark, a title's `#`, the indentation); a quote, code and a
+  task are their Markdown. **Cancel** and **Done** are over the keyboard. Back, the page's arrow, the
+  versions, Share and a tap on another passage are Done too. Emptied, the passage is taken out. The
+  header says `Saving…`, then `Saved`. A table is corrected in the window, as a tap on it says.
+- **Nothing typed there is lost, nor put back over newer words.** The page keeps the text a field was
+  opened in until it closes, whatever version comes, and the correction is written from that text
+  (`from`). What is typed is a draft of the app's at each pause and as the page goes, as a message is:
+  the field opens again with it, in that text, once the document is. Done, it is in the core's own
+  folder before anything is sent, and the page reads with it at once: the app killed, a link cut or an
+  answer lost only make it wait. It goes to its machine whatever page is open, the first written first.
+- **For a machine that is off** it is also left with another machine of the user's that is linked and
+  takes it, by the way above: it reaches the document whichever of the two sees its machine first. All
+  that waits of one document goes to one machine, in its order; what that one does not take waits on
+  the phone with what follows it. It stays on the phone until the document's machine itself has it,
+  and is a version of its own there. The line of the last copy says that it goes
+  there once it is back.
+- **Words that no machine takes** (the document was removed, its machine refused them or is no longer
+  the user's, the phone was removed from the hub), typed or Done, are shown in a sheet with the
+  reason, to copy, at each start until the user lets them go. A choice or a version put back that
+  waited and is refused is said, with the reason.
 
-What is merged, compared and cut in passages is `flottille_protocol::document`, one code for the
+What is merged, compared, cut in passages and typed of one is `flottille_protocol::document`, one code for the
 daemon, the window and the phone's core.
 
 ## Bounds

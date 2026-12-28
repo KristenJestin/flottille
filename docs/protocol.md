@@ -4547,7 +4547,8 @@ otherwise. `choices`, of the last version alone: `[{"id", "at", "mine", "other",
 wrote each: `id` its number, never given twice in a document, `at` its place among the text's
 passages, `mine` the user's words (several passages when they split one), null when they deleted
 it, `other` the other words, null for the passage taken out, `by` whose those are: `agent`, or
-`user` when they come from another client of theirs.
+`user` when they come from another client of theirs. Of a last copy, `holds` besides: the numbers
+(nonces) of the signed requests it reads with, which wait for its machine or are on their way back.
 
 #### `document.history`
 
@@ -4573,6 +4574,10 @@ is left to choose; without it, `text` is what the document says. Answers `{"docu
 looked like a secret, `over` why the document is past its bounds with what both wrote. `refused`
 when the user's own words are past the bounds of `docs/documents.md`. One that waited for its
 machine is always `apart`.
+
+A request a device signed for `document.edit`, `document.choose` or `document.restore` is made once:
+sent again as it was, up to thirty days after, it changes nothing and is answered `{"mark"}`, the
+number of times the document was written, or refused as it was the first time.
 
 #### `document.choose`
 

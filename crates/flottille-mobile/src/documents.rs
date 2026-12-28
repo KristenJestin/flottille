@@ -4,12 +4,14 @@
 
 use std::collections::HashSet;
 
-use flottille_protocol::document::merge::{self, Changed, Kind};
+use flottille_protocol::document::field;
+use flottille_protocol::document::merge::{self, Both, Changed, Choice, Kind};
 use flottille_protocol::document::reading::{self, Body, Change, Compared, Mark, Run};
-use flottille_protocol::document::{Whose, capital, chosen, take_theirs, wrote_meanwhile};
+use flottille_protocol::document::{By, Whose, capital, chosen, take_theirs, wrote_meanwhile};
 use serde_json::{Value, json};
 
 use crate::MobileError;
+use crate::corrections::{self, Write};
 use crate::mobile::{Core, Inner};
 
 /// The card of a version handed in a conversation (`agent.document_handed`).
@@ -119,6 +121,11 @@ pub struct DocumentPassage {
     pub mine: bool,
     /// What both wrote of it.
     pub choices: Vec<DocumentChoice>,
+    /// Whether it is corrected here: a table is not, nor a version read against another.
+    pub corrected: bool,
+    /// Its place in the text, and its words as they are typed (`field`).
+    pub place: u32,
+    pub written: String,
 }
 
 /// Words of a comparison: `change` is `added`, `removed` or empty.
@@ -220,6 +227,28 @@ pub(crate) struct Read {
     pub handed: Option<String>,
 }
 
+/// What a page shows of a document.
+#[derive(Clone, Debug)]
+pub(crate) struct Shown {
+    pub read: Read,
+    /// Its machine does not answer.
+    pub copy: bool,
+    /// The machine that keeps this copy: it reads with what was left with it.
+    pub keeper: Option<String>,
+}
+
+impl Shown {
+    /// With those of `writes`, what waits of it, that it does not read with already.
+    pub fn page(&self, writes: &[Write]) -> DocumentText {
+        let holds = self.read.shown["holds"].as_array().map(Vec::as_slice);
+        let mut writes = writes.to_vec();
+        if let Some(keeper) = &self.keeper {
+            writes.retain(|write| !write.is_in(holds, keeper));
+        }
+        self.read.page(self.copy, &writes)
+    }
+}
+
 impl Read {
     /// When what it says was written.
     fn at(&self) -> u64 {
@@ -228,39 +257,54 @@ impl Read {
             .unwrap_or_default()
     }
 
-    fn page(&self, copy: bool) -> DocumentText {
+    /// How many of the user's writes a copy reads with.
+    fn waiting(&self) -> u64 {
+        let waiting = &self.shown["document"]["waiting"];
+        waiting.as_u64().unwrap_or_default()
+    }
+
+    /// The document as it reads with `writes`, which its machine does not have yet.
+    pub(crate) fn page(&self, copy: bool, writes: &[Write]) -> DocumentText {
         let document = &self.shown["document"];
         let version = &document["version"];
         // A bot has its name; a session's document is its agent's, whatever the session is titled.
         let author = (document["author"].as_str()).filter(|_| document["project"].is_null());
-        let said = text(&self.shown["text"]);
+        let kept = text(&self.shown["text"]);
+        let left = self.shown["choices"].as_array().into_iter().flatten();
+        let left: Vec<Choice> = left
+            .filter_map(|choice| serde_json::from_value(choice.clone()).ok())
+            .collect();
+        let both = Both {
+            handed: self.handed.clone().unwrap_or_default(),
+            text: kept.clone(),
+            numbered: left.iter().map(|choice| choice.id).max().unwrap_or(0),
+            choices: left,
+        };
+        let Both { text, choices, .. } = corrections::with(both, writes);
         let by_user = version["by"] == "user";
         let number = version["number"].as_u64().unwrap_or(1);
-        let mine = (self.handed.iter())
-            .flat_map(|handed| merge::placed(handed, &said))
+        // A copy does not say what was handed: what waits here is the user's all the same.
+        let handed = self.handed.as_ref().unwrap_or(&kept);
+        let mine = merge::placed(handed, &text)
+            .into_iter()
             .filter(|placed| !matches!(placed.change, Changed::Moved(_)))
             .flat_map(|placed| placed.at..placed.at + placed.passages)
             .collect();
-        let left = self.shown["choices"].as_array().into_iter().flatten();
-        let left = left.filter_map(|choice| {
-            let at = choice["at"].as_u64().unwrap_or_default() as usize;
+        let left = choices.iter().map(|choice| Left {
             // One the user deleted is under what stands before its place.
-            let at = at.saturating_sub(usize::from(choice["mine"].is_null()));
-            Some(Left {
-                at,
-                other: text(&choice["other"]),
-                choice: choice_of(choice, author, number, by_user)?,
-            })
+            at: choice.at.saturating_sub(usize::from(choice.mine.is_none())),
+            other: choice.other.clone().unwrap_or_default(),
+            choice: choice_of(choice, author, number, by_user),
         });
         let left = left.collect();
         DocumentText {
-            title: text(&document["title"]),
+            title: self::text(&document["title"]),
             author: author.unwrap_or("The agent").to_owned(),
             version: number,
             by_user,
             at: self.at(),
-            passages: passages(&said, &mine, left),
-            text: said,
+            passages: passages(&text, &mine, left),
+            text,
             versions: versions(&self.history),
             last_copy: copy,
         }
@@ -297,25 +341,20 @@ fn pieces(other: &str, beside: Option<Kind>, head: Option<&str>) -> Vec<Document
 }
 
 /// A passage both wrote of the version `number`, `by_user` or by `author`.
-fn choice_of(
-    choice: &Value,
-    author: Option<&str>,
-    number: u64,
-    by_user: bool,
-) -> Option<DocumentChoice> {
-    let whose = match choice["by"] == "user" {
+fn choice_of(choice: &Choice, author: Option<&str>, number: u64, by_user: bool) -> DocumentChoice {
+    let whose = match choice.by == By::User {
         true => Whose::Elsewhere,
         false => Whose::Agent(author),
     };
     let (kept, taken) = chosen(whose, number, by_user);
-    Some(DocumentChoice {
-        id: choice["id"].as_u64()?,
-        said: wrote_meanwhile(whose, choice["mine"].is_null(), choice["other"].is_null()),
+    DocumentChoice {
+        id: choice.id,
+        said: wrote_meanwhile(whose, choice.mine.is_none(), choice.other.is_none()),
         other: Vec::new(),
         take: take_theirs(whose),
         kept,
         taken,
-    })
+    }
 }
 
 /// The passages of `text` as a page draws them, a table whole: `mine`, those the user corrected,
@@ -357,6 +396,9 @@ fn passages(text: &str, mine: &HashSet<usize>, choices: Vec<Left>) -> Vec<Docume
                     Body::Same(_, ref words) if drawn.kind == Kind::Item => words.clone(),
                     _ => body,
                 },
+                corrected: field::words(said).is_some(),
+                place: at as u32,
+                written: field::words(said).unwrap_or_default(),
                 ..drawn_as(&drawn)
             }),
         }
@@ -602,8 +644,13 @@ impl Inner {
 
     /// The last copy of a document of `machine`, which does not answer: the newest of those the
     /// user's other machines keep and of the one this phone read.
-    async fn copy_of(&self, machine: &str, document: &str) -> Option<Read> {
-        let mut last = self.state().view.document_read(machine, document);
+    async fn copy_of(&self, machine: &str, document: &str) -> Option<Shown> {
+        let read = self.state().view.document_read(machine, document);
+        let mut last = read.map(|read| Shown {
+            read,
+            copy: true,
+            keeper: None,
+        });
         let others = self.state().view.state().machines;
         for other in others.into_iter().filter(|other| other.name != machine) {
             let asked = json!({"document": document});
@@ -616,9 +663,17 @@ impl Inner {
                 handed: None,
             };
             if copy.shown["document"]["machine"] == machine
-                && last.as_ref().is_none_or(|last| last.at() < copy.at())
+                && last.as_ref().is_none_or(|last| {
+                    // Of two of the same version, the one that reads with more of the user's words.
+                    let of = |read: &Read| (read.at(), read.waiting());
+                    of(&last.read) < of(&copy)
+                })
             {
-                last = Some(copy);
+                last = Some(Shown {
+                    read: copy,
+                    copy: true,
+                    keeper: Some(other.name),
+                });
             }
         }
         last
@@ -637,6 +692,9 @@ impl Core {
         let inner = self.inner.clone();
         self.inner
             .on(async move {
+                // Before it is read: one that is taken, or left with the machine whose copy is read,
+                // meanwhile is not gone for a moment.
+                let before = inner.writes_of(&document);
                 let mut read = inner.read_document(&machine, &document).await;
                 // The link is being made (the app comes back, a network changes): it is no machine
                 // that is off, and its last copy is not shown for a moment.
@@ -646,11 +704,15 @@ impl Core {
                 {
                     read = inner.read_document(&machine, &document).await;
                 }
-                let (read, copy) = match read {
+                let shown = match read {
                     Ok(read) => {
                         let mut state = inner.state();
                         state.view.document_was_read(&machine, &document, &read);
-                        (read, false)
+                        Shown {
+                            read,
+                            copy: false,
+                            keeper: None,
+                        }
                     }
                     // Refused by its machine, which answers: there is nothing else to show.
                     Err(why)
@@ -660,12 +722,16 @@ impl Core {
                         return Err(why);
                     }
                     Err(why) => match inner.copy_of(&machine, &document).await {
-                        Some(read) => (read, true),
+                        Some(copy) => copy,
                         None => return Err(why),
                     },
                 };
                 // A long text is compared whole: off the threads of the links.
-                away(move || read.page(copy)).await
+                inner
+                    .state()
+                    .view
+                    .document_is_shown(&machine, &document, &shown);
+                away(move || shown.page(&before)).await
             })
             .await
     }
@@ -729,46 +795,10 @@ impl Core {
             })
             .await
     }
-
-    /// Takes the other words of a passage both wrote, or keeps the user's (`document.choose`).
-    pub async fn choose_passage(
-        &self,
-        machine: String,
-        document: String,
-        choice: u64,
-        take: bool,
-    ) -> Result<(), MobileError> {
-        let asked = json!({"document": document, "choice": choice, "take": take});
-        let inner = self.inner.clone();
-        self.inner
-            .on(async move {
-                let chosen = inner.call(&machine, "document.choose", asked).await;
-                chosen.map(drop)
-            })
-            .await
-    }
-
-    /// Puts the version `number` of a document back (`document.restore`): the number of the new one.
-    pub async fn restore_document(
-        &self,
-        machine: String,
-        document: String,
-        number: u64,
-    ) -> Result<u64, MobileError> {
-        let asked = json!({"document": document, "version": number});
-        let inner = self.inner.clone();
-        self.inner
-            .on(async move {
-                let made = inner.call(&machine, "document.restore", asked).await?;
-                let number = made["document"]["version"]["number"].as_u64();
-                Ok(number.unwrap_or_default())
-            })
-            .await
-    }
 }
 
 /// Runs `work` where it holds no link up.
-async fn away<T: Send + 'static>(
+pub(crate) async fn away<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, MobileError> {
     tokio::task::spawn_blocking(work)
@@ -888,7 +918,7 @@ mod tests {
             history: Value::Null,
             handed: Some("One.\n\nDrop it.\n\nThree.\n".into()),
         };
-        let page = read.page(false);
+        let page = read.page(false, &[]);
         let mine: Vec<bool> = page.passages.iter().map(|one| one.mine).collect();
         assert_eq!(mine, [false, true]);
         let said = |at: usize| -> Vec<(&str, String, &str)> {
@@ -946,7 +976,7 @@ mod tests {
             history: Value::Null,
             handed: None,
         };
-        let page = read.page(false);
+        let page = read.page(false, &[]);
         let mut found = std::collections::BTreeMap::new();
         for choice in page.passages.iter().flat_map(|one| &one.choices) {
             assert_eq!(choice.other.len(), 1, "{choice:?}");
@@ -1019,7 +1049,8 @@ mod tests {
     #[test]
     fn a_choice_of_a_text_with_nothing_left_is_still_shown() {
         let left = json!({"id": 1, "at": 0, "mine": null, "other": "One.", "by": "agent"});
-        let choice = choice_of(&left, None, 2, true).unwrap();
+        let left = serde_json::from_value(left).unwrap();
+        let choice = choice_of(&left, None, 2, true);
         assert_eq!(choice.kept, "Yours stays");
         assert_eq!(choice.said, "You took this out, the agent changed it");
         let found = passages(
