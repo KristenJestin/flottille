@@ -6019,6 +6019,10 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
     shown["stale_days"] = json!(5);
     shown["ceiling"] = json!(120000);
     shown["apart"] = json!(true);
+    shown["account"] = json!("work");
+    shown["accounts"] = json!([
+        {"name": "Default", "active": true, "signed_in": true, "here": true, "used": 100},
+        {"name": "work", "active": false, "signed_in": true, "here": true, "used": null}]);
     shown["models"] = json!({"bot": "opus", "sessions": null, "helpers": "haiku",
         "bot_effort": "high"});
     place.runner.answer("bot.show", json!({"bot": shown}));
@@ -6049,6 +6053,19 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
         "a model left alone is empty"
     );
     assert_eq!(settings.machine, "server", "none named: the machine asked");
+    let accounts: Vec<_> = settings
+        .accounts
+        .iter()
+        .map(|one| (one.name.as_str(), one.detail.as_str(), one.chosen))
+        .collect();
+    assert_eq!(
+        accounts,
+        [
+            ("", "Default · 100% used", false),
+            ("Default", "100% used", false),
+            ("work", "not known yet", true)
+        ]
+    );
 
     // What the user changed, and nothing else.
     phone
@@ -6059,6 +6076,7 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
                 name: Some("Ada Two".to_owned()),
                 all_projects: Some(true),
                 stale_days: Some(7),
+                account: Some("Default".to_owned()),
                 ..BotChanges::default()
             },
         )
@@ -6074,6 +6092,7 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
                 role: Some(String::new()),
                 ceiling: Some(60000),
                 apart: Some(false),
+                account: Some(String::new()),
                 ..BotChanges::default()
             },
         )
@@ -6100,9 +6119,10 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
     assert_eq!(
         sets,
         [
-            json!({"bot": "b1", "name": "Ada Two", "scope": "all", "stale_days": 7}),
+            json!({"bot": "b1", "name": "Ada Two", "scope": "all", "stale_days": 7,
+                "account": "Default"}),
             json!({"bot": "b1", "scope": ["app"], "mode": "ask", "role": "", "ceiling": 60000,
-                "apart": false}),
+                "apart": false, "account": null}),
             json!({"bot": "b1", "show_work": true, "default": true}),
         ]
     );

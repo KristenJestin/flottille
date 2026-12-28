@@ -81,6 +81,7 @@ import org.flottille.app.ui.SwitchRow
 import org.flottille.app.ui.Type
 import org.flottille.core.FaceChange
 import org.flottille.core.Bot
+import org.flottille.core.BotAccount
 import org.flottille.core.BotChanges
 import org.flottille.core.BotSettings
 import org.flottille.core.MemoryEntry
@@ -331,6 +332,10 @@ private class BotForm(val was: BotSettings) {
     var ceiling by mutableLongStateOf(was.ceiling)
     var apart by mutableStateOf(was.apart)
 
+    /** The name of the account chosen, empty for the active one: none while there is nothing to choose. */
+    private val runsOn = was.accounts.firstOrNull { it.chosen }?.name
+    var account by mutableStateOf(runsOn)
+
     /** The face being chosen, when its look is one. */
     var face by mutableStateOf(was.face?.let { FaceDraft(it) })
         private set
@@ -357,6 +362,7 @@ private class BotForm(val was: BotSettings) {
         staleDays = days.takeIf { it != was.staleDays },
         ceiling = ceiling.takeIf { it != was.ceiling },
         apart = apart.takeIf { it != was.apart },
+        account = account.takeIf { it != runsOn },
         face = was.face?.let { had -> face?.look?.takeIf { it != had }?.let { FaceChange(had, it, was.takesParts) } },
     )
 
@@ -373,9 +379,11 @@ private class BotForm(val was: BotSettings) {
                             was.name, was.role, was.mode, was.allProjects, ArrayList(was.scope), was.staleDays, was.ceiling, was.apart,
                             was.botModel, was.botEffort, was.sessionsModel, was.sessionsEffort, was.helpersModel, was.helpersEffort,
                             was.machine, was.face?.kept() ?: arrayListOf<Any>(), was.takesParts,
+                            ArrayList(was.accounts.map { arrayListOf<Any>(it.name, it.title, it.detail, it.chosen) }),
                         ),
                         form.name, form.role, form.mode, form.all, ArrayList(form.scope), form.days, form.ceiling, form.apart,
                         form.face?.let { arrayListOf<Any>(it.look.kept(), ArrayList(it.locked)) } ?: arrayListOf<Any>(),
+                        arrayListOf<Any>().apply { form.account?.let(::add) },
                     )
                 }
             },
@@ -391,6 +399,7 @@ private class BotForm(val was: BotSettings) {
                     apart = kept[8] as Boolean
                     val chosen = kept[9] as List<*>
                     face = if (chosen.isEmpty()) null else FaceDraft(keptLook(chosen[0] as List<*>), words(chosen[1]).toSet())
+                    account = words(kept[10]).firstOrNull()
                 }
             },
         )
@@ -401,14 +410,17 @@ private class BotForm(val was: BotSettings) {
             was[0] as String, was[1] as String, was[2] as String, was[3] as Boolean, words(was[4]), was[5] as Int, was[6] as Long, was[7] as Boolean,
             was[8] as String, was[9] as String, was[10] as String, was[11] as String, was[12] as String, was[13] as String,
             was[14] as String, (was[15] as List<*>).takeIf { it.isNotEmpty() }?.let(::keptLook), was[16] as Boolean,
+            (was[17] as List<*>).map { one -> (one as List<*>).let { BotAccount(it[0] as String, it[1] as String, it[2] as String, it[3] as Boolean) } },
         )
     }
 }
 
+private fun accountSaid(account: BotAccount) = listOf(account.title, account.detail).filter { it.isNotEmpty() }.joinToString(" · ")
+
 /**
  * A bot's settings (`bot.show`, then `bot.set` with what changed), as the window's: its name, its
- * role, its face, its scope, its mode, its tasks' days and its compaction are changed here; another
- * look, its models and its machine are read.
+ * role, its face, its scope, its mode, its account, its tasks' days and its compaction are changed
+ * here; another look, its models and its machine are read.
  */
 @Composable
 private fun BotSettingsSheet(
@@ -535,6 +547,11 @@ private fun BotSettingsSheet(
                         Label("Model of the bot: ${said(settings.botModel, settings.botEffort)}", style = Type.Label)
                         Label("Model of its sessions: ${said(settings.sessionsModel, settings.sessionsEffort)}", style = Type.Label)
                         Label("Model of its helpers: ${said(settings.helpersModel, settings.helpersEffort)}", style = Type.Label)
+                    }
+                }
+                if (settings.accounts.isNotEmpty()) {
+                    Section("Account", "It goes on there at once, or once its turn ended.", Modifier.testTag("bot-settings-account")) {
+                        ChoiceRows(settings.accounts, 1, ::accountSaid, { it.name == asked.account }, { asked.account = it.name }, enabled = enabled)
                     }
                 }
                 Section("Tasks", "A task that does not move wakes it.", Modifier.testTag("bot-settings-stale-days")) {

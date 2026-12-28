@@ -200,7 +200,12 @@ data class BotSettings(
     val face: FaceLook? = null,
     /** Its machine takes a part of a face, and keeps the rest; one of before takes its head, its colour and its mouth together. */
     val takesParts: Boolean = true,
+    /** The accounts it may run on, the active one first: empty while there is nothing to choose. */
+    val accounts: List<BotAccount> = emptyList(),
 )
+
+/** An account a bot may run on: its [name] empty for the active one, whichever it is; [detail] how much of it is used, or why it cannot run a bot. */
+data class BotAccount(val name: String, val title: String, val detail: String, val chosen: Boolean = false)
 
 /** A face given to a bot in the place of the one it [had]: what changed alone is sent, when its machine takes [parts]. */
 data class FaceChange(val had: FaceLook, val look: FaceLook, val parts: Boolean = true)
@@ -218,6 +223,8 @@ data class BotChanges(
     val showWork: Boolean? = null,
     val default: Boolean? = null,
     val face: FaceChange? = null,
+    /** The account it runs on, by its name; empty for the active one. */
+    val account: String? = null,
 )
 
 /** An entry of a bot's own memory: its [kind] (`decision`, `fact`…), [at] when what it records happened. */

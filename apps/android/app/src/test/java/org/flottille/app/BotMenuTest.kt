@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTextInput
 import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.core.Bot
+import org.flottille.core.BotAccount
 import org.flottille.core.BotChanges
 import org.flottille.core.BotSettings
 import org.flottille.core.Conversation
@@ -165,6 +166,33 @@ class BotMenuTest {
         )
         rule.onNodeWithTag("bot-settings").assertDoesNotExist()
         rule.onNodeWithText("Bot saved").assertIsDisplayed()
+    }
+
+    @Test
+    fun settings_choose_the_bot_s_account_among_those_of_its_machine() {
+        val phone = phone()
+        start(phone)
+        choose("settings")
+        // One account: nothing to choose.
+        rule.onNodeWithTag("bot-settings-account").assertDoesNotExist()
+        rule.onNodeWithTag("bot-settings-save").performScrollTo().performClick()
+        rule.waitForIdle()
+
+        phone.botSettings["b1"] = settings.copy(
+            accounts = listOf(
+                BotAccount("", "The active one", "Default · 100% used", chosen = true),
+                BotAccount("Default", "Default", "100% used"),
+                BotAccount("work", "work", "38% used"),
+            ),
+        )
+        choose("settings")
+        fun account(said: String) = rule.onNode(hasText(said) and hasAnyAncestor(hasTestTag("bot-settings-account")))
+        account("The active one · Default · 100% used").performScrollTo().assertIsDisplayed()
+        account("work · 38% used").performScrollTo().performClick()
+        rule.onNodeWithTag("bot-settings-save").performScrollTo().performClick()
+        rule.waitForIdle()
+
+        assertEquals(listOf(FakePhone.BotSet("server", "b1", BotChanges(account = "work"))), phone.botSets)
     }
 
     @Test
