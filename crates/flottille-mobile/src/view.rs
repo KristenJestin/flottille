@@ -5381,6 +5381,27 @@ mod tests {
     }
 
     #[test]
+    fn a_message_told_in_a_turn_keeps_the_bot_busy_with_its_time() {
+        let mut view = linked_to(&["server"]);
+        let listed = serde_json::json!({"bots": [bot("b1", "Ada", "working", 10)]});
+        view.bots("server", &listed);
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.state", "at": 30, "data": {"bot": "b1",
+                "state": "working", "expression": "busy", "unread_since": 29}}),
+        );
+        assert_eq!(view.state().bots[0].expression, "busy");
+        assert_eq!(view.state().bots[0].unread_since, Some(29));
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.state", "at": 31, "data": {"bot": "b1",
+                "state": "working", "expression": "busy", "unread_since": null}}),
+        );
+        assert_eq!(view.state().bots[0].expression, "busy");
+        assert_eq!(view.state().bots[0].unread_since, None);
+    }
+
+    #[test]
     fn a_bot_s_reaction_is_told_once_and_one_read_late_is_not() {
         let mut view = linked_to(&["server"]);
         let listed = serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]});
