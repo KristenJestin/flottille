@@ -6,33 +6,39 @@
 //!
 //! What moves: the bar unfolds from the composer and folds back into it, its last words with it;
 //! its ground, its edge and its icon's ink go from one state to another, and its words and its
-//! button fade in as they change. What waits is one line over it, which comes and goes the same.
+//! button fade in as they change. What waits is one line over it, which comes and goes the same, and
+//! unfolds to the list of it, whose rows come and go one by one.
+//!
+//! Its menu names each account and each provider the session can go on on (#2573): chosen, the bar
+//! says so until the session is there.
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
 use std::rc::Rc;
 use std::time::Duration;
 
 use flottille_protocol::Event;
 use flottille_protocol::limit_bar::{Bar, Ends, Folding, Line, Moved, OVER_MS};
 use flottille_protocol::usage_limits::{
-    self, Clock, DONT_RESUME, NOT_CHOSEN, NOT_TRIED, Near, RESUME, TRY_NOW, Wait,
+    self, Clock, DONT_RESUME, NOT_CHOSEN, NOT_TRIED, Near, RESUME, Room, TRY_NOW, WAITING_UNREAD,
+    Wait, Waiting,
 };
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Icon, Menu, Toast, Type as _, changing, fade, icon, palette, presence, presence_of,
-    space, tipped_when_cut, toast,
+    Button, Icon, Item, Listing, Menu, Toast, Type as _, changing, fade, hoverable, icon, palette,
+    presence, presence_of, space, tipped_when_cut, toast, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Task,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 
 use crate::a11y::Told as _;
-use crate::actions::{Actions, Command};
+use crate::actions::{Actions, Command, Goes};
 use crate::glyphs::GAUGE;
 use crate::settings::Reveal;
 use crate::shell::{Shell, now_ms};
@@ -72,13 +78,71 @@ pub struct LimitBar {
     menu: Entity<Menu>,
     /// The menu leads to the bot's account too.
     offers_account: bool,
+    /// The places the menu names, as it was last made.
+    offered: Vec<Room>,
+    /// What waits is unfolded, what of it was read, and how many there were then.
+    unfolded: bool,
+    waiting: Listing<Waiting>,
+    read: Option<u64>,
     spinner: Entity<StateIcon>,
     folding: Option<Task<()>>,
 }
 
+/// The icon of each place a session can go to, each its own; one past them has none.
+const PLACES: [Icon; 5] = [
+    Icon::Change,
+    Icon::Lucide("circle-user-round"),
+    Icon::Lucide("arrow-right-left"),
+    Icon::Lucide("users-round"),
+    Icon::Lucide("route"),
+];
+
+/// `menu` with an entry for each of `places` the session may go to (#2573), each named by `prefix`;
+/// `waits`: it goes there at once, waiting at its usage limit.
+pub(crate) fn place_entries(
+    mut menu: Menu,
+    prefix: &str,
+    places: &[Room],
+    waits: bool,
+    goes: impl Fn(&Room, &mut App) + 'static,
+) -> Menu {
+    let goes = Rc::new(goes);
+    let offered = places.iter().filter(|place| place.continues);
+    for (at, place) in offered.enumerate() {
+        let (label, detail) = place.entry(waits);
+        let id = format!("{prefix}-continue-{}-{}", place.provider, place.account);
+        let (goes, place) = (goes.clone(), place.clone());
+        menu = menu
+            .entry(
+                SharedString::from(id),
+                label,
+                PLACES.get(at).copied(),
+                move |_, cx| goes(&place, cx),
+            )
+            .detail(detail);
+    }
+    menu
+}
+
+/// Has `session` go on on `place`.
+pub(crate) fn goes_on(session: String, place: &Room) -> Command {
+    Command::GoOn {
+        session,
+        provider: place.provider.clone(),
+        account: place.account.clone(),
+    }
+}
+
 /// The menu of the bar: for a `bot` (its id, its name) that may run on another account, where it is
-/// chosen, then the setting of what happens at a reset.
-fn more(shell: WeakEntity<Shell>, bot: Option<(String, String)>, cx: &mut App) -> Entity<Menu> {
+/// chosen; for a session, each of the `places` it may go to; then the setting of what happens at a
+/// reset.
+fn more(
+    shell: WeakEntity<Shell>,
+    bot: Option<(String, String)>,
+    places: &[Room],
+    cx: &mut Context<LimitBar>,
+) -> Entity<Menu> {
+    let bar = cx.entity().downgrade();
     cx.new(|cx| {
         let mut menu = Menu::new("limit-more", "More", cx);
         if let Some((id, name)) = bot {
@@ -96,6 +160,9 @@ fn more(shell: WeakEntity<Shell>, bot: Option<(String, String)>, cx: &mut App) -
                 )
                 .detail(format!("Another account for {name}"));
         }
+        menu = place_entries(menu, "limit", places, true, move |place, cx| {
+            bar.update(cx, |bar, cx| bar.go_on(place, cx)).ok();
+        });
         menu.entry(
             "limit-settings",
             "Usage limit settings",
@@ -119,7 +186,7 @@ impl LimitBar {
         width: Rc<Cell<Pixels>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let menu = more(shell.clone(), None, cx);
+        let menu = more(shell.clone(), None, &[], cx);
         let status = cx.new(|_| Status::new(AgentState::Running));
         Self {
             asks,
@@ -132,6 +199,10 @@ impl LimitBar {
             last: None,
             menu,
             offers_account: false,
+            offered: Vec::new(),
+            unfolded: false,
+            waiting: Listing::default(),
+            read: None,
             spinner: cx.new(|cx| StateIcon::new(status, cx)),
             folding: None,
         }
@@ -152,6 +223,8 @@ impl LimitBar {
         cx: &mut Context<Self>,
     ) {
         let moved = self.bar.set(wait, near, running);
+        self.follow_places(cx);
+        self.read_waiting();
         self.moved(moved, cx);
     }
 
@@ -279,8 +352,132 @@ impl LimitBar {
         if offers != self.offers_account {
             self.offers_account = offers;
             let bot = offers.then(|| (self.session.clone(), self.whom.clone()));
-            self.menu = more(self.shell.clone(), bot, cx);
+            self.menu = more(self.shell.clone(), bot, &[], cx);
         }
+    }
+
+    /// The menu names the places the session may go to, as they are now. One that is open stays as it
+    /// is.
+    fn follow_places(&mut self, cx: &mut Context<Self>) {
+        let places = self.bar.wait().map_or(&[][..], |wait| &wait.places);
+        let offered = places.iter().filter(|place| place.continues);
+        let offered: Vec<Room> = offered.cloned().collect();
+        if !self.is_bot && offered != self.offered && !self.menu.read(cx).is_open() {
+            self.menu = more(self.shell.clone(), None, &offered, cx);
+            self.offered = offered;
+        }
+    }
+
+    fn go_on(&mut self, place: &Room, cx: &mut Context<Self>) {
+        if self.bar.go_on(&place.title) {
+            self.asks.send(goes_on(self.session.clone(), place));
+            cx.notify();
+        }
+    }
+
+    /// The daemon's answer to it, whatever menu asked it: refused, it waits as before.
+    pub fn went_on(&mut self, went: &Result<(String, Goes), String>, cx: &mut Context<Self>) {
+        self.bar.went_on(matches!(went, Ok((_, Goes::Now))));
+        cx.notify();
+    }
+
+    fn unfold(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.unfolded = open;
+        self.read = None;
+        self.read_waiting();
+        cx.notify();
+    }
+
+    /// Reads what waits, while it is unfolded and is not what was read.
+    fn read_waiting(&mut self) {
+        let now = self.bar.wait().map(|wait| wait.waiting);
+        if self.unfolded && now.is_some_and(|now| now > 0) && now != self.read {
+            self.read = now;
+            self.asks.send(Command::Waiting {
+                session: self.session.clone(),
+            });
+        }
+    }
+
+    /// What waits, as the daemon lists it.
+    pub fn waiting_read(&mut self, read: Result<Vec<Waiting>, String>, cx: &mut Context<Self>) {
+        match read {
+            Ok(things) => {
+                let now = cx.background_executor().now();
+                let things = things.into_iter().map(|thing| (thing.id.clone(), thing));
+                self.waiting.sync(things, now, cx.reduce_motion());
+            }
+            Err(why) => {
+                self.unfolded = false;
+                self.read = None;
+                toast(Toast::failure(WAITING_UNREAD).detail(why), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// What waits, unfolded: who or what each thing is from, its first words and when it came.
+    fn waiting_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let clock = clock_now();
+        let mut rows = Vec::new();
+        for row in self.waiting.rows() {
+            let thing = &row.value;
+            let part = |part: &str| {
+                gpui_kit::ElementId::Name(format!("limit-waiting-{part}-{}", row.key).into())
+            };
+            let when = thing.when(&clock);
+            let said = SharedString::from(thing.said.clone());
+            let line = div()
+                .id(part("row"))
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .py(space::XS)
+                .text_size(px(12.5))
+                .reads(format!("{}: {}, {when}", thing.who, thing.said))
+                .child(
+                    div()
+                        .flex_none()
+                        .medium()
+                        .text_color(p.text)
+                        .child(SharedString::from(thing.who.clone())),
+                )
+                .child(tipped_when_cut(
+                    div()
+                        .id(part("said"))
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(p.mute)
+                        .child(said.clone()),
+                    said,
+                    window,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(p.faint)
+                        .child(SharedString::from(when)),
+                )
+                .test_support();
+            rows.push(Item::new(part("item"), row.placement, line));
+        }
+        div()
+            .id("limit-waiting-list")
+            .w_full()
+            .px(space::MD)
+            .py(space::XS)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.card)
+            .children(rows)
+            .test_support()
+            .into_any_element()
     }
 
     fn button(&self, ends: Ends, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -406,7 +603,12 @@ impl Render for LimitBar {
             .wait()
             .and_then(|wait| wait.waiting_said(&self.whom))
             .map(SharedString::from);
-        let ink = palette(cx).mute;
+        let (ink, lit) = (palette(cx).mute, palette(cx).text);
+        let unfolded = self.unfolded;
+        let turned = turning("limit-waiting-chevron", unfolded, window, cx);
+        let listed = unfolded && waiting.is_some() && !self.waiting.is_empty();
+        let list = self.waiting_list(window, cx);
+        let this = cx.entity().downgrade();
         let drawn = match self.last.clone() {
             Some(line) => self.drawn(&line, window, cx),
             None => div().into_any_element(),
@@ -419,18 +621,38 @@ impl Render for LimitBar {
                     .pb(space::SM)
                     .flex()
                     .justify_center()
-                    .text_size(px(12.5))
-                    .text_color(ink)
-                    .child(changing("limit-waiting-words", said, |said| {
-                        div()
+                    .child(changing("limit-waiting-words", said, move |said| {
+                        let line = div()
                             .id("limit-waiting")
-                            .reads(said.clone())
+                            .aria_label(said.clone())
+                            .aria_expanded(unfolded)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(space::XS)
+                            .text_size(px(12.5))
                             .child(said)
-                            .test_support()
+                            .child(
+                                icon(Icon::Chevron)
+                                    .size(px(12.))
+                                    .text_color(ink)
+                                    .with_transformation(Transformation::rotate(radians(
+                                        -FRAC_PI_2 * turned,
+                                    ))),
+                            )
+                            .presses(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.unfold(!unfolded, cx)).ok();
+                            });
+                        hoverable(line, move |d, t| d.text_color(mix(ink, lit, t)))
                             .into_any_element()
                     }))
                     .into_any_element()
             }))
+            .child(presence(
+                "limit-waiting-block",
+                listed,
+                div().pb(space::SM).child(list),
+            ))
             .child(presence("limit-bar-block", shown, drawn))
     }
 }

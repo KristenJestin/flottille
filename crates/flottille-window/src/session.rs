@@ -99,7 +99,7 @@ use crate::to_end::ToEnd;
 use crate::tree::place_name;
 use crate::waiting::Waiting;
 use flottille_protocol::QuoteSource;
-use flottille_protocol::usage_limits::{MESSAGE_WAITS, Wait};
+use flottille_protocol::usage_limits::{MESSAGE_WAITS, Room, Wait};
 use flottille_protocol::words::{
     READ_ONCE_TIDIED, TIDIES_MEMORY, forwarded, judged, sentences, source as source_line,
 };
@@ -2111,6 +2111,13 @@ impl SessionPage {
             },
             cx,
         );
+    }
+
+    /// The session goes on on `place`, chosen in the rail's menu: the same command as the sidebar
+    /// row's.
+    pub fn go_on(&mut self, place: &Room, cx: &mut Context<Self>) {
+        let session = self.opened.id.clone();
+        self.perform(crate::limit_bar::goes_on(session, place), cx);
     }
 
     /// "Detach from its lead" in the rail's menu: the same command as the sidebar row's.
@@ -4338,6 +4345,9 @@ impl SessionPage {
             mode.update(cx, |mode, cx| mode.set_mode(gate_mode, cx));
             let pinned = root.pinned;
             self.rail.update(cx, |rail, cx| rail.set_pinned(pinned, cx));
+            let (places, waits) = (root.places.clone(), root.quota.is_some());
+            self.rail
+                .update(cx, |rail, cx| rail.set_places(places, waits, cx));
             let running = root.state == "working";
             let images = root.images;
             let queued = root.queued.clone();
@@ -12356,22 +12366,11 @@ impl Row {
             Block::Answered { .. } => div().into_any_element(),
             Block::Limit { refused, at, over } => {
                 let said = crate::limit_bar::kept_said(*refused, *at, *over);
-                let rule = || div().flex_1().h(px(1.)).bg(p.line);
-                div()
-                    .id(id("limit"))
-                    .flex()
-                    .items_center()
-                    .gap(space::MD)
-                    .text_size(px(12.))
-                    .text_color(p.faint)
-                    .reads(said.clone())
-                    .child(rule())
-                    .child(changing(id("limit-said"), said, |said| {
-                        div().child(said).into_any_element()
-                    }))
-                    .child(rule())
-                    .test_support()
-                    .into_any_element()
+                ruled(id("limit"), id("limit-said"), said, cx)
+            }
+            Block::Changed { said } => {
+                let said = SharedString::from(said.clone());
+                ruled(id("changed"), id("changed-said"), said, cx)
             }
             // Under the message it is said of, at its side.
             Block::MessageWaits { over } => presence(
@@ -13372,6 +13371,9 @@ pub struct SessionRail {
     /// The last spec the session was said to write or develop, drawn while its line folds away.
     last_spec: Option<crate::extensions::specs::OfSession>,
     _ticket_subscription: Option<Subscription>,
+    /// Where the session may run, and whether it waits at its usage limit, for the agent's menu.
+    places: Vec<Room>,
+    waits: bool,
     /// "Remove workspace…" was chosen: the confirmation is open.
     confirming: bool,
     /// Its teardown steps' boxes, in order, set to their defaults when it opens.
@@ -13403,7 +13405,7 @@ impl SessionRail {
         let rail = cx.entity().downgrade();
         let removable = opened.place.is_some();
         let detach = opened.started_by.clone();
-        let agent_menu = cx.new(|cx| agent_menu(&page, detach.as_deref(), false, cx));
+        let agent_menu = cx.new(|cx| agent_menu(&page, detach.as_deref(), false, &[], false, cx));
         let menu = cx.new(|cx| workspace_menu_of(&page, &rail, removable, false, cx));
         let commands = cx.new(|_| CommandList::new(page.clone()).of_agent(root.clone()));
         let subscriptions = cx.new(|_| SubscriptionList::new(page.clone()));
@@ -13438,6 +13440,8 @@ impl SessionRail {
             agent_menu,
             detach,
             pinned: false,
+            places: Vec::new(),
+            waits: false,
             selected: root,
             workspace: opened.place.clone(),
             project: opened.project.clone(),
@@ -13499,8 +13503,24 @@ impl SessionRail {
             return;
         }
         self.detach = by.map(str::to_owned);
+        self.make_agent_menu(cx);
+    }
+
+    /// Where the session may run, and whether it waits at its usage limit: the agent's menu offers
+    /// each place it may go to. One that is open keeps those it opened with.
+    fn set_places(&mut self, places: Vec<Room>, waits: bool, cx: &mut Context<Self>) {
+        if (&self.places, self.waits) == (&places, waits) || self.agent_menu.read(cx).is_open() {
+            return;
+        }
+        (self.places, self.waits) = (places, waits);
+        self.make_agent_menu(cx);
+    }
+
+    fn make_agent_menu(&mut self, cx: &mut Context<Self>) {
         let (page, detach) = (self.page.clone(), self.detach.clone());
-        self.agent_menu = cx.new(|cx| agent_menu(&page, detach.as_deref(), self.pinned, cx));
+        let (places, waits) = (self.places.clone(), self.waits);
+        self.agent_menu =
+            cx.new(|cx| agent_menu(&page, detach.as_deref(), self.pinned, &places, waits, cx));
         cx.notify();
     }
 
@@ -16592,6 +16612,8 @@ fn agent_menu(
     page: &WeakEntity<SessionPage>,
     detach: Option<&str>,
     pinned: bool,
+    places: &[Room],
+    waits: bool,
     cx: &mut Context<Menu>,
 ) -> Menu {
     let (reloader, compactor, pinner, detacher, ender) = (
@@ -16628,6 +16650,10 @@ fn agent_menu(
                 pinner.update(cx, |page, cx| page.pin(cx)).ok();
             },
         );
+    let goer = page.clone();
+    menu = crate::limit_bar::place_entries(menu, "rail-agent", places, waits, move |place, cx| {
+        goer.update(cx, |page, cx| page.go_on(place, cx)).ok();
+    });
     if let Some(by) = detach {
         menu = menu
             .entry(
@@ -18659,6 +18685,27 @@ impl Render for StatusLine {
     }
 }
 
+/// What the conversation says of the session itself, between two rules: its words fade as they change.
+fn ruled(row: ElementId, words: ElementId, said: SharedString, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    let rule = || div().flex_1().h(px(1.)).bg(p.line);
+    div()
+        .id(row)
+        .flex()
+        .items_center()
+        .gap(space::MD)
+        .text_size(px(12.))
+        .text_color(p.faint)
+        .reads(said.clone())
+        .child(rule())
+        .child(changing(words, said, |said| {
+            div().child(said).into_any_element()
+        }))
+        .child(rule())
+        .test_support()
+        .into_any_element()
+}
+
 /// What an agent runs on, as a line: its provider and its model.
 pub fn runs_on(providers: &Providers, provider: &str, model: Option<&str>) -> String {
     format!("{provider} · {}", providers.model_line(provider, model))
@@ -18669,6 +18716,10 @@ pub fn runs_on(providers: &Providers, provider: &str, model: Option<&str>) -> St
 /// the machine has several.
 pub fn root_runs_on(providers: &Providers, root: &TreeAgent) -> String {
     let line = runs_on(providers, &root.provider, root.model.as_deref());
+    // The user chose another place, which it takes with its next turn.
+    if let Some(next) = root.places.iter().find(|place| place.next) {
+        return format!("{line} · {} with its next turn", next.title);
+    }
     let several = providers
         .get(&root.provider)
         .and_then(|provider| provider.accounts.as_ref())
@@ -18843,6 +18894,7 @@ mod tests {
             compacting: false,
             tidying: None,
             quota: None,
+            places: Vec::new(),
             limit_near: None,
             led_by: None,
             lasting: false,

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use flottille_protocol::usage_limits::Room;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_design_system::color::mix;
@@ -28,7 +29,7 @@ use gpui_kit::{
     WeakEntity, Window, canvas, div, point, px,
 };
 
-use crate::actions::{Actions, Answer, Command, Details, Outcome, Pick, Reading, RunFrom};
+use crate::actions::{Actions, Answer, Command, Details, Goes, Outcome, Pick, Reading, RunFrom};
 use crate::add_project::AddProject;
 use crate::arrange::{Arrangement, Change, Listed};
 use crate::chosen::{Chosen, LISTED_WITHIN};
@@ -4125,6 +4126,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// The session of `row` goes on on `place`, asked of its own machine.
+    pub fn go_on_of(&mut self, row: &str, place: &Room, cx: &mut Context<Self>) {
+        let machine = self.machine_of(&Selection::Session(row.to_owned()), cx);
+        let asked = crate::limit_bar::goes_on(self.agent_of(row), place);
+        self.perform_on(machine.as_deref(), asked);
+    }
+
     /// "Resume" in an ended session's row.
     pub fn resume_of(&mut self, session: &str, cx: &mut Context<Self>) {
         self.sidebar
@@ -5754,6 +5762,38 @@ impl Shell {
                 if let Some(reply) = self.replies.get(&self.row_answered(&session)) {
                     let limit = reply.read(cx).limit().clone();
                     limit.update(cx, |limit, cx| limit.tried(refused, cx));
+                }
+            }
+            Outcome::GoesOn { session, went } => {
+                if let Some(reply) = self.replies.get(&self.row_answered(&session)) {
+                    let limit = reply.read(cx).limit().clone();
+                    limit.update(cx, |limit, cx| limit.went_on(&went, cx));
+                }
+                let said = match went {
+                    // Its bar says it.
+                    Ok((_, Goes::Now)) => None,
+                    Ok((on, Goes::NextTurn)) => Some(
+                        gpui_design_system::Toast::success(format!("Continues on {on}"))
+                            .detail("With its next turn"),
+                    ),
+                    Ok((on, Goes::Stays)) => {
+                        Some(gpui_design_system::Toast::success(format!("Stays on {on}")))
+                    }
+                    Err(why) => Some(
+                        gpui_design_system::Toast::failure(
+                            flottille_protocol::usage_limits::NOT_CONTINUED,
+                        )
+                        .detail(why),
+                    ),
+                };
+                if let Some(said) = said {
+                    gpui_design_system::toast(said, cx);
+                }
+            }
+            Outcome::WaitingRead { session, read } => {
+                if let Some(reply) = self.replies.get(&self.row_answered(&session)) {
+                    let limit = reply.read(cx).limit().clone();
+                    limit.update(cx, |limit, cx| limit.waiting_read(read, cx));
                 }
             }
             Outcome::ModeSet { session, refused } => {
@@ -7855,6 +7895,7 @@ impl Shell {
                     session.ended || (there.is_some() && !closable),
                     session.resumable && there.is_none(),
                     session.started_by.as_deref().filter(|_| there.is_none()),
+                    (&session.places, session.quota.is_some()),
                     cx,
                 );
                 row.set_pinned(session.pinned, cx);

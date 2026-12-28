@@ -100,6 +100,8 @@ const TOUCHES: &[(Lists, &[&str])] = &[
     (
         AGENTS,
         &[
+            "agent.account_changed",
+            "agent.account_pending",
             "agent.blocked",
             "agent.compacted",
             "agent.compacting",
