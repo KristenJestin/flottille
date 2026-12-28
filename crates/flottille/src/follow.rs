@@ -53,6 +53,7 @@ pub fn follow(
         Turn::Sent(delivery) => (Some(delivery), false),
     };
     let mut out = std::io::stdout();
+    let mut limited = false;
     loop {
         let event = events
             .next_event()?
@@ -104,12 +105,21 @@ pub fn follow(
                 write!(out, "{}", text(data, "text"))?;
                 out.flush()?;
             }
+            "agent.provider_limit" if playing => limited = true,
             "agent.turn_ended" if playing => {
                 let stop = text(data, "stop_reason");
                 if !json {
                     writeln!(out)?;
                     if stop != "end_turn" {
                         writeln!(out, "(the turn ended: {stop})")?;
+                    }
+                    // Its provider refused it: what the user would else take for an answer.
+                    if limited {
+                        let asked = serde_json::json!({"agent": agent});
+                        let shown = client.request("agent.status", asked)?;
+                        if let Some(waits) = crate::agent_command::waits_said(&shown["agent"]) {
+                            writeln!(out, "{waits}")?;
+                        }
                     }
                 }
                 return Ok(ExitCode::SUCCESS);

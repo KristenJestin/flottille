@@ -46,6 +46,7 @@ import org.flottille.core.AskQuestion
 import org.flottille.core.Child
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.LimitKept
 import org.flottille.core.Loss
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
@@ -179,6 +180,20 @@ class SessionPageTest {
 
     private fun update(phone: FakePhone, change: (Conversation) -> Conversation) {
         phone.state.value = phone.state.value.copy(conversation = change(phone.state.value.conversation!!))
+    }
+
+    @Test
+    fun a_usage_limit_is_one_line_of_the_conversation_with_its_end() {
+        val reached = Entry(3, "limit", "", limit = LimitKept(at = 42))
+        val phone = phone(page(entries = listOf(Entry(1, "user", "Fix the login"), Entry(2, "agent", "On it."), reached)))
+        start(phone)
+        open()
+        rule.onNodeWithTag("limit:3", useUnmergedTree = true).assertTextContains("Usage limit reached · 42")
+
+        // Over, the same line says how.
+        update(phone) { it.copy(entries = it.entries.dropLast(1) + reached.copy(limit = LimitKept(at = 42, ended = 99, resumed = true))) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("limit:3", useUnmergedTree = true).assertTextContains("Usage limit reached · 42 · resumed 99")
     }
 
     @Test
@@ -789,6 +804,29 @@ class SessionPageTest {
         rule.waitForIdle()
         assertTrue(shown("entry:42"))
         rule.onNodeWithTag("new-messages").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_message_sent_from_a_page_scrolled_up_brings_its_end_in_sight() {
+        val phone = phone(long())
+        start(phone)
+        open()
+        repeat(3) { rule.onNodeWithTag("conversation").performTouchInput { swipeDown() } }
+        rule.waitForIdle()
+        assertTrue("scrolled up", !shown("entry:40"))
+
+        rule.onNodeWithTag("composer").performTextInput("And the tests")
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertTrue("its end is in sight", shown("entry:40"))
+
+        // The message, then its answer, are followed.
+        update(phone) { it.copy(entries = it.entries + Entry(41, "user", "And the tests")) }
+        rule.waitForIdle()
+        assertTrue(shown("entry:41"))
+        update(phone) { it.copy(entries = it.entries + Entry(42, "agent", "They pass")) }
+        rule.waitForIdle()
+        assertTrue(shown("entry:42"))
     }
 
     @Test

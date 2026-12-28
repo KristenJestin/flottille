@@ -1738,6 +1738,10 @@ fn no_object(objects: &Path) -> Result<Option<PathBuf>, String> {
         if kind.is_dir() && folder.starts_with("tmp_objdir") {
             continue;
         }
+        // Held while `git maintenance` runs, which git starts by itself after a commit or a fetch.
+        if kind.is_file() && folder == "maintenance.lock" {
+            continue;
+        }
         let loose = folder.len() == 2 && hex(&folder);
         if !kind.is_dir() || !(loose || folder == "pack" || folder == "info") {
             return Ok(Some(path));
@@ -2169,6 +2173,7 @@ mod tests {
         assert_eq!(no_object(&objects), Ok(None));
 
         std::fs::create_dir(objects.join("tmp_objdir-incoming-1")).unwrap();
+        std::fs::write(objects.join("maintenance.lock"), "").unwrap();
         assert_eq!(no_object(&objects), Ok(None));
         for theirs in ["notes.txt", "tmp_notes", "pack/notes.txt", "info/notes.txt"] {
             let theirs = objects.join(theirs);

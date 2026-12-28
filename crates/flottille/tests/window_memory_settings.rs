@@ -385,6 +385,42 @@ fn a_type_is_added_edited_and_retired_in_the_memory_tab(cx: &mut TestAppContext)
     shows(&shell, cx, "memory-type-runbook-tag-0", "retired");
 }
 
+/// #2189: the types are read again whenever one changes, by whoever changed it: the menu the user
+/// has open stays under their hand.
+#[gpui_kit::test]
+fn a_type_s_menu_stays_open_when_the_types_are_read_again(cx: &mut TestAppContext) {
+    let user = user();
+    let set = |name: &str, when: &str| {
+        user.call("memory.type_set", json!({"name": name, "when": when}))
+            .unwrap();
+    };
+    set("runbook", "How to run an operation by hand, step by step.");
+    let (shell, cx) = memory_tab(&user, cx);
+    click(&shell, cx, "memory-type-more-runbook");
+    assert!(present(cx, "memory-type-retire"), "the menu is open");
+
+    set("postmortem", "What an incident was, and what it taught.");
+    set("runbook", "How to run an operation by hand. Kept short.");
+    shows(&shell, cx, "memory-type-postmortem", "postmortem");
+    shows(&shell, cx, "memory-type-runbook-line", "Kept short.");
+    settle(cx);
+    assert!(present(cx, "memory-type-retire"), "it is open still");
+
+    // It opens the type as it is now.
+    click(&shell, cx, "memory-type-edit");
+    let said = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let page = s.main().read(cx).settings_page()?.clone();
+            let field = page.read(cx).memory().read(cx).input("memory-type-when")?;
+            Some(field.read(cx).value().to_string())
+        })
+    };
+    until(&shell, cx, "the dialog opens", |cx| {
+        present(cx, "memory-type-form")
+    });
+    assert!(said(cx).is_some_and(|said| said.ends_with("Kept short.")));
+}
+
 #[gpui_kit::test]
 fn the_global_entries_are_listed_in_the_memory_tab(cx: &mut TestAppContext) {
     let user = user();

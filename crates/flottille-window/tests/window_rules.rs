@@ -1183,6 +1183,62 @@ fn a_label_of_the_window_has_a_role() {
     );
 }
 
+/// The active descendants marked whether or not their group has the keyboard: the mark is in a
+/// `.when(..)` that asks the group's `is_focused(..)`, or it is found.
+fn active_without_the_focus(source: &str) -> Vec<(usize, String)> {
+    let code: String = source
+        .lines()
+        .map(|line| match line.trim_start().starts_with("//") {
+            true => "\n".to_owned(),
+            false => format!("{line}\n"),
+        })
+        .collect();
+    code.match_indices(".aria_active_descendant(")
+        .filter(|(at, _)| {
+            let held = code[..*at].rfind(".when(").is_some_and(|when| {
+                let asked = &code[when..*at];
+                // Still inside its parentheses.
+                asked.matches('(').count() > asked.matches(')').count()
+                    && asked.contains("is_focused(")
+            });
+            !held
+        })
+        .map(|(at, _)| {
+            let line = code[..at].matches('\n').count();
+            (
+                line + 1,
+                source.lines().nth(line).unwrap().trim().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_active_descendant_marked_without_the_focus_is_found() {
+    let found = |source| active_without_the_focus(source).len();
+    assert_eq!(found("div().aria_active_descendant()"), 1);
+    assert_eq!(found("d.when(on, |d| d.aria_active_descendant())"), 1);
+    assert_eq!(
+        found("d.when(focus.is_focused(window), |d| d.flex()).aria_active_descendant()"),
+        1,
+        "the condition is another call's"
+    );
+    let held =
+        "d.when(\n    on && self.focus.is_focused(window),\n    |d| d.aria_active_descendant(),\n)";
+    assert_eq!(found(held), 0);
+}
+
+#[test]
+fn an_active_descendant_is_marked_only_in_the_group_that_has_the_focus() {
+    let found = offenders(active_without_the_focus);
+    assert!(
+        found.is_empty(),
+        "a window has one active descendant at most, the option of the group the keyboard is in: \
+         `.when(on && focus.is_focused(window), |d| d.aria_active_descendant())`:\n{}",
+        found.join("\n")
+    );
+}
+
 // ── 17. An answer closes the form it was asked from, and no other ──────────────────────────────
 
 /// The writes of `source` that close a form or a dialog by hand: with the line, the function and

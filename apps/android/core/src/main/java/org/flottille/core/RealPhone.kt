@@ -224,6 +224,9 @@ class RealPhone(
     override fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =
         FlottilleCore.timeSaid(at, now, zone, twelve)
 
+    override fun limitSaid(kept: LimitKept, now: Long, zone: ZoneId, twelve: Boolean): String =
+        FlottilleCore.limitSaid(kept, now, zone, twelve)
+
     override fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid =
         FlottilleCore.listenSaid(listen, bot, now, zone, twelve)
 
@@ -314,7 +317,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                         entry.task.toLong(), entry.work, entry.ledTo.toLong(), entry.at.toLong(),
                         entry.given.map { GivenLine(it.kind, it.text, it.about) },
-                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong()) },
+                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong(), it.picture, it.name) },
+                        entry.limit?.let { LimitKept(it.at.toLong(), it.ended?.toLong(), it.resumed, it.refused, it.sentence) },
                     )
                 },
                 children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt(), it.led, it.parent) },

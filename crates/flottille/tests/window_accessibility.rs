@@ -404,14 +404,14 @@ fn a_question_is_answered() {
     });
 }
 
-#[test]
-fn every_page_is_told_with_no_two_elements_of_one_id() {
-    // GPUI panics in a debug build on two elements with a role and the same ids.
-    let user = user();
-    let id = session(&user, TITLE);
-    send(&user, &id, "read the file");
-    let bot = bot(&user);
-    let client = on_session(&user, TITLE);
+/// Opens each page and each tab of the settings, `seen` called on each once it is drawn.
+fn through_the_pages(client: &Client, bot: String, seen: impl Fn(&Client)) {
+    let drawn = || {
+        client.settle();
+        std::thread::sleep(Duration::from_millis(300));
+        client.settle();
+        seen(client);
+    };
     for page in [
         Selection::Project("app".into()),
         Selection::Services,
@@ -420,19 +420,125 @@ fn every_page_is_told_with_no_two_elements_of_one_id() {
     ] {
         let shell = client.shell.clone();
         client.update(|window, cx| shell.update(cx, |s, cx| s.open(page, window, cx)));
-        client.settle();
-        std::thread::sleep(Duration::from_millis(300));
-        client.settle();
+        drawn();
     }
     for tab in 0..9 {
         let shell = client.shell.clone();
         client.update(|window, cx| {
             shell.update(cx, |s, cx| s.open_settings_tab(tab, window, cx));
         });
-        client.settle();
-        std::thread::sleep(Duration::from_millis(300));
-        client.settle();
+        drawn();
     }
+}
+
+#[test]
+fn every_page_is_told_with_no_two_elements_of_one_id() {
+    // GPUI panics in a debug build on two elements with a role and the same ids.
+    let user = user();
+    let id = session(&user, TITLE);
+    send(&user, &id, "read the file");
+    let bot = bot(&user);
+    let client = on_session(&user, TITLE);
+    through_the_pages(&client, bot, |_| {});
+}
+
+/// A bot whose look is a face, an option chosen in each family.
+fn bot_with_a_face(user: &User) -> String {
+    let face = json!({"head": "egg", "colour": "orange", "eyes": "iris", "top": "cook",
+        "mark": "freckles", "temper": "shy", "mouth": true});
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Grace", "look": {"face": face}}),
+        )
+        .unwrap();
+    made["bot"]["id"].as_str().unwrap().to_owned()
+}
+
+/// Opens the settings of the bot [`bot_with_a_face`] made.
+fn open_its_settings(client: &Client, bot: &str) {
+    client.until("its row", |c| c.try_find(Role::TreeItem, "Grace").is_some());
+    let shell = client.shell.clone();
+    client.update(|window, cx| shell.update(cx, |s, cx| s.open_bot_settings(bot, window, cx)));
+    client.until("its settings", |c| {
+        c.try_find(Role::Dialog, "Grace's settings").is_some()
+    });
+    client.settle();
+}
+
+#[test]
+fn the_settings_of_a_bot_with_a_face_open_with_a_screen_reader_on() {
+    let user = user();
+    let bot = bot_with_a_face(&user);
+    let client = Client::attached(&user);
+    open_its_settings(&client, &bot);
+    // The keyboard is on the dialog: no option of a face is said to have it.
+    let dialog = (Role::Dialog, "Grace's settings".to_owned());
+    assert_eq!(client.focused(), dialog);
+    // In a group, it is on the option chosen there, and on no other group's.
+    for family in ["On the head", "Head", "Colour", "Eyes", "Mark", "Temper"] {
+        let group = client.find(Role::RadioGroup, family);
+        let options = client.under(&group);
+        let chosen = options
+            .iter()
+            .find(|option| option.node.is_selected() == Some(true))
+            .unwrap_or_else(|| panic!("an option of {family} is chosen"));
+        client.ask(&group, Asked::Focus, None);
+        let told = (Role::RadioButton, chosen.name.clone());
+        assert_eq!(client.focused(), told, "{family}");
+    }
+    let dialog = client.find(Role::Dialog, "Grace's settings");
+    client.ask(&dialog, Asked::Focus, None);
+    assert_eq!(client.focused().0, Role::Dialog);
+}
+
+#[test]
+fn one_active_descendant_at_most_whatever_page_is_open() {
+    // GPUI panics in a debug build on a second one, and counts those under what has the focus: it
+    // is given to each element that holds others.
+    let focus_each = |client: &Client| {
+        let holders = [
+            Role::Dialog,
+            Role::RadioGroup,
+            Role::ListBox,
+            Role::ComboBox,
+            Role::TabList,
+            Role::Tree,
+            Role::Group,
+        ];
+        for found in client.nodes() {
+            if holders.contains(&found.node.role()) && found.node.supports_action(Asked::Focus) {
+                client.send(&found, Asked::Focus, None);
+            }
+        }
+    };
+    let user = user();
+    session(&user, TITLE);
+    let bot = bot_with_a_face(&user);
+    let client = on_session(&user, TITLE);
+    focus_each(&client);
+
+    let shell = client.shell.clone();
+    let new_bot = client.update(|window, cx| {
+        shell.update(cx, |s, cx| s.new_bot(window, cx));
+        shell.read(cx).new_bot_dialog().clone()
+    });
+    client.update(|window, cx| new_bot.update(cx, |d, cx| d.make_a_face("", window, cx)));
+    client.settle();
+    client.find(Role::RadioGroup, "Eyes");
+    focus_each(&client);
+    client.update(|_, cx| new_bot.update(cx, |d, cx| d.close(cx)));
+    client.settle();
+
+    open_its_settings(&client, &bot);
+    focus_each(&client);
+    client.update(|_, cx| {
+        let settings = shell.read(cx).bot_settings_dialog().clone();
+        settings.update(cx, |d, cx| d.close(cx));
+    });
+    client.settle();
+
+    through_the_pages(&client, bot, focus_each);
 }
 
 #[test]

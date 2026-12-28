@@ -911,7 +911,9 @@ impl Bridge {
             let text = message["content"][0]["text"].as_str().unwrap_or_default();
             if message["model"] == "<synthetic>" && USAGE_LIMIT.iter().any(|p| text.starts_with(p))
             {
+                // No words of the agent's: the failure that ends the turn says them.
                 turn.limited = true;
+                return;
             }
         }
         let streamed = self.turn.as_ref().is_some_and(|t| t.streamed);

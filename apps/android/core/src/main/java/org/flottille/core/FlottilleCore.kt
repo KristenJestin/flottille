@@ -24,6 +24,7 @@ import org.flottille.core.ffi.addressIsLocal as addressIsLocalIn
 import org.flottille.core.ffi.hubCard as hubCardOf
 import org.flottille.core.ffi.keepPanics as keepPanicsIn
 import org.flottille.core.ffi.lastPanic as lastPanicIn
+import org.flottille.core.ffi.limitSaid as limitSaidIn
 import org.flottille.core.ffi.listenSaid as listenSaidIn
 import org.flottille.core.ffi.timeBetween as timeBetweenIn
 import org.flottille.core.ffi.timeSaid as timeSaidIn
@@ -226,6 +227,13 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
         /** The time over a message a bot told. */
         fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =
             timeSaidIn(moment(at, zone), moment(now, zone), twelve)
+
+        /** The line of a wait at a usage limit. */
+        fun limitSaid(kept: LimitKept, now: Long, zone: ZoneId, twelve: Boolean): String =
+            limitSaidIn(
+                org.flottille.core.ffi.LimitKept(kept.refused, kept.at.toULong(), kept.ended?.toULong(), kept.resumed, kept.sentence),
+                moment(kept.at, zone), kept.ended?.let { moment(it, zone) }, moment(now, zone), twelve,
+            )
 
         /** What the row of a subscription says at [now]. */
         fun listenSaid(listen: Listen, bot: String, now: Long, zone: ZoneId, twelve: Boolean): ListenSaid =

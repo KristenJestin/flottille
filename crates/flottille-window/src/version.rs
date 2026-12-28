@@ -464,7 +464,8 @@ impl VersionSection {
         cx.notify();
     }
 
-    /// The daemon's answer to a request: what it shows, or a toast of why not.
+    /// The daemon's answer to a request: which sessions a restart stops when that was asked, a
+    /// toast of why not when it was refused.
     pub fn answered(
         &mut self,
         method: &'static str,
@@ -473,8 +474,12 @@ impl VersionSection {
     ) {
         self.asking = false;
         if method == "update.show" && std::mem::take(&mut self.restarting) {
-            if let Ok(shown) = &answer {
-                self.set_shown(Shown::of(shown), cx);
+            if let Ok(answer) = &answer {
+                // The sessions alone: the rest is told by `update.changed` (below).
+                let stops = Shown::of(answer).stops;
+                if let Some(shown) = &mut self.shown {
+                    shown.stops = stops;
+                }
                 // The shell is being updated while it hands the answer: read it after.
                 let this = cx.entity().downgrade();
                 cx.defer(move |cx| {
@@ -485,7 +490,10 @@ impl VersionSection {
             return;
         }
         match answer {
-            Ok(shown) => self.set_shown(Shown::of(&shown), cx),
+            // Every change is told by `update.changed`, on a connection of its own: an answer that
+            // came after it would bring back what was true before (a check that ended would go on
+            // for ever).
+            Ok(_) => {}
             Err(why) if method != "update.show" => {
                 let what = match method {
                     "update.download" => "The update was not downloaded",

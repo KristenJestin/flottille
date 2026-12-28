@@ -65,12 +65,14 @@ use bots::NOT_A_BOT;
 mod memory;
 mod memory_corrections;
 mod routines;
+mod served;
 pub use bots::WatchElsewhere;
 pub use memory::{
     Global, HubCopy, NoteBatch, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain,
     written_plain,
 };
 pub use routines::{Listed, NewRun};
+pub use served::{Served, serving};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Travel {
@@ -2179,6 +2181,19 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "served_writes",
+        r#"
+    -- What the user wrote on another machine while this one was off, and this one served
+    -- (`docs/remote.md`): the number of each request, written with what it changed, so that one sent
+    -- again is not served again. `until`: when it can no longer come; `refused`: why, if it was.
+    CREATE TABLE served_writes (
+        nonce   TEXT PRIMARY KEY,
+        until   INTEGER NOT NULL,
+        refused TEXT
+    ) STRICT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2326,7 +2341,7 @@ impl QuotaWait {
 
     pub fn to_json(&self) -> Value {
         json!({"agent": self.agent, "limited": true, "reset_at": self.reset_at,
-            "resume": self.resume, "limited_at": self.limited_at})
+            "resume": self.resume, "limited_at": self.limited_at, "again_at": self.again_at})
     }
 }
 
@@ -3722,7 +3737,7 @@ impl Store {
     /// The latest sign of activity of these agents, from what is recorded: their events (but
     /// those the daemon says on its own, `agent.tools_outdated`, `agent.tools_reload`,
     /// `agent.released`, `agent.requests_said`, `agent.questions_said` and `agent.reports_said`,
-    /// and the user's pin, `agent.pinned`), their
+    /// `agent.quota`, and the user's pin, `agent.pinned`), their
     /// deliveries made and sent, their runs started and ended, their requests asked and decided,
     /// and the agents' own `created_at`, `active_at` and `exchanged_at`. `None` for no agent.
     /// Of each agent's events, the last one written is read: a conversation of any length is
@@ -3737,7 +3752,7 @@ impl Store {
                  WHERE a.agent = tree.id \
                  AND a.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
                    'agent.released', 'agent.requests_said', 'agent.questions_said', \
-                   'agent.reports_said', 'agent.pinned') \
+                   'agent.reports_said', 'agent.pinned', 'agent.quota') \
                  ORDER BY a.seq DESC LIMIT 1) FROM tree \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \
@@ -5633,7 +5648,8 @@ impl Store {
             (_, Some(data)) => Some(data),
             (_, None) => Some(json!({"agent": agent, "limited": false, "why": why})),
         }
-        .map(|data| append_event(&transaction, "agent.quota", data))
+        // Its conversation keeps the moment.
+        .map(|data| append_agent_event(&transaction, agent, "agent.quota", data))
         .transpose()?;
         transaction.commit()?;
         Ok((after, event))
@@ -8989,6 +9005,7 @@ fn append_event(connection: &Connection, name: &str, data: Value) -> Result<Even
         params![at, name, text],
         |row| row.get(0),
     )?;
+    served::mark(connection)?;
     Ok(Event {
         seq,
         at,
@@ -13173,6 +13190,7 @@ mod tests {
             "agent.tools_outdated",
             "agent.tools_reload",
             "agent.released",
+            "agent.quota",
         ] {
             store
                 .append_agent_event(&agent.id, name, json!({}), false)

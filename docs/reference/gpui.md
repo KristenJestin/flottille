@@ -320,10 +320,11 @@ the wrong code first).
     the kit's `tests/skeletons.rs`.
 12. **The composer's toolbar**: Send is its only primary; a control that applies only in some
     states (Compact) stays in its place, disabled with its reason as tooltip, and a chip that
-    exists only in some states (`Resume at …`) goes at the end of the row, after the fixed
+    exists only in some states goes at the end of the row, after the fixed
     controls, and animates in, so that nothing moves; a short row (under 740 px) gives the chips
-    their icons, never an overflow. **[test]** `window_compaction.rs`, `window_quota.rs` (a 1280
-    px window), `window_rules.rs`.
+    their icons, never an overflow. What the session waits for is no chip: it is the bar joined to
+    the composer's top (`limit_bar.rs`, `docs/design.md` §5.9). **[test]** `window_compaction.rs`,
+    `window_quota.rs`, `window_rules.rs`.
 13. **Tabs by subject; a part gets a tab of its own when it fits.** Settings is a modal over
     the window (the kit's `Modal`, fitting its body; #1145), never a page that replaces it: Escape,
     its close button and a click outside close it, and the window is where it was; an edit inside
@@ -469,6 +470,11 @@ through `crates/flottille-window/src/a11y.rs`:
 - **a field** is `TokenField::label(..)` or `text_input(..)` around gpui-kit's `Input`, which says
   nothing of itself. The fields of the settings' forms are not told yet. A secret is never told: a
   masked field gives no text;
+- **the option the keyboard is on**, in a group that holds the focus itself, is
+  `.when(on && focus.is_focused(window), |d| d.aria_active_descendant())`: one at most in the
+  window. Marked without the focus, those of several groups count at once when the focus is on the
+  dialog around them: a debug build panics, a release one tells the last. **[test]**
+  `window_rules.rs`;
 - **two elements with a role never have the same ids above and on them**: a debug build panics on
   the second once a client is attached. `window_accessibility.rs` goes through the pages with one.
 
