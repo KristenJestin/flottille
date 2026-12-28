@@ -2952,9 +2952,13 @@ impl Conversation {
                 (name, what)
             }
             TASK_STALE => {
-                let (title, rest) = first
-                    .strip_prefix('"')?
-                    .split_once("\" has not moved for ")?;
+                let first = first.strip_prefix('"')?;
+                // One that waits for someone else has waited as long, told once.
+                if let Some((title, rest)) = first.split_once("\" has waited for ") {
+                    let whom = rest.split(": ask again").next()?;
+                    return Some(format!("{} has waited for {whom}", quoted(title)));
+                }
+                let (title, rest) = first.split_once("\" has not moved for ")?;
                 let days = rest.split(':').next()?;
                 return Some(format!("{} has not moved for {days}", quoted(title)));
             }
@@ -3853,6 +3857,11 @@ mod tests {
                 "task-stale",
                 "\"Ship the export\" has not moved for 3 days: carry it on with a concrete next step, or drop it with its reason (task 7).".into(),
                 "«Ship the export» has not moved for 3 days",
+            ),
+            (
+                "task-stale",
+                "\"Ship the export\" has waited for Maya · review of #12 for 3 days: ask again, or go on otherwise (task 7).".into(),
+                "«Ship the export» has waited for Maya · review of #12 for 3 days",
             ),
         ] {
             let (line, folded) = wake_said(kind, &body);

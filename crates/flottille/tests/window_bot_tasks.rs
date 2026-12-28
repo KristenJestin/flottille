@@ -344,6 +344,43 @@ fn the_task_s_card_is_posted_when_work_starts_and_updates_in_place(cx: &mut Test
     assert_eq!(cards, 1);
 }
 
+#[gpui_kit::test]
+fn a_task_s_card_says_whom_it_waits_for_and_not_in_progress(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(360.), px(1000.)));
+    on_its_page(&shell, cx);
+    let id = add(&mcp, LONG_TITLE);
+    update(
+        &mcp,
+        id,
+        json!({"waits_for": ["Maya", "Noor"], "why": "review of #12"}),
+    );
+    let waits = format!("task-card-{id}-waits");
+    until(&shell, cx, "whom it waits for", |cx| {
+        label(cx, waits.clone()).as_deref() == Some("Waits for Maya and Noor · review of #12")
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, card_state_id(id)), "no state beside it");
+    let card = bounds(cx, card_id(id));
+    let names = bounds(cx, format!("{waits}-names"));
+    assert!(inside(names, card), "{names:?} outside {card:?}");
+
+    // It waits for the user too: they are said first, in the place of a state.
+    update(&mcp, id, json!({"state": "waiting_for_you"}));
+    until(&shell, cx, "the user first", |cx| {
+        label(cx, card_state_id(id)).as_deref() == Some("Waiting for you")
+    });
+    assert!(present(cx, waits.clone()));
+
+    update(&mcp, id, json!({"state": "in_progress"}));
+    until(&shell, cx, "it goes on", |cx| {
+        label(cx, card_state_id(id)).as_deref() == Some("In progress")
+            && !present(cx, waits.clone())
+    });
+}
+
 fn user_bot(user: &User) -> String {
     user.call("bot.list", json!({})).unwrap()["bots"][0]["id"]
         .as_str()
