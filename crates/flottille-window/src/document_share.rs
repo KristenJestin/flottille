@@ -160,9 +160,8 @@ impl Share {
 impl Render for Share {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let read = self.text(cx).is_some();
-        let entry = |id, label: &'static str, glyph, act: fn(&mut Share, &mut Context<Share>)| {
+        let entry = |entry: MenuItem, act: fn(&mut Share, &mut Context<Share>)| {
             let this = cx.entity().downgrade();
-            let entry = MenuItem::new(id, label).leading(glyph);
             match read {
                 true => entry.on_click(move |_, cx| {
                     this.update(cx, act).ok();
@@ -175,8 +174,14 @@ impl Render for Share {
             .align(gpui_design_system::Align::End)
             .width(LIST)
             .open(self.open)
-            .item(entry(COPY, "Copy as Markdown", Icon::Copy, Share::copy))
-            .item(entry(SAVE, "Save as Markdown…", Icon::File, Share::save));
+            .item(entry(
+                MenuItem::new(COPY, "Copy as Markdown").leading(Icon::Copy),
+                Share::copy,
+            ))
+            .item(entry(
+                MenuItem::new(SAVE, "Save as Markdown…").leading(Icon::File),
+                Share::save,
+            ));
         let this = cx.entity().downgrade();
         let list = list.on_toggle(move |_, cx| {
             this.update(cx, |this, cx| this.toggle(cx)).ok();
