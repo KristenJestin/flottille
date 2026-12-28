@@ -99,16 +99,22 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
   the text that has them is back from that machine.
   - A correction carries the text it was written from, so it is merged there with what was written
     since, by the very code of one machine, always as a version of its own.
+  - **What they go on writing is one version there**, as on one machine (#2579): a correction written
+    from the one that waits takes its place, in the order it had, and what is sent is the last text,
+    written from what the first was. Not one from a file, nor one that drops most of the words of the
+    one that waits, nor one after a passage chosen or a version restored: each is a version of its
+    own, in the order it was written. One that left for its machine is never replaced, its answer
+    known or not. Two too long to travel together (1 MiB, the four texts) wait each on its own.
   - A version restored is on its machine alone (a copy is of the last one): the copy says that
     something waits, and reads as before until then. The passages the waiting corrections leave to
     choose are numbered there: they are chosen once they are merged.
+  - Each is served there once, that machine restarted or not: sent again because its answer was lost,
+    a correction does not go over what was written since, and a choice or a version restored is not
+    said to be dropped.
   - Its removal, and the older versions, are asked there: refused until that machine is back.
-- **What the user writes is made once.** A write signed by a device is remembered on the document's
-  machine with the version it made (`document_writes`, by its request's number, 31 days): sent again
-  after an answer that was lost, or brought by two of their machines, it changes nothing the second
-  time, whatever was written since, and a daemon started again knows it still. A phone holds no
-  outbox of a daemon's: what it writes for a machine that is off, another machine takes from it on its
-  own link and keeps as what is written there.
+- **What a phone writes** is served once too, by the same memory (`served_writes`), whoever brings it.
+  A phone holds no outbox of a daemon's: what it writes for a machine that is off, another machine
+  takes from it on its own link and keeps as what is written there.
 - **A correction dropped is never lost**: its document was removed there meanwhile, that machine did
   not link for 30 days, or refused it. Its text is left as a Markdown file in Flottille's data
   (`$XDG_DATA_HOME/flottille/corrections/`, the user's only), and the notice names the document and

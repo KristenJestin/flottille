@@ -6,7 +6,9 @@
 
 use crate::common::User;
 use crate::common::mcp::{Mcp, server_of};
-use crate::remote::{self, Machine, TestHub, eventually, pair, pc_and_server_on, signed};
+use crate::remote::{
+    self, Held, Machine, TestHub, eventually, holding, killed_at, pair, pc_and_server_on, signed,
+};
 
 use flottille_link::{Message, PublicKey, Traffic};
 use serde_json::{Value, json};
@@ -21,7 +23,7 @@ fn pc_and_server() -> (TestHub, Machine, Machine) {
 
 /// pc, the machine of `user`, and the server.
 fn pc_of(user: User) -> (TestHub, Machine, Machine) {
-    let server = User::with_fake_agent();
+    let server = holding(User::with_fake_agent());
     server.fake_script(json!({"turns": [{"when": "", "do": [{"say": "Ready."}]}]}));
     let (hub, pc, server) = pc_and_server_on(Machine::of(user), server);
     let folder = server.user.path("work/app");
@@ -324,38 +326,279 @@ fn a_machine_that_leaves_the_hub_keeps_no_document_of_the_others() {
     });
 }
 
+/// The correction `text`, written from `from`, as the window sends it while the server is off: the
+/// `number`th of the test.
+fn wrote(pc: &Machine, id: &str, number: usize, from: &str, text: &str) {
+    let answer = pc.raw(&signed(
+        &pc.device(),
+        &number.to_string(),
+        "server",
+        "document.edit",
+        json!({"document": id, "from": from, "text": text}),
+    ));
+    assert!(answer["result"]["waits"].is_string(), "{answer}");
+}
+
+/// The versions of the document on `machine`, its own: who wrote each, and what it says.
+fn versions(machine: &Machine, id: &str) -> Vec<(String, String)> {
+    let call = |method: &str, params: Value| machine.user.call(method, params).unwrap();
+    let history = call("document.history", json!({"document": id}));
+    let versions = history["versions"].as_array().unwrap();
+    versions
+        .iter()
+        .map(|version| {
+            let asked = json!({"document": id, "version": version["number"]});
+            let text = call("document.show", asked)["text"].clone();
+            (
+                version["by"].as_str().unwrap().to_owned(),
+                text.as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn version(by: &str, text: &str) -> (String, String) {
+    (by.to_owned(), text.to_owned())
+}
+
 #[test]
-fn each_correction_that_waited_is_a_version_of_its_own() {
+fn two_corrections_written_from_the_same_text_are_a_version_each() {
     let (mut hub, pc, server) = pc_and_server();
     let (_mcp, id) = handed(&server);
     eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
     hub.stop();
     pc.wait_for("server", "offline");
-    // As a client that does not ask it writes them.
+    // Two clients, neither of which read what the other wrote.
     let first = PLAN.replace("on Friday", "on Thursday");
-    let second = first.replace("on Thursday", "on Saturday");
-    for (number, from, text) in [("1", PLAN, &first), ("2", &first, &second)] {
-        let params = json!({"document": id, "from": from, "text": text});
-        let answer = pc.raw(&signed(
-            &pc.device(),
-            number,
-            "server",
-            "document.edit",
-            params,
-        ));
-        assert!(answer["result"]["waits"].is_string(), "{answer}");
-    }
+    wrote(&pc, &id, 1, PLAN, &first);
+    wrote(&pc, &id, 2, PLAN, &PLAN.replace("on Monday", "on Sunday"));
+    assert_eq!(listed(&pc)[0]["waiting"], 2);
 
     hub.start_again();
 
-    eventually("both are there", || {
-        text(&server, &id).as_deref() == Some(second.as_str())
-    });
-    let of_the_first = server
+    all_taken(&pc);
+    let both = first.replace("on Monday", "on Sunday");
+    assert_eq!(
+        versions(&server, &id),
+        [
+            version("agent", PLAN),
+            version("user", &first),
+            version("user", &both)
+        ]
+    );
+}
+
+#[test]
+fn an_hour_of_corrections_for_a_machine_that_is_off_is_one_version_there() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let next = PLAN.replace("on Monday", "on Sunday");
+    change(&mcp, &id, &next);
+
+    // One at each pause, each written from the one before: more than may wait for a machine.
+    let mut last = PLAN.to_owned();
+    for number in 1..=120 {
+        let now = PLAN.replace("on Friday", &format!("on Friday, draft {number}"));
+        wrote(&pc, &id, number, &last, &now);
+        last = now;
+    }
+    assert_eq!(text(&pc, &id).as_deref(), Some(last.as_str()));
+    assert_eq!(listed(&pc)[0]["waiting"], 1);
+
+    hub.start_again();
+
+    all_taken(&pc);
+    let both = last.replace("on Monday", "on Sunday");
+    assert_eq!(
+        versions(&server, &id),
+        [
+            version("agent", PLAN),
+            version("agent", &next),
+            version("user", &both)
+        ]
+    );
+}
+
+#[test]
+fn a_choice_between_two_corrections_keeps_its_order() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (mcp, id) = handed(&server);
+    let mine = "# Plan\n\nWe build it on Tuesday.\n\nWe ship it on Thursday.\n";
+    server
         .user
-        .call("document.show", json!({"document": id, "version": 2}))
+        .call("document.edit", json!({"document": id, "text": mine}))
         .unwrap();
-    assert_eq!(of_the_first["text"], first.as_str());
+    change(
+        &mcp,
+        &id,
+        "# Plan\n\nWe build it on Sunday.\n\nWe ship it on Saturday.\n",
+    );
+    eventually("pc's copy with what is left to choose", || {
+        listed(&pc)
+            .first()
+            .is_some_and(|document| document["choices"] == 2)
+    });
+    let shown = pc
+        .user
+        .call("document.show", json!({"document": id}))
+        .unwrap();
+    let choice = shown["choices"][0]["id"].to_string();
+    hub.stop();
+    pc.wait_for("server", "offline");
+
+    let first = mine.replace("# Plan", "# Our plan");
+    wrote(&pc, &id, 1, mine, &first);
+    let (ok, said) = run(&pc, &["document", "edit", &id, "--take", &choice]);
+    assert!(ok, "{said}");
+    let chosen = first.replace("on Tuesday", "on Sunday");
+    assert_eq!(text(&pc, &id).as_deref(), Some(chosen.as_str()));
+    let second = chosen.replace("# Our plan", "# Our own plan");
+    wrote(&pc, &id, 2, &chosen, &second);
+    let third = second.replace("# Our own plan", "# Our very own plan");
+    wrote(&pc, &id, 3, &second, &third);
+    assert_eq!(listed(&pc)[0]["waiting"], 3);
+
+    hub.start_again();
+
+    all_taken(&pc);
+    // After the three written before the server was off.
+    assert_eq!(
+        versions(&server, &id)[3..],
+        [
+            version("user", &first),
+            version("user", &chosen),
+            version("user", &third)
+        ]
+    );
+}
+
+#[test]
+fn a_correction_on_its_way_is_not_replaced() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let first = PLAN.replace("on Friday", "on Thursday");
+    wrote(&pc, &id, 1, PLAN, &first);
+    Held::Done.hold(&server);
+    hub.start_again();
+    Held::Done.reached(&server);
+    // Cut before its answer: pc does not know whether it is there.
+    hub.stop();
+    pc.wait_for("server", "offline");
+
+    let second = first.replace("on Thursday", "on Saturday");
+    wrote(&pc, &id, 2, &first, &second);
+    let third = second.replace("on Monday", "on Sunday");
+    wrote(&pc, &id, 3, &second, &third);
+    assert_eq!(listed(&pc)[0]["waiting"], 2);
+    Held::Done.release(&server);
+    hub.start_again();
+
+    all_taken(&pc);
+    assert_eq!(
+        versions(&server, &id),
+        [
+            version("agent", PLAN),
+            version("user", &first),
+            version("user", &third)
+        ]
+    );
+}
+
+#[test]
+fn corrections_of_a_daemon_killed_between_two_are_one_version_and_none_is_lost() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let first = PLAN.replace("on Friday", "on Thursday");
+    wrote(&pc, &id, 1, PLAN, &first);
+    // Made there, its answer lost: it is sent again, and is never what a later one replaces.
+    Held::Done.hold(&server);
+    hub.start_again();
+    killed_at(Held::Done, &mut hub, &pc, &server);
+    let second = first.replace("on Thursday", "on Saturday");
+    wrote(&pc, &id, 2, &first, &second);
+
+    let pid = pc.user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition; the process is the daemon this test started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    eventually("pc's daemon started again", || {
+        let started = pc.user.run(&["status", "--json"]);
+        started.status.success() && pc.user.status()["pid"] != pid
+    });
+    pc.wait_for("server", "offline");
+    assert_eq!(text(&pc, &id).as_deref(), Some(second.as_str()));
+    let third = second.replace("on Monday", "on Sunday");
+    wrote(&pc, &id, 3, &second, &third);
+    assert_eq!(listed(&pc)[0]["waiting"], 2);
+
+    hub.start_again();
+
+    all_taken(&pc);
+    assert_eq!(
+        versions(&server, &id),
+        [
+            version("agent", PLAN),
+            version("user", &first),
+            version("user", &third)
+        ]
+    );
+}
+
+#[test]
+fn a_correction_that_drops_most_of_the_one_that_waits_is_a_version_of_its_own() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let first = PLAN.replace("on Friday", "on Thursday");
+    wrote(&pc, &id, 1, PLAN, &first);
+    let short = "# Plan\n";
+    wrote(&pc, &id, 2, &first, short);
+    assert_eq!(listed(&pc)[0]["waiting"], 2);
+
+    hub.start_again();
+
+    all_taken(&pc);
+    assert_eq!(
+        versions(&server, &id),
+        [
+            version("agent", PLAN),
+            version("user", &first),
+            version("user", short)
+        ]
+    );
+}
+
+#[test]
+fn corrections_dropped_together_leave_the_last_words_in_a_file() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    server
+        .user
+        .call("document.remove", json!({"document": id}))
+        .unwrap();
+    let first = PLAN.replace("on Friday", "on Thursday");
+    wrote(&pc, &id, 1, PLAN, &first);
+    let last = first.replace("on Monday", "on Sunday");
+    wrote(&pc, &id, 2, &first, &last);
+
+    hub.start_again();
+
+    assert_eq!(left_in_a_file(&pc), last);
+    let corrections = pc.user.path("data/flottille/corrections");
+    assert_eq!(std::fs::read_dir(corrections).unwrap().count(), 1);
 }
 
 #[test]
@@ -580,4 +823,214 @@ fn what_a_phone_writes_for_a_machine_that_is_off_waits_on_another_and_is_made_on
     let said = on_its_own_link(&phone, &server, "server", &[&line]);
     assert!(said[0]["error"].is_null(), "{said:?}");
     assert!(text(&server, &id).unwrap().contains("on Saturday"));
+}
+
+/// Nothing waits on pc any more, and it said that nothing was dropped.
+fn all_taken(pc: &Machine) {
+    eventually("nothing waits any more", || listed(pc)[0]["waiting"] == 0);
+    let said = pc.user.watch(&["--after", "0"]).within(WATCHED);
+    assert!(
+        !said
+            .iter()
+            .any(|event| event["name"] == "remote.delivery_dropped"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_correction_sent_again_after_a_restart_changes_nothing_written_since() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    let (ok, said) = correct(&pc, &id, &mine, "1");
+    assert!(ok, "{said}");
+    Held::Done.hold(&server);
+    hub.start_again();
+    killed_at(Held::Done, &mut hub, &pc, &server);
+    assert_eq!(text(&server, &id).as_deref(), Some(mine.as_str()));
+    // Written there since, in the same passage.
+    let since = PLAN.replace("on Friday", "on Saturday");
+    server
+        .user
+        .call("document.edit", json!({"document": id, "text": since}))
+        .unwrap();
+
+    hub.start_again();
+
+    all_taken(&pc);
+    assert_eq!(text(&server, &id).as_deref(), Some(since.as_str()));
+    eventually("pc's copy follows", || {
+        text(&pc, &id).as_deref() == Some(since.as_str())
+    });
+}
+
+#[test]
+fn a_correction_that_changed_nothing_sent_again_after_a_restart_changes_nothing() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    // The same correction was made there meanwhile.
+    server
+        .user
+        .call("document.edit", json!({"document": id, "text": mine}))
+        .unwrap();
+    let (ok, said) = correct(&pc, &id, &mine, "1");
+    assert!(ok, "{said}");
+    Held::Answer.hold(&server);
+    hub.start_again();
+    killed_at(Held::Answer, &mut hub, &pc, &server);
+    let since = PLAN.replace("on Friday", "on Saturday");
+    server
+        .user
+        .call("document.edit", json!({"document": id, "text": since}))
+        .unwrap();
+
+    hub.start_again();
+
+    all_taken(&pc);
+    assert_eq!(text(&server, &id).as_deref(), Some(since.as_str()));
+}
+
+#[test]
+fn a_choice_sent_again_after_a_restart_is_not_said_dropped() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (mcp, id) = handed(&server);
+    let mine = "# Plan\n\nWe build it on Tuesday.\n\nWe ship it on Thursday.\n";
+    server
+        .user
+        .call("document.edit", json!({"document": id, "text": mine}))
+        .unwrap();
+    change(
+        &mcp,
+        &id,
+        "# Plan\n\nWe build it on Sunday.\n\nWe ship it on Saturday.\n",
+    );
+    eventually("pc's copy with what is left to choose", || {
+        listed(&pc)
+            .first()
+            .is_some_and(|document| document["choices"] == 2)
+    });
+    let shown = pc
+        .user
+        .call("document.show", json!({"document": id}))
+        .unwrap();
+    let number = |at: usize| shown["choices"][at]["id"].to_string();
+    hub.stop();
+    pc.wait_for("server", "offline");
+    for (way, number) in [("--keep", number(1)), ("--take", number(0))] {
+        let (ok, said) = run(&pc, &["document", "edit", &id, way, &number]);
+        assert!(ok, "{said}");
+    }
+    Held::Done.hold(&server);
+    hub.start_again();
+    // The first alone is served: the second is sent once the first is answered.
+    killed_at(Held::Done, &mut hub, &pc, &server);
+    assert_eq!(listed(&server)[0]["choices"], 1);
+
+    hub.start_again();
+
+    all_taken(&pc);
+    let chosen = "# Plan\n\nWe build it on Sunday.\n\nWe ship it on Thursday.\n";
+    assert_eq!(text(&server, &id).as_deref(), Some(chosen));
+    assert_eq!(listed(&server)[0]["choices"], 0);
+}
+
+#[test]
+fn a_version_restored_sent_again_after_a_restart_is_not_said_dropped() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (mcp, id) = handed(&server);
+    let next = PLAN.replace("on Monday", "on Sunday");
+    change(&mcp, &id, &next);
+    eventually("pc's copy", || {
+        text(&pc, &id).as_deref() == Some(next.as_str())
+    });
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let (ok, said) = run(&pc, &["document", "restore", &id, "1"]);
+    assert!(ok, "{said}");
+    Held::Answer.hold(&server);
+    hub.start_again();
+    killed_at(Held::Answer, &mut hub, &pc, &server);
+    assert_eq!(text(&server, &id).as_deref(), Some(PLAN));
+
+    hub.start_again();
+
+    all_taken(&pc);
+    assert_eq!(text(&server, &id).as_deref(), Some(PLAN));
+}
+
+#[test]
+fn a_refusal_sent_again_after_a_restart_is_said_with_its_words() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let params = json!({"document": id, "version": 1});
+    let kept = signed(&pc.device(), "1", "server", "document.restore", params);
+    assert!(pc.raw(&kept)["result"]["waits"].is_string());
+    Held::Answer.hold(&server);
+    hub.start_again();
+    killed_at(Held::Answer, &mut hub, &pc, &server);
+    // Why it was refused is no longer so: served again, it would go over this.
+    let since = PLAN.replace("on Friday", "on Saturday");
+    server
+        .user
+        .call("document.edit", json!({"document": id, "text": since}))
+        .unwrap();
+
+    hub.start_again();
+
+    let mut refused = String::new();
+    eventually("pc says it was refused", || {
+        let said = pc.user.watch(&["--after", "0"]).within(WATCHED);
+        let dropped = said
+            .iter()
+            .find(|event| event["name"] == "remote.delivery_dropped");
+        refused = dropped.map_or_else(String::new, |event| event["data"]["refused"].to_string());
+        dropped.is_some()
+    });
+    assert!(
+        refused.contains("the document says what version 1 says already"),
+        "{refused}"
+    );
+    assert_eq!(text(&server, &id).as_deref(), Some(since.as_str()));
+}
+
+#[test]
+fn a_correction_sent_again_while_it_is_served_is_answered_later() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    let (ok, said) = correct(&pc, &id, &mine, "1");
+    assert!(ok, "{said}");
+    Held::Done.hold(&server);
+    hub.start_again();
+    Held::Done.reached(&server);
+    // Its link is made again while the server still serves the first.
+    hub.stop();
+    pc.wait_for("server", "offline");
+
+    hub.start_again();
+
+    eventually("the server says later", || {
+        pc.log().contains("the message is being served")
+    });
+    assert_eq!(listed(&pc)[0]["waiting"], 1);
+    Held::Done.release(&server);
+    // At once on a new link, not in half a minute.
+    hub.stop();
+    pc.wait_for("server", "offline");
+    hub.start_again();
+    all_taken(&pc);
+    assert_eq!(text(&server, &id).as_deref(), Some(mine.as_str()));
 }

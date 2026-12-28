@@ -199,6 +199,10 @@ pub enum MachineMessage {
     /// stored once). Answered `{}`, `{"later": why}`, or refused. A machine of before refuses it
     /// as a kind it does not know: it is then dropped and said, as any message refused.
     Write(Box<crate::Request>),
+    /// Corrections of a document of the receiver that waited together, each written from the one
+    /// before (`docs/documents.md`, "Machines are one"): taken as the `write` of the one they make,
+    /// and answered as it is. A machine that keeps no document is never sent one.
+    Corrected(Box<crate::Corrected>),
     /// The ghosts of the receiver's sessions, asked once a link by a machine that shows them
     /// (`docs/remote.md`, "Machines are one"): each from after the last event the sender holds of
     /// it. Answered `{}`, then, on the same stream, a [`crate::GhostNews`] a frame for as long as

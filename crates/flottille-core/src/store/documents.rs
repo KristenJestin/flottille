@@ -5,20 +5,17 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::Store;
+use super::{Store, append_agent_event, append_event};
 use crate::Result;
 use crate::document::merge::Choice;
 use crate::document::{By, Document, MAX_VERSIONS, Text, Version};
+use crate::protocol::Event;
 
 /// A document with its last version, whose text is only counted.
 const DOCUMENT: &str = "SELECT d.id, d.agent, d.author, d.project, d.title, d.kind, d.choices, \
     d.created_at, v.number, v.writer, v.said, v.at, length(v.text), d.numbered FROM documents d \
     JOIN document_versions v ON v.document = d.id AND v.number = \
     (SELECT max(number) FROM document_versions WHERE document = d.id)";
-
-/// How long a request that wrote in a document is remembered: a day past the thirty for which it
-/// may be sent again (`flottille_link::CLOSE_LASTS`).
-const WRITES_KEPT_MS: u64 = 31 * 24 * 3600 * 1000;
 
 /// The last copy this machine keeps of a document of another (`docs/documents.md`, "Machines are
 /// one").
@@ -185,30 +182,17 @@ impl Store {
     }
 
     /// Keeps the document as it is now and its version, in place of the one of that number when
-    /// there is one, and lets go the versions past the most kept, in one transaction. `known` is
+    /// there is one, and lets go the versions past the most kept, with the events `said` (each its
+    /// name, its data, and its agent when it is of a conversation), in one transaction. `known` is
     /// what its agent knows from now on, as it was when none.
     pub fn write_document(
         &mut self,
         document: &Document,
         text: &Text,
         known: Option<&str>,
-    ) -> Result<()> {
-        self.write_document_once(document, text, known, None)
-    }
-
-    /// [`Store::write_document`], and remembers in the same transaction that the request `nonce`
-    /// made it.
-    pub fn write_document_once(
-        &mut self,
-        document: &Document,
-        text: &Text,
-        known: Option<&str>,
-        nonce: Option<&str>,
-    ) -> Result<()> {
+        said: Vec<(&str, Value, Option<&str>)>,
+    ) -> Result<Vec<Event>> {
         let transaction = self.connection.transaction()?;
-        if let Some(nonce) = nonce {
-            remember(&transaction, nonce, document.version.at)?;
-        }
         let version = &document.version;
         transaction.execute(
             "INSERT INTO documents (id, agent, author, project, title, kind, known, choices, \
@@ -243,35 +227,32 @@ impl Store {
             ],
         )?;
         while let_one_go(&transaction, &document.id)? {}
+        let mut events = Vec::new();
+        for (name, data, agent) in said {
+            events.push(match agent {
+                Some(agent) => append_agent_event(&transaction, agent, name, data)?,
+                None => append_event(&transaction, name, data)?,
+            });
+        }
         transaction.commit()?;
-        Ok(())
+        Ok(events)
     }
 
-    /// Whether the request `nonce` was served already: what it wrote is made.
-    pub fn document_write_served(&self, nonce: &str) -> Result<bool> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT 1 FROM document_writes WHERE nonce = ?1",
-                params![nonce],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
-    }
-
-    /// The request `nonce` was served at `at`, and changed nothing of what its document says.
-    pub fn serve_document_write(&self, nonce: &str, at: u64) -> Result<()> {
-        remember(&self.connection, nonce, at)
-    }
-
-    /// The passages left to choose of a document, in place of those it had.
-    pub fn set_document_choices(&self, document: &Document) -> Result<()> {
-        self.connection.execute(
+    /// The passages left to choose of a document, in place of those it had, with its event, in one
+    /// transaction.
+    pub fn set_document_choices(
+        &mut self,
+        document: &Document,
+        event: (&str, Value),
+    ) -> Result<Event> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
             "UPDATE documents SET choices = ?2, revision = revision + 1 WHERE id = ?1",
             params![document.id, serde_json::to_string(&document.choices)?],
         )?;
-        Ok(())
+        let event = append_event(&transaction, event.0, event.1)?;
+        transaction.commit()?;
+        Ok(event)
     }
 
     /// How many times the document was written: what tells it from what it was.
@@ -432,20 +413,6 @@ impl Store {
     }
 }
 
-/// Remembers that the request `nonce` was served, and forgets those past the time one may still
-/// come again.
-fn remember(connection: &Connection, nonce: &str, at: u64) -> Result<()> {
-    connection.execute(
-        "INSERT OR IGNORE INTO document_writes (nonce, at) VALUES (?1, ?2)",
-        params![nonce, at],
-    )?;
-    connection.execute(
-        "DELETE FROM document_writes WHERE at < ?1",
-        params![at.saturating_sub(WRITES_KEPT_MS)],
-    )?;
-    Ok(())
-}
-
 /// What `machine` took of its document `id` that the copy here does not have; none without a copy.
 fn taken_of(connection: &Connection, machine: &str, id: &str) -> Result<Option<Vec<TakenWrite>>> {
     let taken: Option<String> = connection
@@ -516,10 +483,15 @@ mod tests {
     fn a_document_reads_back_with_its_last_version_and_what_its_agent_knows() {
         let (_dir, mut store) = store();
         store
-            .write_document(&document(1, By::Agent), &text("One.\n"), Some("One.\n"))
+            .write_document(
+                &document(1, By::Agent),
+                &text("One.\n"),
+                Some("One.\n"),
+                Vec::new(),
+            )
             .unwrap();
         store
-            .write_document(&document(2, By::User), &text("Mine.\n"), None)
+            .write_document(&document(2, By::User), &text("Mine.\n"), None, Vec::new())
             .unwrap();
 
         let kept = store.document("d1").unwrap().unwrap();
@@ -539,27 +511,17 @@ mod tests {
 
         // Written again under its number, it is the same version.
         store
-            .write_document(&document(2, By::User), &text("Mine again.\n"), None)
+            .write_document(
+                &document(2, By::User),
+                &text("Mine again.\n"),
+                None,
+                Vec::new(),
+            )
             .unwrap();
         assert_eq!(store.document_versions("d1").unwrap().len(), 2);
         assert!(store.remove_document("d1").unwrap());
         assert!(!store.remove_document("d1").unwrap());
         assert_eq!(store.document_versions("d1").unwrap(), []);
-    }
-
-    #[test]
-    fn a_request_that_wrote_in_a_document_is_remembered_with_what_it_made() {
-        let (_dir, mut store) = store();
-        store
-            .write_document_once(&document(1, By::User), &text("One.\n"), None, Some("n1"))
-            .unwrap();
-        assert!(store.document_write_served("n1").unwrap());
-        assert!(!store.document_write_served("n2").unwrap());
-        store
-            .serve_document_write("n2", WRITES_KEPT_MS + 2)
-            .unwrap();
-        assert!(store.document_write_served("n2").unwrap());
-        assert!(!store.document_write_served("n1").unwrap());
     }
 
     #[test]
@@ -628,7 +590,7 @@ mod tests {
             let mut document = document(at, By::Agent);
             document.id = id.into();
             store
-                .write_document(&document, &text("é.\n"), None)
+                .write_document(&document, &text("é.\n"), None, Vec::new())
                 .unwrap();
         }
         // 8 bytes each: what it says and what its agent handed.
@@ -639,8 +601,12 @@ mod tests {
         let mut first = document(1, By::Agent);
         assert_eq!(store.document_revision("d1").unwrap(), Some(1));
         first.title = "Our plan".into();
-        store.write_document(&first, &text("é.\n"), None).unwrap();
-        store.set_document_choices(&first).unwrap();
+        store
+            .write_document(&first, &text("é.\n"), None, Vec::new())
+            .unwrap();
+        store
+            .set_document_choices(&first, ("document.changed", Value::Null))
+            .unwrap();
         assert_eq!(store.document_revision("d1").unwrap(), Some(3));
         assert_eq!(store.document_revision("d9").unwrap(), None);
     }
@@ -656,7 +622,7 @@ mod tests {
                 false => By::Agent,
             };
             store
-                .write_document(&document(number, by), &text("x\n"), None)
+                .write_document(&document(number, by), &text("x\n"), None, Vec::new())
                 .unwrap();
         }
         let kept: Vec<u64> = store
