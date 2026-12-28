@@ -1701,6 +1701,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                             return;
                         }
                     };
+                    note_dropped(daemon, &outgoing, Some(&reason), words.as_deref());
                     // Told below, as a delivery: its caller waits no more.
                     ANSWERS.lock().unwrap().remove(&outgoing.id);
                     stop_taken(daemon, machine, &outgoing);
@@ -2015,9 +2016,11 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         .filter(|outgoing| outgoing.at < before)
     {
         match crate::documents_away::leave_words(daemon, outgoing) {
-            Ok(None) => {}
-            Ok(Some(file)) => {
-                words.insert(outgoing.id.clone(), file);
+            Ok(file) => {
+                note_dropped(daemon, outgoing, None, file.as_deref());
+                if let Some(file) = file {
+                    words.insert(outgoing.id.clone(), file);
+                }
             }
             Err(error) => {
                 eprintln!(
@@ -2067,6 +2070,21 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         );
         let _ = daemon.emit("remote.delivery_dropped", said);
         unstopped(daemon, outgoing);
+    }
+}
+
+/// `outgoing` is about to be dropped: the clients that show its document learn it with the copy that
+/// no longer has it.
+fn note_dropped(
+    daemon: &Daemon,
+    outgoing: &Outgoing,
+    refused: Option<&str>,
+    file: Option<&std::path::Path>,
+) {
+    let mut said = dropped(daemon, outgoing, refused, None);
+    if said["document"].is_string() {
+        said["file"] = json!(file.map(|file| file.display().to_string()));
+        crate::documents_away::is_dropped(outgoing, dropped_text(&said));
     }
 }
 

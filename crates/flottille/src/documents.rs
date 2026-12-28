@@ -394,7 +394,10 @@ fn edit(daemon: &Daemon, asked: Edit) -> Result<Value, Failure> {
     // correction waited for this machine. Merged as the agent's is.
     let made = both.corrected(from.as_deref().unwrap_or(&both.text), &text);
     let mut answer = match made == both {
-        true => json!({"document": now.document.to_json(), "changed": false}),
+        true => marked(
+            daemon,
+            json!({"document": now.document.to_json(), "changed": false}),
+        )?,
         false => {
             let version = correction(daemon, &now, &made.text, asked.apart)?;
             corrected(daemon, now.document, made, version)?
@@ -446,7 +449,17 @@ fn corrected(
         given: None,
     };
     let document = write(daemon, document, version, text, None)?;
-    Ok(json!({"document": document.to_json(), "changed": true, "over": over}))
+    let answer = json!({"document": document.to_json(), "changed": true, "over": over});
+    marked(daemon, answer)
+}
+
+/// `answer`, of what the user wrote of a document, with the mark of what it says from now on: the
+/// machine that carried it here knows by it which copy has it.
+fn marked(daemon: &Daemon, mut answer: Value) -> Result<Value, Failure> {
+    let id = answer["document"]["id"].as_str().unwrap_or_default();
+    let mark = daemon.read(|store| store.document_revision(id))?;
+    answer["mark"] = json!(mark);
+    Ok(answer)
 }
 
 fn choose(daemon: &Daemon, asked: Choose) -> Result<Value, Failure> {
@@ -468,7 +481,10 @@ fn choose(daemon: &Daemon, asked: Choose) -> Result<Value, Failure> {
             let said = (CHANGED, said_changed(&now.document));
             Ok(vec![store.set_document_choices(&now.document, said)?])
         })?;
-        return Ok(json!({"document": now.document.to_json(), "changed": false}));
+        return marked(
+            daemon,
+            json!({"document": now.document.to_json(), "changed": false}),
+        );
     }
     let made = now
         .both(daemon)?
