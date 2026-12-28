@@ -29,6 +29,11 @@ const FRAME_BYTES: usize = flottille_link::FRAME_LIMIT - 4_096;
 /// Held while a copy is read and said: what is said last is what it is.
 static SAYING: Mutex<()> = Mutex::new(());
 
+/// What was dropped last of what the user wrote in each document of another machine, by that
+/// machine's key and the document's id: when, and the notice's words. A client that says what waits
+/// tells by it what was dropped from what was taken.
+static DROPPED: Mutex<BTreeMap<(String, String), (u64, String)>> = Mutex::new(BTreeMap::new());
+
 // The machine of the documents.
 
 /// Sends the machine `name` the documents it does not hold as they are, then each as it changes,
@@ -359,6 +364,7 @@ impl Away {
         let mut document = self.copy.document.clone();
         document["machine"] = json!(self.machine);
         document["waiting"] = json!(self.waiting);
+        document["taken"] = json!(self.copy.taken.len());
         document["choices"] = json!(self.both.choices.len());
         document
     }
@@ -477,7 +483,13 @@ pub fn show(daemon: &Daemon, id: &str, version: Option<u64>) -> Option<Result<Va
         ))));
     }
     let choices: Vec<Value> = away.both.choices.iter().map(|c| c.to_json()).collect();
+    let dropped = DROPPED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&(away.copy.machine.clone(), id.to_owned()))
+        .map(|(at, text)| json!({"at": at, "text": text}));
     Some(Ok(json!({
+        "dropped": dropped,
         "document": away.to_json(),
         "version": last,
         "text": away.both.text,
@@ -532,7 +544,10 @@ pub(crate) fn goes_on(kept: &[Outgoing], request: &Request) -> Option<(String, M
     let text = |params: &Value, key: &str| params[key].as_str().map(crate::documents::of_user);
     // A choice and a version restored have no text.
     let before = text(&waits.params, "text")?;
+    // One sent again, its answer lost, may be made there already: what follows it is written from
+    // it, not from what it was written from.
     if params["apart"] == true
+        || waits.params["apart"] == true
         || text(&params, "from")? != before
         || merge::drops_most(&before, &text(&params, "text")?)
     {
@@ -565,6 +580,20 @@ pub(crate) fn is_document_s(request: &Request) -> bool {
 
 fn params_of(request: &Request) -> Value {
     serde_json::from_str(&request.signed.params).unwrap_or_default()
+}
+
+/// Whether something waits already for the machine of key `machine` in the document `request`
+/// writes in.
+pub(crate) fn follows(daemon: &Daemon, machine: &str, request: &Request) -> bool {
+    if !is_document_s(request) {
+        return false;
+    }
+    let document = &params_of(request)["document"];
+    let waiting = daemon
+        .read(|store| store.outgoing(Some(machine)))
+        .unwrap_or_default();
+    let mut writes = waiting.iter().filter_map(write_of);
+    writes.any(|before| before.params["document"] == *document)
 }
 
 /// Whether `request` may wait for the machine of key `machine`, named `name`: a choice is one its
@@ -638,6 +667,52 @@ pub(crate) fn taken(daemon: &Daemon, outgoing: &Outgoing, answer: &Value) -> boo
                 .map(|()| ((), None))
         })
         .is_ok()
+}
+
+/// The machine of key `machine` answered `answer` to `request`, a write of the user's in a document
+/// of its, sent to it at once: it stays beside the copy here until one that has it comes, as one that
+/// waited does. The copy never reads without what the user was told is saved.
+pub(crate) fn answered(daemon: &Daemon, machine: &str, request: &Request, answer: &Value) {
+    let Some(mark) = answer["mark"].as_u64().filter(|_| is_document_s(request)) else {
+        return;
+    };
+    let mut params = params_of(request);
+    for key in ["from", "text"] {
+        if let Some(text) = params[key].as_str() {
+            params[key] = json!(crate::documents::of_user(text));
+        }
+    }
+    let id = params["document"].as_str().unwrap_or_default().to_owned();
+    let write = TakenWrite {
+        method: request.signed.method.clone(),
+        params,
+        mark,
+    };
+    let kept = daemon.write(|store| {
+        store
+            .document_write_taken("", machine, &id, write)
+            .map(|()| ((), None))
+    });
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: the copy of the document {id}: {error}");
+    }
+}
+
+/// `outgoing`, a write of a document, is being dropped, which the notice says as `text`: kept before
+/// it waits no more, for whoever sees that it does.
+pub(crate) fn is_dropped(outgoing: &Outgoing, text: String) {
+    let Some(document) =
+        write_of(outgoing).and_then(|waits| waits.params["document"].as_str().map(str::to_owned))
+    else {
+        return;
+    };
+    DROPPED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            (outgoing.machine.clone(), document),
+            (flottille_core::store::now_ms(), text),
+        );
 }
 
 /// Leaves the user's words in a file (`Paths::corrections`) before `outgoing`, a correction, is

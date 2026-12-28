@@ -994,3 +994,120 @@ fn a_correction_sent_again_while_it_is_served_is_answered_later() {
     all_taken(&pc);
     assert_eq!(text(&server, &id).as_deref(), Some(mine.as_str()));
 }
+
+#[test]
+fn what_is_written_as_its_machine_comes_back_goes_after_what_waits() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    // Each written from the one before, all in the same passage.
+    let made = |count: usize| PLAN.replace("on Friday", &format!("on Friday{}", "!".repeat(count)));
+    let write = |count: usize| {
+        // The first ones each a version of its own: not one that the next takes the place of.
+        let params = json!({"document": id, "from": made(count - 1), "text": made(count),
+            "apart": count <= 20});
+        let number = count.to_string();
+        pc.raw(&signed(
+            &pc.device(),
+            &number,
+            "server",
+            "document.edit",
+            params,
+        ))
+    };
+    for count in 1..=20 {
+        let answer = write(count);
+        assert!(answer["result"]["waits"].is_string(), "{answer}");
+    }
+
+    hub.start_again();
+
+    // Written without a pause while they are being taken.
+    let mut count = 20;
+    let mut there = 0;
+    while there < 5 {
+        count += 1;
+        assert!(count < 300, "its machine never took it itself");
+        let answer = write(count);
+        assert!(answer["error"].is_null(), "{answer}");
+        there += usize::from(answer["result"]["waits"].is_null());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let last = made(count);
+    eventually("all of it is there, in its order", || {
+        text(&server, &id).as_deref() == Some(last.as_str())
+    });
+    let shown = server
+        .user
+        .call("document.show", json!({"document": id}))
+        .unwrap();
+    assert_eq!(shown["choices"], json!([]), "none of it against another");
+}
+
+#[test]
+fn a_correction_just_made_there_is_in_the_copy_before_its_text_is_back() {
+    let user = User::with_fake_agent();
+    let held = user.path("held-copy");
+    let user = user.with_env("FLOTTILLE_TEST_HELD_COPY_FILE", held.to_str().unwrap());
+    let (mut hub, pc, server) = pc_of(user);
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    std::fs::write(&held, "").unwrap();
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    let params = json!({"document": id, "from": PLAN, "text": mine});
+
+    let answer = pc.raw(&signed(
+        &pc.device(),
+        "1",
+        "server",
+        "document.edit",
+        params,
+    ));
+
+    assert!(answer["result"]["waits"].is_null(), "{answer}");
+    assert_eq!(text(&pc, &id).as_deref(), Some(mine.as_str()));
+    let on_its_way = |document: &Value| (document["waiting"].clone(), document["taken"].clone());
+    assert_eq!(on_its_way(&listed(&pc)[0]), (json!(1), json!(1)));
+    // The machine goes off before its text came: the copy still says it.
+    hub.stop();
+    pc.wait_for("server", "offline");
+    assert_eq!(text(&pc, &id).as_deref(), Some(mine.as_str()));
+
+    std::fs::remove_file(&held).unwrap();
+    hub.start_again();
+
+    all_taken(&pc);
+    assert_eq!(text(&pc, &id).as_deref(), Some(mine.as_str()));
+}
+
+#[test]
+fn a_correction_sent_again_is_not_gathered_with_the_next() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    // Made there, its answer lost: its client does not know it.
+    let first = PLAN.replace("on Friday", "on Thursday");
+    server
+        .user
+        .call("document.edit", json!({"document": id, "text": first}))
+        .unwrap();
+    eventually("pc's copy", || {
+        text(&pc, &id).as_deref() == Some(first.as_str())
+    });
+    hub.stop();
+    pc.wait_for("server", "offline");
+    let again = json!({"document": id, "from": PLAN, "text": first, "apart": true});
+    let answer = pc.raw(&signed(&pc.device(), "1", "server", "document.edit", again));
+    assert!(answer["result"]["waits"].is_string(), "{answer}");
+    let second = first.replace("on Thursday", "on Thursday at noon");
+    wrote(&pc, &id, 2, &first, &second);
+    assert_eq!(listed(&pc)[0]["waiting"], 2);
+
+    hub.start_again();
+
+    all_taken(&pc);
+    assert_eq!(text(&server, &id).as_deref(), Some(second.as_str()));
+    assert_eq!(listed(&server)[0]["choices"], 0, "none against their own");
+}

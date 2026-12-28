@@ -6,9 +6,9 @@ and keeps, each version of it kept too (#2248, decided with the maintainer on a 
 2026-12-22).
 
 **Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
-the documents of the user's other machines; and in the window (#2424, #2418) the card, the document
-read and corrected beside its conversation, its versions. **Not yet**: the last copy of a document
-of a machine that is off, read there; then Share, the search and the phone.
+the documents of the user's other machines; and in the window (#2424, #2418, #2578) the card, the
+document read and corrected beside its conversation, its versions, the last copy of one whose machine
+is off. **Not yet**: Share, the search and the phone.
 
 ## Where it is
 
@@ -110,7 +110,11 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
     written from what the first was. Not one from a file, nor one that drops most of the words of the
     one that waits, nor one after a passage chosen or a version restored: each is a version of its
     own, in the order it was written. One that left for its machine is never replaced, its answer
-    known or not. Two too long to travel together (1 MiB, the four texts) wait each on its own.
+    known or not; nor is one its client sent again without knowing whether it was made. Two too long
+    to travel together (1 MiB, the four texts) wait each on its own.
+  - What is written of a document as its machine comes back goes after what waits for it already,
+    never before: words of before are never merged over newer ones. One made there at once stays
+    beside the copy here until the text that has it is back, as one that waited does.
   - A version restored is on its machine alone (a copy is of the last one): the copy says that
     something waits, and reads as before until then. The passages the waiting corrections leave to
     choose are numbered there: they are chosen once they are merged.
@@ -166,8 +170,7 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
   closed, a page left and a save that fails (tried again by itself, later and later, the header says
   it) keep it, and the window waits for it a moment as it closes. What no machine takes by then, and
   what was written of a document removed meanwhile, or of a machine that left, is left in a file as
-  a correction dropped is, and said: at once, or by the next window. For a machine that is off it
-  waits as said above, and the header says so.
+  a correction dropped is, and said: at once, or by the next window.
 - **A line in the margin** marks each passage the user corrected since the agent's last version.
 - **What both wrote** stays the user's, the agent's words shown under it in a card, what is new in
   them marked: **Keep mine**, or **Take the bot's** (a session's: the agent's). A line over the text
@@ -176,6 +179,23 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
 - A version handed while the document is read goes in where it changed something, marked a moment,
   and the text stays where the user reads. A long one builds what is in sight.
 - A document of another machine is the same: its session's page asks that machine.
+- **While that machine is off**, its last copy opens the same way, from its card or from the rail (a
+  bot's page opens too, on its documents), and is corrected the same way. One quiet line over the
+  text says it: `laptop is offline since 14:05: this is its last copy, from 14:02.` (its last
+  version's time); when this machine is the one cut from its hub, that the other is not reachable, no
+  more. The words are the phone's (`flottille_protocol::last_copy`).
+  - What the user writes, chooses or restores waits as said above: the header says `Kept here until
+    laptop is back`.
+  - Its versions and what changed are on its machine alone: a line says so in their place, and a
+    notice where one was asked. A comparison open already stays.
+  - It went off while the document is open: the same, once it has been for 3 seconds; nothing is said
+    of a link made again before. Back, the page is the document's own again once its machine took all
+    that waited: what is typed meanwhile and the caret stay. Opened then, it reads with what still
+    waits.
+  - What its machine did not take (it refused it, or was off 30 days) is said, in the words of the
+    notice, with the file, and the text goes back to the machine's: never `Saved`.
+  - A copy does not say the agent's last text: opened from one whose last version is the user's, the
+    line in the margin marks what they write from there on, until its machine is back.
 
 ## Bounds
 

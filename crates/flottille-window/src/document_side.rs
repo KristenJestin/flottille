@@ -5,10 +5,11 @@
 use std::sync::Arc;
 
 use gpui_design_system::color::mix;
-use gpui_design_system::{Item, Listing, palette, selectable, space, tipped_when_cut};
+use gpui_design_system::{Item, Listing, palette, presence_of, selectable, space, tipped_when_cut};
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window,
+    div, px,
 };
 
 use crate::a11y::Told as _;
@@ -24,6 +25,8 @@ pub(crate) struct Said {
     /// The title being read, by its block.
     pub reading: Option<usize>,
     pub versions: Arc<[Version]>,
+    /// In their place, while its machine is off and has them alone.
+    pub away: Option<SharedString>,
     /// The version whose changes are shown.
     pub chosen: Option<u64>,
     /// Who hands them: a bot's name.
@@ -36,8 +39,12 @@ impl Said {
             && Arc::ptr_eq(&self.versions, &other.versions)
             && (&self.document, self.reading, self.chosen, &self.agent)
                 == (&other.document, other.reading, other.chosen, &other.agent)
+            && self.away == other.away
     }
 }
+
+/// The line in place of the versions.
+pub const AWAY: &str = "document-versions-away";
 
 pub(crate) struct DocumentSide {
     page: WeakEntity<DocumentPage>,
@@ -203,6 +210,23 @@ impl Render for DocumentSide {
                 Item::new(id, row.placement, self.version(row.value, cx)).into_any_element()
             })
             .collect();
+        let ink = palette(cx).faint;
+        let away = presence_of(
+            "document-versions-away-shown",
+            self.said.away.clone(),
+            move |line| {
+                div()
+                    .id(AWAY)
+                    .px(space::SM)
+                    .py(space::XS)
+                    .text_size(px(12.5))
+                    .text_color(ink)
+                    .reads(line.clone())
+                    .child(line)
+                    .test_support()
+                    .into_any_element()
+            },
+        );
         let me = cx.entity().downgrade();
         div()
             .id("document-side-scroll")
@@ -235,6 +259,7 @@ impl Render for DocumentSide {
                 .on_toggle(crate::runs::rail_fold(me, |side: &mut Self, open| {
                     side.versions_open = open
                 }))
+                .child(away)
                 .children(versions),
             )
     }

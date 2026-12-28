@@ -1564,6 +1564,7 @@ impl Shell {
         self.machines
             .update(cx, |section, cx| section.news(news, window, cx));
         self.say_held(cx);
+        self.say_unreached(cx);
         self.say_build(cx);
         self.forget_gone_machines(window, cx);
         // A key a page could not read (a locked keyring) is read again at each news of the
@@ -2196,6 +2197,17 @@ impl Shell {
         }
     }
 
+    /// Says to the documents' pages which machines do not answer, when that changed.
+    fn say_unreached(&self, cx: &mut Context<Self>) {
+        let machines = self.machines.read(cx).machines();
+        let Some(now) = machines.map(crate::machines::Unreached::of) else {
+            return;
+        };
+        if cx.try_global::<crate::machines::Unreached>() != Some(&now) {
+            cx.set_global(now);
+        }
+    }
+
     /// The line over the pages of the machine in front when it runs another build than this one
     /// (`docs/remote.md`, "The version"): what this window reads of it may be missing or hidden.
     fn say_build(&mut self, cx: &mut Context<Self>) {
@@ -2451,8 +2463,9 @@ impl Shell {
     ) {
         let to = machine.clone();
         // A session of a machine that is off opens from its ghost (`docs/remote.md`, "Machines
-        // are one"): its page says the machine is off, and what is sent waits for it.
-        let off_too = matches!(selection, Selection::Session(_));
+        // are one"): its page says the machine is off, and what is sent waits for it. A bot has no
+        // ghost, but the last copy of its documents: its page opens on them.
+        let off_too = matches!(selection, Selection::Session(_) | Selection::Bot(_));
         self.reach_with(machine, off_too, window, cx, move |shell, window, cx| {
             // A modal of another machine: the page under it is the one shown now, of the machine
             // in front now. A reach refused never gets here, and records nothing.
@@ -4950,6 +4963,10 @@ impl Shell {
                     | Outcome::Update { .. }
                     | Outcome::Tunnel(_)
             )
+        ) || matches!(
+            &update,
+            Update::Done(Outcome::Asked { then: crate::extensions::Then::Documents(then), .. })
+                if then.is_of_a_copy()
         );
         // Its link's own words (cut, waiting), and what this machine keeps of its sessions, are
         // no answer of that machine.
@@ -5224,6 +5241,14 @@ impl Shell {
                         machine,
                         cx,
                     );
+                }
+            }
+            Update::DocumentCopy { machine, document } => {
+                for page in self.pages_kept(cx) {
+                    if page.read(cx).machine() == Some(machine.as_str()) {
+                        let documents = page.read(cx).documents().clone();
+                        documents.update(cx, |page, cx| page.copy_changed(document.as_deref(), cx));
+                    }
                 }
             }
             Update::Memory {

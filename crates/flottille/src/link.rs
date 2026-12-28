@@ -5016,7 +5016,17 @@ pub(crate) async fn forward(
         .await;
         return false;
     };
-    if let Err(offline) = remote.machine_link(&peer) {
+    let link = remote.machine_link(&peer);
+    let queued = link.is_ok();
+    let waits = match link {
+        Err(offline) => Some(offline),
+        // Just back: what is written in a document goes after what waits for it, never before,
+        // where words of before would be merged over newer ones.
+        Ok(_) => kept_write(&request)
+            .filter(|kept| crate::documents_away::follows(&daemon, &hex_of(&peer.key), kept))
+            .map(|_| format!("{machine} has yet to take what was written before")),
+    };
+    if let Some(offline) = waits {
         // What the user writes to a machine that is off waits here, sent once it is back
         // (`docs/remote.md`, "Machines are one"). Its pictures travel before it, which they
         // cannot now: one that names an upload is refused, as before.
@@ -5030,9 +5040,13 @@ pub(crate) async fn forward(
                     .map_err(|why| ("unavailable", why))
             });
             let waits = match kept.await {
-                Ok(Ok(())) => {
-                    Answer::result(id.clone().unwrap_or_default(), json!({"waits": offline}))
-                }
+                Ok(Ok(())) => Answer::result(
+                    id.clone().unwrap_or_default(),
+                    match queued {
+                        true => json!({"waits": offline, "queued": true}),
+                        false => json!({"waits": offline}),
+                    },
+                ),
                 Ok(Err((code, why))) => error(code, format!("{offline}: {why}")),
                 Err(_) => error("unavailable", offline),
             };
@@ -5086,6 +5100,17 @@ pub(crate) async fn forward(
                 }
                 let failed = message.error.is_some();
                 answered = true;
+                // Before its client is told: it may read the copy here at once.
+                if let Some(result) = &message.result
+                    && let Some(written) = kept_write(&request)
+                {
+                    let (daemon, result) = (daemon.clone(), result.clone());
+                    let key = hex_of(&peer.key);
+                    let kept = crate::timings::spawn_blocking(move || {
+                        crate::documents_away::answered(&daemon, &key, &written, &result)
+                    });
+                    let _ = kept.await;
+                }
                 if !send(message).await || failed || !watch {
                     return false;
                 }

@@ -2,13 +2,15 @@
 //! two of its versions, and its outline and its versions at its right. The text is the field: it is
 //! corrected where it is read and saves by itself (`written.rs`). In a window too narrow for both
 //! it takes the page, the conversation one click away. The daemon of the session's machine is asked
-//! for everything, whichever it is.
+//! for everything, whichever it is; while that machine is off, this one's is asked for the last copy
+//! it keeps, with what the user wrote since, and a line says so.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use flottille_core::document::merge::Kind;
 use flottille_core::document::reading::{self, Body, Change, Compared, Mark, Run};
+use flottille_protocol::last_copy;
 use gpui_design_system::markdown_field::title_size;
 use gpui_design_system::motion::{PANEL, RISE};
 use gpui_design_system::{
@@ -28,10 +30,11 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
-use crate::actions::{Actions, Command};
+use crate::actions::Actions;
 use crate::corrections::{self, Said as Kept};
 use crate::document_side::{DocumentSide, Said, author};
 use crate::documents::{Document, DocumentList, Showing, Version, ago, panel_toggle};
+use crate::machines::{Unreachable, Unreached, unreachable};
 use crate::model::Bot;
 use crate::session::{MarkdownPiece, SessionPage};
 use crate::written::{Choice, Written};
@@ -60,6 +63,8 @@ const HOW: &str = "Click the text to correct it";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved";
 const NOT_SAVED: &str = "Not saved, trying again";
+/// How long before a machine that is on is asked again for what it did not give.
+const ASK_AGAIN: Duration = Duration::from_secs(5);
 
 /// The page's elements, for a scenario.
 pub const PAGE: &str = "document-page";
@@ -72,6 +77,8 @@ pub const SIDE_TOGGLE: &str = "document-side-toggle";
 pub const SIDE_PANEL: &str = "document-side";
 pub const STATUS: &str = "document-status";
 pub const CHOICES: &str = "document-choices";
+/// The line that says it is a last copy.
+pub const COPY: &str = "document-copy";
 pub const BAR: &str = "document-compare";
 pub const FROM: &str = "document-compare-from";
 pub const TO: &str = "document-compare-to";
@@ -111,6 +118,8 @@ pub struct Then {
 #[derive(Clone, Debug, PartialEq)]
 enum Asked {
     Text,
+    /// The text of the last copy kept here, with what the user wrote since.
+    Copy,
     Versions,
     /// What the agent handed last, which the user's corrections are told from.
     Handed,
@@ -122,6 +131,13 @@ enum Asked {
         changes: Value,
     },
     Restored(u64),
+}
+
+impl Then {
+    /// It was asked of this machine, which keeps the last copy, not of the document's.
+    pub(crate) fn is_of_a_copy(&self) -> bool {
+        self.what == Asked::Copy
+    }
 }
 
 /// The document opened or closed: its page makes room for it, or takes it back.
@@ -196,6 +212,14 @@ pub struct DocumentPage {
     /// Asked on the machine of the session: which one, none for this one.
     asks: Actions,
     machine: Option<String>,
+    /// What is known of that machine while it does not answer.
+    off: Option<Unreachable>,
+    /// What is read is the last copy, and why, until its machine gives the text.
+    away: Option<SharedString>,
+    /// Until when what was dropped of the user's is said, in milliseconds since the Unix epoch.
+    dropped: u64,
+    /// What is asked in a moment: a newer wait takes its place.
+    _soon: Option<Task<()>>,
     session: String,
     list: Entity<DocumentList>,
     open: Option<String>,
@@ -235,10 +259,18 @@ impl DocumentPage {
     ) -> Self {
         let me = cx.entity().downgrade();
         let outline = cx.new(|_| DocumentSide::new(me));
+        let off = machine.as_deref().and_then(|name| unreachable(name, cx));
+        if machine.is_some() {
+            cx.observe_global::<Unreached>(Self::reached).detach();
+        }
         Self {
             page,
             asks,
             machine,
+            off,
+            away: None,
+            dropped: 0,
+            _soon: None,
             session,
             list,
             open: None,
@@ -396,6 +428,156 @@ impl DocumentPage {
         }
     }
 
+    /// Those this machine keeps the last copy of, which are listed until the session's machine says
+    /// its own. It keeps the last changed only: one it has not is not removed for that.
+    pub fn set_copies(&mut self, copies: Vec<Document>, cx: &mut Context<Self>) {
+        let mut documents = self.list.read(cx).documents().to_vec();
+        for copy in copies {
+            match documents.iter_mut().find(|listed| listed.id == copy.id) {
+                Some(listed) if listed.version.number >= copy.version.number => {}
+                Some(listed) => *listed = copy,
+                None => documents.push(copy),
+            }
+        }
+        documents.sort_by_key(|document| std::cmp::Reverse(document.version.at));
+        self.list.update(cx, |list, cx| list.set(documents, cx));
+    }
+
+    /// Its machine went off, or is back.
+    fn reached(&mut self, cx: &mut Context<Self>) {
+        let machine = self.machine.as_deref();
+        let off = machine.and_then(|name| unreachable(name, cx));
+        if off == self.off {
+            return;
+        }
+        self.off = off;
+        if self.off.is_none() {
+            // Back before its copy was to be read.
+            self._soon = None;
+        }
+        if self.open.is_none() {
+            return;
+        }
+        if self.waits() {
+            self.say_waits(cx);
+        }
+        match &self.off {
+            Some(off) if self.away.is_some() => {
+                self.away = Some(off.said.clone().into());
+                cx.notify();
+            }
+            Some(_) => self.leave(cx),
+            // What is read stays the copy until the text itself is.
+            None => self.read_again(cx),
+        }
+    }
+
+    /// Its machine is off: its last copy is read once it has been for a moment, so that a link
+    /// made again at once changes nothing.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        let Some(off) = &self.off else {
+            return;
+        };
+        let gone = Duration::from_millis(crate::shell::now_ms().saturating_sub(off.since));
+        let left = last_copy::JUST_LOST.saturating_sub(gone);
+        let said = off.said.clone().into();
+        if left.is_zero() {
+            return self.read_copy(said, cx);
+        }
+        self.soon(left, cx, |page, cx| {
+            if page.off.is_some() {
+                page.read_copy(said, cx);
+            }
+        });
+    }
+
+    fn read_copy(&mut self, why: SharedString, cx: &mut Context<Self>) {
+        self._soon = None;
+        self.away = Some(why);
+        self.ask_copy();
+        cx.notify();
+    }
+
+    /// Its machine, which is on, did not answer: asked again in a moment, its last copy read
+    /// meanwhile when nothing else is.
+    fn unanswered(&mut self, cx: &mut Context<Self>) {
+        // It is known by now that it is off, or will be.
+        if self.off.is_some() {
+            return;
+        }
+        let Some(machine) = self.machine.clone() else {
+            return;
+        };
+        if self.away.is_some() || self.written().is_some() {
+            return self.soon(ASK_AGAIN, cx, Self::read_again);
+        }
+        self.soon(last_copy::JUST_LOST, cx, move |page, cx| {
+            let why = last_copy::unreachable(&machine, last_copy::Known::Nothing);
+            page.read_copy(why.into(), cx);
+            page.soon(ASK_AGAIN, cx, Self::read_again);
+        });
+    }
+
+    fn soon(
+        &mut self,
+        wait: Duration,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        self._soon = Some(cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(wait).await;
+            page.update(cx, then).ok();
+        }));
+    }
+
+    /// The last copy kept here of `document`, or of several when it names none, reads otherwise.
+    pub fn copy_changed(&mut self, document: Option<&str>, cx: &mut Context<Self>) {
+        let open = self.open.as_deref();
+        let of_this = document.is_none_or(|document| Some(document) == open);
+        if of_this && (self.away.is_some() || self.waits()) {
+            self.read_again(cx);
+        }
+    }
+
+    /// Something the user wrote of it waits here for its machine.
+    fn waits(&self) -> bool {
+        let written = self.shown.as_ref().and_then(|shown| shown.written.as_ref());
+        written.is_some_and(|written| written.waits)
+    }
+
+    /// The header says that what the user wrote waits; while its machine is back and takes it, that
+    /// it saves.
+    fn say_waits(&mut self, cx: &mut Context<Self>) {
+        let word = match (&self.off, &self.machine) {
+            (Some(_), Some(machine)) => last_copy::kept(machine).into(),
+            _ => SharedString::from(SAVING),
+        };
+        self.say(word, cx);
+    }
+
+    /// Why what only its machine has cannot be read now, while it does not answer.
+    fn only_there(&self) -> Option<SharedString> {
+        let off = self.off.as_ref().map(|off| off.said.as_str());
+        let why = self.away.as_deref().or(off)?;
+        Some(last_copy::versions(why).into())
+    }
+
+    /// Says it in place of what was asked, which is no failure.
+    fn say_only_there(&self, cx: &mut Context<Self>) {
+        let machine = self.machine.as_deref().unwrap_or_default();
+        let why = match self.only_there() {
+            Some(why) => why,
+            None => {
+                let nothing = last_copy::unreachable(machine, last_copy::Known::Nothing);
+                last_copy::versions(&nothing).into()
+            }
+        };
+        toast(
+            Toast::notice(format!("Its versions are on {machine}")).detail(why),
+            cx,
+        );
+    }
+
     pub fn open(&mut self, id: &str, showing: Showing, cx: &mut Context<Self>) {
         let same = self.open.as_deref() == Some(id);
         self.heard = false;
@@ -430,7 +612,15 @@ impl DocumentPage {
             });
             self.list
                 .update(cx, |list, cx| list.set_open(Some(id.to_owned()), cx));
-            self.read_again(cx);
+            self.away = None;
+            self._soon = None;
+            self.dropped = crate::shell::now_ms();
+            match (&self.off, &self.machine) {
+                (Some(_), _) => self.leave(cx),
+                // Something of it may still wait here, which the copy has and its machine has not.
+                (None, Some(_)) => self.ask_copy(),
+                (None, None) => self.read_again(cx),
+            }
             cx.emit(Moved);
         } else if let Some(shown) = &mut self.shown {
             shown.wanted = showing;
@@ -465,27 +655,46 @@ impl DocumentPage {
     /// Asks its machine something of `document`.
     fn ask(&self, method: &str, document: &str, mut params: Value, what: Asked) {
         params["document"] = json!(document);
-        self.asks.send(Command::Ask {
-            method: method.to_owned(),
-            params,
-            then: crate::extensions::Then::Documents(Then {
-                session: self.session.clone(),
-                document: document.to_owned(),
-                asked: self.number(&what),
-                what,
-            }),
-        });
+        let then = Then {
+            session: self.session.clone(),
+            document: document.to_owned(),
+            asked: self.number(&what),
+            what,
+        };
+        let here = then.is_of_a_copy();
+        let then = crate::extensions::Then::Documents(then);
+        self.asks.ask_document(here, method, params, then);
     }
 
     fn number(&self, what: &Asked) -> u64 {
         match what {
-            Asked::Text | Asked::Versions | Asked::Handed => self.reads,
+            Asked::Text | Asked::Copy | Asked::Versions | Asked::Handed => self.reads,
             Asked::Changes | Asked::Compared { .. } | Asked::Restored(_) => self.compares,
         }
     }
 
-    /// Reads the document as it is now, and its versions.
+    /// Reads the document as it is now, and its versions: its last copy while its machine is off,
+    /// or has yet to take what waits here for it.
     fn read_again(&mut self, _: &mut Context<Self>) {
+        match (&self.off, &self.away) {
+            (Some(_), Some(_)) => return self.ask_copy(),
+            _ if self.waits() => return self.ask_copy(),
+            // Off a moment ago: its copy is read once it is for good.
+            (Some(_), None) => return,
+            (None, _) => {}
+        }
+        self.ask_there();
+    }
+
+    fn ask_copy(&mut self) {
+        let Some(id) = self.open.clone() else {
+            return;
+        };
+        self.reads += 1;
+        self.ask("document.show", &id, json!({}), Asked::Copy);
+    }
+
+    fn ask_there(&mut self) {
         let Some(id) = self.open.clone() else {
             return;
         };
@@ -505,10 +714,43 @@ impl DocumentPage {
         if then.asked != self.number(&then.what) && !restored {
             return;
         }
+        let far = self.machine.is_some() && then.what != Asked::Copy;
+        let answer = match answer {
+            // Nothing says anything of the document: its machine did not answer.
+            Ok(answer) if answer["unreachable"].is_string() => {
+                match &then.what {
+                    Asked::Text if far => return self.unanswered(cx),
+                    // Asked with the text, or for it.
+                    Asked::Versions | Asked::Handed if far => return,
+                    Asked::Changes | Asked::Compared { .. } if far => {
+                        return self.say_only_there(cx);
+                    }
+                    _ => {}
+                }
+                Err(answer["unreachable"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned())
+            }
+            answer => answer,
+        };
         let answer = match answer {
             Ok(answer) => answer,
             Err(why) => {
                 let written = self.shown.as_ref().is_some_and(|s| s.written.is_some());
+                if then.is_of_a_copy() && self.off.is_none() {
+                    // None is kept any more, and its machine is on: it says what became of it.
+                    if let Some(written) = self.written() {
+                        written.waits = false;
+                    }
+                    if written || self.away.is_none() {
+                        return self.ask_there();
+                    }
+                }
+                // What was read of it stays: the list says it once it is gone.
+                if written && self.away.is_some() && !restored {
+                    return;
+                }
                 if !written && let Some((known, text)) = corrections::pending(&then.document, cx) {
                     // What they wrote is here, whatever its machine says.
                     self.write_in(&text, &known, cx);
@@ -520,6 +762,10 @@ impl DocumentPage {
                     Asked::Restored(_) => "Not restored",
                     _ => "The document could not be read",
                 };
+                let why = match (then.is_of_a_copy(), &self.away) {
+                    (true, Some(off)) => format!("{off}, and its text is there alone."),
+                    _ => why,
+                };
                 toast(Toast::failure(said).detail(why), cx);
                 if !written && !matches!(then.what, Asked::Restored(_)) {
                     // Nothing of it is shown: there is nothing to stay on.
@@ -529,7 +775,14 @@ impl DocumentPage {
             }
         };
         match then.what {
-            Asked::Text => self.text_read(&answer, cx),
+            Asked::Text => {
+                if self.off.is_none() {
+                    self.away = None;
+                    self._soon = None;
+                }
+                self.text_read(&answer, cx);
+            }
+            Asked::Copy => self.copy_read(&answer, cx),
             Asked::Versions => {
                 let versions = answer["versions"].as_array().into_iter().flatten();
                 let versions = versions.filter_map(Version::of).collect();
@@ -565,12 +818,17 @@ impl DocumentPage {
                 self.compare_read(text, from, to, &changes, cx);
             }
             Asked::Restored(number) => {
-                toast(
-                    Toast::success(format!("Version {number} restored"))
+                let waits = answer["waits"].is_string();
+                let said = match &self.machine {
+                    Some(machine) if waits => Toast::success(last_copy::goes_back(number, machine)),
+                    _ => Toast::success(format!("Version {number} restored"))
                         .detail("The other versions are kept."),
-                    cx,
-                );
+                };
+                toast(said, cx);
                 if of_this {
+                    if waits {
+                        self.kept_here(cx);
+                    }
                     // Another comparison asked since is not the one it was asked from: it stays.
                     if then.asked == self.compares {
                         self.to_text(cx);
@@ -582,11 +840,111 @@ impl DocumentPage {
         cx.notify();
     }
 
+    /// What the user did of the document waits here for its machine, whose copy reads with it.
+    fn kept_here(&mut self, cx: &mut Context<Self>) {
+        if let Some(written) = self.written() {
+            written.waits = true;
+        }
+        // Its machine is known to be off before the window hears it.
+        if let (Some(off), None) = (&self.off, &self.away) {
+            self.away = Some(off.said.clone().into());
+        }
+        self.say_waits(cx);
+    }
+
+    /// The last copy kept here, with what waits for its machine.
+    fn copy_read(&mut self, answer: &Value, cx: &mut Context<Self>) {
+        let count = |key: &str| answer["document"][key].as_u64().unwrap_or_default();
+        // With what its machine has taken already, whose own text is on its way.
+        let waiting = count("waiting") > 0;
+        let sent = count("waiting") <= count("taken");
+        let waited = self.waits();
+        let dropped = self.say_dropped(answer, cx);
+        let reading = self.shown.as_ref().is_some_and(|s| s.written.is_some());
+        if !reading && !waiting && self.off.is_none() && self.away.is_none() {
+            // Just opened, and nothing waits here.
+            return self.ask_there();
+        }
+        if self.off.is_none() && (waiting || waited) {
+            // An event that did not come is made up for.
+            self.soon(ASK_AGAIN, cx, Self::read_again);
+        }
+        if waited && !waiting {
+            if let Some(written) = self.written() {
+                written.waits = false;
+            }
+            if !dropped && !self.is_pending(cx) {
+                // Its machine took all of it, and has the text.
+                let said = self.says_waiting();
+                self.say(if said { SAVED } else { "" }, cx);
+            }
+            if self.off.is_none() {
+                return self.ask_there();
+            }
+        }
+        self.text_read(answer, cx);
+        if waiting && let Some(written) = self.written() {
+            written.waits = true;
+            let said = self.says_waiting();
+            match (self.is_pending(cx) || dropped, sent, &self.off) {
+                (true, ..) => {}
+                (_, false, _) => self.say_waits(cx),
+                // It is there, and went off before this machine had its text back.
+                (_, true, Some(_)) if said => self.say(SAVED, cx),
+                (_, true, _) => {}
+            }
+        }
+        // It was opened on what its machine alone has.
+        let wanted = self.shown.as_mut().map(|shown| &mut shown.wanted);
+        if self.away.is_some()
+            && wanted
+                .is_some_and(|wanted| std::mem::replace(wanted, Showing::Text) != Showing::Text)
+        {
+            self.say_only_there(cx);
+        }
+    }
+
+    /// The header says that something waits, or saves.
+    fn says_waiting(&self) -> bool {
+        let kept = self.machine.as_deref().map(last_copy::kept);
+        self.status == SAVING || Some(self.status.as_ref()) == kept.as_deref()
+    }
+
+    /// Says what was dropped since the document was opened of what waited, in the notice's words:
+    /// whether something was. The text goes back to its machine's.
+    fn say_dropped(&mut self, answer: &Value, cx: &mut Context<Self>) -> bool {
+        let dropped = &answer["dropped"];
+        let (Some(at), Some(text)) = (dropped["at"].as_u64(), dropped["text"].as_str()) else {
+            return false;
+        };
+        if at <= self.dropped {
+            return false;
+        }
+        self.dropped = at;
+        let machine = self.machine.as_deref().unwrap_or_default();
+        toast(
+            Toast::failure(format!("Not made on {machine}")).detail(text.to_owned()),
+            cx,
+        );
+        if !self.is_pending(cx) {
+            self.say("", cx);
+        }
+        true
+    }
+
+    /// Something the user wrote of it is not sent yet.
+    fn is_pending(&self, cx: &App) -> bool {
+        let shown = self.shown.as_ref();
+        shown.is_some_and(|shown| corrections::pending(&shown.id, cx).is_some())
+    }
+
     fn text_read(&mut self, answer: &Value, cx: &mut Context<Self>) {
         let Some(shown) = &mut self.shown else {
             return;
         };
         let document = Document::of(&answer["document"]);
+        // How many writes of the user's it reads with: a last copy's alone says it.
+        let copy = answer["document"]["waiting"].as_u64();
         if let Some(document) = &document {
             shown.title = document.title.clone().into();
         }
@@ -600,12 +958,15 @@ impl DocumentPage {
             return;
         }
         let version = document.map(|document| document.version);
-        // Its machine has yet to take what waits for it: this is the text of before.
-        if shown.written.as_ref().is_some_and(|written| written.waits) && version == shown.of {
+        let made = |version: &Option<Version>| version.as_ref().map(|v| (v.number, v.at));
+        // A copy its machine went off before it was brought up to date: what is read is newer.
+        if copy.is_some() && shown.written.is_some() && made(&version) < made(&shown.of) {
             return;
         }
-        // What the agent just wrote is marked a moment, never what the user reads first.
-        let by_agent = version.as_ref().is_some_and(|version| version.by_agent);
+        // What the agent just wrote is marked a moment, never what the user reads first, nor what
+        // of theirs waits.
+        let by_agent = version.as_ref().is_some_and(|version| version.by_agent)
+            && copy.is_none_or(|waiting| waiting == 0 && version != shown.of);
         let text = answer["text"].as_str().unwrap_or_default();
         // A letter is being composed: the field takes no other text until it is written or given
         // up, and this one is read again then.
@@ -617,11 +978,7 @@ impl DocumentPage {
         shown.choices = Choice::all(&answer["choices"]);
         let of = shown.of.as_ref().map(|of| (of.number, of.at));
         match &mut shown.written {
-            Some(written) => {
-                if std::mem::take(&mut written.waits) {
-                    self.status = SharedString::default();
-                }
-            }
+            Some(_) => {}
             None => self.write_in(text, text, cx),
         }
         self.titled();
@@ -630,7 +987,7 @@ impl DocumentPage {
         let listed = self.list.read(cx).documents().iter();
         let mut listed = listed.filter(|listed| Some(&listed.id) == self.open.as_ref());
         let newer = listed.any(|listed| Some((listed.version.number, listed.version.at)) > of);
-        if newer {
+        if newer && copy.is_none() {
             self.read_again(cx);
         }
     }
@@ -748,18 +1105,22 @@ impl DocumentPage {
             Kept::Gone => self.say("", cx),
             Kept::Saved { text, waits, more } => {
                 written.known = text.clone();
-                written.waits = waits.is_some();
-                match waits {
-                    _ if *more => {}
-                    Some(why) => self.say(format!("Kept here: {why}"), cx),
-                    None => {
-                        self.say(SAVED, cx);
-                        self.read_again(cx);
-                    }
+                if *waits {
+                    self.kept_here(cx);
                 }
+                match (*more, self.waits()) {
+                    (true, _) => return,
+                    // Its machine has yet to take what was written before, and this after it.
+                    (false, true) => {}
+                    (false, false) => self.say(SAVED, cx),
+                }
+                self.read_again(cx);
             }
             Kept::Chosen { waits, more } => {
-                if !*waits && !*more {
+                if *waits {
+                    self.kept_here(cx);
+                }
+                if !*more {
                     self.read_again(cx);
                 }
             }
@@ -816,6 +1177,12 @@ impl DocumentPage {
         let Some(shown) = &mut self.shown else {
             return;
         };
+        if self.away.is_some() {
+            if std::mem::replace(&mut shown.wanted, Showing::Text) != Showing::Text {
+                self.say_only_there(cx);
+            }
+            return;
+        }
         if shown.versions.is_empty() {
             return;
         }
@@ -844,6 +1211,9 @@ impl DocumentPage {
         let Some(id) = self.open.clone() else {
             return;
         };
+        if self.away.is_some() {
+            return self.say_only_there(cx);
+        }
         self.compares += 1;
         let params = match from {
             Some(from) => json!({"from": from, "to": to}),
@@ -1009,7 +1379,11 @@ impl DocumentPage {
             document: shown.id.clone(),
             titles: shown.titles.clone(),
             reading: being_read(shown, cx),
-            versions: shown.versions.clone(),
+            versions: match self.away {
+                Some(_) => Arc::default(),
+                None => shown.versions.clone(),
+            },
+            away: self.away.as_ref().and_then(|_| self.only_there()),
             chosen: shown.compared.map(|(_, to)| to),
             agent: self.agent(),
         };
@@ -1029,7 +1403,11 @@ impl DocumentPage {
         let title = shown.map(|shown| shown.title.clone()).unwrap_or_default();
         let named = fade("document-title-shown", away, PANEL, window, cx);
         let heard = fade("document-heard", self.heard, PANEL, window, cx);
-        let last = shown.map_or(0, Shown::last);
+        // A last copy has no version but its own.
+        let of = shown.and_then(|shown| shown.of.as_ref());
+        let last = shown
+            .map_or(0, Shown::last)
+            .max(of.map_or(0, |of| of.number));
         let said = match last {
             0 => SharedString::default(),
             last => format!("Version {last}").into(),
@@ -1212,6 +1590,32 @@ impl DocumentPage {
                 }),
             )
             .into_any_element()
+    }
+
+    /// The line over a last copy: why its machine does not give the text, and when this was written.
+    fn copy_line(&self, cx: &App) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let shown = self.shown.as_ref().filter(|shown| shown.written.is_some());
+        let of = shown.and_then(|shown| shown.of.as_ref());
+        let line = self.away.as_ref().zip(of).map(|(why, of)| {
+            let from = crate::message_times::said(of.at, crate::shell::now_ms());
+            SharedString::from(last_copy::line(why, &from))
+        });
+        presence_of("document-copy-shown", line, move |line| {
+            div()
+                .id(COPY)
+                .pl(space::XL)
+                .pr(space::LG)
+                .py(space::SM)
+                .border_b_1()
+                .border_color(p.line)
+                .text_size(px(13.))
+                .text_color(p.mute)
+                .reads(line.clone())
+                .child(line)
+                .test_support()
+                .into_any_element()
+        })
     }
 
     fn show_first_choice(&mut self, cx: &mut Context<Self>) {
@@ -1793,6 +2197,7 @@ impl Render for DocumentPage {
             .bg(p.bg)
             .text_color(p.text)
             .child(header)
+            .child(self.copy_line(cx))
             .child(presence(
                 "document-choices-shown",
                 self.left() > 0 && !comparing,

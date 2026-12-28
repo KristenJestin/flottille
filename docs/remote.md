@@ -1138,7 +1138,8 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   `pilots` never hides, moves or duplicates a row. A row whose line gains its machine's mark, once
   its pilot's list comes, fades from one line to the other.
 - **A machine that is off.** Its sessions stay in the list, greyed, their machine's mark under a
-  hollow ring saying `server · offline since 22:14`, and open from their ghost (#1527): what this
+  hollow ring saying `server · offline since 22:14`, and open from their ghost (#1527), a bot's page
+  on the last copies of its documents (`docs/documents.md`): what this
   machine last knew of each, the page saying `server offline since 22:14` and taking no change until
   that machine is back, as any page of a machine that is off. Each machine keeps, in its store, a
   light copy of each other machine's list for this: each live root session's title, project, state

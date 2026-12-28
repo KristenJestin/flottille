@@ -3555,6 +3555,10 @@ impl SessionPage {
                     .update(cx, |page, cx| page.set(documents, cx));
                 cx.notify();
             }
+            SessionUpdate::DocumentCopies(copies) => {
+                self.documents
+                    .update(cx, |page, cx| page.set_copies(copies, cx));
+            }
             SessionUpdate::BotListens(listens) => {
                 self.bot_listens
                     .update(cx, |list, cx| list.set(listens, cx));
