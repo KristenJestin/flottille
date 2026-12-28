@@ -2120,8 +2120,18 @@ recreated.
   are no more than those in sight, as in the window), what they read staying in place. One that did
   not come is not asked again by itself: **Earlier messages**, a quiet button at the top, asks it. The thoughts and tool calls between two messages are one line (`3 steps`) until a tap
   unfolds them; a message that arrives unfolds and fades in, what the page held when it opened is
-  simply there. A picture sent in a message is read back (`agent.image`) and shown above its words,
-  a placeholder fading into it.
+  simply there. A picture sent in a message is read back (`agent.image`) and shown as a thumbnail
+  above its bubble, a placeholder fading into it. Its marker is a chip, `Image 1`, in the line where
+  the user put it (#2462), in a session's conversation as in a bot's: the core cuts the message there
+  as it does at its quotes (`parts` of an entry), only at the first marker of a number that has a
+  picture, one typed by hand staying text; the words around are drawn as they were written, as the
+  window draws them. A tap on the thumbnail, or on the chip, opens the picture over the whole screen:
+  it grows from its thumbnail when that is in sight, else from the chip. A bar says `Image 1 of 2`
+  and its name; one tap hides or shows it, a double tap zooms where it is and back, and the cross,
+  Back or a drag sends the picture back to its place. A rotation keeps it open. The last pictures
+  read (24 MiB) and their thumbnails (16 MiB, decoded aside from the thread that draws) are kept in
+  memory while the page is open: they open while the machine is off, where
+  one that was not read says why it does not.
   **A message is Markdown** (#1794), the user's and the agent's, drawn from the text the daemon
   sent (masked already, nothing else read): emphasis, code, lists, headings, quotes, links opened by
   the system's handler, tables and code blocks that scroll sideways, a code block with **Copy**. A
@@ -2240,7 +2250,10 @@ recreated.
   fill and ink move (`PANEL`) and Full's turns to the alarm colour; Send and Stop cross-fade; the
   attached pictures unfold in the composer and fold away; the menu's icon fades and scales in, its
   panel rises, the switch's track and thumb move (`PANEL`) and its row's fill fades when pressed,
-  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); a picture fades in once read; the page
+  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); a picture fades in once read,
+  its thumbnail and its chip sink when pressed (`PRESS`), the chip's fill fading (`HOVER`), and the
+  picture grows over the screen, goes back to its place and zooms as black fades in and out behind
+  it (`PANEL`), its bar fading; the page
   and the banner for a shared picture come in and out as Settings does.
 
 **Needs you, as built (#1443).** The bottom bar has its three destinations, each an icon and a
