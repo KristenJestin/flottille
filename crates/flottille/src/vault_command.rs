@@ -382,7 +382,11 @@ fn list_text(listed: &Value) -> String {
     if entries.is_empty() {
         return "The vault holds no entry.".to_owned();
     }
-    let mut text = String::from("The vault's entries (their secrets are never shown):");
+    let mut text = String::new();
+    if let Some(why) = listed["unreadable"].as_str() {
+        text.push_str(&format!("{}\n\n", crate::vault::cannot_be_read(why)));
+    }
+    text.push_str("The vault's entries (their secrets are never shown):");
     for entry in &entries {
         text.push_str(&format!(
             "\n  {}",

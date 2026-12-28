@@ -1099,6 +1099,9 @@ them in Ask and Auto; in Full a command they run can read them (`docs/vault.md`)
 
 The entries: name, description, every URL, username, project, group and every use (`for`); never
 a secret. `--project` keeps the entries that project's agents see. `--json` prints `vault.list`.
+When the computer's password store is locked, absent or silent, one line above the entries says
+their secrets cannot be read now and why (`unreadable` in `vault.list`); the list never asks for the
+password nor waits more than 3 seconds, and the entries stay listed.
 
 ```
 $ flottille vault list

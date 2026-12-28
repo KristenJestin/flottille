@@ -1501,7 +1501,9 @@ fn the_dialog_keeps_its_fields_after_the_refusal(cx: &mut TestAppContext) {
     assert_eq!(
         section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
         Some(
-            "the keyring is locked: the user must unlock it in their session, then try again"
+            "your computer's password store is locked. To unlock it, ask the user to open \
+             Flottille's window, go to Settings, then Vault, and save an entry there: saving \
+             asks for the store's password. Then try again"
                 .to_owned()
         )
     );

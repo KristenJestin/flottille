@@ -110,9 +110,12 @@ pub enum Keyring {
     },
 }
 
-/// What a locked keyring answers: nothing waits for the user to unlock it.
-pub const LOCKED: &str = "the keyring is locked: the user must unlock it in their session, then \
-                          try again";
+/// What a locked keyring answers: nothing waits for the user to unlock it. For a user who does
+/// not know what a keyring is, passed on by a bot: what it is, that it is locked, and the way
+/// that works on any desktop (a save from the window asks for the password, `Keyring::unlock`).
+pub const LOCKED: &str = "your computer's password store is locked. To unlock it, ask the user \
+                          to open Flottille's window, go to Settings, then Vault, and save an \
+                          entry there: saving asks for the store's password. Then try again";
 
 impl Keyring {
     /// The keyring the configuration chooses: the system's unless the tests' file says otherwise.
@@ -202,6 +205,31 @@ impl Keyring {
             }
             Keyring::Os => os().await?.unlock().await.map_err(said),
         }
+    }
+
+    /// Why no secret can be read now, if none can: the keyring is locked, absent or silent. Never
+    /// asks for a password, and waits `SECRET_WAIT` at most.
+    pub async fn unreadable(&self) -> Option<String> {
+        let looked = async {
+            match self {
+                Keyring::Memory { file, .. } => {
+                    (setting(file, "locked").as_deref() == Some("true")).then(|| LOCKED.to_owned())
+                }
+                Keyring::Os => match os().await {
+                    Err(why) => Some(why),
+                    Ok(keyring) => match keyring.is_locked().await {
+                        Ok(true) => Some(LOCKED.to_owned()),
+                        Ok(false) => None,
+                        Err(error) => Some(said(error)),
+                    },
+                },
+            }
+        };
+        tokio::time::timeout(SECRET_WAIT, looked)
+            .await
+            .unwrap_or_else(|_| {
+                Some("your computer's password store did not answer in time".into())
+            })
     }
 
     /// The secret of `name`, or `LOCKED` at once: a locked item is never read, which would ask
@@ -519,7 +547,12 @@ pub async fn call(
         "vault.list" => {
             let List { project } = serde_json::from_value(params)?;
             let entries = daemon.read(|store| store.vault_entries())?;
-            Ok(json!({"entries": entries
+            // Said above the entries, which stay listed: only when there is one to be read.
+            let unreadable = match entries.is_empty() {
+                true => None,
+                false => daemon.vault.unreadable().await,
+            };
+            let mut listed = json!({"entries": entries
                 .iter()
                 .filter(|entry| project.as_deref().is_none_or(|project| entry.seen_by(project)))
                 .map(|entry| {
@@ -531,7 +564,11 @@ pub async fn call(
                     ));
                     json
                 })
-                .collect::<Vec<_>>()}))
+                .collect::<Vec<_>>()});
+            if let Some(why) = unreadable {
+                listed["unreadable"] = json!(why);
+            }
+            Ok(listed)
         }
         "vault.set" => {
             // Whatever goes wrong is said without the secret the call carried.
@@ -2082,6 +2119,11 @@ pub async fn load(daemon: &Daemon) {
     }
 }
 
+/// What `vault list` says above the entries when `Keyring::unreadable` gives a reason.
+pub fn cannot_be_read(why: &str) -> String {
+    format!("Their secrets cannot be read now: {why}")
+}
+
 /// How long a tool's use of a secret waits for the keyring: no tool call waits for a human, and a
 /// keyring that asks to be unlocked is answered `LOCKED` at once.
 const SECRET_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -2193,7 +2235,7 @@ struct Asked {
 }
 
 /// `vault`: what the agent's project sees of the vault, metadata only. No action gives a secret.
-pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+pub async fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     let asked: Asked = match arguments("vault", args) {
         Ok(asked) => asked,
         Err(refused) => return refused,
@@ -2265,8 +2307,13 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
             None => "The vault holds no entry for this project.".into(),
         });
     }
+    // Said once, above the entries, which stay listed: the agent tells the user what to do.
+    let unreadable = match daemon.vault.unreadable().await {
+        Some(why) => format!("{}\n\n", cannot_be_read(&why)),
+        None => String::new(),
+    };
     Outcome::Done(format!(
-        "The vault's entries (give a name to the tool that needs its secret):\n{text}"
+        "{unreadable}The vault's entries (give a name to the tool that needs its secret):\n{text}"
     ))
 }
 
