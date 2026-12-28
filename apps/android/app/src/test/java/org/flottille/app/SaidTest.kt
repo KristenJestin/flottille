@@ -1,5 +1,6 @@
 package org.flottille.app
 
+import android.graphics.Bitmap
 import android.view.View
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -7,6 +8,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -14,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +32,7 @@ import org.flottille.core.ListedProject
 import org.flottille.core.Loss
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
+import org.flottille.core.Part
 import org.flottille.core.PhoneView
 import org.flottille.core.Picture
 import org.flottille.core.Project
@@ -319,6 +323,25 @@ class SaidTest {
         start(phone(), shared = listOf(Picture("image/png", ByteArray(4), "map.png")))
         rule.assertSaid("Pick a session for the picture", LiveRegionMode.Polite)
         later()
+    }
+
+    @Test
+    fun what_comes_while_a_picture_is_open_is_said() {
+        val phone = phone()
+        val unread = "The sessions of server could not be read whole"
+        phone.pages["a1"] = phone.pages.getValue("a1").copy(
+            entries = listOf(Entry(1, "user", "See [Image 1: map.png]", listOf("a-0.png"), parts = listOf(Part("See "), Part("", 1, picture = "a-0.png", name = "map.png")))),
+        )
+        phone.pictureBytes["a-0.png"] = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(64, 40, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        start(phone, unread, open = "a1")
+        rule.onNodeWithTag("picture:a-0.png").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag("picture-open").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        change(phone) { it.copy(said = listOf(unread)) }
+        rule.assertSaid(unread, LiveRegionMode.Assertive)
+        assertEquals(listOf(unread), heard)
     }
 
     @Test

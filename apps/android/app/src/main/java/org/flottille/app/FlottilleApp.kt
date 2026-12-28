@@ -418,10 +418,11 @@ fun FlottilleApp(
             AsideSheet(phone, view.asides, onToast = { toast = Toast(it) }, onDone = { toast = Toast(it, failed = false) })
             // A result, as a toast: it comes in and goes out, and goes by itself.
             ToastOver(toast?.words, failed = toast?.failed != false)
-            SaidRegion()
         }
         // Over the whole window, the system's bars included, where the page keeps clear of them.
         PictureLayer(viewer)
+        // Over the picture too: a region that is covered is not listened to.
+        SaidRegion()
     }
 }
 
