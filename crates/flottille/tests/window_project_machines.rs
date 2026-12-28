@@ -918,7 +918,11 @@ fn a_project_cloned_under_another_name_is_the_same_shared_project(cx: &mut TestA
     let row = elsewhere_id("server", &there);
 
     let (shell, cx) = page_window(&pc, &["server"], cx);
-    assert_eq!(homes(&shell, "app", cx), ["pc", "server"], "one row");
+    // The projects are read apart from the machines and the providers.
+    until(&shell, cx, "one row of both machines", |cx| {
+        homes(&shell, "app", cx) == ["pc", "server"]
+    });
+    settle(&shell, cx);
     // The page lists the server's session in the server's block.
     show(&shell, Selection::Project("app".into()), cx);
     until(&shell, cx, "both sessions on app's page", |cx| {
