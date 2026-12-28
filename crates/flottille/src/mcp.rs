@@ -404,16 +404,17 @@ const SERVED: [Definition; 45] = [
                 "message": {"type": "string", "description": "merge by squash: the squashed commit's message, its subject on the first line; the forge's own when left out."},
                 "events": {"type": "array", "items": {"enum": crate::forge::EVENTS}, "description": "subscribe: what wakes you. approved: the review as a whole turns approved (once each time, saying who and the checks), where review wakes you at each reviewer."},
                 "from": {"enum": crate::subscriptions::FROM, "description": "subscribe: whose reviews and comments count: anyone (the default), or people (no bot nor agent)."},
-                "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you, no need to subscribe again."},
+                "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you."},
                 "task": {"type": "integer", "description": "A bot's subscribe (required): the id of your open task the watch belongs to; it ends with the task."},
                 "session": {"type": "string", "description": "unsubscribe: a session you follow, by its agent id or its title, to stop following it."},
                 "pipeline": {"type": "string", "description": "run: as pipelines lists it (Bitbucket default, custom: <name>, branches: <pattern>; GitHub a workflow's file)."},
                 "variables": {"type": "array", "description": "run: Bitbucket variables, GitHub inputs.", "items": {"type": "object", "properties": {
                     "key": {"type": "string"}, "value": {"type": "string"}, "secured": {"type": "boolean"}
                 }, "required": ["key", "value"], "additionalProperties": false}},
-                "follow": {"type": "boolean", "description": "run: true (the default) follows the run started: a delivery wakes you when it ends (successful, failed with its failed steps, stopped) or waits on a manual step; false starts it alone. forge unsubscribe {run} stops following it."},
+                "follow": {"type": "boolean", "description": "run: true (the default) follows the run started: a delivery wakes you when it ends or waits on a manual step; false starts it alone. forge unsubscribe {run} stops following it."},
                 "run": {"type": "integer", "minimum": 1, "description": "run_view, run_logs, follow_run, stop, step: as runs lists it; unsubscribe: a run you follow."},
                 "step": {"type": "string", "description": "run_logs, step: a step's (job's) name, as run_view lists it."},
+                "find": {"type": "string", "description": "run_logs: lines holding this text (case aside), 2 around each, first 20."},
                 "do": {"type": "string", "enum": ["start", "rerun"], "description": "step: start a manual step, or run one again."}
             }, "required": ["action"], "additionalProperties": false})
         },

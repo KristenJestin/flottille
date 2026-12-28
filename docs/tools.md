@@ -1317,7 +1317,9 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   GitHub's workflows that can be dispatched with their inputs), **`runs {repository?, branch?}`**
   the recent runs, each with its branch and the short hash of its commit, **`run_view {repository?,
   run}`** a run's steps (jobs), its branch and its commit, **`run_logs
-  {repository?, run, step}`** a step's log, masked and cut like other results; **`run
+  {repository?, run, step, find?}`** a step's log, masked and cut like other results; with `find`, a
+  text (case aside), only the lines that hold it, each with its number and two lines around it, the
+  first 20, saying how many hold it in all (the log is masked and made plain before it is searched); **`run
   {repository?, pipeline, branch?, variables?, follow?}`** runs any pipeline on the one named, else the workspace's
   branch, else (in `main`) the project folder's, which the answer says and reads back from the
   forge (a run on another branch is stopped and failed, never followed; in `main`, on the branch

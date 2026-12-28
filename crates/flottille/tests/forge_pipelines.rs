@@ -567,6 +567,136 @@ fn a_run_s_steps_and_a_step_s_log_are_read_masked() {
     );
 }
 
+/// A Bitbucket step `lint` of the run #7 whose log has 100 lines: 25 warnings (the even lines up
+/// to 50), one error (line 90) and a line that holds a token (line 70).
+fn with_a_long_log(user: &User) {
+    let mut script = bkt_script();
+    script["steps"]["acme/api"]["7"]
+        .as_array_mut()
+        .unwrap()
+        .push(step("{step-lint}", "lint", "COMPLETED", "FAILED"));
+    let log: String = (1..=100)
+        .map(|n| match n {
+            90 => "error: lint failed\n".to_owned(),
+            70 => "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 used\n".to_owned(),
+            n if n % 2 == 0 && n <= 50 => format!("warning: unused import {n}\n"),
+            n => format!("ok {n}\n"),
+        })
+        .collect();
+    script["logs"]["acme/api"]["7"]["{step-lint}"] = json!(log);
+    user.bkt_script(script);
+}
+
+fn search(mcp: &Mcp, find: &str) -> String {
+    read(
+        mcp,
+        json!({"action": "run_logs", "repository": "api", "run": 7, "step": "lint", "find": find}),
+    )
+}
+
+#[test]
+fn a_log_is_searched_and_each_line_found_comes_with_its_number() {
+    let (user, _, mcp) = setup();
+    with_a_long_log(&user);
+
+    // Case is left aside; the line is given with its number and two lines on each side.
+    let text = search(&mcp, "LINT FAILED");
+
+    assert!(text.contains("(1 in all)"), "{text}");
+    for line in [
+        "88- ok 88",
+        "89- ok 89",
+        "90: error: lint failed",
+        "91- ok 91",
+        "92- ok 92",
+    ] {
+        assert!(text.contains(line), "{line:?} in {text}");
+    }
+    assert!(!text.contains("ok 87") && !text.contains("ok 93"), "{text}");
+}
+
+#[test]
+fn more_lines_than_shown_are_counted() {
+    let (user, _, mcp) = setup();
+    with_a_long_log(&user);
+
+    let text = search(&mcp, "Warning:");
+
+    assert!(text.contains("25 in all, the first 20 shown"), "{text}");
+    assert!(text.contains("40: warning: unused import 40"), "{text}");
+    assert!(!text.contains("44: warning"), "{text}");
+    // The lines around the last one shown are given, and no more.
+    assert!(text.contains("41- ok 41"), "{text}");
+    assert!(text.contains("42- warning: unused import 42"), "{text}");
+    assert!(!text.contains("43- ok 43"), "{text}");
+}
+
+#[test]
+fn a_text_that_is_not_there_says_so() {
+    let (user, _, mcp) = setup();
+    with_a_long_log(&user);
+
+    let text = search(&mcp, "segfault");
+
+    assert!(text.contains("no line holds \"segfault\""), "{text}");
+    assert!(text.contains("100 lines"), "{text}");
+}
+
+#[test]
+fn a_secret_in_the_log_is_masked_before_it_is_searched() {
+    let (user, _, mcp) = setup();
+    with_a_long_log(&user);
+
+    // The value is never found, and the line that held it says [masked].
+    let text = search(&mcp, "ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    assert!(text.contains("no line holds"), "{text}");
+    let text = search(&mcp, "token");
+    assert!(text.contains("70: token [masked] used"), "{text}");
+    assert!(!text.contains("ghp_abcdef"), "{text}");
+}
+
+#[test]
+fn a_line_with_colour_codes_is_searched_as_the_agent_sees_it() {
+    let (user, _, mcp) = setup();
+    let mut script = gh_script();
+    script["logs"]["acme/web"]["502"] = json!(
+        "lint\tRun\t2026-11-01T10:01:00.0000000Z \u{1b}[31mFound 4755 warnings and 1 error\u{1b}[0m\n"
+    );
+    user.gh_script(script);
+
+    let text = read(
+        &mcp,
+        json!({"action": "run_logs", "repository": "web", "run": 77, "step": "lint",
+               "find": "warnings and 1 error"}),
+    );
+
+    assert!(
+        text.contains("1: Found 4755 warnings and 1 error"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{1b}'), "{text}");
+}
+
+#[test]
+fn find_is_for_run_logs_alone_and_says_what_to_look_for() {
+    let (_user, _, mcp) = setup();
+
+    let answer = mcp.call(
+        "forge",
+        json!({"action": "run_view", "repository": "api", "run": 7, "find": "x"}),
+    );
+    assert!(
+        answer.text.contains("forge run_view takes no find"),
+        "{}",
+        answer.text
+    );
+    let answer = mcp.call(
+        "forge",
+        json!({"action": "run_logs", "repository": "api", "run": 7, "step": "seed", "find": " "}),
+    );
+    assert!(answer.text.contains("find needs a text"), "{}", answer.text);
+}
+
 #[test]
 fn runs_and_run_view_name_the_commit_of_a_github_run() {
     let (user, _, mcp) = setup();

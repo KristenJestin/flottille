@@ -294,6 +294,7 @@ async fn acted(daemon: &Daemon, agent: &str, place: &Place, asked: ForgeCall) ->
     let why = source.map_or("", Source::said);
     let run = asked.run.unwrap_or_default();
     let step = asked.step.as_deref().unwrap_or_default();
+    let find = asked.find.as_deref();
     // The runs `runs` says the agent follows.
     let mine: Vec<u64> = followed::of(daemon, agent, Some(&path), None)
         .iter()
@@ -317,7 +318,7 @@ async fn acted(daemon: &Daemon, agent: &str, place: &Place, asked: ForgeCall) ->
             match action {
                 "runs" => bitbucket_runs(&forge, context, branch.as_deref(), &mine).await,
                 "run_view" => bitbucket_view(&forge, context, run, &path).await,
-                "run_logs" => bitbucket_log(&forge, context, run, step).await,
+                "run_logs" => bitbucket_log(&forge, context, run, step, find).await,
                 "follow_run" => {
                     followed::follow_run(daemon, agent, place, &path, &forge, context, run).await
                 }
@@ -334,7 +335,7 @@ async fn acted(daemon: &Daemon, agent: &str, place: &Place, asked: ForgeCall) ->
         }
         (Forge::GitHub { .. }, "runs") => github_runs(&forge, branch.as_deref(), &mine).await,
         (Forge::GitHub { .. }, "run_view") => github_view(&forge, run, &path).await,
-        (Forge::GitHub { .. }, "run_logs") => github_log(&forge, run, step).await,
+        (Forge::GitHub { .. }, "run_logs") => github_log(&forge, run, step, find).await,
         (Forge::GitHub { .. }, "follow_run") => {
             followed::follow_run(daemon, agent, place, &path, &forge, "", run).await
         }
@@ -397,6 +398,18 @@ fn malformed(asked: &ForgeCall) -> Option<String> {
         && let Some(refusal) = takes("step", &["run_logs", "step"])
     {
         return Some(refusal);
+    }
+    if asked.find.is_some()
+        && let Some(refusal) = takes("find", &["run_logs"])
+    {
+        return Some(refusal);
+    }
+    if asked
+        .find
+        .as_deref()
+        .is_some_and(|text| text.trim().is_empty())
+    {
+        return Some("refused: forge run_logs: find needs a text to look for".into());
     }
     let needs_run = ["run_view", "run_logs", "follow_run", "stop", "step"].contains(&action);
     if needs_run && asked.run.is_none() {
@@ -1084,14 +1097,32 @@ fn step_uuid<'a>(seen: &'a Value, step: &str) -> Option<&'a str> {
         })
 }
 
-/// A log as it is shown: its lines cleaned of what a terminal adds.
-fn log_text(header: String, log: &str) -> Outcome {
+/// A log as it is shown: its lines cleaned of what a terminal adds; with `find`, only the lines
+/// that hold that text.
+fn log_text(header: String, log: &str, find: Option<&str>) -> Outcome {
     let lines: Vec<String> = log.lines().map(logs::clean).collect();
-    Outcome::Done(format!("{header}\n{}", lines.join("\n")))
+    let Some(find) = find else {
+        return Outcome::Done(format!("{header}\n{}", lines.join("\n")));
+    };
+    // Masked before it is searched, so that a secret is never found by its value, and before it
+    // is cut, so that no part of one is left.
+    let masked = super::masked(&lines.join("\n"));
+    let lines: Vec<&str> = masked.lines().collect();
+    Outcome::Done(logs::found(
+        header.trim_end_matches(':'),
+        &lines,
+        find.trim(),
+    ))
 }
 
 /// `run_logs` on Bitbucket.
-async fn bitbucket_log(forge: &Forge, context: &str, run: u64, step: &str) -> Outcome {
+async fn bitbucket_log(
+    forge: &Forge,
+    context: &str,
+    run: u64,
+    step: &str,
+    find: Option<&str>,
+) -> Outcome {
     let seen = match bitbucket_seen(forge, context, run).await {
         Ok(seen) => seen,
         Err(why) => return Outcome::Failed(why),
@@ -1117,6 +1148,7 @@ async fn bitbucket_log(forge: &Forge, context: &str, run: u64, step: &str) -> Ou
                 forge.slug()
             ),
             &log,
+            find,
         ),
         Err(why) => Outcome::Failed(why),
     }
@@ -1492,7 +1524,7 @@ async fn github_job(forge: &Forge, run: u64, step: &str) -> Result<u64, Outcome>
 }
 
 /// `run_logs` on GitHub: a job's whole log.
-async fn github_log(forge: &Forge, run: u64, step: &str) -> Outcome {
+async fn github_log(forge: &Forge, run: u64, step: &str, find: Option<&str>) -> Outcome {
     let job = match github_job(forge, run, step).await {
         Ok(job) => job.to_string(),
         Err(refusal) => return refusal,
@@ -1505,6 +1537,7 @@ async fn github_log(forge: &Forge, run: u64, step: &str) -> Outcome {
                 forge.slug()
             ),
             &log,
+            find,
         ),
         Err(why) => Outcome::Failed(why),
     }

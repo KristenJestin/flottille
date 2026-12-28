@@ -1056,7 +1056,7 @@ run's branch and commit (`on fix/login at 1a2b3c4`), `run_view` the run's, and t
 | `pipelines {repository?, branch?}` (read) | the workflows of `.github/workflows/` that accept `workflow_dispatch`: name, file, inputs (required, type, options, default, description) | the pipelines of `bitbucket-pipelines.yml`: `default`, each of `branches`, `tags` and `pull-requests` by its pattern, each `custom` by its name with the variables it declares (default, allowed values, description) |
 | `runs {repository?, branch?}` (read) | `gh run list -R … [--branch <b>] --limit 20 --json databaseId,workflowName,status,conclusion,event,headBranch,headSha,createdAt,startedAt,updatedAt,url` | `bkt api /repositories/W/R/pipelines/ --param pagelen=50 --param sort=-created_on [--param target.ref_name=<b>]`, the API giving the branch's runs (the newest 50 of the branch, so a quiet branch's older runs are found): `build_number`, the selector, `state`, `target.commit.hash`, `trigger.name`, `created_on`, `duration_in_seconds` |
 | `run_view {repository?, run}` (read) | `gh run view <run> -R … --json databaseId,workflowName,status,conclusion,headBranch,headSha,url,jobs` | `bkt pipeline view <run> --json`: `steps[]` (`name`, `uuid`, `state.name`, `state.result.name`); the branch and the commit, which `bkt` leaves out, from `bkt api …/pipelines/{uuid}` |
-| `run_logs {repository?, run, step}` (read) | `gh run view --job <id> -R … --log`, the job found by its name or id among the run's | `bkt pipeline logs <run> --step <uuid>`, the step found by its name or uuid |
+| `run_logs {repository?, run, step, find?}` (read) | `gh run view --job <id> -R … --log`, the job found by its name or id among the run's | `bkt pipeline logs <run> --step <uuid>`, the step found by its name or uuid |
 | `run {repository?, pipeline, branch?, variables?, follow?}` (write) | `gh workflow run <file> -R … --ref <b> -f k=v…`; the answer is the run's link when `gh` prints it | without variables `bkt pipeline run --ref <b> [--selector-type <t> --selector-pattern <p>]`, the run's number read by its uuid (`bkt api …/pipelines/{uuid}`) when it prints no `#N`; with variables the REST call through `bkt api` (table above); the answer is the run's number and link |
 | `follow_run {repository?, run}` (read) | `gh run view <run> -R … --json status,conclusion,startedAt,updatedAt,jobs,workflowName,headBranch,url` | `bkt pipeline view <run> --json` ("Following a run"); once, when it is asked, `bkt api …/pipelines/{uuid}` for its pipeline and branch |
 | `stop {repository?, run}` (write) | `gh run cancel <run> -R …` | `bkt api …/pipelines/{uuid}/stopPipeline --method POST`, the uuid read with `bkt pipeline view` |
@@ -1276,8 +1276,14 @@ log, or why there is none:
   exact call that reads all of it, `forge run_logs` (`Read the whole log with forge {"action":
   "run_logs", "repository": "api", "run": 31, "step": "{…}"}.`): the run is the GitHub Actions run
   or the Bitbucket build, the step is the GitHub job's id or the Bitbucket failed step's uuid, and
-  `repository` is the workspace's repository, given even when it has only one. A job with no log
-  has no such line.
+  `repository` is the workspace's repository, given even when it has only one. The line adds
+  that `find` reads only the lines that hold a text. A job with no log has no such line.
+- **Searching a log**: `run_logs` with `find: <text>` gives the lines that hold the text, case aside
+  (no expression), as `<number>: <line>`, with two lines around each as `<number>- <line>` and
+  `--` between two groups, the first 20 and how many there are in all, or says no line holds it.
+  The log is read as without `find` (one call), made plain and masked, then searched: a secret is
+  never found by its value, and a line is looked in as the agent would read it. `find` on another
+  action, or empty, is refused.
 - **Cleaned**: the job's and step's names and the timestamp that start every line, the colours and
   the carriage returns of a terminal are dropped; the empty lines at both ends too.
 - **Bounded**: the last 40 lines of a job, 4,000 bytes at most (the oldest lines go first, whole;

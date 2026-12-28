@@ -438,13 +438,55 @@ fn cut(line: &str) -> String {
     }
 }
 
-/// How to read a job's whole log: the exact call, since the excerpt is only its end.
+/// How to read a job's whole log, or to search it: the exact call, since the excerpt is only its end.
 pub(super) fn read_whole(repository: &str, (run, step): &(u64, String)) -> String {
     format!(
-        "Read the whole log with forge {{\"action\": \"run_logs\", \"repository\": {}, \"run\": {run}, \"step\": {}}}.",
+        "Read the whole log with forge {{\"action\": \"run_logs\", \"repository\": {}, \"run\": {run}, \"step\": {}}}. Add \"find\": \"<text>\" to read only the lines that hold it.",
         Value::from(repository),
         Value::from(step.as_str())
     )
+}
+
+/// The lines of a log a search shows.
+const FOUND: usize = 20;
+/// The lines given on each side of a line found.
+const AROUND: usize = 2;
+
+/// What `run_logs` with `find` answers: the first `FOUND` lines of `lines` that hold `text`, case
+/// aside, each as `<number>: <line>` with `AROUND` lines on each side as `<number>- <line>` (`--`
+/// between two groups), and how many hold it in all. `subject` says what log it is.
+pub(super) fn found(subject: &str, lines: &[&str], text: &str) -> String {
+    let wanted = text.to_lowercase();
+    let at: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.to_lowercase().contains(&wanted))
+        .map(|(n, _)| n)
+        .collect();
+    if at.is_empty() {
+        return format!("{subject}: no line holds {text:?} ({} lines).", lines.len());
+    }
+    let shown = &at[..at.len().min(FOUND)];
+    let counted = match at.len() > FOUND {
+        true => format!("{} in all, the first {FOUND} shown", at.len()),
+        false => format!("{} in all", at.len()),
+    };
+    let mut out = format!("{subject}: the lines that hold {text:?} ({counted}):");
+    // The next line to print: a line is printed once, and a gap between two groups is marked.
+    let mut next = 0;
+    for &n in shown {
+        let from = n.saturating_sub(AROUND).max(next);
+        if next > 0 && from > next {
+            out.push_str("\n--");
+        }
+        let end = (n + AROUND + 1).min(lines.len());
+        for (m, line) in lines.iter().enumerate().take(end).skip(from) {
+            let mark = if shown.contains(&m) { ':' } else { '-' };
+            out.push_str(&format!("\n{}{mark} {line}", m + 1));
+        }
+        next = next.max(end);
+    }
+    out
 }
 
 /// The failed jobs of a pull request, as `forge show` says them: how each ended when it was not
