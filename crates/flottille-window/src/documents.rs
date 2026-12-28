@@ -3,18 +3,19 @@
 //! click opens the document beside the conversation (`document_page.rs`).
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, EmptyLine, Icon, Item, Listing, Type as _, changing, fade, hoverable, icon, palette,
-    presence, selectable, space, tipped_when_cut,
+    Button, EmptyLine, Icon, Item, Listing, Menu, Type as _, changing, fade, hoverable, icon,
+    palette, presence, selectable, space, tipped_when_cut, with_menu,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window,
-    div, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 
@@ -49,16 +50,34 @@ pub struct Document {
     pub id: String,
     pub title: String,
     pub kind: String,
+    /// The bot or the session that handed it, and its name then.
+    pub agent: String,
+    pub author: Option<String>,
+    /// The session's project, by its name there; none for a bot's.
+    pub project: Option<String>,
+    /// The machine it is on; none for this one, or the one that was asked.
+    pub machine: Option<String>,
+    /// Who handed it is closed for good.
+    pub closed: bool,
+    /// What it is about; none from a machine that does not say it.
+    pub line: Option<String>,
     /// Its last version.
     pub version: Version,
 }
 
 impl Document {
     pub fn of(value: &Value) -> Option<Document> {
+        let text = |key: &str| value[key].as_str().map(str::to_owned);
         Some(Document {
             id: value["id"].as_str()?.to_owned(),
             title: value["title"].as_str().unwrap_or_default().to_owned(),
             kind: value["kind"].as_str().unwrap_or_default().to_owned(),
+            agent: text("agent").unwrap_or_default(),
+            author: text("author"),
+            project: text("project"),
+            machine: text("machine"),
+            closed: value["closed"] == true,
+            line: text("line"),
             version: Version::of(&value["version"])?,
         })
     }
@@ -376,6 +395,8 @@ pub struct DocumentList {
     bot: Option<String>,
     /// When it was, as its rows last said it.
     now: u64,
+    /// The menu of each row, by its document.
+    menus: HashMap<String, Entity<Menu>>,
 }
 
 impl DocumentList {
@@ -387,7 +408,24 @@ impl DocumentList {
             open: None,
             bot: None,
             now: crate::shell::now_ms(),
+            menus: HashMap::new(),
         }
+    }
+
+    /// The menu of the row of `id`, made once.
+    fn menu(&mut self, id: &str, cx: &mut Context<Self>) -> Entity<Menu> {
+        let (page, document) = (self.page.clone(), id.to_owned());
+        let made = self.menus.entry(id.to_owned()).or_insert_with(|| {
+            cx.new(|cx| {
+                let row = format!("rail-document-{document}");
+                let remove = move |cx: &mut App| {
+                    page.update(cx, |page, cx| page.ask_document_removal(&document, cx))
+                        .ok();
+                };
+                crate::document_share::row_menu(&row, remove, cx).context()
+            })
+        });
+        made.clone()
     }
 
     pub fn documents(&self) -> &[Document] {
@@ -430,6 +468,11 @@ impl Render for DocumentList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let (at, reduce) = (cx.background_executor().now(), cx.reduce_motion());
+        let ids: Vec<String> = self.documents.iter().map(|one| one.id.clone()).collect();
+        self.menus.retain(|id, _| ids.contains(id));
+        for id in &ids {
+            self.menu(id, cx);
+        }
         let named = |document: &Document| (document.id.clone(), document.clone());
         self.rows.sync(self.documents.iter().map(named), at, reduce);
         let now = self.now;
@@ -481,33 +524,37 @@ impl Render for DocumentList {
                     window,
                     cx,
                 );
-                let shown = selectable(
-                    div()
-                        .id(row_id(&document.id))
-                        .w_full()
-                        .flex()
-                        .items_start()
-                        .gap(space::SM)
-                        .px(space::SM)
-                        .py(space::XS)
-                        .rounded(px(7.))
-                        .cursor_pointer()
-                        .aria_label(format!("{title} · {line}"))
-                        .aria_selected(chosen)
-                        .presses(move |_, _, cx| {
-                            page.update(cx, |page, cx| page.open_document(&id, Showing::Text, cx))
-                                .ok();
-                        })
-                        .child(
-                            div()
-                                .flex_none()
-                                .pt(space::XS)
-                                .child(icon(Icon::Text).size(px(14.)).text_color(p.faint)),
-                        )
-                        .child(div().flex_1().min_w_0().child(words).child(when)),
-                    chosen,
-                    move |d, hover, chosen| d.bg(mix(p.hover.opacity(hover), p.sel, chosen)),
-                );
+                let drawn = div()
+                    .id(row_id(&document.id))
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(space::SM)
+                    .px(space::SM)
+                    .py(space::XS)
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .aria_label(format!("{title} · {line}"))
+                    .aria_selected(chosen)
+                    .presses(move |_, _, cx| {
+                        page.update(cx, |page, cx| page.open_document(&id, Showing::Text, cx))
+                            .ok();
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .pt(space::XS)
+                            .child(icon(Icon::Text).size(px(14.)).text_color(p.faint)),
+                    )
+                    .child(div().flex_1().min_w_0().child(words).child(when));
+                // One removed folds away with no menu.
+                let (drawn, lit) = match self.menus.get(&document.id) {
+                    Some(menu) => with_menu(drawn, menu, window, cx),
+                    None => (drawn, 0.),
+                };
+                let shown = selectable(drawn, chosen, move |d, hover, chosen| {
+                    d.bg(mix(p.hover.opacity(hover.max(lit)), p.sel, chosen))
+                });
                 let item = format!("rail-document-{}-item", document.id);
                 Item::new(ElementId::Name(item.into()), row.placement, shown).into_any_element()
             })

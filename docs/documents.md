@@ -8,7 +8,8 @@ and keeps, each version of it kept too (#2248, decided with the maintainer on a 
 **Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
 the documents of the user's other machines; and in the window (#2424, #2418, #2578) the card, the
 document read and corrected beside its conversation, its versions, the last copy of one whose machine
-is off. **Not yet**: Share, the search and the phone.
+is off; and out of it (#2554) copied, saved, quoted, found and removed. **Not yet**: Share to a
+ticket, to a pull request or as PDF, and the phone.
 
 ## Where it is
 
@@ -18,7 +19,8 @@ a text is kept). Never in a repository by itself: `flottille document export` wr
 the user says, and nothing else does.
 
 It stays when its session closes and when its bot is removed (it keeps the name of who handed it).
-Only the user removes one.
+Only the user removes one. `document.list` says of each whether who handed it is `closed`, and what
+it is about, its first paragraph cut to a line (`line`).
 
 ## Its versions
 
@@ -175,6 +177,28 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
     that waited: what is typed meanwhile and the caret stay.
   - A copy does not say the agent's last text: opened from one whose last version is the user's, the
     line in the margin marks what they write from there on, until its machine is back.
+
+### Out of its page
+
+- **Share**, in the header: **Copy as Markdown**, and **Save as Markdown…**, which asks where by the
+  system's own dialog. What was typed and is not saved yet is in both. The file is written by the
+  window, on the machine it runs on. One that is there already is written over only once the user
+  confirmed it in the window too: not every desktop's dialog asks.
+- **A passage selected** has a button by it, **Ask Ada about this** (a session's: the agent), and
+  `Ctrl+Shift+Q` does the same: it goes in the composer as a passage of the conversation does, a
+  chip, with a last line that names the document and its version (`From the document «The week in
+  app», version 2.`). That line is in the quote's own text: every machine, draft and phone that reads
+  a quote reads it. A document over the conversation closes, for the composer is under it. There is
+  no button where the session ended.
+- **The search** (`Ctrl K`) finds the documents of every machine, those of one that is off included,
+  in a group before the others: by their title, their kind, who handed them, their machine and what
+  they are about, never by their whole text. It opens one on the page of who handed it.
+- **A project's page** lists, under Work, the documents of its closed sessions, on every machine that
+  has the project. One opens on the page of its session, closed or not listed any more.
+- **Removed** by the user alone, from the "⋯" of its row in the project's list or the menu of its row
+  in the rail: one confirmation says that its text and versions go, and that its card in the
+  conversation stays, and no longer opens. It is asked of its machine: while that one is off, the
+  dialog says so and its button does nothing.
 
 ## Bounds
 

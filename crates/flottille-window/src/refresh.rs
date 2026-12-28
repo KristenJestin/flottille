@@ -31,9 +31,11 @@ pub const NOTIFICATIONS: Lists = Lists(1 << 7);
 pub const BOTS: Lists = Lists(1 << 8);
 /// `routine.list`.
 pub const ROUTINES: Lists = Lists(1 << 9);
+/// `document.list`: every machine's.
+pub const DOCUMENTS: Lists = Lists(1 << 10);
 
 pub const NONE: Lists = Lists(0);
-pub const ALL: Lists = Lists((1 << 10) - 1);
+pub const ALL: Lists = Lists((1 << 11) - 1);
 
 impl Lists {
     pub const fn and(self, other: Lists) -> Lists {
@@ -197,8 +199,9 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "bot.task_proof",
         ],
     ),
+    (DOCUMENTS, &["document.changed"]),
     // No list the shell reads says them: a conversation's pieces and tool calls are many, and the
-    // session page follows them itself; the settings, the items, the documents and the memory are read
+    // session page follows them itself; the settings, the items and the memory are read
     // by their own pages; a bot's state is judged apart (`Seen::face_alone`).
     (
         NONE,
@@ -263,7 +266,6 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "delivery.queued",
             "developer.changed",
             "developer.reported",
-            "document.changed",
             "exception.granted",
             "exception.withdrawn",
             "extension.changed",

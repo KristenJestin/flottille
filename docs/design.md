@@ -1481,7 +1481,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
   click on the field opens it over the page (the modal layer, near the top), its own text field
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
-  the focus goes back to what had it. It finds, in groups with their headings, **Sessions** (by
+  the focus goes back to what had it. It finds, in groups with their headings, **Documents** (once
+  something is typed: by title, kind, who handed them and what they are about, those of every machine,
+  `docs/documents.md`; it opens the document on the page of who handed it), **Sessions** (by
   title; each with its project and place and its state as the tree shows it, `NEEDS YOU` or
   running, else how long ago), **Bots** (by name and by the first words of their role, those of
   every machine alike; each with its look and, on another machine, `bot on server` and that
@@ -1501,7 +1503,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   moves under the pointer until something is typed. The arrows move the marked result, Enter
   chooses it, and the pointer marks the row it is on and a click chooses it. Ctrl K waits while
   a dialog or a list is open. It searches what the window already holds from the daemon (the
-  tree, the bots, the projects), never the content of conversations (that needs an index);
+  tree, the bots, the projects, the documents), never the content of conversations (that needs an index);
 - left: the sidebar, each project and, under it, **its sessions in one flat list**, those of every
   machine of the user together (a session of another machine carries that machine's mark alone on
   its second line, never its name: its icon in its colour and the badge of its state, saying

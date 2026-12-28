@@ -15,6 +15,7 @@ use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::document_page::{self as page, block_id, title_row_id, version_id};
+use flottille_window::document_share as share;
 use flottille_window::documents::{self, card_id, card_part, row_id, row_line_id};
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
@@ -2139,4 +2140,365 @@ fn a_window_closed_while_a_correction_waits_shows_it_as_it_opens_again(
         text_of(&there.server.user, &id) == mine
     });
     is_its_own(&shell, cx);
+}
+
+/// A session of `user`'s project that handed the week, closed since: its id and the document's.
+fn closed_week(user: &User) -> (String, String) {
+    let before = user.received_requests("session/new").len();
+    let started = json!({"project": "app", "message": "Start here."});
+    let session = user.call("agent.run", started).unwrap()["agent"]["id"].clone();
+    let session = session.as_str().unwrap().to_owned();
+    let (url, authorization) = server_of(user, before);
+    idle(user, &session);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let id = handed(user, &mcp, "The week in app", "summary", WEEK);
+    user.call("agent.stop", json!({"agent": session})).unwrap();
+    eventually("its end", || {
+        let shown = user.call("agent.show", json!({"agent": session})).unwrap();
+        shown["agent"]["state"] == "ended"
+    });
+    (session, id)
+}
+
+/// The page of the project app, its closed sessions' document `id` listed.
+fn on_app_s_page(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    until(shell, cx, "the project", |cx| {
+        shell.read_with(cx, |shell, _| !shell.snapshot().projects.is_empty())
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        let app = flottille_window::shell::Selection::Project("app".into());
+        shell.open(app, window, cx)
+    });
+    let row = flottille_window::project::documents::row_id(id);
+    until(shell, cx, "its document", |cx| present(cx, row.clone()));
+    settle(shell, cx);
+}
+
+/// Share's entry `entry` is chosen.
+fn shares(shell: &Entity<Shell>, cx: &mut VisualTestContext, entry: &'static str) {
+    click(shell, cx, share::SHARE);
+    assert!(present(cx, entry), "{entry} is in Share");
+    click(shell, cx, entry);
+    assert!(!present(cx, entry), "Share closes");
+}
+
+#[gpui_kit::test]
+fn a_document_is_copied_and_saved_where_the_user_says(cx: &mut TestAppContext) {
+    let user = user();
+    let (way, _, shell, cx) = week_on(&user, cx);
+    // What is typed and not saved yet is in what leaves.
+    *way.lock().unwrap() = Way::Cut;
+    written_after(&shell, cx, 1, " A calm week.");
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+
+    shares(&shell, cx, share::COPY);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(mine.as_str()));
+    let said = "Copied as Markdown".to_owned();
+    assert!(toasts(&shell, cx).contains(&said));
+
+    let file = user.path("the-week-in-app.md");
+    shares(&shell, cx, share::SAVE);
+    let to = file.clone();
+    cx.simulate_new_path_selection(move |_| Some(to));
+    until(&shell, cx, "the file", |cx| {
+        toasts(&shell, cx).contains(&"Saved the-week-in-app.md".to_owned())
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
+
+    // Chosen again, the file there stays until the user says it goes.
+    std::fs::write(&file, "Theirs.").unwrap();
+    for confirmed in [false, true] {
+        shares(&shell, cx, share::SAVE);
+        let to = file.clone();
+        cx.simulate_new_path_selection(move |_| Some(to));
+        let cancel = format!("{}-cancel", share::REPLACE);
+        until(&shell, cx, "the question", |cx| present(cx, cancel.clone()));
+        settle(&shell, cx);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Theirs.");
+        match confirmed {
+            false => click(&shell, cx, cancel),
+            true => click(&shell, cx, format!("{}-action", share::REPLACE)),
+        }
+    }
+    until(&shell, cx, "it is replaced", |_| {
+        std::fs::read_to_string(&file).unwrap() == mine
+    });
+
+    // Closed without a choice, nothing is written nor said.
+    std::fs::remove_file(&file).unwrap();
+    shares(&shell, cx, share::SAVE);
+    cx.simulate_new_path_selection(|_| None);
+    settle(&shell, cx);
+    assert!(!file.exists());
+}
+
+/// Selects the passages `from` to `to` of the text with the mouse.
+fn selects(shell: &Entity<Shell>, cx: &mut VisualTestContext, from: usize, to: usize) {
+    let left = gpui_kit::MouseButton::Left;
+    let (first, last) = (
+        found(cx, block_id(from)).unwrap(),
+        found(cx, block_id(to)).unwrap(),
+    );
+    let from = gpui_kit::point(first.left() + px(1.), first.top() + px(8.));
+    let to = gpui_kit::point(last.right() - px(2.), last.bottom() - px(8.));
+    let none = Modifiers::default();
+    cx.simulate_mouse_move(from, None, none);
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(to, left, none);
+    step(shell, cx);
+    assert!(!present(cx, share::ASK), "the pointer still selects");
+    cx.simulate_mouse_up(to, left, none);
+    settle(shell, cx);
+}
+
+#[gpui_kit::test]
+fn a_passage_selected_goes_to_the_bot_as_a_quote(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, id, shell, cx) = week_open(&user, cx);
+    assert!(!present(cx, share::ASK));
+
+    selects(&shell, cx, 1, 1);
+
+    let button = format!("{}-button", share::ASK);
+    assert_eq!(
+        label(cx, button.clone()).as_deref(),
+        Some("Ask Ada about this")
+    );
+    let (ask, words) = (
+        found(cx, button.clone()).unwrap(),
+        found(cx, block_id(1)).unwrap(),
+    );
+    assert!(ask.bottom() <= words.top() + px(8.), "{ask:?} {words:?}");
+    click(&shell, cx, button.clone());
+
+    let quote = "14 to 18 December: two incidents closed.\n\n\
+        From the document «The week in app», version 1.";
+    let reply = session_page(&shell, cx).read_with(cx, |page, _| page.reply().cloned().unwrap());
+    let quoted = reply.read_with(cx, |reply, cx| reply.quoted(cx));
+    assert_eq!(quoted.len(), 1);
+    assert_eq!(quoted[0].text, quote);
+    assert!(!present(cx, button.clone()), "nothing is selected any more");
+    assert!(present(cx, page::PAGE), "it stays beside the conversation");
+    assert_eq!(text_of(&user, &id), WEEK, "the text is as it was");
+
+    // The caret is in the composer: the message is what is typed after the quote.
+    cx.simulate_input("Which ones?");
+    settle(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    until(&shell, cx, "what Ada reads", |_| {
+        let prompts = user.received_requests("session/prompt");
+        prompts.last().unwrap().to_string().contains("Which ones?")
+    });
+    let read = user.received_requests("session/prompt");
+    let read = read.last().unwrap().to_string();
+    assert!(
+        read.contains("> 14 to 18 December: two incidents closed."),
+        "{read}"
+    );
+    assert!(
+        read.contains("> From the document «The week in app», version 1."),
+        "{read}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_passage_of_a_document_over_the_conversation_leads_to_the_composer(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = window(&user, 900., cx);
+    on_its_page(&shell, cx, &id, 1);
+    click(&shell, cx, card_part(&id, 1, "open"));
+    until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
+    settle(&shell, cx);
+    selects(&shell, cx, 1, 1);
+
+    cx.simulate_keystrokes("ctrl-shift-q");
+    settle(&shell, cx);
+
+    assert!(!present(cx, page::PAGE), "the conversation is there");
+    let reply = session_page(&shell, cx).read_with(cx, |page, _| page.reply().cloned().unwrap());
+    assert_eq!(reply.read_with(cx, |reply, cx| reply.quoted(cx)).len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_search_finds_a_document_first(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let started = json!({"project": "app", "message": "Start here."});
+    let session = user.call("agent.run", started).unwrap()["agent"]["id"].clone();
+    user.call(
+        "agent.rename",
+        json!({"agent": session, "title": "The week of the tests"}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, 1440., cx);
+    until(&shell, cx, "what there is", |cx| {
+        shell.read_with(cx, |shell, _| {
+            let read = shell.snapshot();
+            let named = |s: &flottille_window::model::Session| s.title == "The week of the tests";
+            !read.documents.is_empty() && read.sessions.iter().any(named)
+        })
+    });
+
+    let search = |cx: &mut VisualTestContext, words: &str| {
+        cx.simulate_keystrokes("ctrl-k");
+        settle(&shell, cx);
+        cx.simulate_input(words);
+        settle(&shell, cx);
+        let switcher = shell.read_with(cx, |shell, _| shell.switcher().clone());
+        switcher.read_with(cx, |switcher, _| {
+            (switcher.said(), switcher.marked_title().map(str::to_owned))
+        })
+    };
+    let (said, marked) = search(cx, "the week");
+    assert_eq!(said[0].0, "Documents");
+    assert_eq!(said[0].1, ["The week in app"]);
+    assert_eq!(said[1].0, "Sessions");
+    assert_eq!(marked.as_deref(), Some("The week in app"));
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    // By what it is about, its kind and who handed it.
+    let (said, _) = search(cx, "incidents summary ada");
+    assert_eq!(
+        said[0],
+        ("Documents".into(), vec!["The week in app".into()])
+    );
+
+    cx.simulate_keystrokes("enter");
+
+    until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
+    assert!(present(cx, "bot-header"), "on Ada's page");
+    let page = session_page(&shell, cx);
+    let open = page.read_with(cx, |page, cx| {
+        page.documents().read(cx).open_id().map(str::to_owned)
+    });
+    assert_eq!(open, Some(id));
+}
+
+#[gpui_kit::test]
+fn the_documents_of_a_closed_session_are_in_its_project_and_the_user_removes_one(
+    cx: &mut TestAppContext,
+) {
+    use flottille_window::project::documents as closed;
+    let user = user();
+    let (session, id) = closed_week(&user);
+    let (shell, cx) = window(&user, 1760., cx);
+    on_app_s_page(&shell, cx, &id);
+
+    // It opens on the page of its session, to be read and corrected.
+    click(&shell, cx, closed::row_id(&id));
+    until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
+    let page = session_page(&shell, cx);
+    assert_eq!(page.read_with(cx, |page, _| page.id().to_owned()), session);
+    selects(&shell, cx, 1, 1);
+    let ask = format!("{}-button", share::ASK);
+    assert!(!present(cx, ask), "there is nobody to ask");
+
+    on_app_s_page(&shell, cx, &id);
+    let menu = format!("project-document-{id}-menu");
+    let remove = format!("project-document-{id}-remove");
+    let (cancel, action) = (
+        format!("{}-cancel", share::REMOVAL),
+        format!("{}-action", share::REMOVAL),
+    );
+    click(&shell, cx, menu.clone());
+    click(&shell, cx, remove.clone());
+    click(&shell, cx, cancel);
+    assert!(present(cx, closed::row_id(&id)), "it stays");
+    click(&shell, cx, menu);
+    click(&shell, cx, remove);
+    let whole = height(cx, closed::SECTION);
+    let mut heights = Vec::new();
+    cx.update(|window, cx| window.click(action, cx));
+    until(&shell, cx, "it goes", |cx| {
+        heights.push(height(cx, "project-documents-shown"));
+        !present(cx, closed::SECTION)
+    });
+
+    assert!(
+        heights.iter().any(|h| *h > 1. && *h < whole - 1.),
+        "it folds away: {heights:?}"
+    );
+    let listed = user.call("document.list", json!({})).unwrap();
+    assert_eq!(listed["documents"], json!([]));
+    let said = "Removed The week in app".to_owned();
+    assert!(
+        toasts(&shell, cx).contains(&said),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+}
+
+#[gpui_kit::test]
+fn a_document_of_an_open_session_is_removed_from_its_rail(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = window(&user, 1440., cx);
+    on_its_page(&shell, cx, &id, 1);
+    until(&shell, cx, "its row", |cx| present(cx, row_id(&id)));
+    let row = found(cx, row_id(&id)).unwrap();
+    cx.simulate_mouse_down(
+        row.center(),
+        gpui_kit::MouseButton::Right,
+        Modifiers::default(),
+    );
+    settle(&shell, cx);
+
+    click(&shell, cx, format!("rail-document-{id}-remove"));
+    click(&shell, cx, format!("{}-action", share::REMOVAL));
+
+    until(&shell, cx, "its row goes", |cx| !present(cx, row_id(&id)));
+    assert!(present(cx, card_id(&id, 1)), "its card stays");
+    let listed = user.call("document.list", json!({})).unwrap();
+    assert_eq!(listed["documents"], json!([]));
+}
+
+#[gpui_kit::test]
+fn a_document_of_a_closed_session_of_another_machine_is_the_same(cx: &mut TestAppContext) {
+    let there = week_there();
+    let (_, id) = closed_week(&there.server.user);
+    let said = |key: &str| {
+        let listed = there.pc.user.call("document.list", json!({})).unwrap();
+        let listed = listed["documents"].as_array().unwrap().clone();
+        let found = listed.into_iter().find(|one| one["id"] == id.as_str());
+        found.map_or(Value::Null, |found| found[key].clone())
+    };
+    eventually("its session closed there", || said("closed") == true);
+    off(&there);
+    let (shell, cx) = crate::window_bot_conversation::window_signing(&there.pc, cx);
+    cx.simulate_resize(size(px(1760.), px(900.)));
+    on_app_s_page(&shell, cx, &id);
+
+    // Off, it opens from its last copy, and stays: it is removed there.
+    let menu = format!("project-document-{id}-menu");
+    let remove = format!("project-document-{id}-remove");
+    click(&shell, cx, menu.clone());
+    click(&shell, cx, remove.clone());
+    let why = label(cx, format!("{}-refused", share::REMOVAL)).unwrap();
+    assert!(why.starts_with("server is offline since "), "{why}");
+    click(&shell, cx, format!("{}-cancel", share::REMOVAL));
+    click(
+        &shell,
+        cx,
+        flottille_window::project::documents::row_id(&id),
+    );
+    until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
+    is_a_copy(&shell, cx, "server is offline since ");
+
+    // Back, the same is asked of it.
+    there.server.user.status();
+    there.pc.wait_for("server", "online");
+    is_its_own(&shell, cx);
+    on_app_s_page(&shell, cx, &id);
+    click(&shell, cx, menu);
+    click(&shell, cx, remove);
+    click(&shell, cx, format!("{}-action", share::REMOVAL));
+    until(&shell, cx, "it is gone there", |_| {
+        let asked = json!({"document": id});
+        there.server.user.call("document.show", asked).is_err()
+    });
 }

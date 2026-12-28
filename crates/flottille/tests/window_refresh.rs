@@ -242,7 +242,8 @@ fn differences(shown: &Snapshot, whole: &Snapshot) -> Vec<String> {
             homes,
             this_machine,
             bots,
-            routines
+            routines,
+            documents
         ],
         // How many events the link saw, which a read alone sees none of, and when it read.
         [project_changes, bots_read_at]
@@ -250,7 +251,7 @@ fn differences(shown: &Snapshot, whole: &Snapshot) -> Vec<String> {
 }
 
 /// The lists of the shell, each by its method.
-const LISTS: [&str; 12] = [
+const LISTS: [&str; 13] = [
     "project.list",
     "workspace.list",
     "agent.list",
@@ -263,6 +264,7 @@ const LISTS: [&str; 12] = [
     "notifications.status",
     "bot.list",
     "routine.list",
+    "document.list",
 ];
 
 fn every_list() -> Vec<&'static str> {
@@ -295,9 +297,10 @@ fn an_event_reads_again_only_what_it_touches() {
     assert_eq!(window.seen.gaps.load(Ordering::SeqCst), 0);
 
     let every = every_list();
-    let cases: [(&str, &[&str]); 12] = [
+    let cases: [(&str, &[&str]); 13] = [
         ("run.started", &["run.list"]),
         ("run.ended", &["run.list"]),
+        ("document.changed", &["document.list"]),
         ("agent.turn_ended", &["agent.list", "agent.trees"]),
         (
             "notifications.changed",

@@ -17,10 +17,11 @@ pub enum Place {
     Script(&'static str),
     /// Its place comes with the next step of the issue of that number, the screen being validated:
     /// refused once that issue is closed.
+    #[allow(dead_code, reason = "no command waits for its place now")]
     Coming(u32),
 }
 
-use Place::{Coming, Script, Window};
+use Place::{Script, Window};
 
 /// Every command of `docs/cli.md`, by its words (`spec link`), in the order of the file.
 pub const COMMANDS: &[(&str, Place)] = &[
@@ -238,18 +239,18 @@ pub const COMMANDS: &[(&str, Place)] = &[
     // The rail's Documents section lists them, a card of the conversation too; the document opens
     // beside it, its versions at its right: what one changed, any two compared, one restored.
     // Its text is corrected where it is read, and the words of a passage both wrote chosen there.
-    // Saved to a file and removed with Share, the third step of #2248.
+    // Share saves it to a file; its row in the rail and in its project's list removes it.
     ("document list", Window(&["document.list"])),
     ("document show", Window(&["document.show"])),
     ("document history", Window(&["document.history"])),
     ("document compare", Window(&["document.compare"])),
     ("document restore", Window(&["document.restore"])),
-    ("document export", Coming(2248)),
+    ("document export", Window(&["document.show"])),
     (
         "document edit",
         Window(&["document.edit", "document.choose"]),
     ),
-    ("document remove", Coming(2248)),
+    ("document remove", Window(&["document.remove"])),
     // ── The memory ───────────────────────────────────────────────────────────────────────────
     // A project's Memory tab: its list, an entry's row unfolded, New entry, and the row's Edit,
     // Move, Remove… and Pin. A bot's own memory (`--bot`) is its page's ⋯ → Memory: the same list

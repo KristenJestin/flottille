@@ -1,12 +1,14 @@
-//! The quick switcher (Ctrl K, or a click on the top bar's search): sessions, bots, projects with
-//! their workspaces, and the window's own actions, found by the words typed. What the window
-//! already holds from the daemon is searched (the tree, the bots, the projects); the content of
-//! conversations is not.
+//! The quick switcher (Ctrl K, or a click on the top bar's search): the documents the user was
+//! handed, on every machine, sessions, bots, projects with their workspaces, and the window's own actions, found by the words typed. What the window
+//! already holds from the daemon is searched (the documents by their title, their kind, who handed
+//! them and the line that says what they are about, the tree, the bots, the projects); the content
+//! of conversations is not.
 //!
 //! This is the data and the logic: what matches, in which order, which result is marked and what
 //! choosing it does. The look is `gpui_design_system::Modal::search` over `ListRow`s.
 
 use crate::a11y::Told as _;
+use crate::documents::{Document, capital};
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
@@ -34,6 +36,7 @@ use crate::tree::{machine_mark, place_name};
 
 /// The most results of each group while something is typed, and the recent sessions, and the bots
 /// visited, shown while nothing is.
+const DOCUMENTS: usize = 6;
 const SESSIONS: usize = 8;
 const BOTS: usize = 6;
 const PROJECTS: usize = 6;
@@ -207,6 +210,9 @@ impl Do {
 /// What can be found, with what the window knows of it. Built from the daemon's last read.
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
+    Document {
+        document: Box<Document>,
+    },
     Session {
         id: String,
         title: String,
@@ -227,6 +233,7 @@ enum Target {
 impl Target {
     fn key(&self) -> String {
         match self {
+            Target::Document { document } => document_key(&document.id),
             Target::Session { id, .. } => session_key(id),
             Target::Project { name } => project_key(name),
             Target::Workspace { project, name } => workspace_key(project, name),
@@ -239,7 +246,10 @@ impl Target {
 /// waiting for the user is reached). A routine's run is its Routines tab's, never found here
 /// unless it needs the user (#1893).
 fn corpus(snapshot: &Snapshot, hidden: &[String]) -> Vec<Target> {
-    let mut found: Vec<Target> = snapshot
+    let documents = snapshot.documents.iter().map(|document| Target::Document {
+        document: Box::new(document.clone()),
+    });
+    let sessions = snapshot
         .sessions
         .iter()
         .filter(|session| !snapshot.kept_by_routine(session))
@@ -250,8 +260,8 @@ fn corpus(snapshot: &Snapshot, hidden: &[String]) -> Vec<Target> {
             place: place_name(&session.place).to_owned(),
             mark: session.mark,
             active_at: session.active_at,
-        })
-        .collect();
+        });
+    let mut found: Vec<Target> = documents.chain(sessions).collect();
     for project in snapshot
         .projects
         .iter()
@@ -270,6 +280,7 @@ fn corpus(snapshot: &Snapshot, hidden: &[String]) -> Vec<Target> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
+    Documents,
     Sessions,
     Bots,
     Projects,
@@ -279,6 +290,7 @@ enum Group {
 impl Group {
     fn heading(self) -> &'static str {
         match self {
+            Group::Documents => "Documents",
             Group::Sessions => "Sessions",
             Group::Bots => "Bots",
             Group::Projects => "Projects",
@@ -288,6 +300,7 @@ impl Group {
 
     fn key(self) -> &'static str {
         match self {
+            Group::Documents => "documents",
             Group::Sessions => "sessions",
             Group::Bots => "bots",
             Group::Projects => "projects",
@@ -300,6 +313,7 @@ impl Group {
 #[derive(Clone, Debug, PartialEq)]
 enum Then {
     Open(Selection),
+    Document(String),
     Do(Do),
 }
 
@@ -312,7 +326,8 @@ struct Found {
     pieces: Vec<(String, bool)>,
     line: String,
     icon: Icon,
-    /// A session's: its state when it has one, how long ago it was active.
+    /// A session's: its state when it has one, how long ago it was active. A document's: when it
+    /// changed.
     session: Option<(Option<AgentState>, String)>,
     /// The bot it is, whose look it leads with.
     bot: Option<Bot>,
@@ -341,6 +356,10 @@ pub const SWITCHER_FIELD: &str = "switcher-field";
 /// The element id of a result's row.
 pub fn row_id(key: &str) -> ElementId {
     ElementId::Name(format!("switcher-row-{key}").into())
+}
+
+pub fn document_key(document: &str) -> String {
+    format!("document-{document}")
 }
 
 /// The key of the session result `session`, of a bot, of its settings, of a project, of a
@@ -413,7 +432,7 @@ impl Switcher {
     pub fn new(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
             styled_input(
-                "a session's title, a bot, a project, an action…",
+                "a document, a session's title, a bot, a project, an action…",
                 window,
                 cx,
             )
@@ -680,6 +699,7 @@ impl Switcher {
         self.shell
             .update(cx, |shell, cx| match then {
                 Then::Open(selection) => shell.open(selection, window, cx),
+                Then::Document(id) => shell.open_document(&id, window, cx),
                 Then::Do(action) => action.run(shell, window, cx),
             })
             .ok();
@@ -738,6 +758,10 @@ impl Switcher {
                             }),
                         ) => {
                             found.session = Some((*mark, ago(now, *active_at)));
+                            true
+                        }
+                        (_, Some(Target::Document { document })) => {
+                            found.session = Some((None, ago(now, document.version.at)));
                             true
                         }
                         (_, Some(_)) => true,
@@ -802,10 +826,19 @@ impl Switcher {
         let now = now_ms();
         let query = self.query.trim();
         // Scored first, the best kept, and only those built.
+        let mut documents: Vec<(u32, u64, &Target, Match)> = Vec::new();
         let mut sessions: Vec<(u32, u64, &Target, Match)> = Vec::new();
         let mut projects: Vec<(u32, u64, &Target, Match)> = Vec::new();
         for target in &self.corpus {
             let found = match target {
+                Target::Document { document } if !query.is_empty() => {
+                    let words = [&document.author, &document.machine, &document.line];
+                    let words = words.into_iter().flatten().map(String::as_str);
+                    let words: Vec<&str> =
+                        [document.kind.as_str()].into_iter().chain(words).collect();
+                    matched(query, &document.title, &words.join(" "))
+                        .map(|found| (&mut documents, document.version.at, found))
+                }
                 Target::Session {
                     title,
                     project,
@@ -834,6 +867,7 @@ impl Switcher {
                 .map(|(_, _, target, found)| built(target, &found, now))
                 .collect::<Vec<Found>>()
         };
+        let documents = best(documents, DOCUMENTS);
         let sessions = best(sessions, if query.is_empty() { RECENT } else { SESSIONS });
         let projects = best(projects, PROJECTS);
         // With nothing typed, the bots visited are among the recent pages, the last one first.
@@ -884,6 +918,7 @@ impl Switcher {
 
         let mut entries = Vec::new();
         for (group, found) in [
+            (Group::Documents, documents),
             (Group::Sessions, sessions),
             (Group::Bots, bots),
             (Group::Projects, projects),
@@ -920,6 +955,17 @@ fn matched(query: &str, title: &str, context: &str) -> Option<Match> {
 /// The result of a session, a project or a workspace that matched.
 fn built(target: &Target, found: &Match, now: u64) -> Found {
     let (title, line, icon, session, then) = match target {
+        Target::Document { document } => {
+            let on = document.machine.as_ref().map(|name| format!("on {name}"));
+            let from = [Some(capital(&document.kind)), document.author.clone(), on];
+            (
+                &document.title,
+                from.into_iter().flatten().collect::<Vec<_>>().join(" · "),
+                Icon::Text,
+                Some((None, ago(now, document.version.at))),
+                Then::Document(document.id.clone()),
+            )
+        }
         Target::Session {
             id,
             title,
@@ -1101,7 +1147,7 @@ impl Render for Switcher {
         let key_with = this.clone();
         crate::dialogs::modal(
             SWITCHER,
-            "Go to a session, a bot, a project or an action",
+            "Go to a document, a session, a bot, a project or an action",
             self.open,
             cx,
         )
@@ -1121,7 +1167,7 @@ impl Render for Switcher {
         .scroll(&self.scroll)
         .above(Field::new(
             SWITCHER_FIELD,
-            "Go to a session, a bot, a project or an action",
+            "Go to a document, a session, a bot, a project or an action",
             field_frame("switcher-input", &self.field, cx),
         ))
         .children(rows)

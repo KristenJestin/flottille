@@ -2445,9 +2445,35 @@ impl SessionPage {
     /// cleared and the caret goes right after the chip (#1933, #2122). Nothing selected, nothing
     /// happens.
     pub fn quote_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quote_document(window, cx) {
+            return;
+        }
         let found = self.conversation.read(cx).selected_passage(cx);
         self.quote_passage = None;
         self.quote_found(found, window, cx);
+    }
+
+    /// Quotes the passage selected in the document open into the composer, as one of the
+    /// conversation is; whether there was one. A document over the conversation closes: the
+    /// composer is under it.
+    pub fn quote_document(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.ended_line().is_some() {
+            return false;
+        }
+        let passage = self.documents.update(cx, |page, cx| page.take_passage(cx));
+        let Some(text) = passage else {
+            return false;
+        };
+        let quote = flottille_protocol::Quote {
+            text,
+            ..Default::default()
+        };
+        self.reply
+            .update(cx, |reply, cx| reply.quote(quote, window, cx));
+        if !self.beside {
+            self.close_document(cx);
+        }
+        true
     }
 
     /// Quote was clicked: what was selected when it showed is quoted. The press on it may have
@@ -5775,6 +5801,17 @@ impl SessionPage {
         self.drawer.update(cx, |drawer, cx| drawer.close(cx));
         self.documents
             .update(cx, |page, cx| page.open(id, showing, cx));
+    }
+
+    /// Asks before a document the session handed is removed.
+    pub(crate) fn ask_document_removal(&self, id: &str, cx: &mut Context<Self>) {
+        let list = self.documents.read(cx).list().read(cx);
+        let found = list.documents().iter().find(|listed| listed.id == id);
+        let (Some(mut document), Some(shell)) = (found.cloned(), self.shell.upgrade()) else {
+            return;
+        };
+        document.machine = self.machine().map(str::to_owned);
+        shell.update(cx, |shell, cx| shell.ask_document_removal(document, cx));
     }
 
     pub fn close_document(&mut self, cx: &mut Context<Self>) {
@@ -10376,7 +10413,7 @@ struct QuoteAt {
 const QUOTE_UNDER: Pixels = px(14.);
 
 /// How tall Quote is: the kit's floating button, its frame and the gap under it.
-fn quote_height() -> Pixels {
+pub(crate) fn quote_height() -> Pixels {
     let look = gpui_design_system::look();
     look.sizes.button + (space::XS + look.border) * 2. + space::XS
 }

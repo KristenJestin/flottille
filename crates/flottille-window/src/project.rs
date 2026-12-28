@@ -8,6 +8,7 @@
 //! its own view: a session changing redraws its block, a letter typed in the composer redraws
 //! neither.
 
+pub mod documents;
 mod ended;
 mod machine;
 mod place;
@@ -194,6 +195,8 @@ pub struct ProjectPage {
     /// Its tasks and runs, and the run drawer.
     tasks: Entity<ProjectTasks>,
     ended: Entity<EndedRuns>,
+    /// The documents of its closed sessions.
+    documents: Entity<documents::ClosedDocuments>,
     /// Its repositories as the daemon lists them, read for the new-workspace form's rules; they
     /// are listed and changed in the settings.
     repositories_section: Entity<ProjectRepositories>,
@@ -271,6 +274,10 @@ impl ProjectPage {
             let tasks = tasks.downgrade();
             cx.new(|cx| EndedRuns::new(tasks, cx))
         };
+        let documents = {
+            let shell = shell.clone();
+            cx.new(|_| documents::ClosedDocuments::new(shell))
+        };
         let subscriptions = vec![
             cx.observe(&tasks, |page, _, cx| page.runs_moved(cx)),
             cx.observe(&items, |page, _, cx| page.lists_moved(cx)),
@@ -294,6 +301,7 @@ impl ProjectPage {
             new_workspace,
             tasks,
             ended,
+            documents,
             repositories_section,
             items,
             routines,
@@ -418,6 +426,10 @@ impl ProjectPage {
         self.choose(PageTab::Routines, cx);
         self.routines
             .update(cx, |routines, cx| routines.open_run_of(session, name, cx));
+    }
+
+    pub fn documents(&self) -> &Entity<documents::ClosedDocuments> {
+        &self.documents
     }
 
     pub fn ended(&self) -> &Entity<EndedRuns> {
@@ -710,6 +722,8 @@ impl ProjectPage {
     pub fn tick(page: &Entity<Self>, now: u64, cx: &mut gpui_kit::App) {
         let done = page.read(cx).done.clone();
         done.update(cx, |done, cx| done.tick(now, cx));
+        let documents = page.read(cx).documents.clone();
+        documents.update(cx, |list, cx| list.tick(now, cx));
         for block in page.read(cx).blocks.clone() {
             if block.read(cx).times_changed(now) {
                 block.update(cx, |_, cx| cx.notify());
@@ -921,6 +935,7 @@ impl Render for ProjectPage {
                         .gap(space::SM)
                     }))
                     .children(machine_items)
+                    .child(self.documents.clone())
                     .child(self.ended.clone())
                     .test_support()
                     .into_any_element()

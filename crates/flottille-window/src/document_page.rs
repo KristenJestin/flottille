@@ -21,8 +21,8 @@ use gpui_design_system::{
 use gpui_kit::base::TextSelectionScopeId;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
-    HighlightStyle, Image, InteractiveElement, IntoElement, ListAlignment, ListState,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, EventEmitter,
+    FontWeight, HighlightStyle, Image, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _,
     StrikethroughStyle, Styled, StyledText, Task, TestSupportExt as _, WeakEntity, Window, div,
     list, px, relative,
@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::a11y::Told as _;
 use crate::actions::Actions;
 use crate::corrections::{self, Said as Kept};
+use crate::document_share::{Ask, Share};
 use crate::document_side::{DocumentSide, Said, author};
 use crate::documents::{Document, DocumentList, Showing, Version, ago, panel_toggle};
 use crate::machines::{Unreachable, Unreached, unreachable};
@@ -171,6 +172,8 @@ struct Shown {
     versions: Arc<[Version]>,
     /// The text, read and written; none until it is read.
     written: Option<Written>,
+    /// The button by the passage selected in it.
+    ask: Option<Entity<Ask>>,
     /// The comparison being read, away from the window's thread: a newer one takes its place.
     _comparing: Option<Task<()>>,
     /// The version the text is of.
@@ -237,6 +240,7 @@ pub struct DocumentPage {
     side: Option<bool>,
     /// The outline and the versions, drawn apart.
     outline: Entity<DocumentSide>,
+    share: Entity<Share>,
     /// The agent said something while the document hides the conversation.
     heard: bool,
     /// Where the text was read when this was drawn last.
@@ -256,6 +260,7 @@ impl DocumentPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let me = cx.entity().downgrade();
+        let share = cx.new(|_| Share::new(me.clone()));
         let outline = cx.new(|_| DocumentSide::new(me));
         let off = machine.as_deref().and_then(|name| unreachable(name, cx));
         if machine.is_some() {
@@ -280,6 +285,7 @@ impl DocumentPage {
             width: 0.,
             side: None,
             outline,
+            share,
             heard: false,
             drawn_at: (false, None),
             status: HOW.into(),
@@ -357,6 +363,56 @@ impl DocumentPage {
 
     pub(crate) fn written(&mut self) -> Option<&mut Written> {
         self.shown.as_mut()?.written.as_mut()
+    }
+
+    /// The title of the document open and its text as it is written now, once it is read.
+    pub(crate) fn shared(&self, cx: &App) -> Option<(SharedString, String)> {
+        let shown = self.shown.as_ref().filter(|_| self.open.is_some())?;
+        let text = shown.written.as_ref()?.text(cx);
+        Some((shown.title.clone(), text))
+    }
+
+    pub(crate) fn session_page(&self) -> WeakEntity<SessionPage> {
+        self.page.clone()
+    }
+
+    /// Whom a passage is asked about: the bot by its name.
+    pub(crate) fn whom(&self) -> String {
+        let bot = self.bot.as_ref();
+        bot.map_or("the agent".to_owned(), |bot| bot.name.clone())
+    }
+
+    /// The passage selected in the text, while that is what is read.
+    fn passage(&self, cx: &App) -> Option<String> {
+        let read = self.open.is_some() && self.compared().is_none();
+        self.field().filter(|_| read)?.read(cx).selected()
+    }
+
+    /// Where the passage selected stands, while there is someone to ask about it.
+    pub(crate) fn asks_about(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        let place = self.field()?.read(cx).selection_bounds()?;
+        self.passage(cx)?;
+        let ended = self.page.upgrade()?.read(cx).ended_line().is_some();
+        (!ended).then_some(place)
+    }
+
+    /// The passage selected, as it is quoted: its Markdown, then the document and the version it is
+    /// of. It is selected no more.
+    pub(crate) fn take_passage(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let passage = self.passage(cx)?;
+        let field = self.field()?.clone();
+        let shown = self.shown.as_ref()?;
+        let version = shown.of.as_ref().map_or(1, |of| of.number);
+        let since = match self.is_pending(cx) {
+            true => ", which I corrected since",
+            false => "",
+        };
+        let title = &shown.title;
+        field.update(cx, |field, cx| field.clear_selection(cx));
+        Some(format!(
+            "{}\n\nFrom the document «{title}», version {version}{since}.",
+            passage.trim_matches('\n')
+        ))
     }
 
     /// The word of the header on what was written: `Saved`.
@@ -586,6 +642,7 @@ impl DocumentPage {
                 title: title.unwrap_or_default(),
                 versions: Arc::default(),
                 written: None,
+                ask: None,
                 _comparing: None,
                 of: None,
                 late: false,
@@ -968,6 +1025,17 @@ impl DocumentPage {
         if let Some(shown) = &mut self.shown {
             shown.written = Some(written);
         }
+        // Once this page is no longer being updated: it reads its field.
+        let page = cx.entity();
+        cx.defer(move |cx| {
+            let ask = (page.read(cx).field().is_some()).then(|| cx.new(|cx| Ask::new(&page, cx)));
+            page.update(cx, |page, cx| {
+                if let Some(shown) = &mut page.shown {
+                    shown.ask = ask;
+                    cx.notify();
+                }
+            });
+        });
         self.titled();
     }
 
@@ -1481,6 +1549,7 @@ impl DocumentPage {
                     .into_any_element()
             }))
             .child(div().flex_1())
+            .child(self.share.clone())
             .child(toggle)
             .children(close)
             .into_any_element()
@@ -2093,6 +2162,7 @@ impl Render for DocumentPage {
                     .opacity(swapped * (1. - pending))
                     .children(body),
             )
+            .children(self.shown.as_ref().and_then(|shown| shown.ask.clone()))
             .when(pending > 0., |d| {
                 d.child(div().absolute().inset_0().opacity(pending).child(waiting()))
             })
