@@ -16,7 +16,7 @@ use flottille_window::queued::queued_id;
 use flottille_window::session::{Reply, SessionPage};
 use flottille_window::to_end::TO_END;
 use flottille_window::tree::session_id;
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
@@ -418,7 +418,7 @@ fn a_message_that_waits_for_a_session_brings_its_end_in_sight(cx: &mut TestAppCo
     let id = session(&user, "talk a while");
     let (shell, cx) = window(&user, cx);
     let page = open(&shell, &id, cx);
-    let first = send(&shell, &id, "wait for me", cx);
+    send(&shell, &id, "wait for me", cx);
     let reply = shell
         .read_with(cx, |shell, _| shell.reply_of(&id).cloned())
         .unwrap();
@@ -434,7 +434,8 @@ fn a_message_that_waits_for_a_session_brings_its_end_in_sight(cx: &mut TestAppCo
     let key = send(&shell, &id, "how is it", cx);
     glided(cx);
     assert!(present(cx, queued_id(&format!("pending-{key}"))), "queued");
-    assert!(in_sight(&page, format!("pending-{first}-message"), cx));
+    let last = row_of(&page, "wait for me", cx).unwrap();
+    assert!(in_sight(&page, format!("row-{last}-message"), cx));
     assert!(following(&page, cx));
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
