@@ -7,7 +7,7 @@
 //! started again on the same folders; throwaway repositories.
 
 use crate::common;
-use crate::remote::{Machine, eventually, pc_and_server_on};
+use crate::remote::{Machine, TestHub, eventually, pair, pc_and_server_on, set_up};
 
 use common::User;
 use serde_json::{Value, json};
@@ -561,4 +561,33 @@ fn a_machine_no_longer_a_runner_writes_no_ghost() {
         "what a viewer says is written in no ghost\n{}",
         pc.log()
     );
+}
+
+#[test]
+fn the_sessions_of_a_machine_made_a_runner_while_linked_have_their_ghosts() {
+    // What the server offers is not looked at again by itself: its new role alone says it.
+    let server = User::with_fake_agent().with_env("FLOTTILLE_TEST_OFFER_MS", "600000");
+    server.fake_script(script());
+    let (hub, pc, server) = (TestHub::new(), Machine::new(), Machine::of(server));
+    set_up(&hub, &pc);
+    pair(&hub, &server, "server", "viewer");
+    pc.wait_for("server", "online");
+    server.wait_for("pc", "online");
+    add_app(&server.user);
+    let agent = session(&server, "Write the release notes");
+    assert!(ghost(&pc, &agent).is_err(), "a viewer lists no session");
+
+    hub.with_hub(|hub| {
+        hub.change_role("server", flottille_link::Role::Runner)
+            .unwrap()
+    });
+
+    eventually("pc's ghost holds the server's events", || {
+        ghost_holds(&pc, &agent, REPLY)
+    });
+    // And what comes next, on the same link.
+    send(&server, &agent, "Cover the docs too");
+    eventually("the ghost follows", || {
+        ghost_holds(&pc, &agent, "Cover the docs too")
+    });
 }

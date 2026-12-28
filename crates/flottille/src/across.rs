@@ -5384,6 +5384,16 @@ fn hold_file(name: &str) -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// Whether the file the variable `name` names exists, in a test build, `<file>.reached` saying it
+/// was looked at.
+pub(crate) fn held_now(name: &str) -> bool {
+    let held = hold_file(name).filter(|file| file.exists());
+    if let Some(file) = &held {
+        let _ = std::fs::write(file.with_extension("reached"), "");
+    }
+    held.is_some()
+}
+
 /// In a test build, waits while the file the variable `name` names exists, `<file>.reached` saying
 /// it does.
 pub(crate) async fn held_while(name: &str) {
@@ -5406,6 +5416,13 @@ pub(crate) fn held_here(name: &str) {
         while file.exists() {
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+/// [`held_here`], for the first that comes alone: those after it go on.
+pub(crate) fn held_first(name: &str) {
+    if hold_file(name).is_some_and(|file| !file.with_extension("reached").exists()) {
+        held_here(name);
     }
 }
 

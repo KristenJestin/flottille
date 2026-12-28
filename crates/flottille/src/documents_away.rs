@@ -14,7 +14,7 @@ use flottille_core::document::merge::{self, Both, Choice};
 use flottille_core::store::{DocumentCopy, Outgoing, TakenWrite};
 use flottille_link::{
     Corrected, DocumentNews, DocumentsAsk, Link, MOST_DOCUMENT_BYTES, MOST_DOCUMENTS,
-    MachineMessage, Message, PublicKey, Received, Request, Role, Streamed,
+    MachineMessage, Message, Received, Request, Role, Streamed,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -173,16 +173,13 @@ async fn send(
 // The machine that keeps their copy.
 
 /// Asks the machine `name`, linked by `link` of `generation`, for its documents, and keeps their
-/// last copy while that link is the machine's.
+/// last copy while that link is the machine's: done while it is a runner (`Remote::while_runner`).
 pub(crate) async fn follow(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
     let key = link.peer();
     let Some(daemon) = remote.daemon() else {
         return;
     };
     let machine = crate::link::hex_of(&key);
-    if !is_runner(&remote, &key) {
-        return;
-    }
     let held = daemon
         .read(|store| store.document_marks(&machine))
         .unwrap_or_default();
@@ -222,13 +219,17 @@ pub(crate) async fn follow(remote: Arc<Remote>, link: Link, name: String, genera
         let remote = remote.clone();
         let more = news.more;
         let kept = crate::timings::spawn_blocking(move || {
-            if is_runner(&remote, &key) {
+            crate::across::held_first("FLOTTILLE_TEST_HELD_COPY_FILE");
+            // A list that cannot be read now takes no role away.
+            if remote.is_runner(&key) != Some(false) {
                 keep(&keeping, &machine, &name, news);
                 // Its role may have changed since it was checked: then the next list cuts it.
                 remote.kept_for(&key);
             }
         });
-        unsaid |= more && kept.await.is_ok();
+        // Waited for whatever it is: two kept at once may be written the older one last.
+        let kept = kept.await.is_ok();
+        unsaid |= more && kept;
     }
     if unsaid {
         say_all(&daemon, &name);
@@ -268,14 +269,6 @@ fn names(daemon: &Daemon) -> BTreeMap<String, String> {
         .into_iter()
         .map(|(key, name, ..)| (key, name))
         .collect()
-}
-
-fn is_runner(remote: &Remote, key: &PublicKey) -> bool {
-    remote.listed().is_ok_and(|(members, _)| {
-        members
-            .by_machine(key)
-            .is_some_and(|member| member.role == Role::Runner)
-    })
 }
 
 fn keep(daemon: &Daemon, machine: &str, name: &str, news: DocumentNews) {

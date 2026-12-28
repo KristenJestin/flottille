@@ -958,20 +958,16 @@ impl Remote {
         // Where the user is, and what of this machine's it was told of, for as long as it lasts.
         tokio::spawn(crate::rings_across::say_where(self.clone(), link.clone()));
         tokio::spawn(crate::rings_across::keep_told(self.clone(), link.clone()));
-        // The ghosts of its sessions, kept current while this link is the machine's.
-        tokio::spawn(crate::ghost::follow(
-            self.clone(),
-            link.clone(),
-            name.to_owned(),
-            generation,
-        ));
-        // The last copy of its documents, kept the same way.
-        tokio::spawn(crate::documents_away::follow(
-            self.clone(),
-            link.clone(),
-            name.to_owned(),
-            generation,
-        ));
+        // The ghosts of its sessions, kept current while this link is the machine's and it is a
+        // runner, and the last copy of its documents, kept the same way.
+        let (remote, on, of) = (self.clone(), link.clone(), name.to_owned());
+        tokio::spawn(self.clone().while_runner(link.clone(), move || {
+            crate::ghost::follow(remote.clone(), on.clone(), of.clone(), generation)
+        }));
+        let (remote, on, of) = (self.clone(), link.clone(), name.to_owned());
+        tokio::spawn(self.clone().while_runner(link.clone(), move || {
+            crate::documents_away::follow(remote.clone(), on.clone(), of.clone(), generation)
+        }));
         tokio::spawn(serve(self.clone(), link, name, generation));
     }
 
@@ -1678,19 +1674,21 @@ fn moves_offer(name: &str) -> bool {
 }
 
 /// Keeps what this machine offers (`docs/remote.md`, "Roles"), looked at when a link is made,
-/// after an event that may change it (`moves_offer`) and every `OFFER_POLL`; never while no
-/// machine is linked to this one.
+/// after an event that may change it (`moves_offer`), at each member list, which may give or take
+/// its role, and every `OFFER_POLL`; never while no machine is linked to this one.
 async fn keep_offering(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Receiver<bool>) {
     let mut live = remote
         .daemon
         .get()
         .and_then(std::sync::Weak::upgrade)
         .and_then(|daemon| daemon.live());
+    let mut lists = remote.lists.subscribe();
     let mut poll = tokio::time::interval(offer_poll());
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = remote.offer_now.notified() => {}
+            _ = lists.changed() => {}
             _ = poll.tick() => {}
             moved = moved(&remote, &mut live) => match moved {
                 Moved::Nothing => continue,
@@ -4391,6 +4389,71 @@ impl Remote {
     pub(crate) fn role_of(&self, key: &PublicKey) -> Option<flottille_link::Role> {
         let (members, _) = self.listed().ok()?;
         members.by_machine(key).map(|member| member.role)
+    }
+
+    /// Whether the machine of `key` is a runner by the member list, read now; none while the list
+    /// cannot be read, which says nothing of it. It reads a file: called on a blocking thread.
+    pub(crate) fn is_runner(&self, key: &PublicKey) -> Option<bool> {
+        if crate::across::held_now("FLOTTILLE_TEST_UNREAD_LIST_FILE") {
+            return None;
+        }
+        let (_, members) = self.control.get()?.checked().ok()?;
+        let here = members.by_machine(&self.endpoint.key()).is_some();
+        let role = members.by_machine(key).map(|member| member.role);
+        Some(here && role == Some(Role::Runner))
+    }
+
+    /// Does `ask`, which asks the machine of `link` for what a runner alone has and keeps it, as
+    /// soon as both are known, the link and that it is a runner, whichever comes last: stopped once
+    /// it is none, done again once it is made one again, one at a time, until the link is gone.
+    async fn while_runner<F: Future<Output = ()>>(
+        self: Arc<Self>,
+        link: Link,
+        ask: impl Fn() -> F,
+    ) {
+        let key = link.peer();
+        let mut lists = self.lists.subscribe();
+        let asking = async {
+            loop {
+                self.until_runner(&key, true, &mut lists).await;
+                let asked = async {
+                    ask().await;
+                    // Ended by itself: that machine keeps none, or the link is another now.
+                    std::future::pending::<()>().await;
+                };
+                tokio::select! {
+                    _ = asked => {}
+                    _ = self.until_runner(&key, false, &mut lists) => {}
+                }
+            }
+        };
+        tokio::select! {
+            () = asking => {}
+            _ = link.closed() => {}
+        }
+    }
+
+    /// Until the member list says that the machine of `key` is a runner, or that it is none.
+    async fn until_runner(
+        self: &Arc<Self>,
+        key: &PublicKey,
+        runner: bool,
+        lists: &mut tokio::sync::watch::Receiver<u64>,
+    ) {
+        loop {
+            lists.borrow_and_update();
+            let (remote, key) = (self.clone(), *key);
+            let read = crate::timings::spawn_blocking(move || remote.is_runner(&key)).await;
+            let read = read.ok().flatten();
+            if read == Some(runner) {
+                return;
+            }
+            tokio::select! {
+                _ = lists.changed() => {}
+                // No event says that a list that could not be read can be.
+                _ = tokio::time::sleep(OFFER_RETRY_MOST), if read.is_none() => {}
+            }
+        }
     }
 
     /// The machines of the user's runners this one is linked to, each key with its name: those

@@ -2,16 +2,17 @@
 //! point 4): its conversation, its tree and its waits, kept in this machine's store from that
 //! machine's events, so that opening it waits for no link and works while that machine is off.
 //!
-//! Once a link to a runner is made, this machine asks it for its sessions' ghosts (`ghost`), each
-//! from after the last event it holds of it; the runner answers on the same stream what each one
-//! missed (only that: its last events when it missed more than a ghost keeps), then each event of
-//! its listed root sessions as it is stored, their tree and waits again when they move, and the end
-//! of a session that leaves its list. The live children that machine's agents launched here are
-//! served beside them by their view alone, though no list names them (#1716): their root's row
-//! there counts their browsers from their line, as it counts those of a child of its own, and
-//! nothing there reads their conversation, which stays here. Every part is what that machine's own handlers show
-//! (`agent.show`'s events, `agent.tree`, `approval.list`, `vault.asks`, `run.list`), its secrets masked there
-//! as they are for its own window: a ghost never holds more than that machine would show.
+//! As soon as a machine is linked and known as a runner, this one asks it for its sessions' ghosts
+//! (`ghost`), each from after the last event it holds of it; the runner answers on the same stream
+//! what each one missed (only that: its last events when it missed more than a ghost keeps), then
+//! each event of its listed root sessions as it is stored, their tree and waits again when they
+//! move, and the end of a session that leaves its list. The live children that machine's agents
+//! launched here are served beside them by their view alone, though no list names them (#1716):
+//! their root's row there counts their browsers from their line, as it counts those of a child of
+//! its own, and nothing there reads their conversation, which stays here. Every part is what that
+//! machine's own handlers show (`agent.show`'s events, `agent.tree`, `approval.list`, `vault.asks`,
+//! `run.list`), its secrets masked there as they are for its own window: a ghost never holds more
+//! than that machine would show.
 //!
 //! The ghost only reflects: no method writes it but what that machine sends, and what the user
 //! does to the session goes to that machine, through the same code as for a session there.
@@ -22,7 +23,7 @@ use std::time::Duration;
 
 use flottille_link::{
     GHOST_EVENTS, GhostAsk, GhostNews, Link, LinkError, MOST_SESSIONS, MachineMessage, Message,
-    PublicKey, Received, Role, Streamed,
+    PublicKey, Received, Streamed,
 };
 use flottille_protocol::Event;
 use flottille_protocol::pages::Pages;
@@ -545,20 +546,16 @@ async fn view_of(daemon: &Arc<Daemon>, id: &str) -> Option<Value> {
 // The machine that shows it.
 
 /// Asks the machine `name`, linked by `link` of `generation`, for the ghosts of its sessions, and
-/// keeps them while that link is the machine's.
+/// keeps them while that link is the machine's: done while it is a runner
+/// (`Remote::while_runner`).
 pub(crate) async fn follow(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
     let key = link.peer();
     let Some(daemon) = remote.daemon() else {
         return;
     };
     let machine = crate::link::hex_of(&key);
-    // Only a runner lists sessions: only a runner's have a ghost.
-    let (asking, cursors_of) = (remote.clone(), daemon.clone());
-    let at = machine.clone();
+    let (cursors_of, at) = (daemon.clone(), machine.clone());
     let after = crate::timings::spawn_blocking(move || {
-        let (members, _) = asking.listed().ok()?;
-        let member = members.by_machine(&key)?;
-        (member.role == Role::Runner).then_some(())?;
         cursors_of.read(|store| store.ghost_cursors(&at)).ok()
     })
     .await
@@ -631,13 +628,9 @@ fn keep(
         return false;
     }
     // Its role as of this frame, as `took_sessions` and `took_offers` check it for each message:
-    // a runner made a viewer on the same link writes nothing from then on.
-    let runner = remote.listed().is_ok_and(|(members, _)| {
-        members
-            .by_machine(key)
-            .is_some_and(|member| member.role == Role::Runner)
-    });
-    if !runner {
+    // a runner made a viewer on the same link writes nothing from then on. A list that cannot be
+    // read now takes no role away.
+    if remote.is_runner(key) == Some(false) {
         eprintln!(
             "flottille daemon: {machine} is no runner: its ghost of {} is not kept",
             news.session
