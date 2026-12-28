@@ -31,8 +31,8 @@ pub enum Then {
     Bot(String, tab::Then),
 }
 
-/// Whose memory a Memory tab shows (`docs/memory.md`, "A bot's memory"): a project's, with the
-/// global entries; or a bot's own, asked of the machine the bot runs on.
+/// Whose memory a Memory tab shows (`docs/memory.md`, "A bot's memory"): a project's;
+/// or a bot's own, asked of the machine the bot runs on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Owner {
     Project(String),
@@ -94,7 +94,7 @@ impl Owner {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub id: String,
-    /// `project`, `global` or `bot`.
+    /// `project` or `bot`.
     pub scope: String,
     pub project: Option<String>,
     /// The bot whose own memory it is.
@@ -123,9 +123,6 @@ pub struct Entry {
     pub stale: Option<bool>,
     /// The notes it was filed from: each one's note id, its session and the session's title.
     pub noted: Vec<Noted>,
-    /// A global entry with a hub: whether the hub has it (`held`, `waiting` or `not_shared`),
-    /// and why it was not shared.
-    pub hub: Option<(String, Option<String>)>,
 }
 
 /// A note an entry was filed or updated from.
@@ -214,17 +211,7 @@ impl Entry {
             pinned: value["pinned"] == true,
             stale: value["stale"]["stale"].as_bool(),
             noted,
-            hub: value["hub"]["state"].as_str().map(|state| {
-                (
-                    state.to_owned(),
-                    value["hub"]["why"].as_str().map(str::to_owned),
-                )
-            }),
         })
-    }
-
-    pub fn global(&self) -> bool {
-        self.scope == "global"
     }
 
     /// Flottille recorded it: the user removes it, and never edits nor moves it.
@@ -270,17 +257,6 @@ impl Entry {
         marks
     }
 
-    /// Whether the hub has it, as its row says it; nothing without a hub.
-    pub fn hub_said(&self) -> Option<String> {
-        let (state, why) = self.hub.as_ref()?;
-        Some(match (state.as_str(), why) {
-            ("held", _) => "In the hub".to_owned(),
-            ("not_shared", Some(why)) => format!("Not shared: {why}"),
-            ("not_shared", None) => "Not shared".to_owned(),
-            _ => "Waits on this machine".to_owned(),
-        })
-    }
-
     /// The text **Copy to my rules** appends to the user's rules: its title, its body and its
     /// fields, as the user reads them.
     pub fn as_rule(&self) -> String {
@@ -312,8 +288,6 @@ pub struct Kind {
     pub when: String,
     /// `flottille`, `agents` or `user`.
     pub writers: String,
-    /// `project`, `global` or `both`.
-    pub scopes: String,
     /// Its fields beyond the common ones, each with whether it is required.
     pub fields: Vec<(String, bool)>,
     /// `built-in`, `user` or `writer`.
@@ -323,24 +297,10 @@ pub struct Kind {
 
 impl Kind {
     pub fn of(value: &Value) -> Option<Kind> {
-        let scopes = match &value["scopes"] {
-            Value::Array(scopes) => {
-                let has = |scope: &str| scopes.iter().any(|s| s == scope);
-                match (has("project"), has("global")) {
-                    (true, true) => "both",
-                    (false, true) => "global",
-                    _ => "project",
-                }
-                .to_owned()
-            }
-            Value::String(scopes) => scopes.clone(),
-            _ => "both".to_owned(),
-        };
         Some(Kind {
             name: value["name"].as_str()?.to_owned(),
             when: text(value, "when"),
             writers: text(value, "writers"),
-            scopes,
             fields: value["fields"]
                 .as_array()
                 .into_iter()
@@ -362,11 +322,6 @@ impl Kind {
         !self.retired && self.writers != "flottille"
     }
 
-    /// It takes entries of `scope`.
-    pub fn takes(&self, scope: &str) -> bool {
-        self.scopes == "both" || self.scopes == scope
-    }
-
     /// Who defined it, as its row says it.
     pub fn defined_by(&self) -> &'static str {
         match self.by.as_str() {
@@ -376,19 +331,13 @@ impl Kind {
         }
     }
 
-    /// Who writes its entries, and where they are kept, in a few words.
-    pub fn said(&self) -> String {
-        let writers = match self.writers.as_str() {
+    /// Who writes its entries, in a few words.
+    pub fn said(&self) -> &'static str {
+        match self.writers.as_str() {
             "flottille" => "Recorded by Flottille",
             "user" => "Written by you",
             _ => "Filed from the agents' notes, or written by you",
-        };
-        let scopes = match self.scopes.as_str() {
-            "project" => "of a project",
-            "global" => "global",
-            _ => "of a project or global",
-        };
-        format!("{writers} · {scopes}")
+        }
     }
 }
 
@@ -446,24 +395,17 @@ mod tests {
                 "note": {"id": "N-2"}}]}))
         .unwrap();
         assert_eq!(entry.author(), "noted by Ada");
-        // A global entry keeps the bot's name, and nothing of the project.
-        let global = Entry::of(&json!({"id": "G-1", "scope": "global", "type": "lesson",
-            "by": "writer", "title": "Rebase before a review",
-            "noted_by": [{"role": "bot", "bot": "Ada"}]}))
-        .unwrap();
-        assert_eq!(global.author(), "noted by Ada");
         let own = Entry::of(
             &json!({"id": "M-5", "scope": "bot", "bot": "b1", "type": "memo",
             "by": "user", "title": "Three lines"}),
         )
         .unwrap();
         assert_eq!(own.bot.as_deref(), Some("b1"));
-        assert!(!own.global());
     }
 
     #[test]
     fn an_entry_copied_to_the_rules_says_its_fields_by_their_names() {
-        let entry = Entry::of(&json!({"id": "G-1", "scope": "global", "type": "decision",
+        let entry = Entry::of(&json!({"id": "M-1", "scope": "project", "type": "decision",
             "by": "user", "title": "A fixed backoff", "body": "",
             "fields": {"set_aside": "an exponential one"}}))
         .unwrap();

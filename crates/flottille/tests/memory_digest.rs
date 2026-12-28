@@ -315,76 +315,6 @@ fn a_replaced_session_keeps_its_digest() {
     assert!(digest < brief, "{again}");
 }
 
-/// What the memory writer's prompt starts with: the turns of the fake that play it match it.
-const BATCH: &str = "File the notes of this batch";
-
-/// The user's preference, filed as a global entry from the user's own words, opens the digest of
-/// a session of another project (`docs/memory.md`, "The digest": "The user").
-#[test]
-fn a_global_preference_in_the_users_words_opens_the_digest_of_every_project() {
-    let user = User::with_fake_agent();
-    user.fake_script(json!({"turns": [
-        {"when": BATCH, "do": [{"mcp": {"tool": "memory", "arguments": {"action": "write",
-            "type": "preference", "scope": "global",
-            "title": "Commits are squashed at the merge, never by hand",
-            "fields": {"user_said": "never squash my commits by hand"},
-            "notes": ["N-1"]}}}]},
-        {"when": "NOTE-PREFERENCE", "do": [{"mcp": {"tool": "memory", "arguments": {
-            "action": "note", "text": "The user squashes at the merge, never by hand"}}},
-            {"say": "noted"}]},
-        {"when": "", "do": [{"say": "done"}]}
-    ]}));
-    let config = user.path("config/flottille");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("memory.toml"),
-        "[writer]\nprovider = \"claude\"\n",
-    )
-    .unwrap();
-    project(&user);
-    let folder = user.path("work/orbit");
-    user.git_init(&folder);
-    std::fs::write(folder.join("README.md"), "orbit\n").unwrap();
-    user.git(&folder, &["add", "."]);
-    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
-    user.call("project.add", json!({"folder": folder, "name": "orbit"}))
-        .unwrap();
-
-    root(
-        &user,
-        "NOTE-PREFERENCE: never squash my commits by hand, I squash at the merge",
-    );
-    eventually("the global preference", || {
-        user.call("memory.list", json!({"scope": "global"}))
-            .unwrap()["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|entry| entry["type"] == "preference")
-    });
-
-    user.call(
-        "agent.run",
-        json!({"project": "orbit", "message": "ORBIT-TASK"}),
-    )
-    .unwrap();
-    let prompt = prompt_with(&user, "ORBIT-TASK");
-    assert!(
-        prompt.contains("<flottille_memory project=\"orbit\""),
-        "{prompt}"
-    );
-    assert!(
-        prompt.contains("The user\n- 20")
-            && prompt.contains(" · preference · \"never squash my commits by hand\"\n"),
-        "{prompt}"
-    );
-    // The user's words, never the writer's title for them.
-    assert!(
-        !prompt.contains("Commits are squashed at the merge"),
-        "{prompt}"
-    );
-}
-
 /// A user whose sessions and memory writer are the fake agent playing `turns`, the writer on
 /// Claude, with the project `app`.
 fn writer_user(turns: Value) -> User {
@@ -642,4 +572,59 @@ fn a_note_taken_after_reading_outside_text_is_not_in_the_digest() {
     // Its session's own line says what the user wrote; no preference is said from the note.
     assert!(!prompt.contains(" · preference · "), "{prompt}");
     assert!(!prompt.contains("Commits are squashed"), "{prompt}");
+}
+
+/// The user's preference in `project`, in their words, said on `day`.
+fn preference(user: &User, project: &str, day: &str, title: &str) {
+    user.call(
+        "memory.write",
+        json!({"scope": "project", "project": project, "type": "preference", "title": title,
+            "fields": {"user_said": title}, "at": day}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_users_preference_in_a_project_is_given_to_its_sessions_whatever_its_age() {
+    let user = user();
+    project(&user);
+    let (old, new) = ("Never squash my commits by hand", "Answer me in English");
+    preference(&user, "app", "2025-01-15", old);
+    let today = jiff::Timestamp::now().to_string();
+    preference(&user, "app", &today, new);
+
+    root(&user, "add the login page OLD-PREFERENCE");
+
+    let prompt = prompt_with(&user, "OLD-PREFERENCE");
+    let digest = &prompt[prompt.find("<flottille_memory").unwrap()..];
+    let digest = &digest[..digest.find("</flottille_memory>").unwrap()];
+    let head = digest.find("\nThe user\n- ").expect(digest);
+    let first = digest.find(new).expect(digest);
+    let second = digest
+        .find(&format!("- 2025-01-15 · preference · {old}"))
+        .expect(digest);
+    assert!(head < first && first < second, "newest first: {digest}");
+    // The recent one is not said again among the last 7 days.
+    assert_eq!(digest.matches(new).count(), 1, "{digest}");
+}
+
+#[test]
+fn a_users_preference_in_another_project_is_not_given() {
+    let user = user();
+    project(&user);
+    let folder = user.path("work/orbit");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "orbit\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "orbit"}))
+        .unwrap();
+    preference(&user, "app", "2025-01-15", "Answer me in English");
+    preference(&user, "orbit", "2025-01-15", "Never squash my commits");
+
+    root(&user, "add the login page OTHER-PREFERENCE");
+
+    let prompt = prompt_with(&user, "OTHER-PREFERENCE");
+    assert!(prompt.contains("Answer me in English"), "{prompt}");
+    assert!(!prompt.contains("Never squash my commits"), "{prompt}");
 }

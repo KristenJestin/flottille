@@ -1,4 +1,4 @@
-//! The user's global memory in the hub (`docs/memory.md`, "Machines and the hub"): sealed copies
+//! The user's global memory in the hub (`docs/memory.md`, "What was global"): sealed copies
 //! kept by id, tombstones, the list from a time and the caps, in a temporary state folder with a
 //! clock the tests move; then a machine's session to a hub served on 127.0.0.1. Every entry is
 //! invented.

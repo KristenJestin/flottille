@@ -1,4 +1,4 @@
-//! The user's global memory in the hub (`docs/memory.md`, "Machines and the hub"): each global
+//! The user's global memory in the hub (`docs/memory.md`, "What was global"): each global
 //! entry, and each type of the global scope, sealed by the machine that wrote it for every machine
 //! of the user's, signed with its machine key, and kept by the hub without being read. A removal is
 //! a tombstone, signed the same way.

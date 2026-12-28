@@ -3,15 +3,14 @@
 //! `memory.types`, `.type_set`, `.type_retire`, and the cut the retention settings ask, from the
 //! sweep, at most once an hour.
 //!
-//! A global entry is read in every project: the user's global write, edit of a global entry and
-//! move to global pass the clean check, as the writer's (`docs/memory.md`, "Global or project",
-//! D9).
+//! There is no global memory any more (#2629): nothing is written nor moved to it, and an entry
+//! left from it is shown, moved to a project or a bot, or removed.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use flottille_core::memory::{
-    BODY_MAX, Edit, FIELD_MAX, Source, UserWritten, title_of, type_name_ok,
+    BODY_MAX, Edit, FIELD_MAX, NO_GLOBAL, Source, UserWritten, title_of, type_name_ok,
 };
 use flottille_core::store::now_ms;
 use serde::Deserialize;
@@ -92,6 +91,8 @@ struct TypeSet {
     name: String,
     when: String,
     writers: Option<String>,
+    /// Where its entries go, which a client of a release that had the global memory says: a type
+    /// is of every project and every bot.
     scopes: Option<String>,
     fields: Option<Vec<FieldAsked>>,
 }
@@ -234,23 +235,18 @@ fn body(text: &str) -> Result<String, Failure> {
     Ok(masked(text.trim()))
 }
 
-/// The project a scope names: `None` for the global scope.
-fn place(daemon: &Daemon, scope: &str, project: Option<String>) -> Result<Option<String>, Failure> {
+/// The project the scope `project` names.
+fn place(daemon: &Daemon, scope: &str, project: Option<String>) -> Result<String, Failure> {
     match (scope, project) {
-        ("project", Some(project)) => {
-            Ok(Some(crate::projects::load_project(daemon, &project)?.name))
-        }
+        ("project", Some(project)) => Ok(crate::projects::load_project(daemon, &project)?.name),
         ("project", None) => Err(invalid("a project entry names its project")),
-        ("global", None) => Ok(None),
-        ("global", Some(_)) => Err(invalid(
-            "a global entry names no project: leave project out",
-        )),
-        (other, _) => Err(invalid(format!("scope is project or global, not {other}"))),
+        ("global", _) => Err(Failure::refused(NO_GLOBAL)),
+        (other, _) => Err(invalid(format!("scope is project or bot, not {other}"))),
     }
 }
 
-/// Refused when the type `kind` takes no entry of the user's in `project`'s scope.
-fn open_to_user(kind: &Value, project: Option<&str>) -> Result<(), Failure> {
+/// Refused when the type `kind` takes no entry of the user's.
+fn open_to_user(kind: &Value) -> Result<(), Failure> {
     let name = kind["name"].as_str().unwrap_or_default();
     if kind["writers"] == "flottille" {
         return Err(Failure::refused(format!(
@@ -260,17 +256,6 @@ fn open_to_user(kind: &Value, project: Option<&str>) -> Result<(), Failure> {
     if kind["retired"] == true {
         return Err(Failure::refused(format!(
             "the type {name} is retired: it takes no new entry"
-        )));
-    }
-    let scope = if project.is_some() {
-        "project"
-    } else {
-        "global"
-    };
-    let scopes = kind["scopes"].as_str().unwrap_or("both");
-    if scopes != "both" && scopes != scope {
-        return Err(Failure::refused(format!(
-            "{name} is a {scopes} type: its entries are never of the {scope} scope"
         )));
     }
     Ok(())
@@ -304,46 +289,6 @@ fn sources_of(asked: Vec<SourceAsked>) -> Result<Vec<Source>, Failure> {
         .collect()
 }
 
-/// The clean check as the store runs it in the transaction that writes: what this machine knows
-/// of its projects, read before, and the refusal without its `refused: `, which the code says.
-fn checker(daemon: &Daemon) -> impl Fn(&[&str]) -> Option<String> + use<> {
-    let known = crate::memory_clean::known(daemon);
-    move |texts: &[&str]| {
-        flottille_core::memory_clean::refusal(&flottille_core::memory_clean::found(&known, texts))
-            .map(|why| why.strip_prefix("refused: ").unwrap_or(&why).to_owned())
-    }
-}
-
-/// Refused when a global entry of `title`, `body` and `fields` would name what is proper to a
-/// project, saying each thing found by its kind.
-fn clean(daemon: &Daemon, title: &str, body: &str, fields: &Value) -> Result<(), Failure> {
-    let mut texts = vec![title, body];
-    texts.extend(
-        fields
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(_, v)| v.as_str()),
-    );
-    match crate::memory_clean::refused(daemon, &texts) {
-        Some(why) => Err(Failure::refused(
-            why.strip_prefix("refused: ").unwrap_or(&why).to_owned(),
-        )),
-        None => Ok(()),
-    }
-}
-
-/// Refused when a global entry of `plain`, sealed for every machine, would pass what the hub keeps
-/// of one (`docs/memory.md`, "Machines and the hub", D16): it would never reach the other machines.
-fn fits_the_hub(daemon: &Daemon, plain: &Value) -> Result<(), Failure> {
-    match crate::memory_hub::too_large(daemon, plain) {
-        Some(why) => Err(Failure::refused(
-            why.strip_prefix("refused: ").unwrap_or(&why).to_owned(),
-        )),
-        None => Ok(()),
-    }
-}
-
 fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
     let bot = match (asked.scope.as_str(), asked.bot) {
         ("bot", Some(bot)) if asked.project.is_none() => {
@@ -362,16 +307,11 @@ fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
     };
     let project = match &bot {
         Some(_) => None,
-        None => place(daemon, &asked.scope, asked.project)?,
+        None => Some(place(daemon, &asked.scope, asked.project)?),
     };
     let kind = type_of(daemon, &asked.kind)?;
-    open_to_user(&kind, project.as_deref())?;
+    open_to_user(&kind)?;
     let sources = sources_of(asked.sources.unwrap_or_default())?;
-    if project.is_none() && bot.is_none() && !sources.is_empty() {
-        return Err(invalid(
-            "a global entry has no source inside a project: leave sources out",
-        ));
-    }
     if let Some(replaced) = &asked.replaces {
         let old = known(daemon, replaced)?;
         if old.project != project || old.bot != bot || old.kind != asked.kind {
@@ -395,25 +335,6 @@ fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
         sources,
         replaces: asked.replaces,
     };
-    if written.project.is_none() && written.bot.is_none() {
-        clean(daemon, &written.title, &written.body, &written.fields)?;
-        let links = written
-            .replaces
-            .iter()
-            .map(|old| json!({"kind": "replaces", "entry": old}))
-            .collect();
-        fits_the_hub(
-            daemon,
-            &crate::memory_hub::draft_plain(
-                &written.kind,
-                written.at,
-                &written.title,
-                &written.body,
-                &written.fields,
-                links,
-            ),
-        )?;
-    }
     let entry = daemon.write_all(|store| store.user_write_memory(&written))?;
     Ok(json!({"entry": entry.to_json()}))
 }
@@ -444,16 +365,7 @@ fn edit(daemon: &Arc<Daemon>, asked: EditAsked) -> Result<Value, Failure> {
             .map(|at| crate::memory::instant(at, false))
             .transpose()?,
     };
-    if entry.global() {
-        let mut changed = entry.clone();
-        changed.title = edited.title.clone().unwrap_or(changed.title);
-        changed.body = edited.body.clone().unwrap_or(changed.body);
-        changed.fields = edited.fields.clone().unwrap_or(changed.fields);
-        changed.at = edited.at.unwrap_or(changed.at);
-        fits_the_hub(daemon, &flottille_core::store::global_plain(&changed))?;
-    }
-    let check = checker(daemon);
-    let entry = daemon.write(|store| store.edit_memory(&asked.id, &edited, &check))?;
+    let entry = daemon.write(|store| store.edit_memory(&asked.id, &edited))?;
     Ok(json!({"entry": entry.to_json()}))
 }
 
@@ -476,36 +388,16 @@ fn move_to(daemon: &Arc<Daemon>, asked: Move) -> Result<Value, Failure> {
     };
     let project = match &bot {
         Some(_) => None,
-        None => place(daemon, &asked.scope, asked.project)?,
+        None => Some(place(daemon, &asked.scope, asked.project)?),
     };
     if project == entry.project && bot == entry.bot {
         return Err(invalid(format!(
-            "{} is there already: a move names another project, a bot, or the other scope",
+            "{} is there already: a move names another project or a bot",
             asked.id
         )));
     }
-    let kind = type_of(daemon, &entry.kind)?;
-    let scopes = kind["scopes"].as_str().unwrap_or("both");
-    // A bot's entry is of no project: a type that is a project's alone never goes there, as
-    // `memory.write` refuses it.
-    let compared = if project.is_some() {
-        "project"
-    } else {
-        "global"
-    };
-    if scopes != "both" && scopes != compared {
-        return Err(Failure::refused(format!(
-            "{} is a {scopes} type: its entries are never of the {} scope",
-            entry.kind, asked.scope
-        )));
-    }
-    if project.is_none() && bot.is_none() {
-        fits_the_hub(daemon, &flottille_core::store::global_plain(&entry))?;
-    }
-    let check = checker(daemon);
-    let moved = daemon.write_all(|store| {
-        store.move_memory(&asked.id, project.as_deref(), bot.as_deref(), &check)
-    })?;
+    let moved = daemon
+        .write_all(|store| store.move_memory(&asked.id, project.as_deref(), bot.as_deref()))?;
     Ok(json!({"entry": moved.to_json(), "from": asked.id}))
 }
 
@@ -517,6 +409,9 @@ fn type_set(daemon: &Arc<Daemon>, asked: TypeSet) -> Result<Value, Failure> {
         )));
     }
     let when = masked(when);
+    if asked.scopes.as_deref() == Some("global") {
+        return Err(Failure::refused(NO_GLOBAL));
+    }
     let known = daemon.read(|store| store.memory_type(&asked.name))?;
     if let Some(kind) = &known
         && kind["by"] == "built-in"
@@ -524,23 +419,17 @@ fn type_set(daemon: &Arc<Daemon>, asked: TypeSet) -> Result<Value, Failure> {
         let differs = |asked: &Option<String>, field: &str| {
             asked.as_deref().is_some_and(|asked| kind[field] != asked)
         };
-        if differs(&asked.writers, "writers")
-            || differs(&asked.scopes, "scopes")
-            || asked.fields.is_some()
-        {
+        if differs(&asked.writers, "writers") || asked.fields.is_some() {
             return Err(Failure::refused(format!(
                 "{} is a built-in type: only its sentence (when) is edited",
                 asked.name
             )));
         }
-        let scopes = kind["scopes"].as_str().unwrap_or_default();
-        type_clean(daemon, &asked.name, scopes, &kind["fields"], &when)?;
         let set = daemon.write(|store| {
             store.set_memory_type(
                 &asked.name,
                 &when,
                 kind["writers"].as_str().unwrap_or_default(),
-                kind["scopes"].as_str().unwrap_or_default(),
                 &kind["fields"],
             )
         })?;
@@ -564,15 +453,6 @@ fn type_set(daemon: &Arc<Daemon>, asked: TypeSet) -> Result<Value, Failure> {
     if !matches!(writers.as_str(), "agents" | "user") {
         return Err(invalid(format!(
             "writers is agents or user, not {writers}: what Flottille records is its own"
-        )));
-    }
-    let scopes = asked
-        .scopes
-        .or_else(|| had("scopes"))
-        .unwrap_or_else(|| "both".to_owned());
-    if !matches!(scopes.as_str(), "project" | "global" | "both") {
-        return Err(invalid(format!(
-            "scopes is project, global or both, not {scopes}"
         )));
     }
     let fields = match asked.fields {
@@ -599,58 +479,8 @@ fn type_set(daemon: &Arc<Daemon>, asked: TypeSet) -> Result<Value, Failure> {
             .map(|kind| kind["fields"].clone())
             .unwrap_or_else(|| json!([])),
     };
-    if let Some(had) = had("scopes") {
-        let (projects, globals) = daemon.read(|store| store.memory_type_entries(&asked.name))?;
-        let dropped = match (had.as_str(), scopes.as_str()) {
-            ("both" | "project", "global") if projects > 0 => Some(("project", projects)),
-            ("both" | "global", "project") if globals > 0 => Some(("global", globals)),
-            _ => None,
-        };
-        if let Some((scope, count)) = dropped {
-            return Err(Failure::refused(format!(
-                "{} has {count} entries of the {scope} scope: move or remove them before its \
-                 scopes leave it out",
-                asked.name
-            )));
-        }
-    }
-    type_clean(daemon, &asked.name, &scopes, &fields, &when)?;
-    let set = daemon
-        .write(|store| store.set_memory_type(&asked.name, &when, &writers, &scopes, &fields))?;
+    let set = daemon.write(|store| store.set_memory_type(&asked.name, &when, &writers, &fields))?;
     Ok(json!({"type": set}))
-}
-
-/// A type of the global scope goes with every global entry, to the hub and to every project's
-/// agents: its name, its fields' names and its sentence pass the clean check, as the writer's do
-/// (D9).
-fn type_clean(
-    daemon: &Daemon,
-    name: &str,
-    scopes: &str,
-    fields: &Value,
-    when: &str,
-) -> Result<(), Failure> {
-    if scopes == "project" {
-        return Ok(());
-    }
-    // A name's words are joined by `_`: each is looked for as a word.
-    let mut names = vec![name.replace('_', " ")];
-    names.extend(
-        fields
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|field| field["name"].as_str())
-            .map(|field| field.replace('_', " ")),
-    );
-    let mut texts: Vec<&str> = names.iter().map(String::as_str).collect();
-    texts.push(when);
-    match crate::memory_clean::refused(daemon, &texts) {
-        Some(why) => Err(Failure::refused(
-            why.strip_prefix("refused: ").unwrap_or(&why).to_owned(),
-        )),
-        None => Ok(()),
-    }
 }
 
 /// The cut, when one is due: when the daemon starts, then at most once an hour. Nothing is cut

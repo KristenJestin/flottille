@@ -164,28 +164,7 @@ fn the_user_writes_an_entry_of_a_type_open_to_them() {
 }
 
 #[test]
-fn a_global_entry_of_the_user_is_numbered_g_and_eight_characters() {
-    let user = user();
-    let entry = write(
-        &user,
-        json!({"scope": "global", "type": "preference",
-            "title": "Commits are never squashed by hand",
-            "fields": {"user_said": "never squash my commits by hand"}}),
-    );
-    let id = entry["id"].as_str().unwrap();
-    let rest = id.strip_prefix("G-").unwrap();
-    assert_eq!(rest.len(), 8, "{id}");
-    assert!(
-        rest.bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-    );
-    assert_eq!(entry["project"], Value::Null);
-    assert_eq!(entry["scope"], "global");
-    assert_eq!(ids(&user, json!({})), [id]);
-}
-
-#[test]
-fn the_user_cannot_write_a_recorded_type_a_missing_field_or_out_of_its_scopes() {
+fn the_user_cannot_write_a_recorded_type_nor_a_missing_or_unknown_field() {
     let user = user();
     project(&user, "app");
     let (code, why) = refused(
@@ -210,26 +189,6 @@ fn the_user_cannot_write_a_recorded_type_a_missing_field_or_out_of_its_scopes() 
     );
     assert_eq!(code, "invalid-params");
     assert!(why.contains("mood"), "{why}");
-    user.call(
-        "memory.type_set",
-        json!({"name": "habit", "when": "How the user works, anywhere.", "scopes": "global"}),
-    )
-    .unwrap();
-    let (code, why) = refused(
-        &user,
-        "memory.write",
-        json!({"project": "app", "scope": "project", "type": "habit", "title": "x"}),
-    );
-    assert_eq!(code, "refused");
-    assert!(why.contains("global"), "{why}");
-    let (code, why) = refused(
-        &user,
-        "memory.write",
-        json!({"scope": "global", "type": "memo", "title": "x",
-            "sources": [{"kind": "ticket", "value": "#3"}]}),
-    );
-    assert_eq!(code, "invalid-params");
-    assert!(why.contains("project"), "{why}");
     assert!(ids(&user, json!({"project": "app"})).is_empty());
 }
 
@@ -281,41 +240,36 @@ fn a_recorded_entry_is_never_edited_nor_moved_but_removed() {
     let (code, why) = refused(&user, "memory.edit", json!({"id": id, "title": "Other"}));
     assert_eq!(code, "refused", "{why}");
     assert!(why.contains("recorded"), "{why}");
-    let (code, _) = refused(&user, "memory.move", json!({"id": id, "scope": "global"}));
+    project(&user, "api");
+    let (code, _) = refused(
+        &user,
+        "memory.move",
+        json!({"id": id, "scope": "project", "project": "api"}),
+    );
     assert_eq!(code, "refused");
     user.call("memory.remove", json!({"id": id})).unwrap();
     assert!(ids(&user, json!({"project": "app"})).is_empty());
 }
 
 #[test]
-fn a_moved_entry_takes_a_new_id_and_the_old_one_leads_to_it() {
+fn an_entry_of_the_global_memory_moved_to_a_project_takes_a_new_id_the_old_one_leads_to() {
     let user = user();
     project(&user, "app");
-    let entry = write(
-        &user,
-        json!({"project": "app", "scope": "project", "type": "lesson",
-            "title": "Build the fakes before a test binary alone",
-            "sources": [{"kind": "ticket", "value": "#40"}]}),
-    );
-    let old = entry["id"].as_str().unwrap();
+    let old = "G-7Q2MXK4D";
+    user.left_global(old, "Build the fakes before a test binary alone");
     let moved = user
-        .call("memory.move", json!({"id": old, "scope": "global"}))
+        .call(
+            "memory.move",
+            json!({"id": old, "scope": "project", "project": "app"}),
+        )
         .unwrap()["entry"]
         .clone();
     let new = moved["id"].as_str().unwrap();
-    assert!(new.starts_with("G-"), "{moved}");
-    assert_eq!(moved["project"], Value::Null);
-    assert_eq!(
-        moved["sources"],
-        json!([]),
-        "a global entry has no source inside a project"
-    );
-    assert_eq!(moved["title"], entry["title"]);
-    assert_eq!(
-        ids(&user, json!({"project": "app", "scope": "project"})),
-        Vec::<String>::new()
-    );
-    assert_eq!(ids(&user, json!({})), [new]);
+    assert!(new.starts_with("M-"), "{moved}");
+    assert_eq!(moved["project"], "app");
+    assert_eq!(moved["title"], "Build the fakes before a test binary alone");
+    assert!(ids(&user, json!({})).is_empty());
+    assert_eq!(ids(&user, json!({"project": "app"})), [new]);
     let led = show(&user, old);
     assert_eq!(led["entry"]["id"], new, "the old id leads to the new one");
     assert_eq!(led["moved_from"], old);
@@ -326,25 +280,10 @@ fn a_moved_entry_takes_a_new_id_and_the_old_one_leads_to_it() {
             && event["data"]["to"] == new),
         "{changed:?}"
     );
-
-    // Back to a project: a project id again, and both former ids lead to it.
-    project(&user, "api");
-    let back = user
-        .call(
-            "memory.move",
-            json!({"id": new, "scope": "project", "project": "api"}),
-        )
-        .unwrap()["entry"]
-        .clone();
-    let last = back["id"].as_str().unwrap();
-    assert!(last.starts_with("M-"), "{back}");
-    assert_eq!(back["project"], "api");
-    assert_eq!(show(&user, old)["entry"]["id"], last);
-    assert_eq!(show(&user, new)["entry"]["id"], last);
     let (code, _) = refused(
         &user,
         "memory.move",
-        json!({"id": last, "scope": "project", "project": "api"}),
+        json!({"id": new, "scope": "project", "project": "app"}),
     );
     assert_eq!(code, "invalid-params", "a move goes somewhere else");
 }
@@ -465,7 +404,7 @@ fn the_user_adds_a_type_and_writes_with_it() {
         .call(
             "memory.type_set",
             json!({"name": "incident", "when": "Something broke in production, and why.",
-                "writers": "agents", "scopes": "project",
+                "writers": "agents",
                 "fields": [{"name": "cause", "required": true}]}),
         )
         .unwrap()["type"]
@@ -897,12 +836,12 @@ fn the_command_line_corrects_the_memory_and_its_types() {
     assert_eq!(show(&user, &id)["entry"]["pinned"], true);
     run(&["memory", "pin", &id, "--off"]);
     assert_eq!(show(&user, &id)["entry"]["pinned"], false);
-    let moved = run(&["memory", "move", &id, "--global"]);
-    let global = ids(&user, json!({}));
-    assert_eq!(global.len(), 1);
-    assert!(moved.contains(&global[0]), "{moved}");
-    run(&["memory", "rm", &global[0]]);
-    assert!(ids(&user, json!({})).is_empty());
+    project(&user, "api");
+    let moved = run(&["memory", "move", &id, "--project", "api"]);
+    assert!(moved.contains("project api"), "{moved}");
+    assert_eq!(ids(&user, json!({"project": "api"})), [id.as_str()]);
+    run(&["memory", "rm", &id]);
+    assert!(ids(&user, json!({"project": "api"})).is_empty());
 
     run(&[
         "memory",
@@ -910,13 +849,10 @@ fn the_command_line_corrects_the_memory_and_its_types() {
         "habit",
         "--when",
         "How the user works.",
-        "--scopes",
-        "global",
         "--field",
         "user_said!",
     ]);
     let habit = type_named(&user, "habit").unwrap();
-    assert_eq!(habit["scopes"], "global");
     assert_eq!(
         habit["fields"],
         json!([{"name": "user_said", "required": true}])
@@ -934,192 +870,6 @@ fn the_command_line_corrects_the_memory_and_its_types() {
     let settings = user.call("memory.settings", json!({})).unwrap();
     assert_eq!(settings["keep"]["recorded_days"], 30);
     assert_eq!(settings["keep"]["notes"], 5);
-}
-
-/// What the clean check refuses: a path of the project `app` and a pull request of it.
-const NAMES_APP: &str = "The retry in app/src/upload.rs waits for #212";
-
-/// Each kind the clean check found, said in the refusal.
-fn names_app(why: &str) {
-    for said in [
-        "`app/src/upload.rs`",
-        "(a path of a project)",
-        "`#212`",
-        "scope project",
-    ] {
-        assert!(why.contains(said), "{said}: {why}");
-    }
-}
-
-#[test]
-fn a_global_write_of_the_user_naming_a_project_is_refused_with_the_kind_found() {
-    let user = user();
-    project(&user, "app");
-    let (code, why) = refused(
-        &user,
-        "memory.write",
-        json!({"scope": "global", "type": "memo", "title": NAMES_APP}),
-    );
-    assert_eq!(code, "refused", "{why}");
-    names_app(&why);
-    let (code, why) = refused(
-        &user,
-        "memory.write",
-        json!({"scope": "global", "type": "decision", "title": "Retries back off",
-            "fields": {"why": NAMES_APP}}),
-    );
-    assert_eq!(code, "refused", "a field is checked too: {why}");
-    names_app(&why);
-    assert!(ids(&user, json!({})).is_empty(), "nothing written");
-    // The same words stay the project's to keep.
-    memo(&user, NAMES_APP);
-}
-
-#[test]
-fn an_edit_of_a_global_entry_naming_a_project_is_refused() {
-    let user = user();
-    project(&user, "app");
-    let entry = write(
-        &user,
-        json!({"scope": "global", "type": "memo", "title": "Retries back off"}),
-    );
-    let id = entry["id"].as_str().unwrap();
-    let (code, why) = refused(&user, "memory.edit", json!({"id": id, "body": NAMES_APP}));
-    assert_eq!(code, "refused", "{why}");
-    names_app(&why);
-    assert_eq!(show(&user, id)["entry"]["body"], "");
-    assert!(show(&user, id)["revisions"].as_array().unwrap().is_empty());
-}
-
-#[test]
-fn a_move_to_global_naming_a_project_is_refused() {
-    let user = user();
-    project(&user, "app");
-    let id = memo(&user, NAMES_APP)["id"].as_str().unwrap().to_owned();
-    let (code, why) = refused(&user, "memory.move", json!({"id": id, "scope": "global"}));
-    assert_eq!(code, "refused", "{why}");
-    names_app(&why);
-    assert_eq!(show(&user, &id)["entry"]["project"], "app", "it stays");
-}
-
-#[test]
-fn a_move_to_global_keeps_of_each_note_its_role_and_time_and_drops_the_revisions() {
-    let user = user();
-    project(&user, "app");
-    user.status();
-    assert!(user.run(&["daemon", "stop"]).status.success());
-    let db = db(&user);
-    let id = stored(&db, false, 1, "Retries back off");
-    let noted_by = json!([{"agent": "a1b2c3d4e5f6", "session": "a1b2c3d4e5f6",
-        "title": "Upload retry in app", "role": "lead", "place": "app", "branch": "fix/208",
-        "note": {"id": "N-1", "text": "app/src/upload.rs retries", "why": ""}, "at": 1_000}]);
-    db.execute(
-        "UPDATE memory_entries SET by = '\"writer\"', noted_by = ?2 WHERE id = ?1",
-        rusqlite::params![id, noted_by.to_string()],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO memory_revisions (entry, at, by, title, body, fields) VALUES \
-         ((SELECT n FROM memory_entries WHERE id = ?1), 1, '{}', 'Retry in app/src/upload.rs', \
-         '', '{}')",
-        [&id],
-    )
-    .unwrap();
-    drop(db);
-    let moved = user
-        .call("memory.move", json!({"id": id, "scope": "global"}))
-        .unwrap()["entry"]
-        .clone();
-    assert_eq!(moved["noted_by"], json!([{"role": "lead", "at": 1_000}]));
-    let shown = show(&user, moved["id"].as_str().unwrap());
-    assert_eq!(
-        shown["revisions"],
-        json!([]),
-        "the texts it had were the project's"
-    );
-}
-
-#[test]
-fn a_global_type_of_the_user_naming_a_project_is_refused() {
-    let user = user();
-    project(&user, "app");
-    project(&user, "orbit");
-    let (code, why) = refused(
-        &user,
-        "memory.type_set",
-        json!({"name": "upload_note", "when": "For the retry in app/src/upload.rs",
-            "scopes": "both"}),
-    );
-    assert_eq!(code, "refused", "its sentence: {why}");
-    assert!(why.contains("(a path of a project)"), "{why}");
-    let (code, why) = refused(
-        &user,
-        "memory.type_set",
-        json!({"name": "orbit_upload", "when": "An upload that failed.", "scopes": "global"}),
-    );
-    assert_eq!(code, "refused", "its name: {why}");
-    let (code, why) = refused(
-        &user,
-        "memory.type_set",
-        json!({"name": "upload", "when": "An upload that failed.", "scopes": "both",
-            "fields": [{"name": "orbit_link"}]}),
-    );
-    assert_eq!(code, "refused", "a field's name: {why}");
-    let (code, why) = refused(
-        &user,
-        "memory.type_set",
-        json!({"name": "lesson", "when": "A trap of app/src/upload.rs."}),
-    );
-    assert_eq!(code, "refused", "a built-in's sentence: {why}");
-    // A project's own type may name it; widened to both, it is checked.
-    user.call(
-        "memory.type_set",
-        json!({"name": "upload_note", "when": "For the retry in app/src/upload.rs",
-            "scopes": "project"}),
-    )
-    .unwrap();
-    let (code, why) = refused(
-        &user,
-        "memory.type_set",
-        json!({"name": "upload_note", "when": "For the retry in app/src/upload.rs",
-            "scopes": "both"}),
-    );
-    assert_eq!(code, "refused", "widened: {why}");
-    assert_eq!(
-        type_named(&user, "upload_note").unwrap()["scopes"],
-        "project"
-    );
-    assert!(type_named(&user, "orbit_upload").is_none());
-}
-
-#[test]
-fn a_types_scopes_are_not_narrowed_while_entries_of_the_other_scope_exist() {
-    let user = user();
-    user.call(
-        "memory.type_set",
-        json!({"name": "habit", "when": "How the user works."}),
-    )
-    .unwrap();
-    let id = write(
-        &user,
-        json!({"scope": "global", "type": "habit", "title": "Small commits"}),
-    )["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (code, why) = refused(
-        &user,
-        "memory.type_set",
-        json!({"name": "habit", "when": "How the user works.", "scopes": "project"}),
-    );
-    assert_eq!(code, "refused", "{why}");
-    assert!(why.contains("global"), "{why}");
-    user.call("memory.remove", json!({"id": id})).unwrap();
-    user.call(
-        "memory.type_set",
-        json!({"name": "habit", "when": "How the user works.", "scopes": "project"}),
-    )
-    .unwrap();
 }
 
 #[test]

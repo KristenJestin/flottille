@@ -6947,9 +6947,8 @@ impl Shell {
                 if let Some(page) = self.settings_of_project(&project, cx) {
                     let memory = page.read(cx).memory().clone();
                     memory.update(cx, |memory, cx| memory.answered(then, answer, cx));
-                } else if let (crate::memory::project::Then::Set(asked), Err(why)) = (then, answer)
-                {
-                    let said = asked.what.refused(&project);
+                } else if let (crate::memory::project::Then::Set, Err(why)) = (then, answer) {
+                    let said = crate::memory::project::refused(&project);
                     toast(Toast::failure(said).detail(why), cx);
                 }
             }
@@ -6996,8 +6995,8 @@ impl Shell {
         self.history.show_tab(project, Some(PageTab::Memory));
     }
 
-    /// An event of the memory: each view that shows what it changes reads it again. One of a
-    /// global entry, or of this machine's switch, is every project's.
+    /// An event of the memory: each view that shows what it changes reads it again. One of
+    /// this machine's switch is every project's.
     fn memory_changed(
         &mut self,
         name: &str,
@@ -7006,7 +7005,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let memory = self.settings.read(cx).memory().clone();
-        memory.update(cx, |memory, cx| memory.changed(name, project.is_none(), cx));
+        memory.update(cx, |memory, cx| memory.changed(name, cx));
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             let (shown, tab) = {
                 let page = page.read(cx);

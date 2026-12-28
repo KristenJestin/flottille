@@ -1,8 +1,8 @@
 //! A project's Memory tab (`docs/memory.md`, "In the window", #1906), on GPUI's test platform in
 //! front of a real daemon in temporary folders: the tab after Routines while the memory is on, its
-//! entries and the global ones as one list grouped by day, the Scope filter and the search, a row
+//! entries as one list grouped by day, the filters and the search, a row
 //! that unfolds to the entry whole, Pin, Edit, Move, Copy to my rules, Remove and New entry, and the
-//! project's own switch and private words in its settings. No window opens on a screen, no real
+//! project's own switch in its settings. No window opens on a screen, no real
 //! agent runs.
 
 use crate::common;
@@ -31,14 +31,22 @@ fn user() -> User {
     user
 }
 
-/// An entry of the user's, in `app` unless `extra` says global: its id.
+/// Another project, `orbit`, an entry may move to.
+fn orbit(user: &User) {
+    let folder = user.path("work/orbit");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "orbit\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "orbit"}))
+        .unwrap();
+}
+
+/// An entry of the user's, in `app`: its id.
 fn write(user: &User, kind: &str, title: &str, extra: Value) -> String {
     let mut params = json!({"scope": "project", "project": "app", "type": kind, "title": title});
     for (key, value) in extra.as_object().into_iter().flatten() {
         params[key] = value.clone();
-    }
-    if params["scope"] == "global" {
-        params.as_object_mut().unwrap().remove("project");
     }
     user.call("memory.write", params).unwrap()["entry"]["id"]
         .as_str()
@@ -240,42 +248,21 @@ fn the_entries_are_grouped_by_day_newest_first(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_scope_filter_shows_the_project_the_global_or_both(cx: &mut TestAppContext) {
+fn the_tab_lists_the_projects_entries_alone_with_no_scope_to_choose(cx: &mut TestAppContext) {
     let user = user();
-    let mine = write(
-        &user,
-        "memo",
-        "The staging database is reset on Mondays",
-        json!({}),
-    );
-    let global = write(
-        &user,
-        "memo",
-        "Answers are short",
-        json!({"scope": "global"}),
-    );
+    let title = "The staging database is reset on Mondays";
+    let mine = write(&user, "memo", title, json!({}));
+    user.left_global("G-7Q2MXK4D", "Answers are short");
     let (shell, cx) = memory_tab(&user, cx);
-    let (mine_row, global_row) = (
-        format!("memory-entry-{mine}"),
-        format!("memory-entry-{global}"),
-    );
-    // Both, by default: the global entry with its chip.
-    shows(&shell, cx, &mine_row, "staging");
-    shows(&shell, cx, &global_row, "Answers are short");
-    until(&shell, cx, "the global chip", |cx| {
-        tagged(cx, &global_row, "Global")
+    shows(&shell, cx, &format!("memory-entry-{mine}"), "staging");
+    settle(cx);
+    assert!(!present(cx, "memory-entry-G-7Q2MXK4D"));
+    assert!(!present(cx, "memory-scope-project"));
+    click(&shell, cx, "memory-new");
+    until(&shell, cx, "the dialog opens", |cx| {
+        present(cx, "memory-entry-form")
     });
-    assert!(!tagged(cx, &mine_row, "Global"));
-
-    click(&shell, cx, "memory-scope-project");
-    gone(&shell, cx, &global_row);
-    assert!(present(cx, &mine_row));
-    click(&shell, cx, "memory-scope-global");
-    gone(&shell, cx, &mine_row);
-    shows(&shell, cx, &global_row, "Answers are short");
-    click(&shell, cx, "memory-scope-both");
-    shows(&shell, cx, &mine_row, "staging");
-    shows(&shell, cx, &global_row, "Answers are short");
+    assert!(!present(cx, "memory-form-scope-project"));
 }
 
 #[gpui_kit::test]
@@ -419,26 +406,22 @@ fn toasted(shell: &Entity<Shell>, cx: &mut VisualTestContext, text: &str) {
 #[gpui_kit::test]
 fn a_late_save_does_not_close_an_entry_form_opened_since(cx: &mut TestAppContext) {
     let user = user();
-    user.call("memory.set", json!({"project": "app", "private": ["Acme"]}))
-        .unwrap();
-    let id = write(
-        &user,
-        "memo",
-        "Answers are short",
-        json!({"scope": "global"}),
-    );
+    let id = write(&user, "memo", "Answers are short", json!({}));
     let (shell, cx) = memory_tab(&user, cx);
     let form = memory_of(&shell, cx).read_with(cx, |tab, _| tab.form().clone());
-    // A new entry kept, then a global entry refused: it names the project.
+    // A new entry kept, then an edit refused: its entry was removed meanwhile.
     let edited = flottille_window::memory::Entry::of(&entry(&user, &id)).unwrap();
     for (typed, said) in [
         ("The staging database is reset", "is in the memory"),
-        ("Acme resets its staging", "was not kept as you wrote it"),
+        ("Answers are long", "was not kept as you wrote it"),
     ] {
         form.update_in(cx, |form, window, cx| match said {
             "is in the memory" => form.open_new(Vec::new(), window, cx),
             _ => form.open_edit(&edited, window, cx),
         });
+        if said != "is in the memory" {
+            user.call("memory.remove", json!({"id": id})).unwrap();
+        }
         let title = form.read_with(cx, |form, _| form.title_field().cloned().unwrap());
         title.update_in(cx, |field, window, cx| field.set_value(typed, window, cx));
         settle(cx);
@@ -461,25 +444,26 @@ fn a_late_save_does_not_close_an_entry_form_opened_since(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn a_late_move_does_not_close_the_move_of_another_entry(cx: &mut TestAppContext) {
     let user = user();
-    user.call("memory.set", json!({"project": "app", "private": ["Acme"]}))
-        .unwrap();
-    let ids = ["Answers are short", "Acme resets its staging", "Another"]
+    orbit(&user);
+    let ids = ["Answers are short", "Staging is reset", "Another"]
         .map(|title| write(&user, "memo", title, json!({})));
-    let [fine, named, other] =
+    let [fine, stays, other] =
         ids.map(|id| flottille_window::memory::Entry::of(&entry(&user, &id)).unwrap());
     let (shell, cx) = memory_tab(&user, cx);
     let mover = memory_of(&shell, cx).read_with(cx, |tab, _| tab.mover().clone());
-    // One moved, one refused: it names the project.
-    for (asked, said) in [(&fine, "is moved"), (&named, "was not moved")] {
-        // Its first place is the global memory.
+    // One moved, one refused: there is no such project any more.
+    for (asked, to, said) in [
+        (&fine, "orbit", "is moved"),
+        (&stays, "nowhere", "was not moved"),
+    ] {
         mover.update(cx, |mover, cx| {
-            mover.open(asked, Vec::new(), Vec::new(), cx)
+            mover.open(asked, vec![to.to_owned()], Vec::new(), cx)
         });
         settle(cx);
         press(cx, "memory-move-save");
         mover.update(cx, |mover, cx| {
             assert!(mover.is_open(), "the answer waits");
-            mover.open(&other, Vec::new(), Vec::new(), cx);
+            mover.open(&other, vec!["orbit".to_owned()], Vec::new(), cx);
         });
         toasted(&shell, cx, said);
         assert!(mover.read_with(cx, |mover, _| mover.is_open()));
@@ -488,52 +472,38 @@ fn a_late_move_does_not_close_the_move_of_another_entry(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn an_entry_moved_to_global_says_why_when_it_names_the_project(cx: &mut TestAppContext) {
+fn an_entry_moves_to_another_project_and_says_why_when_it_cannot(cx: &mut TestAppContext) {
     let user = user();
+    orbit(&user);
+    let gone_since = write(&user, "memo", "Staging is reset on Mondays", json!({}));
     let fine = write(&user, "memo", "Answers are short", json!({}));
-    user.call("memory.set", json!({"project": "app", "private": ["Acme"]}))
-        .unwrap();
-    let named = write(
-        &user,
-        "memo",
-        "Acme resets its staging on Mondays",
-        json!({}),
-    );
     let (shell, cx) = memory_tab(&user, cx);
 
-    // What names the project is refused, saying why, and the dialog stays.
-    let row = format!("memory-entry-{named}");
+    let row = format!("memory-entry-{fine}");
+    click(&shell, cx, &row);
+    click(&shell, cx, &format!("{row}-more"));
+    click(&shell, cx, "memory-entry-move");
+    click(&shell, cx, "memory-move-to");
+    click(&shell, cx, "memory-move-to-orbit");
+    click(&shell, cx, "memory-move-save");
+    until(&shell, cx, "it is of orbit", |_| {
+        entry(&user, &fine)["project"] == "orbit"
+    });
+    gone(&shell, cx, &row);
+
+    // What is refused says why, and the dialog stays.
+    let row = format!("memory-entry-{gone_since}");
     click(&shell, cx, &row);
     click(&shell, cx, &format!("{row}-more"));
     click(&shell, cx, "memory-entry-move");
     until(&shell, cx, "the dialog opens", |cx| {
         present(cx, "memory-move-form")
     });
-    click(&shell, cx, "memory-move-to");
-    click(&shell, cx, "memory-move-to-global");
+    user.call("memory.remove", json!({"id": gone_since}))
+        .unwrap();
     click(&shell, cx, "memory-move-save");
-    shows(&shell, cx, "memory-move-problem", "names");
+    shows(&shell, cx, "memory-move-problem", "no entry");
     assert!(present(cx, "memory-move-form"));
-    cx.simulate_keystrokes("escape");
-    gone(&shell, cx, "memory-move-form");
-
-    // What names nothing goes, and leaves the project's list when only the project is shown.
-    click(&shell, cx, "memory-scope-project");
-    let row = format!("memory-entry-{fine}");
-    click(&shell, cx, &row);
-    click(&shell, cx, &format!("{row}-more"));
-    click(&shell, cx, "memory-entry-move");
-    click(&shell, cx, "memory-move-to");
-    click(&shell, cx, "memory-move-to-global");
-    click(&shell, cx, "memory-move-save");
-    until(&shell, cx, "it is global", |_| {
-        user.call("memory.list", json!({})).unwrap()["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["title"] == "Answers are short")
-    });
-    gone(&shell, cx, &row);
 }
 
 #[gpui_kit::test]
@@ -623,45 +593,33 @@ fn a_new_entry_is_written_from_the_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn copy_to_my_rules_adds_a_global_entry_to_yours_and_a_project_entry_to_its_project(
-    cx: &mut TestAppContext,
-) {
+fn copy_to_my_rules_adds_a_projects_entry_to_the_rules_of_its_project(cx: &mut TestAppContext) {
     let user = user();
     user.call("rules.set", json!({"text": "Answer in English."}))
         .unwrap();
-    let global = write(
-        &user,
-        "memo",
-        "Commits are squashed at the merge, never by hand",
-        json!({"scope": "global"}),
-    );
-    let local = write(
+    let id = write(
         &user,
         "memo",
         "Uploads retry with a fixed backoff",
         json!({}),
     );
     let (shell, cx) = memory_tab(&user, cx);
-    for id in [&global, &local] {
-        let row = format!("memory-entry-{id}");
-        click(&shell, cx, &row);
-        click(&shell, cx, &format!("{row}-more"));
-        click(&shell, cx, "memory-entry-copy");
-    }
-    until(&shell, cx, "both are copied", |_| {
-        let yours = user.call("rules.show", json!({})).unwrap();
+    let row = format!("memory-entry-{id}");
+    click(&shell, cx, &row);
+    click(&shell, cx, &format!("{row}-more"));
+    click(&shell, cx, "memory-entry-copy");
+    until(&shell, cx, "it is copied", |_| {
         let app = user.call("rules.show", json!({"project": "app"})).unwrap();
-        yours["added"] == "Commits are squashed at the merge, never by hand"
-            && app["added"] == "Uploads retry with a fixed backoff"
+        app["added"] == "Uploads retry with a fixed backoff"
     });
     // The user's own text is theirs, untouched.
     let yours = user.call("rules.show", json!({})).unwrap();
     assert_eq!(yours["text"], "Answer in English.");
-    assert!(!yours["added"].as_str().unwrap().contains("Uploads"));
+    assert!(!yours.to_string().contains("Uploads"), "{yours}");
 }
 
 #[gpui_kit::test]
-fn the_projects_switch_and_private_words_are_in_its_settings(cx: &mut TestAppContext) {
+fn the_projects_switch_is_in_its_settings(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     click(&shell, cx, "project-app");
@@ -673,26 +631,6 @@ fn the_projects_switch_and_private_words_are_in_its_settings(cx: &mut TestAppCon
         "project-memory-on",
         "Keep the memory of the work",
     );
-    shows(&shell, cx, "project-memory-private-value", "None");
-
-    click(&shell, cx, "project-memory-private-edit");
-    until(&shell, cx, "the dialog opens", |cx| {
-        present(cx, "project-memory-private-form")
-    });
-    type_in(
-        &shell,
-        cx,
-        "project-memory-private-words-box",
-        "Acme, Orbit",
-    );
-    click(&shell, cx, "project-memory-private-save");
-    until(&shell, cx, "the words are kept", |_| {
-        user.call("memory.settings", json!({"project": "app"}))
-            .unwrap()["project"]["private"]
-            == json!(["Acme", "Orbit"])
-    });
-    shows(&shell, cx, "project-memory-private-value", "Acme, Orbit");
-
     click(&shell, cx, "project-memory-on");
     until(&shell, cx, "the memory is off in the project", |_| {
         user.call("memory.settings", json!({"project": "app"}))

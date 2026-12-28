@@ -273,14 +273,13 @@ pub async fn of(daemon: &Daemon, agent: &Agent) -> Option<String> {
         scope: Some("project".into()),
         ..filter
     };
+    // How the user wants the work done holds whatever its age.
     let user = read_all(
         daemon,
-        Filter {
-            project: Some(project.clone()),
-            scope: Some("global".into()),
+        of_project(Filter {
             kind: Some("preference".into()),
             ..Filter::default()
-        },
+        }),
     );
     let place = place_of(daemon, agent);
     let mut here: Vec<Entry> = Vec::new();
@@ -353,6 +352,7 @@ pub async fn of(daemon: &Daemon, agent: &Agent) -> Option<String> {
             .collect()
     };
     let none = HashSet::new();
+    let preferences: HashSet<String> = user.iter().map(|(entry, _)| entry.id.clone()).collect();
     let earlier: HashSet<String> = user
         .iter()
         .chain(&here)
@@ -371,7 +371,7 @@ pub async fn of(daemon: &Daemon, agent: &Agent) -> Option<String> {
         },
         Part {
             heading: escaped(&place_heading),
-            lines: lines(&here, &none),
+            lines: lines(&here, &preferences),
             more: more_of_this_place,
         },
         Part {
@@ -391,10 +391,6 @@ fn more_of_its_projects(left: usize, _: u64) -> String {
     format!("… and {left} more: `memory recall` with `scope` project, by words or `type`")
 }
 
-fn more_of_the_global(left: usize, _: u64) -> String {
-    format!("… and {left} more: `memory recall` with `scope` global")
-}
-
 /// The types of what Flottille records as it happens: the activity of the work, which a bot
 /// follows through its wakes and reports, never memory to carry for months.
 const EVENTS: [&str; 4] = ["session", "request", "pull", "ticket"];
@@ -409,9 +405,9 @@ pub fn durable(entry: &Entry, rewritten: bool) -> bool {
     solid(entry, rewritten) || (entry.pinned && entry.state == "current")
 }
 
-/// The digest of a bot (`docs/memory.md`, "A bot's memory"): the user's preferences, its own
-/// memory whole, the durable entries of the projects of its scope, each line saying its project, then
-/// the global memory's, each part newest first. Built when it is made and again at each
+/// The digest of a bot (`docs/memory.md`, "A bot's memory"): its own memory
+/// whole, then the durable entries of the projects of its scope, each line saying its project, each
+/// part newest first. Built when it is made and again at each
 /// compaction, as of then; `None` when it is given none.
 pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<String> {
     // It has no project: its memory follows the memory of its machine.
@@ -423,14 +419,6 @@ pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<S
         return None;
     }
     let now = now_ms();
-    let user = read_all(
-        daemon,
-        Filter {
-            scope: Some("global".into()),
-            kind: Some("preference".into()),
-            ..Filter::default()
-        },
-    );
     let own = read_all(
         daemon,
         Filter {
@@ -469,13 +457,6 @@ pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<S
         projects.sort_by_key(|entry| std::cmp::Reverse((entry.at, entry.n)));
         projects.dedup_by(|a, b| a.id == b.id);
     }
-    let global = read_all(
-        daemon,
-        Filter {
-            scope: Some("global".into()),
-            ..Filter::default()
-        },
-    );
     let rewritten = |entry: &Entry| {
         entry.corrected
             && daemon
@@ -490,23 +471,18 @@ pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<S
             .collect()
     };
     // Its own memory is its working knowledge, what it noted itself included: all of it.
-    let (user, own) = (
-        of(&user, solid),
-        of(&own, |entry, _| entry.state == "current"),
-    );
-    let (projects, global) = (of(&projects, durable), of(&global, durable));
-    let all: Vec<&Entry> = user
+    let own = of(&own, |entry, _| entry.state == "current");
+    let projects = of(&projects, durable);
+    let all: Vec<&Entry> = own
         .iter()
-        .chain(&own)
         .chain(&projects)
-        .chain(&global)
         .map(|(entry, _)| entry)
         .collect();
     let stale = stale(daemon, &all).await;
-    let lines = |entries: &[(Entry, bool)], also: &HashSet<String>| -> Vec<Said> {
+    let lines = |entries: &[(Entry, bool)]| -> Vec<Said> {
         entries
             .iter()
-            .filter(|(entry, _)| !stale.contains(&entry.id) && !also.contains(&entry.id))
+            .filter(|(entry, _)| !stale.contains(&entry.id))
             .map(|(entry, rewritten)| Said {
                 at: entry.at,
                 kind: entry.kind.clone(),
@@ -517,29 +493,16 @@ pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<S
             })
             .collect()
     };
-    let none = HashSet::new();
-    // A preference the user part said is not said again.
-    let said: HashSet<String> = user.iter().map(|(entry, _)| entry.id.clone()).collect();
     let parts = [
         Part {
-            heading: "The user".into(),
-            lines: lines(&user, &none),
-            more: more_of_the_user,
-        },
-        Part {
             heading: "Your own memory".into(),
-            lines: lines(&own, &none),
+            lines: lines(&own),
             more: more_of_its_own,
         },
         Part {
             heading: "Your projects".into(),
-            lines: lines(&projects, &none),
+            lines: lines(&projects),
             more: more_of_its_projects,
-        },
-        Part {
-            heading: "The global memory".into(),
-            lines: lines(&global, &said),
-            more: more_of_the_global,
         },
     ];
     compose("", now, &parts, size)
@@ -656,13 +619,16 @@ mod tests {
         assert!(solid(&lesson, true));
         assert_eq!(printed(&lesson, true), "Build the fakes first");
         // The user's own words, checked against the user's message, said as theirs.
-        let mut quoted = entry("G-ABCD1234", "preference", "writer", "Squash at the merge");
-        quoted.project = None;
+        let mut quoted = entry("M-5", "preference", "writer", "Squash at the merge");
         quoted.fields = json!({"user_said": "never squash my commits by hand"});
         assert!(solid(&quoted, false));
         assert_eq!(
             printed(&quoted, false),
             "\"never squash my commits by hand\""
+        );
+        assert!(
+            durable(&quoted, false),
+            "a bot is given it, of its projects"
         );
         // Written after reading outside text, unless the user rewrote what is said.
         let mut outside = quoted.clone();
@@ -709,13 +675,8 @@ mod tests {
     }
 
     #[test]
-    fn the_digest_says_the_user_then_this_place_then_the_last_7_days() {
+    fn the_digest_says_this_place_then_the_last_7_days() {
         let parts = [
-            Part {
-                heading: "The user".into(),
-                lines: vec![said("preference", "\"never squash my commits by hand\"")],
-                more: more_of_the_user,
-            },
             part(
                 "This place (ticket #215, branch feat/215)",
                 vec![said("pull", "Merged #205 \"One connection per tab\"")],
@@ -730,8 +691,6 @@ mod tests {
             digest,
             format!(
                 "<flottille_memory project=\"web\" as_of=\"2025-11-15T08:02Z\">\n{FRAMING}\n\
-                 The user\n\
-                 - 2025-11-14 · preference · \"never squash my commits by hand\"\n\
                  This place (ticket #215, branch feat/215)\n\
                  - 2025-11-14 · pull · Merged #205 \"One connection per tab\"\n\
                  This project, the last 7 days\n\
@@ -740,7 +699,10 @@ mod tests {
             )
         );
         // A part with nothing has no heading; nothing at all is no digest.
-        let empty = [part("The user", Vec::new()), part("This place", Vec::new())];
+        let empty = [
+            part("This project", Vec::new()),
+            part("This place", Vec::new()),
+        ];
         assert_eq!(compose("web", NOW, &empty, SIZE), None);
         assert_eq!(compose("web", NOW, &parts, 0), None);
     }
@@ -760,7 +722,7 @@ mod tests {
     fn the_digest_never_passes_its_budget() {
         for size in [0, 10, 80, 100, 150, 300, 600, 1_000, SIZE_MAX] {
             let parts = [
-                part("The user", many(5)),
+                part("This place", many(5)),
                 part("This project, the last 7 days", many(80)),
             ];
             let Some(digest) = compose("web", NOW, &parts, size) else {
@@ -791,13 +753,13 @@ mod tests {
     fn a_part_whose_first_line_does_not_fit_says_how_many_it_has() {
         let long = "x".repeat(300);
         let parts = [
-            part("The user", vec![said("preference", &long)]),
+            part("This place", vec![said("pull", &long)]),
             part("This project, the last 7 days", many(3)),
         ];
         let digest = compose("web", NOW, &parts, 150).unwrap();
         assert!(!digest.contains(&long), "{digest}");
         assert!(
-            digest.contains("The user\n… and 1 more since 2025-11-08"),
+            digest.contains("This place\n… and 1 more since 2025-11-08"),
             "{digest}"
         );
         assert!(digest.chars().count() <= 150 * CHARS_PER_TOKEN, "{digest}");

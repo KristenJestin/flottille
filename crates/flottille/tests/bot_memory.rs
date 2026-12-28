@@ -1,7 +1,7 @@
 //! The scenarios of a bot's memory (`docs/bots.md`, "Its memory"; `docs/memory.md`, "A bot's
-//! memory"): three kinds of memory, each with one role. A bot's note about a project goes into
+//! memory"): two kinds of memory, each with one role. A bot's note about a project goes into
 //! that project's memory, tagged with the bot; its note about its own way of working into its own
-//! memory, which only it reads; the global entries are read by every bot and every session. Its
+//! memory, which only it reads. Its
 //! notes are not counted, and its digest is built again at each new session. The fake ACP agent
 //! plays the bots, the sessions and the memory writer, by the prompt each is given; throwaway
 //! repositories and temporary XDG folders, never a real agent.
@@ -298,7 +298,7 @@ fn a_bots_note_about_its_way_of_working_lands_in_its_own_memory_that_only_it_rec
     assert_eq!(own[0]["scope"], "bot", "{}", own[0]);
     assert_eq!(own[0]["bot"], ada.as_str(), "{}", own[0]);
     assert_eq!(own[0]["noted_by"][0]["bot"], "Ada", "{}", own[0]);
-    // Neither global nor of a project.
+    // Of no project, nor of another bot.
     assert!(listed(&user, json!({})).is_empty());
     assert!(listed(&user, json!({"project": "app"})).is_empty());
     assert!(listed(&user, json!({"bot": bea})).is_empty());
@@ -364,30 +364,35 @@ fn a_bots_own_memory_works_with_every_projects_memory_off() {
 }
 
 #[test]
-fn every_bot_and_every_session_recall_the_global_entries() {
+fn a_bots_note_about_the_user_goes_to_its_own_memory_and_nowhere_else() {
+    let title = "The user never squashes commits by hand";
     let user = user(json!([
-        {"when": "RECALL-GLOBAL", "do": [
-            memory(json!({"action": "recall", "words": "squash"})),
-            {"say": "Recalled the global ones."}]}
+        {"when": BATCH, "do": [
+            memory(json!({"action": "write", "type": "lesson", "scope": "global",
+                "title": title, "notes": ["N-1"]})),
+            memory(json!({"action": "write", "type": "lesson",
+                "title": title, "notes": ["N-1"]}))]},
+        {"when": "NOTE-USER", "do": [
+            memory(json!({"action": "note", "text": title})),
+            {"say": "Noted of the user."}]}
     ]));
-    user.call(
-        "memory.write",
-        json!({"scope": "global", "type": "memo", "title": "Never squash commits by hand"}),
-    )
-    .unwrap();
-    let ada = bot(&user, "Ada", json!(["app"]));
-    let bea = bot(&user, "Bea", json!("all"));
-    let title = "Never squash commits by hand";
-    for id in [&ada, &bea] {
-        let before = answers(&user).len();
-        tell(&user, id, "RECALL-GLOBAL", "Recalled the global ones.");
-        assert!(answers_since(&user, before).contains(title));
-    }
-    for project in ["app", "kit"] {
-        let before = answers(&user).len();
-        session(&user, project, "RECALL-GLOBAL");
-        assert!(answers_since(&user, before).contains(title));
-    }
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "NOTE-USER", "Noted of the user.");
+    no_note_waiting(&user);
+
+    let own = listed(&user, json!({"bot": ada}));
+    assert_eq!(own.len(), 1, "{own:#?}");
+    assert_eq!(own[0]["title"], title);
+    assert_eq!(own[0]["scope"], "bot");
+    assert!(listed(&user, json!({})).is_empty());
+    assert!(listed(&user, json!({"project": "app"})).is_empty());
+    let answers = answers(&user);
+    assert!(
+        answers
+            .iter()
+            .any(|a| a.contains("scope is bot, not global")),
+        "{answers:?}"
+    );
 }
 
 #[test]

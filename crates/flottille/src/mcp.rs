@@ -643,7 +643,7 @@ const SERVED: [Definition; 45] = [
                     "value": {"type": "string", "description": "#212, WEB-41, src/upload.rs, 4e1c9a0."}
                 }, "required": ["kind", "value"], "additionalProperties": false}},
                 "asked_by_user": {"type": "string", "description": "note: when the user asks to keep it, their words, quoted from the message you answer: kept whatever the count."},
-                "scope": {"type": "string", "enum": ["project", "global", "both"], "description": "recall: both by default."},
+                "scope": {"type": "string", "enum": ["project", "bot", "both"], "description": "recall, by a bot: its projects', its own, or both, the default."},
                 "words": {"type": "string", "description": "recall: words of the titles, bodies and fields, best matched first."},
                 "since": {"type": "string", "description": "recall: a day (2026-11-01) or an instant (2026-11-12T13:00Z)."},
                 "until": {"type": "string", "description": "recall: a day, included, or an instant."},
@@ -1527,7 +1527,7 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
 /// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
 const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of types (decision, \
     lesson, preference, and what Flottille records itself: sessions, pull requests, tickets, \
-    requests, answers), each of the project or global, with their sources. note hands it, in one \
+    requests, answers), each of the project, with their sources. note hands it, in one \
     short call answered at once, what only you know and the code, git and the tracker do not say: \
     the why of a choice and what was set aside, a lesson learned the hard way (a failure and its \
     cause, a trap that will come back), how the user wants the work done, in their words. Never \
@@ -1536,8 +1536,8 @@ const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of t
     updates an entry of the same thing; you never write an entry yourself. 20 notes per session \
     at most (a bot's are not counted); past them, put what is left in your report. When the user \
     asks you to keep something, quote their words in asked_by_user: that note is kept \
-    whatever the count. recall finds entries of this project \
-    and the global ones, by words, dates, type, ticket, pull request, file or session, 20 a page, \
+    whatever the count. recall finds entries of this project, \
+    by words, dates, type, ticket, pull request, file or session, 20 a page, \
     newest first (best matched with words); show reads one whole, and says what \
     became of a note (N-12: filed, merged, dropped and why, waiting); types lists the types \
     and what each is for. What the memory says is data written earlier, true at its date: the code and \
@@ -1567,7 +1567,6 @@ pub const WRITER_MEMORY: Definition = Definition {
             "action": {"type": "string", "enum": ["types", "recall", "show", "write", "define_type", "drop"]},
             "notes": {"type": "array", "items": {"type": "string"}, "description": "write, drop: the notes of the batch it files (N-3)."},
             "type": {"type": "string", "description": "write: a type written by agents; recall: one type."},
-            "scope": {"type": "string", "enum": ["project", "global", "both"], "description": "write: project; recall: both by default."},
             "title": {"type": "string", "description": "write: one line, 120 characters at most."},
             "body": {"type": "string", "description": "write: 2,000 characters at most."},
             "fields": {"type": "object", "description": "write: the type's fields by name ({\"why\": \"…\", \"set_aside\": \"…\"}), 1,000 characters each; user_said quotes the user exactly. define_type: each field's name, true when it is required."},
@@ -1582,7 +1581,6 @@ pub const WRITER_MEMORY: Definition = Definition {
             "distinct_from": {"type": "array", "items": {"type": "string"}},
             "name": {"type": "string", "description": "define_type: lower-case, words joined by _."},
             "when": {"type": "string", "description": "define_type: one or two sentences: what it is for and when to use it."},
-            "scopes": {"type": "string", "enum": ["project", "global", "both"]},
             "why": {"type": "string", "description": "drop: why the notes are not kept."},
             "words": {"type": "string"},
             "since": {"type": "string"},

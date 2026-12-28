@@ -844,12 +844,10 @@ fn a_type_the_writer_defined_is_listed_with_its_sentence() {
     let user = user(json!({"turns": [
         {"when": BATCH, "do": [
             writes(json!({"action": "define_type", "name": "benchmark",
-                "when": "A measure of speed taken on the project, with its numbers.",
-                "scopes": "project"})),
+                "when": "A measure of speed taken on the project, with its numbers."})),
             writes(json!({"action": "types"})),
             writes(json!({"action": "define_type", "name": "benchmark",
-                "when": "A measure of speed taken on the project, with its numbers.",
-                "scopes": "project"})),
+                "when": "A measure of speed taken on the project, with its numbers."})),
             writes(json!({"action": "write", "type": "benchmark",
                 "title": "The upload of 1 GB takes 41 s on the reference machine",
                 "notes": ["N-1"]}))]},
@@ -873,7 +871,7 @@ fn a_type_the_writer_defined_is_listed_with_its_sentence() {
     assert!(
         answered(
             &user,
-            "- benchmark (written by agents; scopes: project; defined by writer): A measure of \
+            "- benchmark (written by agents; defined by writer): A measure of \
              speed"
         ),
         "{:?}",
@@ -1068,11 +1066,11 @@ fn a_type_the_writer_defines_is_checked_and_masked() {
     let user = user(json!({"turns": [
         {"when": BATCH, "do": [
             writes(json!({"action": "types"})),
-            writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
+            writes(json!({"action": "define_type", "name": "benchmark",
                 "when": "A measure of speed.", "fields": {"Bad Name": true}})),
-            writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
+            writes(json!({"action": "define_type", "name": "benchmark",
                 "when": "A measure of speed.", "fields": many})),
-            writes(json!({"action": "define_type", "name": "benchmark", "scopes": "project",
+            writes(json!({"action": "define_type", "name": "benchmark",
                 "when": format!("A measure of speed, token {SECRET}.")})),
             writes(json!({"action": "types"})),
             writes(json!({"action": "drop", "notes": ["N-1"],

@@ -139,10 +139,9 @@ pub struct LightProject {
 const MOST_REMOTES: usize = 64;
 const REMOTE_LIMIT: usize = 256;
 
-/// What is proper to each of a runner's projects that a global entry of the memory may not name
-/// (`docs/memory.md`, "Global or project"): told over the link, sealed end to end as every machine
-/// message is, so that a global write is refused on every machine as on the project's own. A
-/// message of its own, for the reason of [`ProjectList`]; never shown to a client.
+/// What was proper to each of a runner's projects, for the check of a global entry of the memory
+/// (`docs/memory.md`, "What was global"): still told over the link by a machine of a release that
+/// has that memory, and no longer read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WordList {
