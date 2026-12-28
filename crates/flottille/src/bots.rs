@@ -15,6 +15,7 @@ use base64::Engine as _;
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
 use flottille_core::bot::{self, Bot, BotState, FaceStyle, Look, Models, Scope};
 use flottille_core::project::Project;
+use flottille_core::provider::WITH_ACCOUNTS;
 use flottille_core::store::{AgentChange, now_ms};
 
 use serde_json::{Value, json};
@@ -107,6 +108,9 @@ struct Set {
     apart: Option<bool>,
     #[serde(default)]
     default: Option<bool>,
+    /// An account by its name, `null` for the active one; left out, it stays.
+    #[serde(default, deserialize_with = "crate::tasks::present")]
+    account: Option<Option<String>>,
 }
 
 /// Whether a test build answers as one of before, which knows nothing of what a face wears.
@@ -177,6 +181,14 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
                 shown["picture"] = base64::engine::general_purpose::STANDARD
                     .encode(picture)
                     .into();
+            }
+            // The accounts it may run on, empty while there is nothing to choose. That they are said
+            // tells that the account can be set here.
+            if let Some(record) = daemon.read(|store| store.agent(&bot.id))?
+                && let Some(provider) = crate::providers::get(&record.provider)
+            {
+                shown["accounts"] =
+                    crate::accounts::offered(daemon, provider.name, bot.account.as_deref());
             }
             // What its face wears or wore, for a form that gives it one again. That it is said, null
             // or not, tells that a part of a face can be set here.
@@ -725,6 +737,70 @@ pub fn settle(daemon: &Arc<Daemon>) {
             eprintln!("flottille daemon: bot {}: {error}", bot.id);
         }
     }
+}
+
+/// Why `bot` cannot be given `account`, one its provider has on this machine and signed in, or the
+/// active one (`None`).
+fn account_checked(daemon: &Daemon, bot: &str, account: Option<&str>) -> Result<(), Failure> {
+    let Some(account) = account else {
+        return Ok(());
+    };
+    let record = crate::agents::find(daemon, bot)?;
+    if !WITH_ACCOUNTS.contains(&record.provider.as_str()) {
+        return Err(Failure::refused("only Claude has accounts"));
+    }
+    crate::accounts::folder(&daemon.paths, Some(account))
+        .map(|_| ())
+        .map_err(|why| {
+            Failure::refused(why.replace(crate::accounts::START_AGAIN, "then choose it again"))
+        })
+}
+
+/// Has `bot` run on the account its settings say, the active one when they name none.
+fn on_its_account(daemon: &Arc<Daemon>, bot: &Bot) -> Result<(), Failure> {
+    let record = crate::agents::find(daemon, &bot.id)?;
+    if !WITH_ACCOUNTS.contains(&record.provider.as_str()) {
+        return Ok(());
+    }
+    let account = match &bot.account {
+        Some(account) => account.clone(),
+        None => crate::accounts::active(&daemon.paths)?,
+    };
+    crate::agents::change_account(daemon, &bot.id, &account)
+}
+
+/// The active account may be another one: the bots that name none run on it from now on.
+pub fn follow_active_account(daemon: &Arc<Daemon>) {
+    let bots = daemon.read(|store| store.bots()).unwrap_or_default();
+    for bot in bots.iter().filter(|bot| bot.account.is_none()) {
+        if let Err(failure) = on_its_account(daemon, bot) {
+            eprintln!("flottille daemon: bot {}: {}", bot.id, failure.message);
+        }
+    }
+}
+
+/// A bot of before the accounts were its settings' keeps the one it runs on: named when it is not
+/// the active one, so that nothing moves by itself. The others follow the active one, which the
+/// user may have changed in its file since.
+pub fn settle_accounts(daemon: &Arc<Daemon>) {
+    let Ok(active) = crate::accounts::active(&daemon.paths) else {
+        return;
+    };
+    for id in daemon
+        .read(|store| store.bots_with_no_account_said())
+        .unwrap_or_default()
+    {
+        let Ok(Some(record)) = daemon.read(|store| store.agent(&id)) else {
+            continue;
+        };
+        let on = crate::accounts::counted(&record.provider, record.account.as_deref());
+        let named = (!on.is_empty() && on != active).then_some(on);
+        let _ = daemon.write(|store| {
+            store.say_bot_account(&id, named.as_deref())?;
+            Ok(((), None::<flottille_core::protocol::Event>))
+        });
+    }
+    follow_active_account(daemon);
 }
 
 /// Gives each bot of before whose look is a face its eyes, its temper and the hat of its role, once
@@ -1927,6 +2003,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         show_work: false,
         ceiling: bot::CEILING,
         apart: false,
+        account: None,
         created_at: now,
         updated_at: now,
     };
@@ -2043,6 +2120,12 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     if let Some(default) = asked.default {
         bot.default = default;
     }
+    if let Some(account) = &asked.account
+        && *account != bot.account
+    {
+        account_checked(daemon, &bot.id, account.as_deref())?;
+        bot.account.clone_from(account);
+    }
     // Its instructions are its role's: a change of it is taken by its next process, which
     // starts on its conversation.
     let rewritten = asked.role.is_some();
@@ -2105,6 +2188,9 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     };
     if rewritten || remodelled {
         crate::agents::release(daemon, &bot.id);
+    }
+    if asked.account.is_some() {
+        on_its_account(daemon, &bot)?;
     }
     if set_apart {
         crate::across::withhold_bot_s(daemon, &bot.id);

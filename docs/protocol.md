@@ -3201,8 +3201,8 @@ else `reset_at` (null when it is not known), `sentence`, what its provider says 
 reset to wait for (null otherwise), `resume`, whether it goes on by itself then, `limited_at`,
 `limit`, the limit's name (`Weekly`, `5-hour`, `Opus`; null when it is not known), `account`, the
 account it is of (`Claude`, `Claude · work`), `tried_at`, when its last try was refused, `again_at`,
-when one refused alone tries again, and `waiting`, how many things came for it meanwhile, the user's
-messages aside. `limit_near`, on a session's line only while there is one, is the window of its account used the
+when one refused alone tries again, `waiting`, how many things came for it meanwhile, the user's
+messages aside, and `other_accounts`, whether it is a bot's whose settings offer another account. `limit_near`, on a session's line only while there is one, is the window of its account used the
 most, from 90%: `limit`, `used` (percent), `reset_at`, `account`.
 
 #### `agent.quota_try`
@@ -3820,13 +3820,13 @@ one, or chooses the active one, which new sessions start on (`docs/agents.md`, "
 daemon writes `[[claude.accounts]]` and `account` under `[claude]` in `providers.toml`, keeping the
 rest of the file as `provider.enable` keeps it, and answers `{"accounts"}`, as `provider.list`
 gives them. Removing the active account makes the first one active again; a session running on
-an account keeps it, whatever becomes of it. When this changes the file it emits
+an account keeps it, whatever becomes of it, and the bots that name none go to the active one. When this changes the file it emits
 `provider.accounts_changed` (`docs/events.md`). `refused` for a provider without accounts (only
 Claude has them), a name that is empty or taken (`Default` is the first one's), a folder that is
 not a full path (`~/…` is the daemon's home), that another account has, or that is in or holds a
 project, a project's workspaces, a workspace or one of Flottille's own folders (a folder is kept
 where it leads, every link followed), the removal of the first account, and the removal of an
-account a live agent runs on (the sentence names them); a removed account's folder is kept under
+account a live agent or a bot runs on (the sentence names them); a removed account's folder is kept under
 `removed_folders` and still guarded; `not-found` for an account of no such name;
 `invalid-config` when `providers.toml` cannot be read. The user's door alone reaches them: no
 tool of an agent sees or chooses an account.
@@ -4181,7 +4181,7 @@ result:
 {"id": "3f9a1c2b7d04", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"},
  "mode": "ask", "models": {"sessions": null, "helpers": null},
  "scope": ["app", "site"], "machine": null, "default": false, "stale_days": 3,
- "show_work": false, "ceiling": 120000, "apart": false, "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
+ "show_work": false, "ceiling": 120000, "apart": false, "account": null, "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
 ```
 
 - `scope`: the projects the bot covers, its leave (`docs/bots.md`, "Its scope"): `"all"`, which
@@ -4195,6 +4195,11 @@ result:
   window (`docs/bots.md`, "Its compaction"); 120000 until set.
 - `apart`: whether it is set apart from the user's other bots (`docs/bots.md`, "Bots between
   them"): it writes to none and takes no message of theirs; `false` until set.
+- `account`: the account of its provider it runs on, by its name; `null` for the active one, which it
+  follows (`docs/bots.md`, "Its account"). `bot.show` alone adds `accounts`, those its machine has:
+  `[{"name", "folder", "signed_in", "active", "here", "used"}]`, `used` the percentage of its most
+  used window (`null` until a session on it said it), `here` `false` for the one chosen when the
+  machine no longer has it; empty while there is nothing to choose. An older machine says neither.
 
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
   a colour of the palette below or any `#rrggbb`; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
@@ -4356,12 +4361,15 @@ message for `quotes` alone. The result has
 #### `bot.set`
 
 `{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "scope"?,
-"stale_days"?, "show_work"?, "ceiling"?, "apart"?, "default"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
+"stale_days"?, "show_work"?, "ceiling"?, "apart"?, "account"?, "default"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
 and `ceiling` 20000 at least (`invalid-params` otherwise). `default: true` unmarks the bot that was. A
 new role is taken by its next process, on the same conversation. `scope` is `"all"` or a list of
 one or more projects registered on one of the user's machines (one that is not is `not-found`, an
 empty list `invalid-params`); the tools it brings (the forge or the tracker of a project it
-covers) are given to its live process at once.
+covers) are given to its live process at once. `account` is the name of an account of the bot's
+provider, or `null` for the active one: its agent goes on there in a new session, at once or once
+its turn ended (`docs/agents.md`, "A change of account"); `refused` for one its machine has not or
+that is not signed in, and for a provider without accounts.
 
 #### `bot.remove`
 

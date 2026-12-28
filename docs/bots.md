@@ -964,6 +964,7 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Models**: its own (the model it runs on; a new one is taken by its next process), of the
   sessions it launches, of its agents (its helpers' model); each its provider's default when left
   unsaid.
+- **Account**: the account of its provider it runs on, the active one by default ("Its account").
 - **Scope**: All projects, or a list of one or more of them, none forced ("Its scope").
 - **Tasks that do not move**: after how many days a task counts as not moving, 3 by default
   ("Tasks that do not move").
@@ -972,6 +973,32 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Other bots**: whether it talks with the user's other bots, which it does until it is set apart
   ("Bots between them").
 - **Default**: the bot the window opens at start; one at most.
+
+## Its account
+
+The user chooses the account of its provider a bot runs on (#2574; Claude has several,
+`docs/agents.md`, "Accounts"): in its settings, beside its model, in the window, on the phone and with
+`flottille bot set --account <name>`. Each is offered with how much of it is used, once a session on
+it said it. With one account there is nothing to choose, and nothing is shown.
+
+- **The active one**, by default, whichever it is: a bot that names none follows it when the user
+  makes another one active, where a running session keeps its own. A bot made before this setting
+  keeps the account it was on, which its settings then name when it is not the active one.
+- **It stays the same bot**: its id, its conversation, its memory and its tasks; its agent goes on
+  in a new session there, from its last checkpoint, the user's messages and its latest ones, as after
+  a session that was lost (`docs/agents.md`, "A change of account"). At once at rest, else once its
+  turn ended.
+- **At its usage limit, the change ends its wait**: it goes on at once with the message that limit
+  refused and all that waited, once. The bar over its composer leads there: its "⋯" has the bot's
+  settings, which open on its account, while there is another.
+- **An account signed out or removed**: the bot does not start; it says so, as for a login that
+  expired, what is written to it waits, and it goes once the user writes to it again or chooses
+  another. Its settings show the account `not signed in` or `removed`: it never goes back to the
+  active one by itself. An account a bot runs on is not removed: the refusal names the bot.
+- **Only the user chooses it**: no tool of a bot names an account, its own nor that of a bot it
+  creates. Its helpers and the sessions it launches start on the account it is on then.
+- **On another machine**, the accounts are that machine's, asked of it. One too old to say them
+  shows no choice.
 
 ## Its face
 

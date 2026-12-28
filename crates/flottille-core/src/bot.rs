@@ -60,6 +60,10 @@ pub struct Bot {
     /// none and takes no message of theirs.
     #[serde(default)]
     pub apart: bool,
+    /// The account of its provider it runs on, by its name; `None` for the active one, which it
+    /// follows (`docs/bots.md`, "Its account").
+    #[serde(default)]
+    pub account: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }

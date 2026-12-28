@@ -66,7 +66,7 @@ fn links(kept: Option<String>) -> Vec<String> {
 
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, machine, is_default, \
     created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, helper_effort, \
-    show_work, ceiling, apart";
+    show_work, ceiling, apart, account";
 
 /// The condition that leaves the bots' agent records out of what lists, counts or sweeps the
 /// sessions: a bot is in no project's tree.
@@ -98,6 +98,9 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
         show_work: row.get(17)?,
         ceiling: row.get(18)?,
         apart: row.get(19)?,
+        account: row
+            .get::<_, Option<String>>(20)?
+            .filter(|account| !account.is_empty()),
     })
 }
 
@@ -120,7 +123,7 @@ impl Store {
         transaction.execute(
             &format!(
                 "INSERT INTO bots ({BOT}, picture, worn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)"
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"
             ),
             params![
                 bot.id,
@@ -143,6 +146,7 @@ impl Store {
                 bot.show_work,
                 bot.ceiling,
                 bot.apart,
+                bot.account.as_deref().unwrap_or_default(),
                 picture,
                 worn_by(&bot.look)?,
             ],
@@ -167,7 +171,7 @@ impl Store {
              helper_model = ?7, machine = ?8, is_default = ?9, updated_at = ?10, scope = ?11, \
              stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
              helper_effort = ?16, show_work = ?17, ceiling = ?18, \
-             apart = ?19, \
+             apart = ?19, account = ?21, \
              worn = CASE ?20 WHEN '{}' THEN COALESCE(worn, '{}') ELSE COALESCE(?20, worn) END \
              WHERE id = ?1",
             params![
@@ -191,6 +195,7 @@ impl Store {
                 bot.ceiling,
                 bot.apart,
                 worn_by(&bot.look)?,
+                bot.account.as_deref().unwrap_or_default(),
             ],
         )?;
         if let Some(picture) = picture {
@@ -200,6 +205,24 @@ impl Store {
             )?;
         }
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// The bots of before the accounts were theirs to choose: which one each runs on is not said.
+    pub fn bots_with_no_account_said(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id FROM bots WHERE account IS NULL")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Says the account the bot runs on: its name, `None` for the active one.
+    pub fn say_bot_account(&mut self, id: &str, account: Option<&str>) -> Result<()> {
+        self.connection.execute(
+            "UPDATE bots SET account = ?2 WHERE id = ?1",
+            params![id, account.unwrap_or_default()],
+        )?;
         Ok(())
     }
 
@@ -571,6 +594,7 @@ mod tests {
             show_work: false,
             ceiling: crate::bot::CEILING,
             apart: false,
+            account: None,
             created_at: 1,
             updated_at: 1,
         }

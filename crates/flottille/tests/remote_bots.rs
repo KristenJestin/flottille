@@ -1083,3 +1083,40 @@ fn a_machine_of_before_draws_the_head_and_the_colour_it_knows() {
     let bea = made_with(&server, "Bea", json!({"colour": "#4f8cf7"}));
     eventually("the pc lists the next one", || listed(&pc, &bea).is_some());
 }
+
+#[test]
+fn a_bot_of_another_machine_takes_an_account_of_that_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    let folder = server.user.path("claude-work");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".credentials.json"), "{}").unwrap();
+    server
+        .user
+        .call(
+            "provider.add_account",
+            json!({"provider": "claude", "name": "work", "folder": folder}),
+        )
+        .unwrap();
+    let ask = |args: &[&str]| json_of(pc.on("server", args));
+    let id = ask(&["bot", "create", "Ada", "--json"])["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let offered = ask(&["bot", "show", "Ada", "--json"])["bot"]["accounts"].clone();
+    assert_eq!(offered[1]["name"], "work", "{offered}");
+
+    ask(&["bot", "set", "Ada", "--account", "work", "--json"]);
+    ask(&["bot", "send", "Ada", "hello", "--json"]);
+
+    eventually("it runs there on it", || {
+        server.user.received().iter().any(|entry| {
+            entry["started"] == true
+                && entry["env"]["CLAUDE_CONFIG_DIR"] == folder.to_str().unwrap()
+        })
+    });
+    let shown = server
+        .user
+        .call("agent.show", json!({"agent": id}))
+        .unwrap();
+    assert_eq!(shown["agent"]["account"], "work");
+}

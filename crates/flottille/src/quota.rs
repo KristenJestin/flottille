@@ -509,6 +509,13 @@ pub fn reset_of(
         .max()
 }
 
+/// Whether the whole of `provider`'s `account` is at its usage limit, its reset known or not.
+pub fn spent(daemon: &Daemon, provider: &str, account: &str) -> bool {
+    limits(daemon).iter().any(|limit| {
+        limit.provider == provider && limit.account == account && limit.model.is_empty()
+    })
+}
+
 /// What `agent.list` and the tree say of a session's wait: `null` when it does not wait.
 pub fn shown(daemon: &Daemon, agent: &Agent) -> Value {
     if agent.is_child() {
@@ -542,7 +549,10 @@ pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Val
                 "limit": limit.and_then(|limit| name_of(limit, &words)), "sentence": sentence,
                 "account": shown_account(agent),
                 "tried_at": (wait.tries > 0).then_some(wait.limited_at),
-                "again_at": wait.again_at, "waiting": waiting(daemon, agent)})
+                "again_at": wait.again_at, "waiting": waiting(daemon, agent),
+                // A bot's is chosen in its settings.
+                "other_accounts": crate::accounts::several(&daemon.paths, &agent.provider)
+                    && crate::bots::is_bot(daemon, &agent.id)})
         }
         _ => Value::Null,
     }

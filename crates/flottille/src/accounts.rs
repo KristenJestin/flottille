@@ -248,12 +248,53 @@ pub fn listed(settings: &Settings) -> Value {
     )
 }
 
+/// Whether `provider` has more than one account on this machine: something to choose.
+pub fn several(paths: &Paths, provider: &str) -> bool {
+    WITH_ACCOUNTS.contains(&provider)
+        && Settings::load(paths).is_ok_and(|settings| !settings.accounts.is_empty())
+}
+
+/// The accounts of `provider` a bot may run on, as its settings offer them: each with how much of it
+/// is used, in percent, `null` until a session on it said it. `chosen` is among them when this
+/// machine no longer has it, and says so (`here`). Empty while there is nothing to choose.
+pub fn offered(daemon: &Daemon, provider: &'static str, chosen: Option<&str>) -> Value {
+    let settings = match Settings::load(&daemon.paths) {
+        Ok(settings) if WITH_ACCOUNTS.contains(&provider) => settings,
+        _ => return json!([]),
+    };
+    let Value::Array(mut offered) = listed(&settings) else {
+        return json!([]);
+    };
+    let gone = chosen.filter(|chosen| offered.iter().all(|account| account["name"] != *chosen));
+    if offered.len() == 1 && gone.is_none() {
+        return json!([]);
+    }
+    for account in &mut offered {
+        let name = account["name"].as_str().unwrap_or_default().to_owned();
+        account["here"] = true.into();
+        account["used"] = crate::providers::most_used(daemon, provider, &name)
+            .max(crate::quota::spent(daemon, provider, &name).then_some(100))
+            .into();
+    }
+    offered.extend(gone.map(|name| {
+        json!({"name": name, "folder": null, "signed_in": false, "active": false, "here": false,
+            "used": null})
+    }));
+    json!(offered)
+}
+
 /// The account a new root starts on: the active one.
 pub fn active(paths: &Paths) -> Result<String, Failure> {
     Settings::load(paths)
         .map(|settings| settings.active_account().to_owned())
         .map_err(|error| Failure::new("invalid-config", error))
 }
+
+/// How the reasons an agent cannot run on its account start ([`folder`]).
+pub const NOT_THERE: &str = "this machine has no Claude account named ";
+pub const SIGNED_OUT: &str = "this machine's Claude account ";
+/// How the reason of one signed out ends, for a session.
+pub const START_AGAIN: &str = "then start the session again";
 
 /// The folder a Claude agent on `account` runs with: `None` for the first account (and an agent
 /// of before), which runs as Claude Code does on its own. Why it cannot start when this machine
@@ -265,14 +306,14 @@ pub fn folder(paths: &Paths, account: Option<&str>) -> Result<Option<PathBuf>, S
     let settings = Settings::load(paths)?;
     let Some(account) = settings.accounts.iter().find(|a| a.name == name) else {
         return Err(format!(
-            "this machine has no Claude account named {name}: add it in Settings, Agents, and \
+            "{NOT_THERE}{name}: add it in Settings, Agents, and \
              sign in to it"
         ));
     };
     if !signed_in(&account.folder) {
         return Err(format!(
-            "this machine's Claude account {name} is not signed in: sign in to it in a terminal \
-             (CLAUDE_CONFIG_DIR={} claude, then /login), then start the session again",
+            "{SIGNED_OUT}{name} is not signed in: sign in to it in a terminal \
+             (CLAUDE_CONFIG_DIR={} claude, then /login), {START_AGAIN}",
             account.folder.display()
         ));
     }
@@ -376,13 +417,9 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             let paths = daemon.paths.clone();
             daemon
                 .write(|store| {
-                    // A bot runs on its account as a session does, though no list of
-                    // sessions holds it.
-                    let bots = store.bot_records()?;
                     let running: Vec<String> = store
                         .live_agents()?
                         .into_iter()
-                        .chain(bots.into_iter().filter(|bot| !bot.state.is_final()))
                         .filter(|agent| agent.account.as_deref() == Some(name.as_str()))
                         .map(|agent| match &agent.title {
                             Some(title) => format!("{} ({title})", agent.id),
@@ -395,6 +432,29 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                                 "the account {name} is in use by {}: stop {} first",
                                 running.join(", "),
                                 if running.len() == 1 { "it" } else { "them" }
+                            ))),
+                            None,
+                        ));
+                    }
+                    // A bot runs on its account as a session does, though no list of sessions
+                    // holds it; nobody stops it, and it changes account.
+                    let mut bots = Vec::new();
+                    for bot in store.bot_records()? {
+                        let on = [store.next_account(&bot.id)?, bot.account];
+                        if !bot.state.is_final()
+                            && on.iter().any(|on| on.as_deref() == Some(name.as_str()))
+                        {
+                            let named = store.bot(&bot.id)?.map(|bot| bot.name);
+                            bots.push(format!("{} ({})", bot.id, named.unwrap_or_default()));
+                        }
+                    }
+                    if !bots.is_empty() {
+                        return Ok((
+                            Err(Failure::refused(format!(
+                                "the account {name} is in use by {}: choose another one in {} \
+                                 settings first",
+                                bots.join(", "),
+                                if bots.len() == 1 { "its" } else { "their" }
                             ))),
                             None,
                         ));

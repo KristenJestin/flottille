@@ -133,6 +133,13 @@ pub enum BotAction {
         /// takes no message of theirs
         #[arg(long, value_parser = ["on", "off"])]
         apart: Option<String>,
+        /// The account of its provider it runs on, by its name (`flottille bot show` lists them):
+        /// it goes on there at once, or once its turn ended
+        #[arg(long, conflicts_with = "active_account")]
+        account: Option<String>,
+        /// Run on the active account, whichever it is
+        #[arg(long)]
+        active_account: bool,
         /// The bot the window opens at start
         #[arg(long, conflicts_with = "not_default")]
         default: bool,
@@ -382,6 +389,8 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             stale_days,
             ceiling,
             apart,
+            account,
+            active_account,
             default,
             not_default,
             json,
@@ -441,6 +450,9 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             if let Some(apart) = apart {
                 params.insert("apart".into(), json!(apart == "on"));
+            }
+            if account.is_some() || active_account {
+                params.insert("account".into(), json!(account));
             }
             if default || not_default {
                 params.insert("default".into(), json!(default));
@@ -866,8 +878,20 @@ fn shown_text(bot: &Value) -> String {
         Some(effort) => format!("{} ({effort})", model("bot")),
         None => model("bot"),
     };
+    let accounts = flottille_protocol::accounts::Offered::list(bot);
+    let accounts: String = accounts
+        .iter()
+        .map(|account| {
+            let chosen = if account.chosen { "* " } else { "  " };
+            format!("\n{chosen}{} ({})", account.title, account.detail)
+        })
+        .collect();
+    let accounts = match accounts.is_empty() {
+        true => String::new(),
+        false => format!("\nAccount:{accounts}"),
+    };
     format!(
-        "{}\nMode: {}\nScope: {scope}\nOther bots: {}\nRuns on: {runs_on}\nSessions on: {}\nHelpers on: {}\nRole: {}",
+        "{}\nMode: {}\nScope: {scope}\nOther bots: {}\nRuns on: {runs_on}{accounts}\nSessions on: {}\nHelpers on: {}\nRole: {}",
         line(bot),
         bot["mode"].as_str().unwrap_or_default(),
         match bot["apart"] == true {

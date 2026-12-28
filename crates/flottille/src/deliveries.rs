@@ -520,7 +520,7 @@ fn store(
     Some(delivery.id)
 }
 
-fn delivery_of(
+pub(crate) fn delivery_of(
     agent: &str,
     kind: &str,
     id: Option<String>,

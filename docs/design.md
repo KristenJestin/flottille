@@ -762,7 +762,8 @@ agent. Each machine keeps the limits of the accounts it runs on, by the same cod
 `Usage limit reached · Weekly · resumes Sunday 27 December, 13:00`, joined to the composer, in the
 ink of what waits, never of what needs the user. The limit has its name (`Weekly`, `5-hour`, `Opus`)
 from its provider's words, else from the window that was full. `Don't resume` turns to `Resume at
-the reset`, the bar then drawn quiet, and its "⋯" leads to the setting. With no known reset it says
+the reset`, the bar then drawn quiet, and its "⋯" leads to the setting, a bot's also to its account while there is
+another (`docs/bots.md`, "Its account"): changing it ends the wait. With no known reset it says
 so (`reset time unknown`, `still reached at 12:17` after a try) and offers `Try now`
 (`agent.quota_try`), which tries at once with what waits; a refusal that is no limit of the account's
 says when it tries again. When the provider's words are no reset to wait for (`Your org is out of
