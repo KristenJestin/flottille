@@ -2210,6 +2210,8 @@ recreated.
   stays in sight. A sheet that would leave it no room gets shorter while it is there, its title and
   Close in sight. **A control in sight that shows its new state says it alone** (the pin's switch, a
   bot's `Show its work`, what it listens to paused or resumed): only its refusal is a toast.
+- **A screen reader says a toast as it comes** (#2594): a failure at once, over what is being said, a
+  success after it. It says its words once, and nothing as the toast moves or folds away.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.
   That is the app's half: **the machine refuses a viewer's write too** (`Roles`, `read` and
