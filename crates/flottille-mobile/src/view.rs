@@ -27,6 +27,7 @@ use crate::corrections::DocumentAside;
 use crate::documents::{DocumentCard, DocumentView, Read, Shown};
 use crate::face::FaceLook;
 use crate::listens::ListenView;
+use crate::messages::MessageWaiting;
 use crate::tunnel::{TunnelEnd, TunnelView};
 use serde_json::Value;
 
@@ -75,9 +76,11 @@ pub struct ViewState {
     /// What the core refused and the user should know, newest last (a member list that does not
     /// check).
     pub said: Vec<String>,
-    /// Words the user wrote in a document that no machine took, the first set aside first: shown
-    /// until they let them go.
+    /// Words the user wrote that no machine took, the first set aside first: shown until they let
+    /// them go.
     pub asides: Vec<DocumentAside>,
+    /// The messages of the user's that wait for their machine, the first written first.
+    pub messages: Vec<MessageWaiting>,
 }
 
 /// A runner of the user's.
@@ -451,7 +454,7 @@ pub struct Part {
 /// The parts of a message of the user, `body` as the agent read it, which came with `images`: cut
 /// at the quotes its record beside the prompt says (`typed` of `agent.prompted`) and at the markers
 /// of its pictures. None when it has neither.
-fn parts(typed: &Value, body: &str, images: &[String]) -> Vec<Part> {
+pub(crate) fn parts(typed: &Value, body: &str, images: &[String]) -> Vec<Part> {
     let quotes: Vec<Quote> = serde_json::from_value(typed["quotes"].clone()).unwrap_or_default();
     // An attached file is said by its number and its name, as in any message.
     let text = attached::named(typed["text"].as_str().unwrap_or_default());
@@ -817,6 +820,7 @@ pub(crate) struct View {
     /// The document a page shows, as it was given last: what a correction is drawn on.
     shown: Option<(String, String, Shown)>,
     asides: Vec<DocumentAside>,
+    messages: Vec<MessageWaiting>,
     /// The lines of a limit near the user closed, each as `Near::closing` says it.
     closed: HashMap<String, u64>,
     /// What the followed page's bar says for a moment: the number of the moment that ends it, and
@@ -989,6 +993,30 @@ struct Session {
     routine: bool,
     /// Its wait for its account's usage limit to be over (`quota`).
     wait: Option<Wait>,
+    /// Its machine did not list it ([`View::keep_place`]).
+    stand_in: bool,
+}
+
+impl Session {
+    /// A session of which its machine said no more yet.
+    fn new(project: &str, title: &str, state: &str, created: u64) -> Session {
+        Session {
+            project: project.to_owned(),
+            title: title.to_owned(),
+            state: state.to_owned(),
+            last: created,
+            created,
+            led_by: None,
+            launched_from: None,
+            subject: None,
+            renamed: false,
+            blocked: None,
+            pinned: false,
+            routine: false,
+            wait: None,
+            stand_in: false,
+        }
+    }
 }
 
 /// A session's `launched_from`: none for a session no agent of another machine launched.
@@ -1264,6 +1292,9 @@ impl View {
                 .iter_mut()
                 .filter(|((of, _), _)| of == machine);
             its.for_each(|(_, session)| session.wait = None);
+            // Those it has say themselves below.
+            self.sessions
+                .retain(|(of, _), session| of != machine || !session.stand_in);
         }
         for agent in agents["agents"].as_array().into_iter().flatten() {
             let Some(id) = agent["id"].as_str() else {
@@ -1297,6 +1328,7 @@ impl View {
                     pinned: agent["pinned"] == true,
                     routine: is_run(agent),
                     wait: Wait::of(&agent["quota"]),
+                    stand_in: false,
                 },
             );
         }
@@ -1343,12 +1375,16 @@ impl View {
                 limit
             }
         };
+        // One that ended takes no message, its page read or not.
+        let session = self.sessions.get(&(machine.to_owned(), agent.to_owned()));
+        let ended = session.map(|session| session.state.clone());
+        let ended = ended.filter(|state| matches!(state.as_str(), "ended" | "failed"));
         self.followed = Some(Followed {
             machine: machine.to_owned(),
             agent: agent.to_owned(),
             events: BTreeMap::new(),
             info: Value::Null,
-            state: String::new(),
+            state: ended.unwrap_or_default(),
             mode: String::new(),
             more: false,
             children: Vec::new(),
@@ -1543,6 +1579,54 @@ impl View {
 
     pub(crate) fn asides(&mut self, asides: Vec<DocumentAside>) {
         self.asides = asides;
+    }
+
+    pub(crate) fn messages(&mut self, messages: Vec<MessageWaiting>) {
+        self.messages = messages;
+    }
+
+    /// The row of the session or the bot `agent`, for [`View::keep_place`]; null when none is known.
+    pub(crate) fn place(&self, machine: &str, agent: &str) -> Value {
+        let key = (machine.to_owned(), agent.to_owned());
+        if let Some(bot) = self.bots.get(&key) {
+            return serde_json::json!({"name": bot.name, "look": bot.look,
+                "default": bot.default, "show_work": bot.show_work, "created_at": bot.created});
+        }
+        self.sessions.get(&key).map_or(Value::Null, |session| {
+            serde_json::json!({"project": session.project, "title": session.title,
+                "created_at": session.created, "last": session.last})
+        })
+    }
+
+    /// Shows the row of `agent` as [`View::place`] gave it, while its machine did not list it since
+    /// the phone started.
+    pub(crate) fn keep_place(&mut self, machine: &str, agent: &str, place: &Value) {
+        let key = (machine.to_owned(), agent.to_owned());
+        if place.is_null() || !self.machines.iter().any(|view| view.name == machine) {
+            return;
+        }
+        if place["name"].is_string() {
+            let kept = || BotHeld::of(place, false);
+            self.bots.entry(key).or_insert_with(kept);
+            return;
+        }
+        let at = |field: &str| place[field].as_u64().unwrap_or_default();
+        self.sessions.entry(key).or_insert_with(|| Session {
+            last: at("last"),
+            stand_in: true,
+            ..Session::new(
+                &text(&place["project"]),
+                &text(&place["title"]),
+                "idle",
+                at("created_at"),
+            )
+        });
+    }
+
+    /// Whether the page followed is that of `agent`.
+    pub(crate) fn follows(&self, machine: &str, agent: &str) -> bool {
+        let page = self.followed.as_ref();
+        page.is_some_and(|page| page.machine == machine && page.agent == agent)
     }
 
     /// The page is left: nothing of it is kept.
@@ -1857,19 +1941,14 @@ impl View {
                 self.sessions.insert(
                     key.clone(),
                     Session {
-                        project: text(&data["project"]),
-                        title: text(&data["title"]),
-                        state: "starting".to_owned(),
-                        last: at,
-                        created: at,
                         led_by: data["led_by"].as_str().map(str::to_owned),
-                        launched_from: None,
-                        subject: None,
-                        renamed: false,
-                        blocked: None,
-                        pinned: false,
                         routine: is_run(data),
-                        wait: None,
+                        ..Session::new(
+                            &text(&data["project"]),
+                            &text(&data["title"]),
+                            "starting",
+                            at,
+                        )
                     },
                 );
             }
@@ -2640,6 +2719,7 @@ impl View {
             dismissed: self.dismissed.clone(),
             said: self.said.clone(),
             asides: self.asides.clone(),
+            messages: self.messages.clone(),
             listed: self.listed_projects(),
             workspaces: self
                 .workspaces
@@ -2777,21 +2857,7 @@ impl View {
         let now = now_millis();
         self.sessions
             .entry((machine.to_owned(), agent.to_owned()))
-            .or_insert_with(|| Session {
-                project: project.to_owned(),
-                title: title.to_owned(),
-                state: "starting".to_owned(),
-                last: now,
-                created: now,
-                led_by: None,
-                launched_from: None,
-                subject: None,
-                renamed: false,
-                blocked: None,
-                pinned: false,
-                routine: false,
-                wait: None,
-            });
+            .or_insert_with(|| Session::new(project, title, "starting", now));
     }
 
     /// What the routines of `machine` hold, as its `routine.list` answered (`{"routines"}`): in
@@ -3603,7 +3669,7 @@ fn plain(value: &Value) -> Option<String> {
     }
 }
 
-fn now_millis() -> u64 {
+pub(crate) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_millis() as u64)

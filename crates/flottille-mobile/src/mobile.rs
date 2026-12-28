@@ -353,7 +353,6 @@ impl Core {
         if let Some(unread) = unread {
             view.say(unread);
         }
-        view.asides(corrections.asides());
         let inner = Arc::new(Inner {
             folder,
             sealed,
@@ -377,6 +376,7 @@ impl Core {
             browser_idle: AtomicU64::new(crate::tunnel::BROWSER_IDLE.as_millis() as u64),
             network: tokio::sync::Notify::new(),
         });
+        inner.state().show_kept();
         Ok(Arc::new(Core {
             inner,
             runtime: Mutex::new(Some(runtime)),
@@ -609,9 +609,18 @@ impl Core {
     }
 
     /// Follows the conversation of the session `agent` of `machine`: its latest page and its tree
-    /// read at once, then each event, in the view state's `conversation`.
+    /// read at once, then each event, in the view state's `conversation`. While its machine is off,
+    /// its page is what the phone holds of it, and what the user writes there waits.
     pub async fn follow(&self, machine: String, agent: String) -> Result<(), MobileError> {
-        self.inner.state().view.follow(&machine, &agent);
+        let linked = self.inner.is_linked(&machine);
+        let followed = self.inner.state().view.follows(&machine, &agent);
+        if linked || !followed {
+            self.inner.state().view.follow(&machine, &agent);
+        }
+        if !linked {
+            self.inner.note(Note::Changed);
+            return Ok(());
+        }
         let inner = self.inner.clone();
         self.inner
             .on(async move {
@@ -732,6 +741,9 @@ impl Core {
     /// anything is sent: 20 pictures, 5 MiB each, png, jpeg, gif or webp; and those on `files`,
     /// 20, 20 MiB each and 50 MiB together. The machine judges the quotes, as it does the window's.
     /// `seen` is the asks whose card was in sight as it was sent: it answers those (#2219).
+    ///
+    /// Whether its machine has it: one with no picture nor file waits for a machine that is off, or
+    /// does not answer, in the view's `messages` ([`Core::take_message_back`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn send(
         &self,
@@ -742,7 +754,7 @@ impl Core {
         files: Vec<AttachedFile>,
         quotes: Vec<Quote>,
         seen: Vec<u64>,
-    ) -> Result<(), MobileError> {
+    ) -> Result<bool, MobileError> {
         let words = json!({"agent": agent, "message": text, "seen": seen});
         self.message(machine, "agent.send", words, (pictures, files), quotes)
             .await
@@ -758,7 +770,7 @@ impl Core {
         pictures: Vec<Picture>,
         files: Vec<AttachedFile>,
         quotes: Vec<Quote>,
-    ) -> Result<(), MobileError> {
+    ) -> Result<bool, MobileError> {
         let words = json!({"bot": bot, "message": text});
         self.message(machine, "bot.send", words, (pictures, files), quotes)
             .await
@@ -795,7 +807,7 @@ impl Core {
         mut words: Value,
         (pictures, files): (Vec<Picture>, Vec<AttachedFile>),
         quotes: Vec<Quote>,
-    ) -> Result<(), MobileError> {
+    ) -> Result<bool, MobileError> {
         let text = words["message"].as_str().unwrap_or_default().to_owned();
         if pictures.len() > PICTURES_MOST {
             return Err(MobileError::new(format!(
@@ -861,9 +873,14 @@ impl Core {
         let inner = self.inner.clone();
         self.inner
             .on(async move {
-                inner
-                    .send_message(&machine, method, words, &pictures, &files)
-                    .await
+                if pictures.is_empty() && files.is_empty() {
+                    return inner.write_message(machine, method, words).await;
+                }
+                let whom = words["bot"].as_str().or(words["agent"].as_str());
+                let whom = whom.unwrap_or_default();
+                inner.after_waiting(&machine, whom).await?;
+                let sent = inner.send_message(&machine, method, words, &pictures, &files);
+                sent.await.map(|()| true)
             })
             .await
     }
@@ -1872,6 +1889,7 @@ async fn connect(inner: Arc<Inner>, listener: Arc<dyn Listener>) -> Result<(), M
         });
     }
     inner.note(Note::Changed);
+    inner.send_corrections();
     Ok(())
 }
 

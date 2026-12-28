@@ -451,8 +451,11 @@ impl Runner {
                             .is_some_and(|method| flottille_link::KEPT_WRITES.contains(&method));
                         let kept = writes && runner.keeps.load(Ordering::SeqCst);
                         let error = |(code, why): (String, String)| json!({"id": id, "error": {"code": code, "message": why}});
+                        // A message is known by its delivery alone.
+                        let message = request["signed"]["method"] == "agent.send"
+                            || request["signed"]["method"] == "bot.send";
                         let refused = match request["machine"] == runner.name.as_str() {
-                            true if kept => runner
+                            true if kept && !message => runner
                                 .serve_write(&request)
                                 .map_or_else(|| json!({"id": id, "result": {"mark": 3}}), error),
                             // One that has nothing of what it is about refuses it.
@@ -1891,6 +1894,14 @@ fn params_of(took: &Took) -> Value {
     serde_json::from_str(took.0["signed"]["params"].as_str().unwrap()).unwrap()
 }
 
+/// The message `took` is, without the delivery the phone names.
+fn written(took: &Took) -> Value {
+    let mut params = params_of(took);
+    let delivery = params.as_object_mut().unwrap().remove("delivery").unwrap();
+    assert!(delivery.as_str().unwrap().starts_with("user-"));
+    params
+}
+
 fn png() -> Vec<u8> {
     vec![0x89, b'P', b'N', b'G', 1, 2, 3]
 }
@@ -2166,7 +2177,7 @@ async fn a_quote_to_a_bot_of_a_machine_of_before_is_in_its_words() {
     let sent = place.runner.taken("bot.send");
     assert_eq!(sent.len(), 3);
     assert_eq!(
-        params_of(&sent[2]),
+        written(&sent[2]),
         json!({"bot": "b1", "message": "I agree with\n> Merged this morning.\n\nbut not yet"})
     );
     place.served.stop().await;
@@ -2406,7 +2417,7 @@ async fn the_window_s_limits_on_pictures_hold_before_anything_is_sent() {
         mime: mime.to_owned(),
         data: vec![7; size],
     };
-    let refused = |why: Result<(), MobileError>| why.unwrap_err().to_string();
+    let refused = |why: Result<bool, MobileError>| why.unwrap_err().to_string();
     assert!(refused(send("x", vec![picture("image/png", 1); 21]).await).contains("20"));
     assert!(
         refused(send("x", vec![picture("image/png", 5 * 1024 * 1024 + 1)]).await).contains("5 MiB")
@@ -3038,7 +3049,8 @@ async fn a_viewer_s_writes_are_refused_by_the_machine() {
                     vec![],
                     vec![],
                 )
-                .await,
+                .await
+                .map(drop),
         ),
         (
             "answer a question",
@@ -5673,7 +5685,7 @@ async fn a_message_from_the_phone_reaches_the_bot_and_its_reply_streams_in() {
         .await
         .unwrap();
     assert_eq!(
-        params_of(&place.runner.taken("bot.send")[0]),
+        written(&place.runner.taken("bot.send")[0]),
         json!({"bot": "b1", "message": "Ship the export"})
     );
     assert!(place.runner.taken("agent.send").is_empty());
@@ -7466,5 +7478,409 @@ async fn a_limit_near_is_closed_once() {
         .runner
         .emit("provider.limits_read", json!({"name": "claude"}));
     until(&again, "the next one", |view| bar(view).is_some()).await;
+    place.served.stop().await;
+}
+
+/// The user writes `text` to the session `a1` of the laptop.
+async fn write(phone: &Core, text: &str, quotes: Vec<Quote>) -> Result<bool, MobileError> {
+    phone
+        .send(
+            "laptop".to_owned(),
+            "a1".to_owned(),
+            text.to_owned(),
+            vec![],
+            vec![],
+            quotes,
+            vec![],
+        )
+        .await
+}
+
+/// The messages `runner` was brought for `machine`, each once however often it came: a session
+/// reads a delivery once.
+fn brought(runner: &Runner, machine: &str) -> Vec<String> {
+    let mut deliveries = Vec::new();
+    let mut found = Vec::new();
+    for method in ["agent.send", "bot.send"] {
+        for took in runner.taken(method) {
+            let params = params_of(&took);
+            if took.0["machine"] == machine && !deliveries.contains(&params["delivery"]) {
+                found.push(params["message"].as_str().unwrap().to_owned());
+                deliveries.push(params["delivery"].clone());
+            }
+        }
+    }
+    found
+}
+
+fn waiting_messages(phone: &Core) -> Vec<String> {
+    let messages = phone.view().messages.into_iter();
+    messages.map(|message| message.text).collect()
+}
+
+/// The laptop is off, the server on, which keeps what is written for it; the laptop holds the
+/// session `a1` and the bot Ada.
+async fn with_a_laptop_off(place: &Place) -> (Runner, Arc<Core>, Option<Members>) {
+    let laptop = place.runner("laptop", 2).await;
+    laptop.answer(
+        "agent.list",
+        json!({"agents": [{"id": "a1", "project": "app", "title": "Fix the login",
+            "parent": null, "state": "idle", "created_at": 5, "exchanged_at": 9}]}),
+    );
+    laptop.answer("bot.list", json!({"bots": [ada(false)]}));
+    for runner in [&laptop, &place.runner] {
+        runner.keeps.store(true, Ordering::SeqCst);
+    }
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "the laptop's session and bot", |view| {
+        !view.projects.is_empty() && !view.bots.is_empty()
+    })
+    .await;
+    laptop.watched().await;
+    let members = turned_off(&phone, &laptop).await;
+    (laptop, phone, members)
+}
+
+async fn back(phone: &Core, laptop: &Runner, members: Option<Members>) {
+    *laptop.members.lock().unwrap() = members;
+    until(phone, "the laptop back", |view| {
+        machine(view, "laptop").online
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_to_a_machine_that_is_off_waits_and_is_read_once_it_is_back() {
+    let place = Place::new().await;
+    let (laptop, phone, members) = with_a_laptop_off(&place).await;
+
+    assert!(!write(&phone, "Ship it.", vec![]).await.unwrap());
+
+    let shown = phone.view().messages;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        (shown[0].machine.as_str(), shown[0].agent.as_str()),
+        ("laptop", "a1")
+    );
+    assert_eq!(shown[0].text, "Ship it.");
+    // The machine that is on has it too, the very request, then the second after it.
+    eventually(|| brought(&place.runner, "laptop") == ["Ship it."]).await;
+    assert!(!write(&phone, "Then sleep.", vec![]).await.unwrap());
+    eventually(|| brought(&place.runner, "laptop") == ["Ship it.", "Then sleep."]).await;
+    assert_eq!(waiting_messages(&phone), ["Ship it.", "Then sleep."]);
+
+    back(&phone, &laptop, members).await;
+    // One written now goes after those that waited.
+    assert!(write(&phone, "Good night.", vec![]).await.unwrap());
+    assert_eq!(
+        brought(&laptop, "laptop"),
+        ["Ship it.", "Then sleep.", "Good night."]
+    );
+    assert_eq!(
+        laptop.taken("agent.send")[0].0,
+        place.runner.taken("agent.send")[0].0,
+        "the same request, whoever brings it"
+    );
+    assert!(phone.view().messages.is_empty());
+    assert!(phone.view().asides.is_empty());
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_to_a_bot_of_a_machine_that_is_off_waits_with_its_quotes() {
+    let place = Place::new().await;
+    let (laptop, phone, members) = with_a_laptop_off(&place).await;
+    let quote = Quote {
+        text: "Merged this morning.".to_owned(),
+        answer: String::new(),
+        agent: "b1".to_owned(),
+        seq: 4,
+    };
+    let sent = phone.send_bot(
+        "laptop".to_owned(),
+        "b1".to_owned(),
+        "I agree with [Quote 1]".to_owned(),
+        vec![],
+        vec![],
+        vec![quote],
+    );
+    assert!(!sent.await.unwrap());
+
+    let shown = phone.view().messages.remove(0);
+    assert_eq!(shown.agent, "b1");
+    let parts: Vec<(&str, u32, &str)> = (shown.parts.iter())
+        .map(|part| (part.words.as_str(), part.number, part.quote.as_str()))
+        .collect();
+    assert_eq!(
+        parts,
+        [("I agree with ", 0, ""), ("", 1, "Merged this morning.")]
+    );
+    back(&phone, &laptop, members).await;
+    eventually(|| !laptop.taken("bot.send").is_empty()).await;
+    assert_eq!(
+        params_of(&laptop.taken("bot.send")[0])["quotes"][0]["text"],
+        "Merged this morning."
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_waits_is_taken_back() {
+    let place = Place::new().await;
+    let (laptop, phone, members) = with_a_laptop_off(&place).await;
+    let quote = Quote {
+        text: "Merged this morning.".to_owned(),
+        answer: String::new(),
+        agent: "a1".to_owned(),
+        seq: 4,
+    };
+    write(&phone, "No: [Quote 1]", vec![quote.clone()])
+        .await
+        .unwrap();
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+    eventually(|| brought(&place.runner, "laptop").len() == 2).await;
+    let left = place.runner.taken("agent.send").remove(0).0;
+    place
+        .runner
+        .answer("remote.take_back", json!({"taken_back": true}));
+
+    let first = phone.view().messages[0].id;
+    let taken = phone.take_message_back(first).await.unwrap();
+
+    assert_eq!(taken.text, "No: [Quote 1]");
+    assert_eq!(taken.quotes, [quote]);
+    // From the machine it was left with too, by the number of its request.
+    let asked = place.runner.taken("remote.take_back");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        params_of(&asked[0]),
+        json!({"nonce": left["signed"]["nonce"]})
+    );
+    assert_eq!(waiting_messages(&phone), ["Ship it."]);
+    // It is not there after the app was killed either, and never sent.
+    drop(phone);
+    let phone = place.phone();
+    assert_eq!(waiting_messages(&phone), ["Ship it."]);
+    phone.connect(Arc::new(Taken::default())).await.unwrap();
+    back(&phone, &laptop, members).await;
+    eventually(|| phone.view().messages.is_empty()).await;
+    assert_eq!(brought(&laptop, "laptop"), ["Ship it."]);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_kept_by_a_machine_that_is_off_is_not_said_taken_back() {
+    let place = Place::new().await;
+    let (laptop, phone, members) = with_a_laptop_off(&place).await;
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+    eventually(|| !brought(&place.runner, "laptop").is_empty()).await;
+    let message = phone.view().messages[0].id;
+    let refused = async || {
+        let taken = phone.take_message_back(message).await;
+        taken.unwrap_err().to_string()
+    };
+
+    // It left that machine already; then one of before, which cannot give it back.
+    place
+        .runner
+        .answer("remote.take_back", json!({"taken_back": false}));
+    assert_eq!(
+        refused().await,
+        "Not taken back: it left server for laptop, which may have it"
+    );
+    place
+        .runner
+        .refuse_as("remote.take_back", "unknown-method", "unknown method");
+    assert!(refused().await.contains("may still be sent"));
+    turned_off(&phone, &place.runner).await;
+    assert_eq!(
+        refused().await,
+        "Not taken back: server keeps it too and is off, so it may still be sent"
+    );
+
+    // It waits as it did, and is sent.
+    assert_eq!(waiting_messages(&phone), ["Ship it."]);
+    back(&phone, &laptop, members).await;
+    eventually(|| brought(&laptop, "laptop") == ["Ship it."]).await;
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_whose_answer_is_lost_is_not_taken_back_and_is_brought_again() {
+    let place = Place::new().await;
+    let (laptop, phone, members) = with_a_laptop_off(&place).await;
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+    laptop.lost.lock().unwrap().push("agent.send".into());
+    back(&phone, &laptop, members).await;
+    eventually(|| !laptop.taken("agent.send").is_empty()).await;
+    let members = turned_off(&phone, &laptop).await;
+
+    let message = phone.view().messages[0].id;
+    let why = phone.take_message_back(message).await.unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        "Not taken back: it was sent to laptop, which may have it"
+    );
+
+    laptop.lost.lock().unwrap().clear();
+    back(&phone, &laptop, members).await;
+    until(&phone, "nothing waits", |view| view.messages.is_empty()).await;
+    assert!(laptop.taken("agent.send").len() > 1);
+    assert_eq!(brought(&laptop, "laptop"), ["Ship it."], "one delivery");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_waits_is_there_after_the_app_was_killed() {
+    let place = Place::new().await;
+    let (laptop, phone, members) = with_a_laptop_off(&place).await;
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+    let to_ada = phone.send_bot(
+        "laptop".to_owned(),
+        "b1".to_owned(),
+        "Watch it.".to_owned(),
+        vec![],
+        vec![],
+        vec![],
+    );
+    to_ada.await.unwrap();
+    drop(phone);
+
+    let phone = place.phone();
+    phone.connect(Arc::new(Taken::default())).await.unwrap();
+    until(&phone, "the server", |view| machine(view, "server").online).await;
+    // Its machine is off since before the app started: the rows are there to open its page.
+    let view = phone.view();
+    let row = &view.projects[0].sessions[0];
+    assert_eq!(view.projects[0].name, "app");
+    assert_eq!(
+        (row.agent.as_str(), row.title.as_str(), row.created),
+        ("a1", "Fix the login", 5)
+    );
+    assert_eq!(view.bots[0].name, "Ada");
+    assert_eq!(view.bots[0].state, "offline");
+    phone.follow("laptop".into(), "a1".into()).await.unwrap();
+    let view = phone.view();
+    let page = the_page(&view);
+    assert_eq!(page.title, "Fix the login");
+    assert!(!page.child && !page.ended && page.entries.is_empty());
+    assert_eq!(waiting_messages(&phone), ["Ship it.", "Watch it."]);
+
+    back(&phone, &laptop, members).await;
+    until(&phone, "nothing waits", |view| view.messages.is_empty()).await;
+    let mut brought = brought(&laptop, "laptop");
+    brought.sort();
+    assert_eq!(brought, ["Ship it.", "Watch it."]);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_refused_once_its_machine_is_back_is_said_with_its_words() {
+    let place = Place::new().await;
+    let (laptop, phone, members) = with_a_laptop_off(&place).await;
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+    laptop.refuse_as("agent.send", "not-found", "there is no agent a1");
+    back(&phone, &laptop, members).await;
+    let view = until(&phone, "its words are said", |view| !view.asides.is_empty()).await;
+    assert!(view.messages.is_empty());
+    assert!(view.said.is_empty(), "said once: {:?}", view.said);
+    let aside = &view.asides[0];
+    assert!(aside.message);
+    assert_eq!(
+        (
+            aside.title.as_str(),
+            aside.why.as_str(),
+            aside.words.as_str()
+        ),
+        (
+            "Fix the login",
+            "This session is no longer there.",
+            "Ship it."
+        )
+    );
+
+    // Refused as it is sent, it is back in its composer, and nowhere else.
+    laptop.refuse_as("agent.send", "refused", "agent a1 has ended");
+    let why = write(&phone, "And now?", vec![]).await.unwrap_err();
+    assert_eq!(why.to_string(), "agent a1 has ended");
+    assert_eq!(phone.view().asides.len(), 1);
+    assert!(phone.view().messages.is_empty());
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_waits_as_the_phone_leaves_its_hub_is_said_with_its_words() {
+    let place = Place::new().await;
+    let (_laptop, phone, _) = with_a_laptop_off(&place).await;
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+
+    phone.leave().await.unwrap();
+
+    let view = phone.view();
+    assert!(view.messages.is_empty());
+    assert_eq!(view.asides[0].words, "Ship it.");
+    assert!(view.asides[0].why.contains("removed from your hub"));
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_machine_is_off_for_thirty_days_is_said_not_sent() {
+    let place = Place::new().await;
+    let (laptop, phone, members) = with_a_laptop_off(&place).await;
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+    eventually(|| !brought(&place.runner, "laptop").is_empty()).await;
+    drop(phone);
+    // As if it had been signed a month ago.
+    let file = place.dir.path().join("phone/corrections.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let month = 30 * 24 * 60 * 60 * 1000 + 1_000;
+    kept["writes"][0]["request"]["signed"]["at"] = json!(now_millis() - month);
+    std::fs::write(&file, kept.to_string()).unwrap();
+
+    let phone = place.phone();
+    phone.connect(Arc::new(Taken::default())).await.unwrap();
+    let view = until(&phone, "it is said", |view| !view.asides.is_empty()).await;
+    assert!(view.messages.is_empty());
+    assert_eq!(
+        view.asides[0].why,
+        "laptop did not link to this phone for 30 days."
+    );
+    back(&phone, &laptop, members).await;
+    laptop.watched_after(1).await;
+    assert!(brought(&laptop, "laptop").is_empty());
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_with_a_picture_waits_for_no_machine_and_goes_after_those_that_do() {
+    let place = Place::new().await;
+    let (laptop, phone, members) = with_a_laptop_off(&place).await;
+    let pictured = async || {
+        let picture = Picture {
+            mime: "image/png".to_owned(),
+            data: png(),
+        };
+        phone
+            .send(
+                "laptop".to_owned(),
+                "a1".to_owned(),
+                "Look.".to_owned(),
+                vec![picture],
+                vec![],
+                vec![],
+                vec![],
+            )
+            .await
+    };
+    assert!(pictured().await.is_err());
+    assert!(phone.view().messages.is_empty());
+
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+    back(&phone, &laptop, members).await;
+    assert!(pictured().await.unwrap());
+    let sent: Vec<Value> = (laptop.taken("agent.send").iter())
+        .map(|took| params_of(took)["message"].clone())
+        .collect();
+    assert_eq!(sent, ["Ship it.", "Look."]);
     place.served.stop().await;
 }

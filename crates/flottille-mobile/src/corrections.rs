@@ -1,23 +1,25 @@
-//! What the user writes of the documents, until its machine has it (`docs/documents.md`, "On the
-//! phone"): a passage corrected, one both wrote chosen, a version put back. Each is in a file of the
+//! What the user writes, until its machine has it: in a document (`docs/documents.md`, "On the
+//! phone"), a passage corrected, one both wrote chosen, a version put back; and to a session or a
+//! bot, a message ([`crate::messages`]). Each is in a file of the
 //! core's own folder before anything is sent, so that an app killed loses nothing, and goes there
-//! signed once: the machine of the document knows a request it served already, whether this phone
-//! sends it again or another machine of the user's, which was given it while that one was off,
-//! brings it. Words that no machine takes are said, and shown until the user let them go.
+//! signed once: its machine knows a request it served already, whether this phone sends it again or
+//! another machine of the user's, which was given it while that one was off, brings it. Words that no machine takes are said, and shown until the user let them go.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use flottille_link::{PublicKey, Request};
 use flottille_protocol::document::{field, merge};
+use flottille_protocol::quote;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::MobileError;
 use crate::documents::DocumentText;
 use crate::keys::write_private;
+use crate::messages::MESSAGES;
 use crate::mobile::{Core, Inner, Note, State, TOO_BIG};
 
 /// What waits, and the words no machine took.
@@ -33,14 +35,17 @@ const UNREAD: &str = "refused: this request ";
 /// How many outcomes nobody asked for are remembered.
 const TOLD: usize = 64;
 
-/// Words the user wrote in a document that no machine took: shown until they let them go.
+/// Words the user wrote that no machine took: shown until they let them go.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct DocumentAside {
     pub id: u64,
-    /// The document's.
+    /// The document's, or whom the message is to.
     pub title: String,
     pub why: String,
     pub words: String,
+    /// A message, not words of a document.
+    #[serde(default)]
+    pub message: bool,
 }
 
 /// A passage corrected: what names the correction, 0 when it changed nothing, and the document with
@@ -62,25 +67,41 @@ pub enum DocumentSettled {
     Aside,
 }
 
-/// Something the user wrote in a document.
+/// Something the user wrote in a document, or a message.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Write {
-    id: u64,
-    /// The key of the document's machine: its name may be another's tomorrow.
-    key: String,
+    pub id: u64,
+    /// The key of its machine: the name may be another's tomorrow.
+    pub key: String,
     pub machine: String,
-    document: String,
+    /// What it is written in: the document, or the conversation (`messages::conversation`). What is
+    /// written in one goes in its order.
+    #[serde(rename = "document")]
+    pub of: String,
     title: String,
     method: String,
-    params: Value,
-    /// The passage as it was typed.
+    pub params: Value,
+    /// The passage as it was typed; the message, its quotes in its words.
     words: String,
     /// The request as it was signed, once it was sent.
     #[serde(default)]
-    request: Option<Value>,
-    /// The machine that keeps it too while the document's is off.
+    pub request: Option<Value>,
+    /// The machine that keeps it too while its own is off.
     #[serde(default)]
-    left_with: Option<String>,
+    pub left_with: Option<String>,
+    /// Those it was given to keep, whatever they answered but no: each may bring it.
+    #[serde(default)]
+    pub offered: Vec<String>,
+    /// It was sent to its machine, which may have it though nothing came back.
+    #[serde(default)]
+    pub tried: bool,
+    /// When it was written, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    at: u64,
+    /// The row of the session or the bot a message is to, for a phone started again while its
+    /// machine is off (`View::place`).
+    #[serde(default)]
+    pub place: Value,
     /// It could not be sent as it was written: it is a version of its own there.
     #[serde(default)]
     waited: bool,
@@ -100,7 +121,7 @@ struct Kept {
 
 /// What a machine made of what was written, for whoever waits to say it.
 #[derive(Clone, Debug)]
-enum Told {
+pub(crate) enum Told {
     Taken(Value),
     Refused { gone: bool, why: String },
 }
@@ -112,9 +133,9 @@ pub(crate) struct Corrections {
     told: BTreeMap<u64, Told>,
     /// The writes whose outcome a page waits to say itself.
     awaited: HashSet<u64>,
-    /// One machine is sent one write at a time, in their order.
-    turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
-    changed: tokio::sync::watch::Sender<u64>,
+    /// What is written in one document or one conversation goes one at a time, in its order.
+    turns: HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>,
+    pub(crate) changed: tokio::sync::watch::Sender<u64>,
 }
 
 impl Corrections {
@@ -136,7 +157,7 @@ impl Corrections {
             Ok(kept) => (kept, None),
             Err(why) => {
                 let _ = std::fs::rename(&file, folder.join("corrections.unread.json"));
-                let why = format!("what you corrected in your documents cannot be read: {why}");
+                let why = format!("what you wrote and was not sent cannot be read: {why}");
                 (Kept::default(), Some(why))
             }
         };
@@ -166,7 +187,7 @@ impl Corrections {
         self.kept.numbered
     }
 
-    fn write(&self, id: u64) -> Option<&Write> {
+    pub(crate) fn write(&self, id: u64) -> Option<&Write> {
         self.kept.writes.iter().find(|write| write.id == id)
     }
 
@@ -183,25 +204,55 @@ impl Corrections {
     }
 
     /// Changes `write` where it is kept, if it still is.
-    fn change(&mut self, id: u64, change: impl FnOnce(&mut Write)) -> Result<(), MobileError> {
+    pub(crate) fn change(
+        &mut self,
+        id: u64,
+        change: impl FnOnce(&mut Write),
+    ) -> Result<(), MobileError> {
         if let Some(write) = self.kept.writes.iter_mut().find(|write| write.id == id) {
             change(write);
         }
         self.save()
     }
 
-    /// The words of `write`, which waits no more, are shown to the user with `why`.
-    fn set_aside(&mut self, title: String, words: String, why: String) {
+    /// `write` waits no more: its words are shown to the user with `why`.
+    fn is_aside(&mut self, write: Write, why: String) {
+        let message = write.is_message();
+        self.set_aside(write.id, write.title, write.words, why, message);
+    }
+
+    /// `id` names what was written.
+    fn set_aside(&mut self, id: u64, title: String, words: String, why: String, message: bool) {
         if words.trim().is_empty() {
             return;
         }
-        let id = self.number();
         self.kept.asides.push(DocumentAside {
             id,
             title,
             why,
             words,
+            message,
         });
+    }
+
+    /// The message `id` is taken back: it is nowhere any more.
+    pub(crate) fn take_out(&mut self, id: u64) -> Result<Option<Write>, MobileError> {
+        let Some(at) = self.kept.writes.iter().position(|write| write.id == id) else {
+            return Ok(None);
+        };
+        let write = self.kept.writes.remove(at);
+        if let Err(error) = self.save() {
+            self.kept.writes.insert(at, write);
+            return Err(error);
+        }
+        Ok(Some(write))
+    }
+
+    /// The messages that wait, the first written first: not one whose page still waits to say what
+    /// becomes of it.
+    pub(crate) fn messages(&self) -> impl Iterator<Item = &Write> {
+        let writes = self.kept.writes.iter();
+        writes.filter(|write| write.is_message() && !self.awaited.contains(&write.id))
     }
 
     /// The write `id` waits no more: what there is to say of it, when no page waits to.
@@ -211,11 +262,15 @@ impl Corrections {
         let mut said = None;
         if let Told::Refused { gone, why } = &told {
             let why = match gone {
-                true => "This document was removed.".to_owned(),
+                true => write.removed().to_owned(),
                 false => format!("{} did not take it: {why}.", write.machine),
             };
-            said = write.not_made(&why).filter(|_| !self.awaited.contains(&id));
-            self.set_aside(write.title, write.words, why);
+            let awaited = self.awaited.contains(&id);
+            said = write.not_made(&why).filter(|_| !awaited);
+            // A message whose page waits for its answer is back in its composer.
+            if !(awaited && write.is_message()) {
+                self.is_aside(write, why);
+            }
         }
         self.told.insert(id, told);
         if self.told.len() > TOLD {
@@ -239,24 +294,47 @@ impl Corrections {
         machines: &[(String, PublicKey)],
         why: impl Fn(&str) -> String,
     ) -> Vec<String> {
-        let is_there = |write: &Write| {
+        let gone = |write: &Write| {
             let mut keys = machines
                 .iter()
                 .map(|(_, key)| crate::mobile::machine_id(key));
-            keys.any(|key| key == write.key)
+            !keys.any(|key| key == write.key)
         };
-        if self.kept.writes.iter().all(is_there) {
+        self.drop_all(gone, why)
+    }
+
+    /// Sets aside the messages their machine refuses from now on, for their age, whoever brings
+    /// them.
+    fn drop_old(&mut self, now: u64) {
+        let old = |write: &Write| write.is_message() && write.too_old(now);
+        self.drop_all(old, |machine| {
+            format!("{machine} did not link to this phone for 30 days.")
+        });
+    }
+
+    /// Those `goes` names wait no more, for `why`, which says it of a machine: what there is to say
+    /// of those with no words to show.
+    fn drop_all(
+        &mut self,
+        goes: impl Fn(&Write) -> bool,
+        why: impl Fn(&str) -> String,
+    ) -> Vec<String> {
+        if !self.kept.writes.iter().any(&goes) {
             return Vec::new();
         }
-        let (stay, gone) = std::mem::take(&mut self.kept.writes)
+        let (gone, stay) = std::mem::take(&mut self.kept.writes)
             .into_iter()
-            .partition(is_there);
+            .partition(goes);
         self.kept.writes = stay;
         let mut said = Vec::new();
+        let gone: Vec<Write> = gone;
         for write in gone {
-            let why = why(&write.machine);
+            let mut why = why(&write.machine);
+            if write.is_message() && write.tried {
+                why.push_str(" It may have been read all the same.");
+            }
             said.extend(write.not_made(&why));
-            self.set_aside(write.title, write.words, why);
+            self.is_aside(write, why);
         }
         let _ = self.save();
         self.said();
@@ -267,15 +345,15 @@ impl Corrections {
     fn waiting(&self, document: &str) -> Vec<Write> {
         let writes = self.kept.writes.iter();
         writes
-            .filter(|write| write.document == document)
+            .filter(|write| write.of == document)
             .cloned()
             .collect()
     }
 
-    /// Those that wait for the machine `key` did not go as they were written.
-    fn waited(&mut self, key: &str) {
+    /// What waits of `of` did not go as it was written.
+    fn waited(&mut self, of: &str) {
         let mut new = false;
-        for write in self.kept.writes.iter_mut().filter(|write| write.key == key) {
+        for write in self.kept.writes.iter_mut().filter(|write| write.of == of) {
             new |= !std::mem::replace(&mut write.waited, true);
         }
         if new {
@@ -285,6 +363,47 @@ impl Corrections {
 }
 
 impl Write {
+    pub(crate) fn is_message(&self) -> bool {
+        MESSAGES.contains(&self.method.as_str())
+    }
+
+    /// Its machine has no longer what it is written in.
+    fn removed(&self) -> &'static str {
+        match self.method.as_str() {
+            "agent.send" => "This session is no longer there.",
+            "bot.send" => "This bot was removed.",
+            _ => "This document was removed.",
+        }
+    }
+
+    /// Whether its machine refuses it at `now`, thirty days after it was signed.
+    fn too_old(&self, now: u64) -> bool {
+        let signed = self.request.as_ref();
+        let signed = signed.and_then(|request| request["signed"]["at"].as_u64());
+        let lasts = flottille_link::CLOSE_LASTS.as_millis() as u64;
+        signed.unwrap_or(self.at).saturating_add(lasts) < now
+    }
+
+    /// Its parameters for a machine of before that refused it for `why`, a field it does not know,
+    /// as from the window: the passages go in the words (`quotes`, #2428), and any message answers
+    /// what was in sight (`seen`, #2219).
+    fn plainer(&self, why: &str) -> Option<Value> {
+        let unknown = |field: &str| {
+            self.is_message()
+                && self.params.get(field).is_some()
+                && why.contains(&format!("unknown field `{field}`"))
+        };
+        let mut params = self.params.clone();
+        if unknown("quotes") {
+            quote::in_words(&mut params);
+        } else if unknown("seen") {
+            params.as_object_mut()?.remove("seen");
+        } else {
+            return None;
+        }
+        Some(params)
+    }
+
     /// What is said of one that is not made, for `why`; none when its words are shown.
     fn not_made(&self, why: &str) -> Option<String> {
         let title = &self.title;
@@ -294,7 +413,7 @@ impl Write {
                 "Version {} of “{title}” is not put back. {why}",
                 self.params["version"]
             ),
-            _ if self.words.trim().is_empty() => {
+            "document.edit" if self.words.trim().is_empty() => {
                 format!("The passage you took out of “{title}” is still there. {why}")
             }
             _ => return None,
@@ -324,7 +443,7 @@ pub(crate) fn with(both: merge::Both, writes: &[Write]) -> merge::Both {
 }
 
 /// What came back of a request.
-enum Answer {
+pub(crate) enum Answer {
     Done(Value),
     Refused {
         gone: bool,
@@ -335,9 +454,10 @@ enum Answer {
 }
 
 impl State {
-    /// The view shows the words no machine took.
-    pub(crate) fn show_asides(&mut self) {
+    /// The view shows the words no machine took, and the messages that wait.
+    pub(crate) fn show_kept(&mut self) {
         self.view.asides(self.corrections.asides());
+        self.show_messages();
     }
 
     /// The words for machines that are no longer the user's are set aside: all of them once this
@@ -357,7 +477,7 @@ impl State {
         for said in said {
             self.view.say(said);
         }
-        self.show_asides();
+        self.show_kept();
     }
 }
 
@@ -367,34 +487,41 @@ impl Inner {
         self.state().corrections.waiting(document)
     }
 
-    /// Sends what waits, each machine's on its own.
+    /// Sends what waits, that of each document and of each conversation on its own.
     pub(crate) fn send_corrections(self: &Arc<Self>) {
-        let mut keys: Vec<String> = {
-            let state = self.state();
+        let waiting: BTreeSet<(String, String)> = {
+            let mut state = self.state();
+            state.corrections.drop_old(crate::view::now_millis());
+            state.show_kept();
             let writes = state.corrections.kept.writes.iter();
-            writes.map(|write| write.key.clone()).collect()
+            writes
+                .map(|write| (write.key.clone(), write.of.clone()))
+                .collect()
         };
-        keys.sort();
-        keys.dedup();
-        for key in keys {
-            self.handle.spawn(self.clone().send_to(key));
+        for (key, of) in waiting {
+            self.handle.spawn(self.clone().send_to(key, of));
         }
     }
 
-    /// Sends what waits for the machine `key`, the first written first, while it answers; what it
-    /// cannot be sent now is left with another machine of the user's too.
-    async fn send_to(self: Arc<Self>, key: String) {
-        let turn = {
-            let turns = &mut self.state().corrections.turns;
-            turns.entry(key.clone()).or_default().clone()
-        };
+    /// The turn of what is written in `of`, for the machine `key`.
+    pub(crate) fn turn(&self, key: &str, of: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let turns = &mut self.state().corrections.turns;
+        let of = (key.to_owned(), of.to_owned());
+        turns.entry(of).or_default().clone()
+    }
+
+    /// Sends what waits of `of` to the machine `key`, the first written first, while it answers;
+    /// what it cannot be sent now is left with another machine of the user's too.
+    async fn send_to(self: Arc<Self>, key: String, of: String) {
+        let turn = self.turn(&key, &of);
         let _turn = turn.lock().await;
         let mut wait = AGAIN;
         loop {
             let (write, name) = {
                 let state = self.state();
                 let mut writes = state.corrections.kept.writes.iter();
-                let Some(write) = writes.find(|write| write.key == key).cloned() else {
+                let of = |write: &&Write| write.key == key && write.of == of;
+                let Some(write) = writes.find(of).cloned() else {
                     return;
                 };
                 let mut runners = Inner::runners(&state).into_iter();
@@ -406,8 +533,8 @@ impl Inner {
                 (write, name)
             };
             if !self.is_linked(&name) {
-                self.state().corrections.waited(&key);
-                self.leave_with_another(&key, &name).await;
+                self.state().corrections.waited(&of);
+                self.leave_with_another(&of, &name).await;
                 return;
             }
             match self.send_write(&write, &name).await {
@@ -417,7 +544,7 @@ impl Inner {
                 }
                 Answer::Nothing if !self.is_linked(&name) => {}
                 Answer::Nothing => {
-                    self.state().corrections.waited(&key);
+                    self.state().corrections.waited(&of);
                     tokio::time::sleep(wait).await;
                     wait = (wait * 2).min(LONGEST);
                 }
@@ -430,15 +557,44 @@ impl Inner {
         if let Some(said) = state.corrections.settle(write, told) {
             state.view.say(said);
         }
-        state.show_asides();
+        state.show_kept();
         drop(state);
         self.note(Note::Changed);
     }
 
+    /// `write` as `name` answers it; a machine of before is sent a message without what it does not
+    /// know.
+    async fn send_write(&self, write: &Write, name: &str) -> Answer {
+        let mut write = write.clone();
+        // Known as sent before it is: the app may be killed on the way.
+        if write.is_message() && !write.tried {
+            let mut state = self.state();
+            let kept = state
+                .corrections
+                .change(write.id, |write| write.tried = true);
+            if kept.is_err() {
+                return Answer::Nothing;
+            }
+        }
+        loop {
+            let answer = self.send_signed(&write, name).await;
+            let plainer = match &answer {
+                Answer::Refused { why, .. } => write.plainer(why),
+                _ => None,
+            };
+            let Some(params) = plainer else {
+                return answer;
+            };
+            write.params = params;
+            write.request = None;
+        }
+    }
+
     /// `write` as `name` answers it. One that was signed before is sent as it was: a machine that
     /// served it knows it, and answers what it did, a refusal too. A machine of before knows it not,
-    /// nor does any past its thirty days: signed again.
-    async fn send_write(&self, write: &Write, name: &str) -> Answer {
+    /// nor does any past its thirty days: signed again. A message is always known, by the delivery
+    /// it names.
+    async fn send_signed(&self, write: &Write, name: &str) -> Answer {
         let before = write.request.clone().filter(|_| write.machine == name);
         if let Some(request) = &before {
             let answer = self.answer_to(name, request).await;
@@ -450,12 +606,11 @@ impl Inner {
             Ok(request) => self.answer_to(name, &request).await,
             Err(answer) => return answer,
         };
+        let once = ["document.choose", "document.restore"].contains(&write.method.as_str());
         match answer {
             // Sent before, it may have been done: there is nothing to choose, or to put back, any
             // more.
-            Answer::Refused { .. } if before.is_some() && write.method != "document.edit" => {
-                Answer::Done(Value::Null)
-            }
+            Answer::Refused { .. } if before.is_some() && once => Answer::Done(Value::Null),
             answer => answer,
         }
     }
@@ -490,7 +645,7 @@ impl Inner {
     }
 
     /// What `machine` answers to the signed `request`.
-    async fn answer_to(&self, machine: &str, request: &Value) -> Answer {
+    pub(crate) async fn answer_to(&self, machine: &str, request: &Value) -> Answer {
         let Ok(link) = self.link_of(machine) else {
             return Answer::Nothing;
         };
@@ -513,34 +668,23 @@ impl Inner {
         }
     }
 
-    /// The machine `name`, of `key`, is off: what waits for it is left with another machine of the
+    /// The machine `name` is off: what waits for it of `of` is left with another machine of the
     /// user's that is linked and takes it, whose daemon keeps it as it keeps what is written there
     /// (`docs/remote.md`, "Machines are one"). It stays here until that machine itself has it. All
-    /// that waits of one document is left with one machine, in its order: two would bring the older
-    /// words last.
-    async fn leave_with_another(&self, key: &str, name: &str) {
-        let (others, mut documents) = {
+    /// that waits of one document, or of one conversation, is left with one machine, in its order:
+    /// two would bring the older words last.
+    async fn leave_with_another(&self, of: &str, name: &str) {
+        let (writes, others) = {
             let state = self.state();
             let runners = Inner::runners(&state).into_iter().map(|(other, _)| other);
-            let writes = state.corrections.kept.writes.iter();
-            let documents = writes.filter(|write| write.key == key);
-            (
-                runners.filter(|other| other != name).collect::<Vec<_>>(),
-                documents
-                    .map(|write| write.document.clone())
-                    .collect::<Vec<_>>(),
-            )
+            let others: Vec<String> = runners.filter(|other| other != name).collect();
+            (state.corrections.waiting(of), others)
         };
-        let mut seen = HashSet::new();
-        documents.retain(|document| seen.insert(document.clone()));
-        for document in documents {
-            self.leave_document(&document, name, &others).await;
-        }
-    }
-
-    async fn leave_document(&self, document: &str, name: &str, others: &[String]) {
-        let writes = self.writes_of(document);
-        let mut with = writes.iter().find_map(|write| write.left_with.clone());
+        // One whose answer was lost may have it.
+        let mut with = writes.iter().find_map(|write| {
+            let offered = write.offered.last();
+            write.left_with.as_ref().or(offered).cloned()
+        });
         for write in writes.iter().filter(|write| write.left_with.is_none()) {
             let request = match &write.request {
                 Some(request) if write.machine == name => request.clone(),
@@ -551,12 +695,20 @@ impl Inner {
             };
             let to = match &with {
                 Some(with) => std::slice::from_ref(with),
-                None => others,
+                None => others.as_slice(),
             };
             let mut left = None;
             for other in to {
                 if !self.is_linked(other) {
                     continue;
+                }
+                let kept = self.state().corrections.change(write.id, |write| {
+                    if !write.offered.contains(other) {
+                        write.offered.push(other.clone());
+                    }
+                });
+                if kept.is_err() {
+                    return;
                 }
                 match self.answer_to(other, &request).await {
                     Answer::Done(answer) if answer["waits"].is_string() => {
@@ -574,7 +726,13 @@ impl Inner {
                     // It may have it, its answer lost: no other is given what follows.
                     Answer::Nothing => return,
                     // One of before, or one that does not have what it is about: the next.
-                    Answer::Refused { .. } => continue,
+                    Answer::Refused { .. } => {
+                        let mut state = self.state();
+                        let _ = state.corrections.change(write.id, |write| {
+                            write.offered.retain(|offered| offered != other);
+                        });
+                        continue;
+                    }
                 }
                 break;
             }
@@ -586,14 +744,15 @@ impl Inner {
         }
     }
 
-    /// Keeps what the user wrote with `method` of the document, not sent yet: what names it.
-    fn write_in(
+    /// Keeps what the user wrote with `method` in `of`, not sent yet: what names it.
+    pub(crate) fn write_in(
         &self,
         machine: String,
-        (document, title): (String, String),
+        (of, title): (String, String),
         method: &str,
         params: Value,
         words: String,
+        place: Value,
     ) -> Result<u64, MobileError> {
         let mut state = self.state();
         let mut runners = Inner::runners(&state).into_iter();
@@ -601,7 +760,7 @@ impl Inner {
             MobileError::new(format!("{machine} is no longer one of your machines"))
         })?;
         let title = match title.is_empty() {
-            true => state.view.document_title(&machine, &document),
+            true => state.view.document_title(&machine, &of),
             false => title,
         };
         // Its page says what becomes of it, until it no longer waits to (`told_of`).
@@ -609,13 +768,17 @@ impl Inner {
             id: 0,
             key: crate::mobile::machine_id(&key),
             machine,
-            document,
+            of,
             title,
             method: method.to_owned(),
             params,
             words,
             request: None,
             left_with: None,
+            offered: Vec::new(),
+            tried: false,
+            at: crate::view::now_millis(),
+            place,
             waited: false,
         })?;
         state.corrections.awaited.insert(kept);
@@ -624,12 +787,16 @@ impl Inner {
 
     /// What its machine made of the write `id`; none when it does not answer for now: what comes of
     /// it later is said by the core.
-    async fn told_of(&self, id: u64) -> Option<Told> {
+    pub(crate) async fn told_of(&self, id: u64) -> Option<Told> {
         let told = self.wait_for(id).await;
         let mut state = self.state();
         state.corrections.awaited.remove(&id);
         // It may have come since it was looked at.
-        told.or_else(|| state.corrections.told.remove(&id))
+        let told = told.or_else(|| state.corrections.told.remove(&id));
+        state.show_kept();
+        drop(state);
+        self.note(Note::Changed);
+        told
     }
 
     async fn wait_for(&self, id: u64) -> Option<Told> {
@@ -691,7 +858,7 @@ impl Core {
             let mut state = inner.state();
             change(&mut state.corrections);
             let kept = state.corrections.save();
-            state.show_asides();
+            state.show_kept();
             drop(state);
             inner.note(Note::Changed);
             kept
@@ -731,6 +898,7 @@ impl Core {
                         "document.edit",
                         json!({"document": document, "from": from, "text": text}),
                         words,
+                        Value::Null,
                     )?,
                 };
                 let shown = inner.state().view.document_shown(&machine, &document);
@@ -800,8 +968,8 @@ impl Core {
             .on(async move {
                 let params = json!({"document": document, "choice": choice, "take": take});
                 let of = (document, String::new());
-                let write =
-                    inner.write_in(machine, of, "document.choose", params, String::new())?;
+                let (none, method) = (String::new(), "document.choose");
+                let write = inner.write_in(machine, of, method, params, none, Value::Null)?;
                 inner.send_corrections();
                 Ok(inner.made(write).await?.is_some())
             })
@@ -821,8 +989,8 @@ impl Core {
             .on(async move {
                 let params = json!({"document": document, "version": number});
                 let of = (document, String::new());
-                let write =
-                    inner.write_in(machine, of, "document.restore", params, String::new())?;
+                let (none, method) = (String::new(), "document.restore");
+                let write = inner.write_in(machine, of, method, params, none, Value::Null)?;
                 inner.send_corrections();
                 let made = inner.made(write).await?;
                 Ok(made.map(|made| {
@@ -841,8 +1009,11 @@ impl Core {
         words: String,
         why: String,
     ) -> Result<(), MobileError> {
-        self.asides(move |all| all.set_aside(title, words, why))
-            .await
+        self.asides(move |all| {
+            let id = all.number();
+            all.set_aside(id, title, words, why, false);
+        })
+        .await
     }
 
     /// The user let the words `aside` go.

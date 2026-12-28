@@ -23,6 +23,7 @@ mod keys;
 mod limits;
 mod link;
 mod listens;
+mod messages;
 mod mobile;
 mod panic;
 mod start;
@@ -44,6 +45,7 @@ pub use limits::{
     limits_said,
 };
 pub use listens::{ListenHeard, ListenSaid, ListenView, NoteWords, listen_said};
+pub use messages::{MessageTakenBack, MessageWaiting};
 pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};
 pub use panic::{PANIC_FILE, keep_panics, last_panic};
 pub use start::{StartAgent, StartChoices, StartLimit, StartPlace, StartRepository};
@@ -166,6 +168,12 @@ pub fn limit_said(
         Some(says) => format!("{said} · {says}"),
         None => said,
     }
+}
+
+/// What a message says while its machine is off, for `why`: the window's words.
+#[uniffi::export]
+pub fn waits_said(why: String) -> String {
+    flottille_protocol::words::waits_for_machine(&why)
 }
 
 /// The time over a message a bot told, said at `at`, read at `now`: the window's words.
