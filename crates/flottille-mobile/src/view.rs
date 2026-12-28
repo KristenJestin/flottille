@@ -18,6 +18,7 @@ use flottille_protocol::prompt::{is_replay, same_message, sections};
 use flottille_protocol::quote;
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
+use flottille_protocol::usage_limits;
 use flottille_protocol::words::{self, THE_CONVERSATION, announced_by, woken_by};
 use flottille_protocol::work::{self, Row};
 
@@ -2509,6 +2510,33 @@ fn entries<'a>(
             limited(&mut entries, event, &refusal);
             continue;
         }
+        // The work of a session at its limit went on in another, or it goes on with one's.
+        let went = match event["name"].as_str() {
+            Some("agent.went_on") => Some(usage_limits::went_on(&text(&data["on"]))),
+            Some("agent.went_on_from") => Some(usage_limits::went_on_from(data["summary"] == true)),
+            _ => None,
+        };
+        if let Some(words) = went {
+            let said = words.concat();
+            entries.push(Entry {
+                seq: event["seq"].as_u64().unwrap_or_default(),
+                kind: "delivery".into(),
+                text: said.clone(),
+                images: Vec::new(),
+                link: String::new(),
+                delivery: "goes on".into(),
+                summary: said.trim_start_matches("Goes on ").to_owned(),
+                files: Vec::new(),
+                task: 0,
+                work: false,
+                led_to: 0,
+                at: event["at"].as_u64().unwrap_or_default(),
+                given: Vec::new(),
+                parts: Vec::new(),
+                limit: None,
+            });
+            continue;
+        }
         // One that waited for another machine left.
         if event["name"] == talk::SETTLED {
             if let Some((at, talk)) = talks.get_mut(talk::exchange(data)) {
@@ -2672,6 +2700,10 @@ fn limited(entries: &mut Vec<Entry>, event: &Value, refusal: &str) {
     let data = &event["data"];
     let at = event["at"].as_u64().unwrap_or_default();
     let last = entries.iter().rposition(|entry| entry.limit.is_some());
+    // It is not over: the next line says where the work went.
+    if data["why"] == "went on elsewhere" {
+        return;
+    }
     if data["limited"] != true {
         let last = last.and_then(|last| entries[last].limit.as_mut());
         if let Some(limit) = last.filter(|limit| limit.ended.is_none()) {
