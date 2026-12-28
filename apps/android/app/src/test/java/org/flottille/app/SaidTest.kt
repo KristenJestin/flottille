@@ -1,9 +1,11 @@
 package org.flottille.app
 
 import android.graphics.Bitmap
+import android.provider.Settings
 import android.view.View
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.test.filterToOne
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -27,7 +29,11 @@ import org.flottille.core.Blocked
 import org.flottille.core.Bot
 import org.flottille.core.BotSettings
 import org.flottille.core.Conversation
+import org.flottille.core.Document
+import org.flottille.core.DocumentPassage
+import org.flottille.core.DocumentText
 import org.flottille.core.Entry
+import org.flottille.core.KnownDocument
 import org.flottille.core.ListedProject
 import org.flottille.core.Loss
 import org.flottille.core.Machine
@@ -44,6 +50,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -322,6 +329,94 @@ class SaidTest {
     fun a_shared_picture_s_banner_waits_its_turn() {
         start(phone(), shared = listOf(Picture("image/png", ByteArray(4), "map.png")))
         rule.assertSaid("Pick a session for the picture", LiveRegionMode.Polite)
+        later()
+    }
+
+    /** A document of a closed session, and what it says. */
+    private fun withDocument(): FakePhone {
+        val phone = phone()
+        phone.closed["app"] = listOf(KnownDocument("server", "gone", "Plan · Fix the login", Document("d1", "The week", "Plan", 1, byUser = false, at = since)))
+        phone.documents["d1"] = DocumentText(
+            "The week", "The agent", 1, byUser = false, at = since, text = "Eleven merged.\n",
+            passages = listOf(DocumentPassage("text", markdown = "Eleven merged.", corrected = true, written = "Eleven merged.")),
+        )
+        phone.state.value = phone.state.value.let { it.copy(projects = it.projects.map { one -> one.copy(documents = 1) }) }
+        return phone
+    }
+
+    @Test
+    fun a_search_that_finds_nothing_is_said_once() {
+        val nothing = "Nothing matches what is typed."
+        start(phone(), nothing)
+        tap("tab:sessions")
+        listOf("nowhere", "nowhere else").forEach {
+            rule.onNodeWithTag("search").performTextReplacement(it)
+            rule.waitForIdle()
+        }
+        rule.assertSaid(nothing, LiveRegionMode.Polite)
+        later()
+        assertEquals(listOf(nothing), heard)
+    }
+
+    @Test
+    fun why_a_document_cannot_be_removed_is_said_with_its_confirmation() {
+        val phone = withDocument()
+        val off = "server is offline since 09:14: it is removed there."
+        start(phone, off)
+        machine(phone, MachineState.Offline)
+        tap("tab:sessions")
+        tap("documents:app")
+        tap("closed-document:server:d1")
+        rule.assertSaid(null, LiveRegionMode.Polite)
+        tap("document-more")
+        tap("document-remove")
+        rule.assertSaid(off, LiveRegionMode.Polite)
+        later()
+        assertEquals(listOf(off), heard)
+    }
+
+    @Test
+    fun a_correction_saved_is_said() {
+        val phone = withDocument()
+        val settling = CompletableDeferred<Unit>()
+        phone.settling = settling
+        start(phone, "Saving…", "Saved")
+        tap("tab:sessions")
+        tap("documents:app")
+        tap("closed-document:server:d1")
+        rule.onAllNodesWithTag("passage").filterToOne(hasText("Eleven merged.")).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("passage-field").performTextReplacement("Twelve merged.")
+        tap("correct-done")
+        rule.assertSaid("Saving…", LiveRegionMode.Polite)
+        rule.runOnIdle { settling.complete(Unit) }
+        rule.waitForIdle()
+        rule.assertSaid("Saved", LiveRegionMode.Polite)
+        later()
+        assertEquals(listOf("Saving…", "Saved"), heard)
+    }
+
+    @Test
+    fun a_usage_limit_and_what_is_chosen_for_it_are_said() {
+        Settings.System.putString(RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "24")
+        val reset = Instant.parse("2026-12-31T13:00:00Z").toEpochMilli()
+        fun wait(resume: Boolean) = """{"reset_at":$reset,"resume":$resume,"limited_at":1,"limit":"Weekly","account":"Claude","waiting":0,"tries":true}"""
+        fun bar(resume: Boolean) = wait(resume).let { """{"wait":$it,"kept":$it,"ran":false}""" }
+        val phone = phone()
+        start(phone, "limit", open = "a1")
+        // Near it, a figure to read.
+        change(phone) { it.copy(conversation = it.conversation?.copy(limit = """{"near":{"limit":"Weekly","used":92,"reset_at":$reset,"account":"Claude"},"ran":false}""")) }
+        rule.onNodeWithTag("limit-bar", useUnmergedTree = true).assertExists()
+        rule.assertSaid(null, LiveRegionMode.Polite)
+
+        change(phone) { it.copy(conversation = it.conversation?.copy(limit = bar(resume = true))) }
+        val reached = "Usage limit reached · Weekly · resumes Thursday 31 December, 13:00"
+        rule.assertSaid(reached, LiveRegionMode.Polite)
+        later()
+        phone.nextLimits.add(bar(resume = false))
+        rule.onNodeWithTag("limit-act", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+        rule.assertSaid("Usage limit reached · Weekly · resets Thursday 31 December, 13:00", LiveRegionMode.Polite)
         later()
     }
 

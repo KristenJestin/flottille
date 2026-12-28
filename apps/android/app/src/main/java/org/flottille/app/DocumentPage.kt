@@ -73,11 +73,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -114,6 +112,7 @@ import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Palette
 import org.flottille.app.ui.RowType
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
@@ -335,6 +334,7 @@ internal fun DocumentPage(
             saying = null
         }
     }
+    Said(saying, atOnce = false)
     var keeping by remember(document) { mutableStateOf(false) }
     val answers by rememberUpdatedState(online)
     fun type(words: TextFieldValue) {
@@ -481,7 +481,7 @@ internal fun DocumentPage(
                 Box(Modifier.weight(1f).padding(horizontal = Space.Xs), contentAlignment = Alignment.CenterEnd) {
                     Crossfade(saying, animationSpec = Motion.spec(Motion.PANEL), label = "document saved") { said ->
                         if (said != null) {
-                            Label(said, Modifier.testTag("document-saved").semantics { liveRegion = LiveRegionMode.Polite }, style = Type.Label, color = palette.mute)
+                            Label(said, Modifier.testTag("document-saved"), style = Type.Label, color = palette.mute)
                         }
                     }
                 }
@@ -569,6 +569,8 @@ private fun Hair() = Box(Modifier.fillMaxWidth().height(1.dp).background(LocalPa
 /** The window's confirmation, word for word. Its machine removes it: off, it says so, and the button does nothing. */
 @Composable
 private fun DocumentRemoval(visible: Boolean, read: DocumentText?, off: String?, onCancel: () -> Unit, onRemove: () -> Unit) {
+    val refused = off?.let { "$it: it is removed there." }
+    Said(refused.takeIf { visible }, atOnce = false)
     val goes = if ((read?.version ?: 0) > 1) "Its text and all its versions go" else "Its text goes"
     Confirm(
         visible = visible,
@@ -579,8 +581,8 @@ private fun DocumentRemoval(visible: Boolean, read: DocumentText?, off: String?,
         onCancel = onCancel,
         enabled = off == null,
     ) {
-        Unfolding(off) {
-            Label("$it: it is removed there.", Modifier.testTag("document-remove-off").semantics { liveRegion = LiveRegionMode.Polite }, color = LocalPalette.current.fail)
+        Unfolding(refused) {
+            Label(it, Modifier.testTag("document-remove-off"), color = LocalPalette.current.fail)
         }
     }
 }

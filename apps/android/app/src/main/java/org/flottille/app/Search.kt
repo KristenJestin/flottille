@@ -32,10 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -52,6 +50,7 @@ import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.Found
@@ -111,6 +110,8 @@ private sealed interface ResultLine {
     }
 }
 
+private const val NOTHING = "Nothing matches what is typed."
+
 /**
  * What [query] finds, as the window's Ctrl K lists it: the documents, the sessions, the bots, each
  * under its heading, what was typed marked in the titles. The core finds and orders; a result that
@@ -124,11 +125,12 @@ internal fun SearchResults(phone: Phone, view: PhoneView, query: String, now: ()
     val lines = remember(found) {
         found.groupBy { it.group }.flatMap { (group, its) -> listOf<ResultLine>(ResultLine.Heading(group)) + its.map { ResultLine.Result(it) } }
     }
+    Said(NOTHING.takeIf { found.isEmpty() }, atOnce = false)
     Box(Modifier.fillMaxSize()) {
         Folding(found.isEmpty()) {
             Label(
-                "Nothing matches what is typed.",
-                Modifier.padding(horizontal = Space.Lg, vertical = Space.Md).testTag("search-nothing").semantics { liveRegion = LiveRegionMode.Polite },
+                NOTHING,
+                Modifier.padding(horizontal = Space.Lg, vertical = Space.Md).testTag("search-nothing"),
                 color = palette.mute,
             )
         }

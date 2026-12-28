@@ -2257,7 +2257,9 @@ recreated.
   success after it. It says its words once, and nothing as the toast moves or folds away.
   **What a card or a form refuses is said the same way** (#2601, `Said`): at once, once, by the app's one
   region, and by no toast too. A machine that goes while a session is being started, a warning and the
-  banner of a shared picture wait their turn; what moves often (`Working`, how many wait for the user,
+  banner of a shared picture wait their turn, and so does what comes of what the user does with no toast:
+  a search that finds nothing, a correction saved, why a document cannot be removed, a usage limit and
+  what they choose for it (near the limit, nothing); what moves often (`Working`, how many wait for the user,
   whom a session waits for, `Offline since`, `Reconnecting to your hub…`) is not said.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.

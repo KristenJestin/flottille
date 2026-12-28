@@ -40,9 +40,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -66,6 +64,7 @@ import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.LimitAct
@@ -135,6 +134,8 @@ internal fun LimitBar(
     val said = remember(limit, whom, dayOf(now, zone), zone, twelve) { limit?.let { phone.limitBarSaid(it, whom, now, zone, twelve) } }
     var last by remember(key) { mutableStateOf(said) }
     if (said != null) last = said
+    // Near the limit, a figure that asks nothing: read in its place.
+    Said(said?.takeIf { it.act != LimitAct.Close }?.words, atOnce = false)
     // A lambda, never a reference to a function: one is the same whatever it holds, and [Bar] would keep the first.
     val act: (LimitAct) -> Unit = { act ->
         when {
@@ -241,7 +242,6 @@ private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit)
                     bar.title to bar.detail,
                     Modifier.fillMaxWidth().testTag("limit-said").semantics(mergeDescendants = true) {
                         contentDescription = bar.words
-                        liveRegion = LiveRegionMode.Polite
                     },
                     animationSpec = Motion.spec(Motion.HOVER),
                     label = "limit words",
