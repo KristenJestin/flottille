@@ -504,10 +504,20 @@ fn the_bar_of_a_limited_bot_leads_to_its_account(cx: &mut TestAppContext) {
         there
     });
     cx.update(|window, cx| window.click("limit-account", cx));
-    until(&shell, cx, "its settings, on its account", |cx| {
-        visible(cx, "bot-settings-account")
+    until(&shell, cx, "its settings", |cx| {
+        present(cx, "bot-settings-account")
     });
     settle(cx);
+    let (title, field, save) = cx.update(|window, _| {
+        let bounds = |id: &'static str| window.find(id).bounds();
+        (
+            bounds("bot-settings-models-section-title"),
+            bounds("bot-settings-account"),
+            bounds("bot-settings-save"),
+        )
+    });
+    assert!(title.top() > px(0.), "in sight: {title:?}");
+    assert!(field.bottom() < save.top(), "in sight: {field:?}, {save:?}");
     cx.update(|window, cx| window.click("bot-settings-account", cx));
     settle(cx);
     cx.update(|window, cx| window.click("bot-settings-account-work", cx));

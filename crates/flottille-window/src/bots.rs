@@ -3021,19 +3021,8 @@ impl BotSettings {
         self.stale_days = bot.stale_days;
         self.ceiling = bot.ceiling;
         self.account = bot.account.clone();
-        let leads = self.leads_to_account.take();
-        if leads.as_ref() == Some(&bot.id) && !bot.accounts.is_empty() {
-            // Where it is is known once the dialog was drawn.
-            let (at, this) = (self.account_at.clone(), cx.entity().downgrade());
-            window.on_next_frame(move |window, _| {
-                window.on_next_frame(move |window, cx| {
-                    at.scroll_to(window, cx);
-                    window.on_next_frame(move |_, cx| {
-                        this.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                });
-            });
-        }
+        let leads = self.leads_to_account.take().as_ref() == Some(&bot.id);
+        let leads = leads && !bot.accounts.is_empty();
         self.apart = bot.apart;
         self.scope_all = bot.scope.is_none();
         self.scope = bot.scope.clone().unwrap_or_default();
@@ -3048,6 +3037,19 @@ impl BotSettings {
         self.form.open(());
         self.removing = false;
         self.opens(cx);
+        self.account_at = ScrollAnchor::for_handle(self.maker.scroll.clone());
+        if leads {
+            // Where it is is known once the dialog was drawn.
+            let (at, this) = (self.account_at.clone(), cx.entity().downgrade());
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    at.scroll_to(window, cx);
+                    window.on_next_frame(move |_, cx| {
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                });
+            });
+        }
         cx.notify();
     }
 
