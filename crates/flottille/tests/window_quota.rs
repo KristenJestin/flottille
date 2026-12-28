@@ -803,6 +803,11 @@ fn changed(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Option<Str
     })
 }
 
+/// What the rail says of the account the session runs on.
+fn account_said(cx: &mut VisualTestContext) -> Option<String> {
+    label(cx, "rail-line-account")
+}
+
 fn runs_on(user: &User, id: &str, account: &str) -> bool {
     let shown = user.call("agent.show", json!({"agent": id})).unwrap();
     let agent = &shown["agent"];
@@ -848,11 +853,9 @@ fn the_bar_s_menu_has_the_session_go_on_on_another_account(cx: &mut TestAppConte
         !present(cx, "limit-bar")
     });
     // Its page says where it runs.
-    let row = label(cx, &format!("rail-row-{id}"));
-    let runs = page.read_with(cx, |page, _| {
-        flottille_window::session::root_runs_on(&Default::default(), &page.tree()[0])
+    until(&shell, cx, "its account", |cx| {
+        account_said(cx).is_some_and(|said| said.ends_with("Claude · home"))
     });
-    assert!(runs.ends_with(" · home"), "{runs}, {row:?}");
     settle(cx);
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
@@ -877,12 +880,17 @@ fn a_session_s_own_menu_changes_its_account_with_its_next_turn(cx: &mut TestAppC
     cx.update(|window, cx| window.click(entry, cx));
 
     until(&shell, cx, "its page says where it goes", |cx| {
-        let tree = page.read_with(cx, |page, _| page.tree().to_vec());
-        let runs = flottille_window::session::root_runs_on(&Default::default(), &tree[0]);
-        runs.ends_with(" · Claude · home with its next turn")
+        account_said(cx).is_some_and(|said| said.ends_with("Claude · home with its next turn"))
     });
     assert_eq!(changed(&page, cx), None, "not yet");
     // Its row's menu gives the change up, and offers it again.
+    let goes = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            let places = &s.snapshot().session(&id).unwrap().places;
+            places.iter().any(|place| place.next)
+        })
+    };
+    until(&shell, cx, "its row knows", goes);
     settle(cx);
     let row = |entry: &str| format!("session-{id}-continue-claude-{entry}");
     let open = |cx: &mut VisualTestContext| {
@@ -895,12 +903,7 @@ fn a_session_s_own_menu_changes_its_account_with_its_next_turn(cx: &mut TestAppC
     assert!(!present(cx, &row("home")));
     settle(cx);
     cx.update(|window, cx| window.click(row("Default"), cx));
-    until(&shell, cx, "it stays", |cx| {
-        shell.read_with(cx, |s, _| {
-            let places = &s.snapshot().session(&id).unwrap().places;
-            places.iter().all(|place| !place.next)
-        })
-    });
+    until(&shell, cx, "it stays", |cx| !goes(cx));
     settle(cx);
     open(cx);
     until(&shell, cx, "it is offered again", |cx| {

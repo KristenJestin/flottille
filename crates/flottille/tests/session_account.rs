@@ -805,8 +805,8 @@ fn a_daemon_stopped_while_the_summary_is_written_goes_on_there_once() {
     assert_eq!(show(&user, &id)["account"], "home", "chosen");
     assert!(show(&user, &id)["quota"].is_object(), "and it waits still");
 
-    std::fs::write(user.path("fake-opencode/release"), "").unwrap();
     assert!(user.run(&["daemon", "stop"]).status.success());
+    std::fs::write(user.path("fake-opencode/release"), "").unwrap();
     user.status();
 
     on(&user, &id, "home");

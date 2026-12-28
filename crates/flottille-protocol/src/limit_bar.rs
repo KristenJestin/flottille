@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn a_session_that_goes_on_elsewhere_says_so_until_it_is_there() {
-        let going = "Usage limit reached · continuing on Claude · home…";
+        let going = "Usage limit reached · Weekly · continuing on Claude · home…";
         let mut bar = at(Some(NOW + 60_000));
         assert!(bar.go_on("Claude · home"));
         assert!(!bar.go_on("Codex"), "one at a time");

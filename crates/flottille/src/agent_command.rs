@@ -1262,7 +1262,7 @@ fn show_text(shown: &Value) -> String {
             account => format!(" --account \"{account}\""),
         };
         out.push_str(&format!(
-            "  can go on on {} ({}): flottille agent account {} --provider {}{account}\n",
+            "  can continue on {} ({}): flottille agent account {} --provider {}{account}\n",
             place.title,
             match place.used {
                 Some(used) => format!("{used}% used"),

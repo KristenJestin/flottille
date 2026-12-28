@@ -339,7 +339,7 @@ impl Wait {
 
     /// The detail while its new session is prepared `there`.
     pub fn going_on(&self, there: &str) -> String {
-        format!("continuing on {there}…")
+        self.named(format!("continuing on {there}…"))
     }
 
     fn named(&self, when: String) -> String {

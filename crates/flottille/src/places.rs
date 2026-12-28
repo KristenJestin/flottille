@@ -175,14 +175,14 @@ pub fn call(daemon: &Arc<Daemon>, params: Value) -> Result<Value, Failure> {
     let refused = |why: String| {
         let can = match can.is_empty() {
             true => "nothing else can run it now".to_owned(),
-            false => format!("it can go on on {}", can.join(", ")),
+            false => format!("it can continue on {}", can.join(", ")),
         };
         Err(Failure::refused(format!("agent {} {why}: {can}", agent.id)))
     };
     // An account is named, never taken: a provider that has several says which.
     if asked.account.is_none() && WITH_ACCOUNTS.contains(&asked.provider.as_str()) {
         return refused(format!(
-            "goes on on an account of {} you name",
+            "continues on an account of {} you name",
             asked.provider
         ));
     }
@@ -196,7 +196,7 @@ pub fn call(daemon: &Arc<Daemon>, params: Value) -> Result<Value, Failure> {
         Some(place) if place["runs"] == true => return refused(format!("runs on {on} already")),
         Some(_) => {
             return refused(format!(
-                "cannot go on on {on}, whose usage limit is reached"
+                "cannot continue on {on}, whose usage limit is reached"
             ));
         }
         None => return refused(format!("cannot run on {on} here")),

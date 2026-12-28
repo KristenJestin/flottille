@@ -13374,6 +13374,8 @@ pub struct SessionRail {
     /// Where the session may run, and whether it waits at its usage limit, for the agent's menu.
     places: Vec<Room>,
     waits: bool,
+    /// That menu is still to be made again: it was open.
+    menu_waits: bool,
     /// "Remove workspace…" was chosen: the confirmation is open.
     confirming: bool,
     /// Its teardown steps' boxes, in order, set to their defaults when it opens.
@@ -13442,6 +13444,7 @@ impl SessionRail {
             pinned: false,
             places: Vec::new(),
             waits: false,
+            menu_waits: false,
             selected: root,
             workspace: opened.place.clone(),
             project: opened.project.clone(),
@@ -13509,14 +13512,18 @@ impl SessionRail {
     /// Where the session may run, and whether it waits at its usage limit: the agent's menu offers
     /// each place it may go to. One that is open keeps those it opened with.
     fn set_places(&mut self, places: Vec<Room>, waits: bool, cx: &mut Context<Self>) {
-        if (&self.places, self.waits) == (&places, waits) || self.agent_menu.read(cx).is_open() {
-            return;
+        if (&self.places, self.waits) != (&places, waits) {
+            (self.places, self.waits) = (places, waits);
+            self.menu_waits = true;
+            cx.notify();
         }
-        (self.places, self.waits) = (places, waits);
-        self.make_agent_menu(cx);
+        if self.menu_waits && !self.agent_menu.read(cx).is_open() {
+            self.make_agent_menu(cx);
+        }
     }
 
     fn make_agent_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_waits = false;
         let (page, detach) = (self.page.clone(), self.detach.clone());
         let (places, waits) = (self.places.clone(), self.waits);
         self.agent_menu =
@@ -16097,6 +16104,28 @@ impl Render for SessionRail {
                 ),
             )
         };
+        // Where the session runs, and goes with its next turn, while there is a choice.
+        let account_line = {
+            let runs = flottille_protocol::usage_limits::runs_said(&self.places);
+            presence_of(
+                "rail-account-block",
+                runs.map(SharedString::from),
+                move |said| {
+                    let value = changing("rail-account-change", said.clone(), |said| {
+                        div().child(said).into_any_element()
+                    });
+                    fact_line(
+                        "rail-line-account".to_owned(),
+                        Some(Icon::Lucide("circle-user-round")),
+                        "Account",
+                        said.to_string(),
+                        value,
+                        p,
+                    )
+                    .into_any_element()
+                },
+            )
+        };
         let ticket_field = self
             .ticket_field
             .clone()
@@ -16180,6 +16209,7 @@ impl Render for SessionRail {
                         .child(wait_top)
                         .child(spec_line)
                         .child(memory_line)
+                        .child(account_line)
                         .children(lines)
                         .child(presence(
                             "rail-no-forge-block",
@@ -18716,10 +18746,6 @@ pub fn runs_on(providers: &Providers, provider: &str, model: Option<&str>) -> St
 /// the machine has several.
 pub fn root_runs_on(providers: &Providers, root: &TreeAgent) -> String {
     let line = runs_on(providers, &root.provider, root.model.as_deref());
-    // The user chose another place, which it takes with its next turn.
-    if let Some(next) = root.places.iter().find(|place| place.next) {
-        return format!("{line} · {} with its next turn", next.title);
-    }
     let several = providers
         .get(&root.provider)
         .and_then(|provider| provider.accounts.as_ref())
