@@ -783,14 +783,9 @@ fn a_version_put_back_or_a_choice_sent_again_is_made_once() {
 
 #[test]
 fn what_a_phone_writes_for_a_machine_that_is_off_waits_on_another_and_is_made_once() {
-    let (hub, pc, server) = pc_and_server();
-    let phone = Machine::new();
-    pair(&hub, &phone, "laptop", "controller");
-    pc.wait_for_member("laptop", true);
-    server.wait_for_member("laptop", true);
+    let (_hub, pc, server, phone) = with_a_phone();
     let (_mcp, id) = handed(&server);
     eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
-    off(&phone);
     off(&server);
     pc.wait_for("server", "offline");
     let mine = PLAN.replace("on Friday", "on Thursday");
@@ -1033,4 +1028,138 @@ fn a_correction_sent_again_while_it_is_served_is_answered_later() {
     hub.start_again();
     all_taken(&pc);
     assert_eq!(text(&server, &id).as_deref(), Some(mine.as_str()));
+}
+
+/// `method` for the server, signed by `key` ten minutes ago: past what a request of now may be.
+fn signed_before(key: &flottille_link::DeviceKey, id: &str, method: &str, params: Value) -> String {
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    let request = flottille_link::Request::sign(key, id, "server", method, &params, at).unwrap();
+    serde_json::to_string(&request).unwrap()
+}
+
+/// pc, the server and a phone of the user's, paired as `laptop`, its own daemon stopped.
+fn with_a_phone() -> (TestHub, Machine, Machine, Machine) {
+    let (hub, pc, server) = pc_and_server();
+    let phone = Machine::new();
+    pair(&hub, &phone, "laptop", "controller");
+    pc.wait_for_member("laptop", true);
+    server.wait_for_member("laptop", true);
+    off(&phone);
+    (hub, pc, server, phone)
+}
+
+#[test]
+fn a_correction_refused_is_refused_again_whoever_brings_it() {
+    let (_hub, pc, server, phone) = with_a_phone();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    // Refused for now, its answer lost: asked again once why it was is no longer so.
+    let params = json!({"document": id, "version": 1});
+    let direct = signed(
+        &phone.device(),
+        "1",
+        "server",
+        "document.restore",
+        params.clone(),
+    );
+    let refused = on_its_own_link(&phone, &server, "server", &[&direct]).remove(0);
+    let why = refused["error"]["message"].as_str().unwrap().to_owned();
+    assert!(why.contains("says already"), "{refused}");
+    let since = PLAN.replace("on Friday", "on Saturday");
+    let write = json!({"document": id, "text": since});
+    server.user.call("document.edit", write).unwrap();
+    let again = on_its_own_link(&phone, &server, "server", &[&direct]).remove(0);
+    assert_eq!(again["error"], refused["error"]);
+
+    // Refused as pc brought it, then sent by the phone, ten minutes after it was signed.
+    off(&server);
+    pc.wait_for("server", "offline");
+    let restored = json!({"document": id, "version": 9});
+    let late = signed_before(&phone.device(), "2", "document.restore", restored);
+    let kept = on_its_own_link(&phone, &pc, "pc", &[&late]).remove(0);
+    assert!(kept["result"]["waits"].is_string(), "{kept}");
+    server.user.status();
+    eventually("pc says it was refused", || {
+        let said = pc.user.watch(&["--after", "0"]).within(WATCHED);
+        said.iter()
+            .any(|event| event["name"] == "remote.delivery_dropped")
+    });
+    let again = on_its_own_link(&phone, &server, "server", &[&late]).remove(0);
+    let why = again["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("has no version 9"), "{again}");
+    assert_eq!(text(&server, &id).as_deref(), Some(since.as_str()));
+}
+
+#[test]
+fn a_correction_refused_for_a_document_removed_says_it_is_gone_each_time() {
+    let (_hub, _pc, server, phone) = with_a_phone();
+    let (_mcp, id) = handed(&server);
+    let gone = json!({"document": id});
+    server.user.call("document.remove", gone).unwrap();
+    let params = json!({"document": id, "from": PLAN, "text": "# Plan, mine\n"});
+    let line = signed(&phone.device(), "1", "server", "document.edit", params);
+    for said in on_its_own_link(&phone, &server, "server", &[&line, &line]) {
+        assert_eq!(said["error"]["code"], "not-found", "{said}");
+    }
+}
+
+#[test]
+fn corrections_a_phone_left_are_not_made_one_and_it_may_bring_them_after() {
+    let (_hub, pc, server, phone) = with_a_phone();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    off(&server);
+    pc.wait_for("server", "offline");
+    let first = PLAN.replace("on Friday", "on Thursday");
+    let second = first.replace("on Thursday", "on Saturday");
+    let third = second.replace("on Monday", "on Sunday");
+    let line = |number: &str, from: &str, text: &str| {
+        let params = json!({"document": id, "from": from, "text": text});
+        signed_before(&phone.device(), number, "document.edit", params)
+    };
+    let (one, two) = (line("1", PLAN, &first), line("2", &first, &second));
+    let left = on_its_own_link(&phone, &pc, "pc", &[&one, &two, &one]);
+    assert!(left.iter().all(|said| said["result"]["waits"].is_string()));
+    // One written on pc after them does not take their place either.
+    wrote(&pc, &id, 3, &second, &third);
+    assert_eq!(listed(&pc)[0]["waiting"], 3);
+
+    server.user.status();
+    all_taken(&pc);
+    let made = [
+        version("agent", PLAN),
+        version("user", &first),
+        version("user", &second),
+        version("user", &third),
+    ];
+    assert_eq!(versions(&server, &id), made);
+    // The phone brings both: they are there.
+    for said in on_its_own_link(&phone, &server, "server", &[&one, &two]) {
+        assert!(said["error"].is_null(), "{said}");
+    }
+    assert_eq!(versions(&server, &id), made);
+}
+
+#[test]
+fn a_correction_that_waited_on_its_device_leaves_what_was_written_since_a_version() {
+    let (_hub, _pc, server, phone) = with_a_phone();
+    let (_mcp, id) = handed(&server);
+    let there = PLAN.replace("on Monday", "on Sunday");
+    let write = json!({"document": id, "text": there});
+    server.user.call("document.edit", write).unwrap();
+    let mine = PLAN.replace("on Friday", "on Thursday");
+    // As the phone says it, and as it is signed when it is known not to have waited.
+    let apart = json!({"document": id, "from": PLAN, "text": mine, "apart": true});
+    let line = signed(&phone.device(), "1", "server", "document.edit", apart);
+    let said = on_its_own_link(&phone, &server, "server", &[&line]).remove(0);
+    assert_eq!(said["result"]["masked"], false, "answered whole: {said}");
+    let both = there.replace("on Friday", "on Thursday");
+    assert_eq!(
+        versions(&server, &id),
+        [
+            version("agent", PLAN),
+            version("user", &there),
+            version("user", &both)
+        ]
+    );
 }

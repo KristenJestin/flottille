@@ -331,11 +331,12 @@ pub struct Away {
     pub machine: String,
     /// Its text and what is left to choose in it, with what waits.
     pub both: Both,
-    pub waiting: usize,
+    /// The writes it reads with, each by the number of its request.
+    pub holds: Vec<String>,
 }
 
 impl Away {
-    fn new(copy: DocumentCopy, machine: String, writes: &[(String, Value)]) -> Away {
+    fn new(copy: DocumentCopy, machine: String, writes: &[TakenWrite]) -> Away {
         let mut both = Both {
             handed: copy.handed.clone(),
             text: copy.text.clone().unwrap_or_default(),
@@ -347,15 +348,15 @@ impl Away {
                 .max()
                 .unwrap_or(0),
         };
-        for (method, params) in writes {
+        for write in writes {
             // As its machine keeps them.
-            let mut params = params.clone();
+            let mut params = write.params.clone();
             for key in ["from", "text"] {
                 if let Some(text) = params[key].as_str().map(crate::documents::of_user) {
                     params[key] = json!(text);
                 }
             }
-            both = both.written(method, &params);
+            both = both.written(&write.method, &params);
         }
         // What the corrections that wait leave to choose is numbered there, once they are merged.
         both.choices
@@ -364,7 +365,7 @@ impl Away {
             copy,
             machine,
             both,
-            waiting: writes.len(),
+            holds: writes.iter().map(|write| write.nonce.clone()).collect(),
         }
     }
 
@@ -372,7 +373,7 @@ impl Away {
     pub fn to_json(&self) -> Value {
         let mut document = self.copy.document.clone();
         document["machine"] = json!(self.machine);
-        document["waiting"] = json!(self.waiting);
+        document["waiting"] = json!(self.holds.len());
         document["choices"] = json!(self.both.choices.len());
         document
     }
@@ -423,14 +424,10 @@ pub fn copies(daemon: &Daemon, id: Option<&str>) -> Vec<Away> {
         .into_iter()
         .filter_map(|mut copy| {
             let machine = machines.get(&copy.machine)?.clone();
-            let mut writes: Vec<(String, Value)> = copy
-                .taken
-                .iter()
-                .map(|write| (write.method.clone(), write.params.clone()))
-                .collect();
+            let mut writes = copy.taken.clone();
             for (key, waits) in &waiting {
                 if *key == copy.machine && waits.params["document"] == copy.id.as_str() {
-                    writes.push((waits.request.signed.method.clone(), waits.params.clone()));
+                    writes.push(waits.write(0));
                 }
             }
             if id.is_none() && !writes.is_empty() {
@@ -475,6 +472,7 @@ pub fn show(daemon: &Daemon, id: &str, version: Option<u64>) -> Option<Result<Va
         "text": away.both.text,
         "given": null,
         "choices": choices,
+        "holds": away.holds,
     })))
 }
 
@@ -488,6 +486,18 @@ struct Waits {
     params: Value,
     /// The first of them, or itself.
     first: Request,
+}
+
+impl Waits {
+    /// The write, taken by its machine at `mark`; not yet when 0.
+    fn write(&self, mark: u64) -> TakenWrite {
+        TakenWrite {
+            method: self.request.signed.method.clone(),
+            params: self.params.clone(),
+            mark,
+            nonce: crate::across::hex(&self.request.signed.nonce.0),
+        }
+    }
 }
 
 /// The write of a document kept for its machine as `outgoing`; none for any other message.
@@ -616,13 +626,11 @@ pub(crate) fn taken(daemon: &Daemon, outgoing: &Outgoing, answer: &Value) -> boo
     let (Some(waits), Some(mark)) = (write_of(outgoing), answer["mark"].as_u64()) else {
         return false;
     };
-    let params = waits.params;
-    let id = params["document"].as_str().unwrap_or_default().to_owned();
-    let write = TakenWrite {
-        method: waits.request.signed.method,
-        params,
-        mark,
-    };
+    let write = waits.write(mark);
+    let id = write.params["document"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     daemon
         .write(|store| {
             store

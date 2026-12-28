@@ -1388,12 +1388,14 @@ pub(crate) fn keep_close(
 
 /// Keeps what the user wrote to a session or a bot of the machine `machine` (its key), named
 /// `name`, while it is off: sent once it links again, in order, each message on its own
-/// (`docs/remote.md`, "Machines are one").
+/// (`docs/remote.md`, "Machines are one"). One kept `alone` is never made one with another
+/// correction: the device that left it here brings it itself too, under its own number.
 pub(crate) fn keep_write(
     daemon: &Arc<Daemon>,
     machine: &str,
     name: &str,
     request: flottille_link::Request,
+    alone: bool,
 ) -> Result<(), String> {
     // Named by its nonce, which no other request has: each command numbers its own from 1, and one
     // kept under another's number would take its place.
@@ -1418,8 +1420,14 @@ pub(crate) fn keep_write(
     daemon
         .write(|store| {
             let kept = store.outgoing(Some(machine))?;
+            // Left here twice, its answer lost: it keeps its place.
+            if alone && kept.iter().any(|kept| kept.id == outgoing.id) {
+                return Ok((Ok(()), None));
+            }
             // Under its own number: the machine never takes it for the one whose place it has.
-            if let Some((before, message)) = crate::documents_away::goes_on(&kept, &request) {
+            if !alone
+                && let Some((before, message)) = crate::documents_away::goes_on(&kept, &request)
+            {
                 let both = Outgoing {
                     message: serde_json::to_value(message)?,
                     ..outgoing.clone()
@@ -1435,9 +1443,12 @@ pub(crate) fn keep_write(
                     None,
                 ));
             }
-            store
-                .replace_outgoing(std::slice::from_ref(&outgoing.id), &outgoing)
-                .map(|()| (Ok(()), None))
+            store.replace_outgoing(std::slice::from_ref(&outgoing.id), &outgoing)?;
+            if alone {
+                // As one that left: nothing takes its place.
+                store.outgoing_leaves(&outgoing.id)?;
+            }
+            Ok((Ok(()), None))
         })
         .map_err(|error| format!("it cannot be kept: {error}"))??;
     crate::documents_away::say(daemon, &outgoing);

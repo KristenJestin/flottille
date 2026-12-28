@@ -1490,7 +1490,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             let (daemon, out, dropped) = (daemon.clone(), out.clone(), dropped.clone());
             carried.spawn(async move {
                 let timings = daemon.clone();
-                let carried = crate::link::forward(daemon, request, out).await;
+                let carried = crate::link::forward(daemon, request, out, false).await;
                 if let Some(timed) = timed {
                     timings
                         .timings
