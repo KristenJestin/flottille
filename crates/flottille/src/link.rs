@@ -4867,7 +4867,15 @@ pub(crate) async fn forward(
         .await;
         return false;
     };
-    if let Err(offline) = remote.machine_link(&peer) {
+    let waits = match remote.machine_link(&peer) {
+        Err(offline) => Some(offline),
+        // Just back: what is written in a document goes after what waits for it, never before,
+        // where words of before would be merged over newer ones.
+        Ok(_) => kept_write(&request)
+            .filter(|kept| crate::documents_away::follows(&daemon, &hex_of(&peer.key), kept))
+            .map(|_| format!("{machine} has yet to take what was written before")),
+    };
+    if let Some(offline) = waits {
         // What the user writes to a machine that is off waits here, sent once it is back
         // (`docs/remote.md`, "Machines are one"). Its pictures travel before it, which they
         // cannot now: one that names an upload is refused, as before.

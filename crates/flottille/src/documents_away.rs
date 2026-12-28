@@ -513,6 +513,20 @@ fn params_of(request: &Request) -> Value {
     serde_json::from_str(&request.signed.params).unwrap_or_default()
 }
 
+/// Whether something waits already for the machine of key `machine` in the document `request`
+/// writes in.
+pub(crate) fn follows(daemon: &Daemon, machine: &str, request: &Request) -> bool {
+    if !is_document_s(request) {
+        return false;
+    }
+    let document = &params_of(request)["document"];
+    let waiting = daemon
+        .read(|store| store.outgoing(Some(machine)))
+        .unwrap_or_default();
+    let mut writes = waiting.iter().filter_map(write_of);
+    writes.any(|before| params_of(&before)["document"] == *document)
+}
+
 /// Whether `request` may wait for the machine of key `machine`, named `name`: a choice is one its
 /// copy here has, by the number its machine gave it.
 pub(crate) fn may_wait(

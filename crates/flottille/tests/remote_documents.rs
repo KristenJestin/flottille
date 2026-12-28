@@ -450,3 +450,52 @@ fn a_version_restored_while_its_machine_is_off_waits_for_it() {
             && listed(&pc)[0]["waiting"] == 0
     });
 }
+
+#[test]
+fn what_is_written_as_its_machine_comes_back_goes_after_what_waits() {
+    let (mut hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    hub.stop();
+    pc.wait_for("server", "offline");
+    // Each written from the one before, all in the same passage.
+    let made = |count: usize| PLAN.replace("on Friday", &format!("on Friday{}", "!".repeat(count)));
+    let write = |count: usize| {
+        let params = json!({"document": id, "from": made(count - 1), "text": made(count)});
+        let number = count.to_string();
+        pc.raw(&signed(
+            &pc.device(),
+            &number,
+            "server",
+            "document.edit",
+            params,
+        ))
+    };
+    for count in 1..=20 {
+        let answer = write(count);
+        assert!(answer["result"]["waits"].is_string(), "{answer}");
+    }
+
+    hub.start_again();
+
+    // Written without a pause while they are being taken.
+    let mut count = 20;
+    let mut there = 0;
+    while there < 5 {
+        count += 1;
+        assert!(count < 300, "its machine never took it itself");
+        let answer = write(count);
+        assert!(answer["error"].is_null(), "{answer}");
+        there += usize::from(answer["result"]["waits"].is_null());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let last = made(count);
+    eventually("all of it is there, in its order", || {
+        text(&server, &id).as_deref() == Some(last.as_str())
+    });
+    let shown = server
+        .user
+        .call("document.show", json!({"document": id}))
+        .unwrap();
+    assert_eq!(shown["choices"], json!([]), "none of it against another");
+}
