@@ -13,7 +13,7 @@ use flottille_protocol::Quote;
 use flottille_protocol::attached;
 use flottille_protocol::listens::{Listen, deaf_said};
 use flottille_protocol::memory_given;
-use flottille_protocol::pictures::by_section;
+use flottille_protocol::pictures::{self, by_section};
 use flottille_protocol::prompt::{is_replay, same_message, sections};
 use flottille_protocol::quote;
 use flottille_protocol::routines::{Waiting, is_run};
@@ -189,7 +189,7 @@ pub struct SessionView {
     pub pinned: bool,
 }
 
-/// Whom a session blocked by someone else waits on, what for and since when.
+/// Whom a session blocked by someone else, or a bot's task, waits on, what for and since when.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct BlockedView {
     /// The people, by the names the forge or the tracker gives them.
@@ -261,7 +261,8 @@ pub struct TaskView {
     pub title: String,
     /// `to_do`, `in_progress`, `waiting_for_you`, `done` or `dropped`.
     pub state: String,
-    /// The state as the window says it (`In progress`).
+    /// The state as the window says it (`In progress`), or whom it waits for in its place (`Waits
+    /// for Maya · review of #12`), unless it waits for the user, who comes first.
     pub said: String,
     /// Not done nor dropped: in the bot's rail.
     pub open: bool,
@@ -283,6 +284,9 @@ pub struct TaskView {
     /// How many days it had not moved when its bot was last woken for it, while it still has
     /// not: its line in the rail says `Stuck 4 days`. `None` once it moved.
     pub stuck_days: Option<u64>,
+    /// Whom it waits for, other than the user (#2614); none from a daemon of before.
+    #[uniffi(default = None)]
+    pub waits_for: Option<BlockedView>,
 }
 
 /// A session attached to a task, as its machine last said it: its page opens on [`machine`].
@@ -384,9 +388,9 @@ pub struct Entry {
     /// The memory an agent was given, as a list: what a `memory` delivery unfolds to in place of
     /// its `text`. Empty for the rest.
     pub given: Vec<GivenLine>,
-    /// A message of the user that quotes: what they wrote, cut at its quotes, which is drawn in
-    /// place of `text` (the same as the agent read it). Empty for the rest, and for an older
-    /// window's, whose quotes have no place in its words.
+    /// A message of the user that quotes or says where a picture goes: what they wrote, cut at its
+    /// quotes and at its pictures' markers, which is drawn in place of `text` (the same as the agent
+    /// read it). Empty for the rest: an older window's quotes have no place in its words.
     pub parts: Vec<Part>,
     /// For a `limit` entry, the wait it says (`limit_said`); none for the rest.
     pub limit: Option<LimitKept>,
@@ -407,41 +411,42 @@ pub struct LimitKept {
     pub sentence: Option<String>,
 }
 
-/// A part of a message that quotes: words, or the quote that stands there.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+/// A part of a message that is cut ([`Entry::parts`]): words, or the quote or the picture that
+/// stands there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct Part {
     pub words: String,
-    /// The number its chip says (`Quote 1`); 0 for words.
+    /// The number its chip says (`Quote 1`, `Image 1`); 0 for words.
     pub number: u32,
     /// The passage quoted, and where it was written: the agent whose conversation holds it (empty
     /// when it is not said) and the number of its entry.
     pub quote: String,
     pub agent: String,
     pub seq: u64,
+    /// The picture that stands there: which of the entry's `images` it is, and the name its marker
+    /// gives it. Both empty for the rest.
+    pub picture: String,
+    pub name: String,
 }
 
-/// The parts of a message whose record beside the prompt (`typed` of `agent.prompted`) says that
-/// it quoted; none otherwise.
-fn parts(typed: &Value) -> Vec<Part> {
+/// The parts of a message of the user, `body` as the agent read it, which came with `images`: cut
+/// at the quotes its record beside the prompt says (`typed` of `agent.prompted`) and at the markers
+/// of its pictures. None when it has neither.
+fn parts(typed: &Value, body: &str, images: &[String]) -> Vec<Part> {
     let quotes: Vec<Quote> = serde_json::from_value(typed["quotes"].clone()).unwrap_or_default();
-    if quotes.is_empty() {
-        return Vec::new();
-    }
     // An attached file is said by its number and its name, as in any message.
     let text = attached::named(typed["text"].as_str().unwrap_or_default());
-    quote::pieces(&text, &quotes)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|piece| match piece {
-            quote::Piece::Words(words) => Part {
-                words: words.to_owned(),
-                number: 0,
-                quote: String::new(),
-                agent: String::new(),
-                seq: 0,
-            },
-            quote::Piece::Quote(number, quote) => Part {
-                words: String::new(),
+    let pieces = match quotes.is_empty() {
+        true => None,
+        false => quote::pieces(&text, &quotes),
+    };
+    let pieces = pieces.unwrap_or_else(|| vec![quote::Piece::Words(body)]);
+    let mut seen = HashSet::new();
+    let mut parts = Vec::new();
+    for piece in pieces {
+        match piece {
+            quote::Piece::Words(words) => pictured(words, images, &mut seen, &mut parts),
+            quote::Piece::Quote(number, quote) => parts.push(Part {
                 number: number as u32,
                 quote: quote.text.clone(),
                 agent: quote
@@ -450,9 +455,47 @@ fn parts(typed: &Value) -> Vec<Part> {
                     .map(|it| it.agent.clone())
                     .unwrap_or_default(),
                 seq: quote.from.as_ref().map_or(0, |it| it.seq),
-            },
-        })
-        .collect()
+                ..Part::default()
+            }),
+        }
+    }
+    // Words alone are the entry's `text`.
+    if parts.iter().all(|part| part.number == 0) {
+        parts.clear();
+    }
+    parts
+}
+
+/// Adds `words` to `parts`, cut at the markers of `images`. Only the first marker of a number that
+/// has a picture is its place, as the daemon puts it there and the window draws it: any other was
+/// typed by hand, and stays words. `seen` holds the numbers placed already.
+fn pictured(words: &str, images: &[String], seen: &mut HashSet<usize>, parts: &mut Vec<Part>) {
+    let said = |words: &str| Part {
+        words: words.to_owned(),
+        ..Part::default()
+    };
+    let mut at = 0;
+    for found in pictures::markers(words) {
+        let Some(picture) = found.number.checked_sub(1).and_then(|at| images.get(at)) else {
+            continue;
+        };
+        if !seen.insert(found.number) {
+            continue;
+        }
+        if found.range.start > at {
+            parts.push(said(&words[at..found.range.start]));
+        }
+        parts.push(Part {
+            number: found.number as u32,
+            picture: picture.clone(),
+            name: found.name,
+            ..Part::default()
+        });
+        at = found.range.end;
+    }
+    if at < words.len() {
+        parts.push(said(&words[at..]));
+    }
 }
 
 /// One line of the memory an agent was given (`flottille_protocol::memory_given`).
@@ -2445,10 +2488,14 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
             }
         })
         .collect();
+    let waits_for = blocked_view(&task["waits_for"]);
     TaskView {
         id: task["id"].as_u64().unwrap_or_default(),
         title: text(&task["title"]),
-        said: words::task_state_said(&state).to_owned(),
+        said: match &waits_for {
+            Some(wait) if state != "waiting_for_you" => words::task_waits_said(&wait.by, &wait.why),
+            _ => words::task_state_said(&state).to_owned(),
+        },
         open: !matches!(state.as_str(), "done" | "dropped"),
         state,
         line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
@@ -2474,6 +2521,7 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         }),
         reason: text(&task["reason"]),
         stuck_days: task["stuck_days"].as_u64(),
+        waits_for,
     }
 }
 
@@ -2851,14 +2899,17 @@ fn delivered(
             parts: Vec::new(),
             limit: None,
         };
+        // An attached file is said by its number and its name, not by where the machine has it.
+        let mine = || {
+            let text = attached::named(&body);
+            Entry {
+                parts: parts(&data["typed"][at], &text, &images),
+                ..entry("user", text, "", String::new())
+            }
+        };
         out.push(match kind.as_str() {
-            // An attached file is said by its number and its name, not by where the machine has it.
-            "" | "user" => Entry {
-                parts: parts(&data["typed"][at]),
-                limit: None,
-                ..entry("user", attached::named(&body), "", String::new())
-            },
-            "brief" if !child => entry("user", attached::named(&body), "", String::new()),
+            "" | "user" => mine(),
+            "brief" if !child => mine(),
             "subscription" => {
                 let line = woken_by(&body);
                 entry("delivery", body, "woken by", line)
@@ -3431,6 +3482,83 @@ mod tests {
         let shown = entries(old.iter(), false, &[], true);
         assert!(shown[0].parts.is_empty());
         assert_eq!(shown[0].text, "> q1\n\na1\n\nand this");
+    }
+
+    /// The parts of the one message of a page: each its words, or its chip's number and picture.
+    fn cut(data: Value, bot: bool) -> Vec<(String, u32, String, String)> {
+        let shown = entries([prompted(7, data)].iter(), false, &[], bot);
+        assert_eq!(shown.len(), 1);
+        let part = |part: &Part| {
+            let (words, name) = (part.words.clone(), part.name.clone());
+            (words, part.number, part.picture.clone(), name)
+        };
+        shown[0].parts.iter().map(part).collect()
+    }
+
+    fn words(words: &str) -> (String, u32, String, String) {
+        (words.into(), 0, String::new(), String::new())
+    }
+
+    fn chip(number: u32, picture: &str, name: &str) -> (String, u32, String, String) {
+        (String::new(), number, picture.into(), name.into())
+    }
+
+    #[test]
+    fn a_picture_s_marker_is_a_chip_on_the_phone() {
+        use serde_json::json;
+        // A message to a session, one to a bot, and the first message of a session.
+        for (kind, bot) in [("user", false), ("user", true), ("brief", false)] {
+            let text = format!(
+                "[flottille:{kind}]\nThe row of [Image 1: login.png] is not [Image 2: b.png]'s"
+            );
+            let data = json!({"text": text, "images": ["a-0.png", "a-1.png"]});
+            assert_eq!(
+                cut(data, bot),
+                [
+                    words("The row of "),
+                    chip(1, "a-0.png", "login.png"),
+                    words(" is not "),
+                    chip(2, "a-1.png", "b.png"),
+                    words("'s"),
+                ]
+            );
+        }
+
+        // Beside a quote, each has its chip.
+        let data = json!({
+            "text": "[flottille:user]\n> Merged\n\nnot in [Image 1: login.png]",
+            "images": ["a-0.png"],
+            "typed": [{"text": "[Quote 1] not in [Image 1: login.png]", "commands": [],
+                "quotes": [{"text": "Merged", "from": {"agent": "b1", "seq": 4}}]}],
+        });
+        assert_eq!(
+            cut(data, true),
+            [
+                chip(1, "", ""),
+                words(" not in "),
+                chip(1, "a-0.png", "login.png"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_marker_typed_by_hand_stays_text_on_the_phone() {
+        use serde_json::json;
+        // A copy of a marker, and one whose number has no picture.
+        let data = json!({
+            "text": "[flottille:user]\n[Image 1: a.png] then [Image 1: a.png] and [Image 3: c.png]",
+            "images": ["a-0.png"],
+        });
+        assert_eq!(
+            cut(data, false),
+            [
+                chip(1, "a-0.png", "a.png"),
+                words(" then [Image 1: a.png] and [Image 3: c.png]"),
+            ]
+        );
+        // With no picture at all, the message is its text.
+        let data = json!({"text": "[flottille:user]\nwrite [Image 1: a.png] or [Image 0: b.png]"});
+        assert!(cut(data, true).is_empty());
     }
 
     #[test]
@@ -5108,6 +5236,29 @@ mod tests {
             (line.kind.as_str(), line.task, line.text.as_str()),
             ("dropped", 2, "Dropped \"Add the export\": a duplicate")
         );
+    }
+
+    #[test]
+    fn a_task_that_waits_for_someone_says_whom_and_not_in_progress() {
+        let mut waits = task(1, "Ship the export", "in_progress", serde_json::json!([]));
+        waits["waits_for"] =
+            serde_json::json!({"by": ["Maya", "Noor"], "why": "review of #12", "since": 7});
+        let view = task_view("server", &waits);
+        assert_eq!(view.said, "Waits for Maya and Noor · review of #12");
+        assert_eq!(view.state, "in_progress");
+        let wait = view.waits_for.unwrap();
+        assert_eq!((wait.by.len(), wait.since), (2, 7));
+
+        // The user comes first when it waits for them too.
+        waits["state"] = "waiting_for_you".into();
+        let view = task_view("server", &waits);
+        assert_eq!(view.said, "Waiting for you");
+        assert!(view.waits_for.is_some());
+
+        // A daemon of before says nothing of it.
+        let before = task(2, "Fix the login", "in_progress", serde_json::json!([]));
+        let view = task_view("server", &before);
+        assert_eq!((view.said.as_str(), view.waits_for), ("In progress", None));
     }
 
     #[test]

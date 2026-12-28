@@ -1,11 +1,12 @@
-# The betas of a version keep the last ten; the older are deleted, with their tags
-# (docs/releases.md, "What CI publishes").
+# The betas, the release candidates and the next builds of a version keep the last ten of each, the
+# last two once it is released; the older are deleted, with their tags (docs/releases.md, "What CI
+# publishes").
 #
 # A workflow of its own, never a job of `ci.yml`: a failure here (a deletion the settings refuse) or a
 # cancellation must not fail or cancel the run of a push to `dev`, which `verified-on-dev` reads
 # when `main` is released. It holds the token that deletes releases and nothing else: no checkout,
-# no action, no code of a branch. Only the betas: a release, a release candidate, a next build and
-# an alpha (alpha-cleanup.yml's) are never named here.
+# no action, no code of a branch. A release and an alpha (alpha-cleanup.yml's) are never deleted
+# here.
 name: beta-cleanup
 
 on:
@@ -14,6 +15,11 @@ on:
   schedule:
     - cron: "17 */6 * * *"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Say what would be deleted, and delete nothing
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,12 +32,45 @@ jobs:
       group: beta-cleanup
       cancel-in-progress: false
     steps:
-      - name: Delete the old betas
-        id: prune
+      - name: List the releases
+        id: list
         env:
           GH_TOKEN: ${{ github.token }}
-          # The betas of each version that stay, the newest.
+        run: |
+          # A listing that fails fails the job before anything is deleted. A release says what it is
+          # by GitHub's own mark, never by its name: `release <tag>`, `pre <tag>`, `draft <tag>`.
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName,isPrerelease,isDraft \
+            --jq '.[] | (if .isPrerelease then "pre" elif .isDraft then "draft" else "release" end) + " " + .tagName' \
+            > "$RUNNER_TEMP/releases"
+      # From one list to the other: no token, no call.
+      - name: Choose the old pre-releases
+        id: old
+        env:
+          # The pre-releases of each kind that stay, the newest: of a version not released yet, and of
+          # one that is (a machine or a phone may still be on one).
           KEEP: 10
+          KEEP_RELEASED: 2
+        run: |
+          set -o pipefail
+          # In the order of the versions, the oldest first; `v0.7.0-next` is a line of its own.
+          LC_ALL=C sort -k2,2V "$RUNNER_TEMP/releases" |
+            awk -v keep="$KEEP" -v keep_released="$KEEP_RELEASED" '
+              $1 == "release" { released[$2] = 1 }
+              $1 == "pre" && $2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc|next)\.[0-9]+$/ {
+                tag[++n] = line = version = $2
+                sub(/\.[0-9]+$/, "", line); sub(/-.*/, "", version)
+                line_of[n] = line; version_of[n] = version; left[line]++
+              }
+              END { for (i = 1; i <= n; i++)
+                if (left[line_of[i]]-- > (version_of[i] in released ? keep_released : keep)) print tag[i] }' \
+            > "$RUNNER_TEMP/old"
+          echo "Old pre-releases, $(wc -l < "$RUNNER_TEMP/old") in all:"
+          cat "$RUNNER_TEMP/old"
+      - name: Delete them
+        id: prune
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
           # A run deletes so many and stops: each deletion is two writes (the release, then its tag)
           # and GitHub's secondary rate limit refuses a burst. A pile older than this drains over
           # the next runs.
@@ -39,18 +78,8 @@ jobs:
           # Seconds between two deletions.
           PAUSE: 2
         run: |
-          # A listing that fails fails the job, not a deletion that finds nothing.
           set -o pipefail
-          # `v<version>-beta.<n>` only, of the pre-releases, split into the version and the number;
-          # each version's numbers in order, all but the last KEEP go, the oldest first, and no
-          # more than MAX_DELETIONS are named.
-          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName,isPrerelease \
-            --jq '.[] | select(.isPrerelease) | .tagName' |
-            { grep -E -x 'v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+' || true; } |
-            sed -E 's/-beta\./ /' |
-            sort -k1,1 -k2,2n |
-            awk -v keep="$KEEP" -v max="$MAX_DELETIONS" '{ n[$1]++; tag[$1, n[$1]] = $1 "-beta." $2 }
-              END { for (v in n) for (i = 1; i <= n[v] - keep && sent < max; i++) { print tag[v, i]; sent++ } }' |
+          sed -n "1,${MAX_DELETIONS}p" "$RUNNER_TEMP/old" |
             while read -r tag; do
               gh release delete "$tag" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY"
               sleep "$PAUSE"

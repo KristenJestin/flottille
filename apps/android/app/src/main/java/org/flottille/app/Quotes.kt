@@ -30,6 +30,7 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -69,20 +70,28 @@ internal fun QuoteFace(number: Int, passage: String, most: Dp = WORDS_MOST) {
 }
 
 /**
- * A message of the user that quotes (#2428), a bot's as a session's, as the window draws it: its
- * words as they were written, each quote its chip where it was put. A tap on a chip hands its part
- * to [onPassage], which shows where the passage was written.
+ * A message of the user that quotes (#2428) or says where its pictures go (#2462), a bot's as a
+ * session's, as the window draws it: its words as they were written, each quote and each picture its
+ * chip where it was put. A tap on a quote's chip hands its part to [onPassage], which shows where the
+ * passage was written; [picture] draws a picture's.
  */
 @Composable
-internal fun QuotedText(parts: List<Part>, onPassage: ((Part) -> Unit)? = null) = BoxWithConstraints {
+internal fun QuotedText(parts: List<Part>, onPassage: ((Part) -> Unit)? = null, picture: @Composable (Part) -> Unit = {}) = BoxWithConstraints {
     val palette = LocalPalette.current
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val most = constraints.maxWidth
     val text = buildAnnotatedString {
-        parts.forEach { if (it.number == 0) append(it.words) else appendInlineContent("${it.number}", "Quote ${it.number}") }
+        parts.forEach { if (it.number == 0) append(it.words) else appendInlineContent(it.chip, it.chip) }
     }
+    // A placeholder's sp are scaled as they are, where `toSp` bends the large ones of a large text.
+    val sp = density.density * density.fontScale
+    fun roomOf(width: Int, height: Int) = Placeholder((minOf(width, most) / sp).sp, (height / sp).sp, PlaceholderVerticalAlign.TextCenter)
     val chips = parts.filter { it.number != 0 }.associate { part ->
+        if (part.picture.isNotEmpty()) {
+            val face = pictureChipRoom(part, measurer, density)
+            return@associate part.chip to InlineTextContent(roomOf(face.width, face.height)) { DisableSelection { picture(part) } }
+        }
         // The room of its face in the line, which the text leaves before the chip is drawn.
         val number = measurer.measure("Quote ${part.number}", Type.Label, maxLines = 1).size
         val words = measurer.measure(firstWords(part.quote), Type.Label, maxLines = 1).size
@@ -90,14 +99,17 @@ internal fun QuotedText(parts: List<Part>, onPassage: ((Part) -> Unit)? = null) 
             // A pixel more for each: a room is cut to whole pixels.
             val width = number.width + minOf(words.width, SENT_WORDS_MOST.roundToPx()) + (Space.Sm * 2 + Space.Xs).roundToPx() + 2
             val height = maxOf(number.height, words.height) + 4.dp.roundToPx() + 1
-            // A placeholder's sp are scaled as they are, where `toSp` bends the large ones of a large text.
-            val sp = this.density * fontScale
-            Placeholder((minOf(width, most) / sp).sp, (height / sp).sp, PlaceholderVerticalAlign.TextCenter)
+            roomOf(width, height)
         }
-        "${part.number}" to InlineTextContent(room) { DisableSelection { SentQuote(part, onPassage) } }
+        part.chip to InlineTextContent(room) { DisableSelection { SentQuote(part, onPassage) } }
     }
-    BasicText(text, style = Body.copy(color = palette.text), inlineContent = chips)
+    // Its first and last lines keep their whole height: with large text, a chip there would be cut.
+    val lines = LineHeightStyle(LineHeightStyle.Alignment.Proportional, LineHeightStyle.Trim.None)
+    BasicText(text, style = Body.copy(color = palette.text, lineHeightStyle = lines), inlineContent = chips)
 }
+
+/** What the chip of this part is, in the line and in what is copied of it: `Quote 1`, `Image 1`. */
+private val Part.chip: String get() = if (picture.isEmpty()) "Quote $number" else "Image $number"
 
 /** The chip of a quote in a message sent. */
 @Composable

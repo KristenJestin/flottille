@@ -59,18 +59,22 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 }
 
 mod bots;
+mod commands;
 mod listens;
 use bots::NOT_A_BOT;
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod memory_corrections;
 mod routines;
+mod served;
 pub use bots::WatchElsewhere;
+pub use commands::doing;
 pub use memory::{
     Global, HubCopy, NoteBatch, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain,
     written_plain,
 };
 pub use routines::{Listed, NewRun};
+pub use served::{Served, serving};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Travel {
@@ -2180,6 +2184,28 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "served_writes",
+        r#"
+    -- What the user wrote on another machine while this one was off, and this one served
+    -- (`docs/remote.md`): the number of each request, written with what it changed, so that one sent
+    -- again is not served again. `until`: when it can no longer come; `refused`: why, if it was.
+    CREATE TABLE served_writes (
+        nonce   TEXT PRIMARY KEY,
+        until   INTEGER NOT NULL,
+        refused TEXT
+    ) STRICT;
+"#,
+    ),
+    (
+        "bot_task_waits_for",
+        r#"
+    -- Whom a bot's task waits for, other than the user (#2614, `docs/bots.md`, "Its tasks"): JSON,
+    -- `by` the names, `why`, `since` and whether the bot was told that it lasts. Its state stays
+    -- `in_progress`, which a former build reads. NULL while it waits for nobody else.
+    ALTER TABLE bot_tasks ADD COLUMN waits_for TEXT;
+"#,
+    ),
+    (
         "bot_account",
         r#"
     -- The account a bot runs on (#2574, `docs/bots.md`, "Its account"): empty for the active one,
@@ -3057,6 +3083,7 @@ impl Store {
             params![agent.id, agent.parent],
         )?;
         let event = append_agent_event(&transaction, &agent.id, event.0, event.1)?;
+        commands::done(&transaction)?;
         transaction.commit()?;
         Ok(event)
     }
@@ -4863,26 +4890,6 @@ impl Store {
         let event = deliver_in(&transaction, delivery)?;
         transaction.commit()?;
         Ok(event)
-    }
-
-    /// Takes `id` for `command`, typed as a message and run by an extension: a delivery that no
-    /// agent reads. `false` when one of its id was stored already.
-    pub fn take_command(&self, agent: &str, id: &str, command: &str) -> Result<bool> {
-        let taken = self.connection.execute(
-            "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, state, created_at) \
-             VALUES (?1, ?2, 'command', ?3, 'sent', ?4)",
-            params![id, agent, command, now_ms()],
-        )?;
-        Ok(taken > 0)
-    }
-
-    /// Gives `id` back: its command was refused, and nothing was done.
-    pub fn give_command_back(&self, agent: &str, id: &str) -> Result<()> {
-        self.connection.execute(
-            "DELETE FROM deliveries WHERE id = ?1 AND agent = ?2 AND kind = 'command'",
-            params![id, agent],
-        )?;
-        Ok(())
     }
 
     /// Gives the delivery `id` another body while the agent has not taken it; whether it still
@@ -8928,6 +8935,13 @@ impl Space<'_> {
         })
     }
 
+    /// The composer command being run, if one is, did its work with this change: it is not run
+    /// again (`Store::take_command`).
+    pub fn command_done(&self) -> Result<()> {
+        self.confinement
+            .lifted(&self.transaction, || commands::done(&self.transaction))
+    }
+
     pub fn commit(self) -> Result<()> {
         let Space {
             confinement,
@@ -9013,6 +9027,7 @@ fn append_event(connection: &Connection, name: &str, data: Value) -> Result<Even
         params![at, name, text],
         |row| row.get(0),
     )?;
+    served::mark(connection)?;
     Ok(Event {
         seq,
         at,

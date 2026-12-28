@@ -4287,8 +4287,8 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pulls", "tickets", "watches", "proof", "proof_file", "reason", "handoff", "stuck_days", "created_at",
-"updated_at"}`; `proof` is what proves it done, a link or the words that say it (`logo.svg`, `Report of
+"pulls", "tickets", "watches", "proof", "proof_file", "reason", "handoff", "waits_for",
+"stuck_days", "created_at", "updated_at"}`; `proof` is what proves it done, a link or the words that say it (`logo.svg`, `Report of
 «Login»`), and `proof_file` the file kept of one that is no link, `null` otherwise: `{"shown",
 "name"}`, `shown` what `agent.file` serves it by and `name` its name (`docs/bots.md`, "Its tasks"); `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
 them, in that order, and `watches` the bot's subscriptions that belong to it (`{"id", "source",
@@ -4297,7 +4297,10 @@ request or a ticket says what it follows, `kind` `pull` or `ticket` and its `key
 the window opens; `docs/bots.md`, "Its tasks");
 `handoff` is what the last session its bot stopped before its work was done left it, `null` when
 none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
-"at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is
+"at"}`, `docs/bots.md`, "A stopped task's handoff"); `waits_for`
+is whom it waits for other than the user, `null` when nobody: `{"by": ["Maya"], "why": "review of #12",
+"since"}`, as a session's `blocked` says it (`since` in milliseconds), the `state` staying `in_progress`, or
+`waiting_for_you` when it waits for the user too; a daemon of before leaves it out; `stuck_days` is
 the days it had not moved when its bot was last woken for it, while it still has not (`Stuck
 6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
 `{"id", "title", "state", "needs_you", "machine", "project", "model", "pull_request", "ticket"}`,

@@ -6098,6 +6098,8 @@ pub struct ConversationView {
     segment_of: Vec<usize>,
     /// The button back to the end, over the list.
     to_end: Entity<ToEnd>,
+    /// The key of the last message sent from here that brought the end in sight.
+    last_sent: Option<u64>,
     /// Takes the rows that folded away out of the list once their fold has ended.
     sweep: Option<Task<()>>,
     /// The messages the user sent and the daemon has not recorded yet, after the rows: one item
@@ -6310,6 +6312,7 @@ impl ConversationView {
             segments: Vec::new(),
             segment_of: Vec::new(),
             to_end,
+            last_sent: None,
             sweep: None,
             pending: Vec::new(),
             in_place: HashMap::new(),
@@ -6343,11 +6346,37 @@ impl ConversationView {
         }
     }
 
+    /// Brings the end in sight when the user sent a message since the last look, wherever they
+    /// were: sending is asking to see it, and what answers it.
+    fn show_sent(&mut self, all: &[Pending], cx: &mut Context<Self>) {
+        let last = all.iter().map(|p| p.key).max();
+        if last <= self.last_sent {
+            return;
+        }
+        self.last_sent = last;
+        self.glide = None;
+        // A page that fills by itself is at its end already, and one not drawn yet has no place
+        // to scroll from.
+        let height = self.list.viewport_bounds().size.height;
+        let at_once = self.room.is_some() || self.filling.is_some() || height <= px(0.);
+        let to_end = self.to_end.clone();
+        // The scroll draws this view, which is held meanwhile.
+        cx.defer(move |cx| {
+            to_end.update(cx, |to_end, cx| match at_once {
+                true => to_end.arrive(cx),
+                false => to_end.go(cx),
+            });
+        });
+    }
+
     /// Follows the messages being sent: the ones drawn in the conversation (not `queued`) enter
     /// at the end, fold away when gone, say a refusal on their own. One whose record is here
     /// already is that record: in its place when the record was held for it.
     fn sync_pending(&mut self, all: &[Pending], page: &SessionPage, cx: &mut Context<Self>) {
         let root = self.id == page.id();
+        if root {
+            self.show_sent(all, cx);
+        }
         let mut recorded = Vec::new();
         for pending in all.iter().filter(|_| root) {
             let Some(accepted) = pending
@@ -7383,9 +7412,8 @@ impl ConversationView {
     /// Makes the rows again from what a link read: the events are folded first, then each
     /// block gets its row.
     fn rebuild(&mut self, read: Read, page: &SessionPage, cx: &mut Context<Self>) {
-        // At the end of a page that fills by itself, the end stays.
-        let at_end =
-            self.list.is_following_tail() && (self.room.is_some() || self.filling.is_some());
+        // The end stays while it is followed, or scrolled to.
+        let at_end = self.list.is_following_tail() || self.to_end.read(cx).is_going();
         // A page of earlier events keeps the user where they were reading.
         let anchor = (!read.follow && !at_end).then(|| self.anchor()).flatten();
         // The rows shown stay as they are below an earlier page: only new blocks get a row.
@@ -7530,7 +7558,7 @@ impl ConversationView {
                 }
                 match anchor {
                     Some(anchor) => self.restore(&anchor),
-                    None if at_end => self.list.scroll_to_end(),
+                    None if at_end => self.to_end.update(cx, |to_end, cx| to_end.arrive(cx)),
                     None => {}
                 }
             }
