@@ -15,6 +15,7 @@ use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::document_page::{self as page, block_id, title_row_id, version_id};
+use flottille_window::document_send as sending;
 use flottille_window::document_share as share;
 use flottille_window::documents::{self, card_id, card_part, row_id, row_line_id};
 use flottille_window::session::SessionPage;
@@ -3001,4 +3002,286 @@ fn a_document_of_a_closed_session_of_another_machine_is_the_same(cx: &mut TestAp
         let asked = json!({"document": id});
         there.server.user.call("document.show", asked).is_err()
     });
+}
+
+/// A user whose project app has the issue 21, the issue 5 closed and the pull request 12 of
+/// `acme/app` on the fake `gh`, read by a round.
+fn user_on_github(more: Value) -> User {
+    let user = User::with_fake_agent()
+        .with_fake_gh()
+        .with_fetcher()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1");
+    set_up(&user);
+    let folder = user.path("work/app");
+    let origin = ["remote", "add", "origin", "git@github.com:acme/app.git"];
+    user.git(&folder, &origin);
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [{"path": ".",
+            "forge": {"kind": "github", "repository": "acme/app"}}],
+            "tracker": {"kind": "github", "repository": "."}}),
+    )
+    .unwrap();
+    let issue = |number: u64, title: &str, state: &str| {
+        json!({"number": number, "title": title, "state": state, "body": "",
+            "url": format!("https://github.com/acme/app/issues/{number}"),
+            "author": {"login": "other"}, "assignees": [], "labels": [], "comments": [],
+            "updatedAt": "2026-10-01T10:00:00Z"})
+    };
+    let mut script = json!({
+        "issues": {"acme/app": {"21": issue(21, "Keep the old export?", "OPEN"),
+            "5": issue(5, "Users land on the home page", "CLOSED")}},
+        "pulls": {"acme/app": {"feature-12": {"number": 12, "title": "The export waits",
+            "state": "OPEN", "isDraft": false, "headRefName": "feature-12", "baseRefName": "main",
+            "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+            "url": "https://github.com/acme/app/pull/12", "author": {"login": "someone"},
+            "assignees": [], "labels": [], "updatedAt": "2026-10-01T10:00:00Z",
+            "mergeable": "MERGEABLE", "reviewDecision": "", "statusCheckRollup": [],
+            "comments": [], "reviews": []}}}
+    });
+    for (key, value) in more.as_object().unwrap() {
+        script[key] = value.clone();
+    }
+    user.gh_script(script);
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    user
+}
+
+/// The texts `gh` was asked to post as comments, each after `issue <n>` or `pr <n>`.
+fn commented(user: &User) -> Vec<String> {
+    let calls = user.gh_received().into_iter().filter_map(|call| {
+        let args: Vec<String> = serde_json::from_value(call["args"].clone()).unwrap();
+        let body = args.iter().position(|arg| arg == "--body")?;
+        (args[1] == "comment").then(|| format!("{} {}: {}", args[0], args[2], args[body + 1]))
+    });
+    calls.collect()
+}
+
+/// The dialog that shows what goes, its text read.
+fn shows_what_goes(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    until(shell, cx, "the exact text", |cx| present(cx, sending::TEXT));
+    settle(shell, cx);
+    label(cx, sending::TEXT).unwrap()
+}
+
+fn found_there(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |shell, cx| shell.document_send().read(cx).said())
+}
+
+#[gpui_kit::test]
+fn a_document_is_sent_to_a_ticket_once_its_exact_text_was_confirmed(cx: &mut TestAppContext) {
+    let user = user_on_github(json!({}));
+    let (_, _, shell, cx) = week_open(&user, cx);
+
+    shares(&shell, cx, share::SEND);
+    // One project: no choice is shown.
+    until(&shell, cx, "its tickets", |cx| {
+        found_there(&shell, cx).len() > 1
+    });
+    assert_eq!(
+        found_there(&shell, cx),
+        [
+            "Tickets",
+            "#21 Keep the old export?",
+            "#5 Users land on the home page",
+            "Pull requests",
+            "#12 The export waits"
+        ]
+    );
+    cx.simulate_input("old export");
+    settle(&shell, cx);
+    assert_eq!(
+        found_there(&shell, cx),
+        ["Tickets", "#21 Keep the old export?"]
+    );
+    cx.simulate_keystrokes("enter");
+
+    let exact = shows_what_goes(&shell, cx);
+    assert_eq!(exact, WEEK.trim_end());
+    assert!(commented(&user).is_empty(), "nothing goes before the click");
+    // Left, nothing goes.
+    click(&shell, cx, format!("{}-cancel", sending::CONFIRM));
+    assert!(!present(cx, sending::TEXT));
+    assert!(commented(&user).is_empty());
+
+    shares(&shell, cx, share::SEND);
+    let ticket = sending::item_key("ticket", ".", "21");
+    until(&shell, cx, "the ticket", |cx| {
+        present(cx, sending::row_id(&ticket))
+    });
+    settle(&shell, cx);
+    click(&shell, cx, sending::row_id(&ticket));
+    let exact = shows_what_goes(&shell, cx);
+    click(&shell, cx, sending::POST);
+    until(&shell, cx, "it is said", |cx| {
+        toasts(&shell, cx).contains(&"Sent to #21".to_owned())
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, sending::TEXT), "the dialog closes");
+    assert_eq!(commented(&user), [format!("issue 21: {exact}")]);
+}
+
+#[gpui_kit::test]
+fn a_document_is_sent_to_a_pull_request(cx: &mut TestAppContext) {
+    let user = user_on_github(json!({}));
+    let (_, _, shell, cx) = week_open(&user, cx);
+    shares(&shell, cx, share::SEND);
+    let pull = sending::item_key("pull", ".", "12");
+    until(&shell, cx, "the pull request", |cx| {
+        present(cx, sending::row_id(&pull))
+    });
+    cx.simulate_input("12");
+    settle(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    let exact = shows_what_goes(&shell, cx);
+    click(&shell, cx, sending::POST);
+    until(&shell, cx, "it is sent", |_| !commented(&user).is_empty());
+    assert_eq!(commented(&user), [format!("pr 12: {exact}")]);
+}
+
+#[gpui_kit::test]
+fn a_text_too_long_for_its_ticket_is_said_before_it_is_sent(cx: &mut TestAppContext) {
+    let user = user_on_github(json!({}));
+    let (_, mcp) = bot(&user);
+    let paragraph = "One more line of the week, as long as any.\n\n";
+    let long = format!("# The week in app\n\n{}", paragraph.repeat(1_600));
+    let id = handed(&user, &mcp, "The week in app", "summary", &long);
+    let (shell, cx) = window(&user, 1760., cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+    shares(&shell, cx, share::SEND);
+    let ticket = sending::item_key("ticket", ".", "21");
+    until(&shell, cx, "the ticket", |cx| {
+        present(cx, sending::row_id(&ticket))
+    });
+    settle(&shell, cx);
+    click(&shell, cx, sending::row_id(&ticket));
+    until(&shell, cx, "why", |cx| present(cx, sending::PROBLEM));
+    settle(&shell, cx);
+
+    let why = label(cx, sending::PROBLEM).unwrap();
+    assert!(why.contains("holds 65,536 at most"), "{why}");
+    assert!(why.contains("Save it as Markdown"), "{why}");
+    assert!(!present(cx, sending::POST), "it cannot be sent");
+    let file = user.path("week.md");
+    let to = file.clone();
+    click(&shell, cx, sending::SAVE);
+    cx.simulate_new_path_selection(move |_| Some(to));
+    until(&shell, cx, "the file", |_| file.exists());
+    assert!(commented(&user).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_comment_that_may_have_been_sent_is_not_sent_again(cx: &mut TestAppContext) {
+    let lost = json!({"step_fail": {"acme/app": {"comment": "HTTP 502: Bad Gateway"}}});
+    let user = user_on_github(lost);
+    let (_, _, shell, cx) = week_open(&user, cx);
+    shares(&shell, cx, share::SEND);
+    let pull = sending::item_key("pull", ".", "12");
+    until(&shell, cx, "the pull request", |cx| {
+        present(cx, sending::row_id(&pull))
+    });
+    settle(&shell, cx);
+    click(&shell, cx, sending::row_id(&pull));
+    shows_what_goes(&shell, cx);
+    click(&shell, cx, sending::POST);
+    until(&shell, cx, "what is known", |cx| {
+        present(cx, sending::PROBLEM)
+    });
+    settle(&shell, cx);
+
+    let said = label(cx, sending::PROBLEM).unwrap();
+    assert!(said.starts_with("It may have been sent"), "{said}");
+    assert!(
+        !present(cx, sending::POST),
+        "it is looked at, not sent again"
+    );
+    assert!(present(cx, sending::LOOK));
+    assert_eq!(commented(&user).len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_bot_s_document_asks_for_its_project_first(cx: &mut TestAppContext) {
+    let user = user_on_github(json!({}));
+    let other = user.path("work/site");
+    user.git_init(&other);
+    std::fs::write(other.join("README.md"), "site\n").unwrap();
+    user.git(&other, &["add", "README.md"]);
+    user.git(&other, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": other, "name": "site"}))
+        .unwrap();
+    let (_, _, shell, cx) = week_open(&user, cx);
+
+    shares(&shell, cx, share::SEND);
+    settle(&shell, cx);
+    assert_eq!(found_there(&shell, cx), ["Projects", "app", "site"]);
+    click(&shell, cx, sending::row_id(&sending::project_key("app")));
+    until(&shell, cx, "its tickets", |cx| {
+        found_there(&shell, cx).contains(&"#21 Keep the old export?".to_owned())
+    });
+}
+
+/// Asks Ada about the passage `at` of the text, in a message sent.
+fn asks_about(shell: &Entity<Shell>, cx: &mut VisualTestContext, at: usize) {
+    selects(shell, cx, at, at);
+    click(shell, cx, format!("{}-button", share::ASK));
+    cx.simulate_input("Which ones?");
+    settle(shell, cx);
+    cx.simulate_keystrokes("enter");
+    settle(shell, cx);
+}
+
+/// The chip of the only quote of the messages sent, once one is.
+fn quoted_chip(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> ElementId {
+    let mut chip = None;
+    until(shell, cx, "the chip of the message sent", |cx| {
+        chip = (0..40)
+            .map(|at| ElementId::NamedInteger(format!("row-{at}-message-tokens-token").into(), 0))
+            .find(|id| present(cx, id.clone()));
+        chip.is_some()
+    });
+    settle(shell, cx);
+    chip.unwrap()
+}
+
+#[gpui_kit::test]
+fn a_passage_quoted_leads_back_to_its_document(cx: &mut TestAppContext) {
+    let user = user();
+    let (mcp, id, shell, cx) = week_open(&user, cx);
+    asks_about(&shell, cx, 6);
+    let chip = quoted_chip(&shell, cx);
+    click(&shell, cx, page::CLOSE);
+    assert!(!present(cx, page::PAGE));
+
+    click(&shell, cx, chip.clone());
+    until(&shell, cx, "the document", |cx| present(cx, block_id(6)));
+    settle(&shell, cx);
+    assert!(toasts(&shell, cx).is_empty());
+
+    // Written otherwise since: it opens, and says so.
+    let other = WEEK.replace(
+        "The test read the file before it was written.",
+        "It is settled.",
+    );
+    change(&mcp, &id, &other, "The export");
+    until(&shell, cx, "the new text", |cx| {
+        lines(&shell, cx).contains(&"It is settled.".to_owned())
+    });
+    click(&shell, cx, chip.clone());
+    until(&shell, cx, "what is said", |cx| {
+        toasts(&shell, cx).contains(&"That passage changed since".to_owned())
+    });
+    assert!(present(cx, page::PAGE));
+
+    // Gone: nothing opens.
+    user.call("document.remove", json!({"document": id}))
+        .unwrap();
+    until(&shell, cx, "it is gone", |cx| !present(cx, page::PAGE));
+    settle(&shell, cx);
+    click(&shell, cx, chip);
+    until(&shell, cx, "what is said", |cx| {
+        toasts(&shell, cx).contains(&"That document is no longer here".to_owned())
+    });
+    assert!(!present(cx, page::PAGE));
 }

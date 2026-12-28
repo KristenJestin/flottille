@@ -31,6 +31,7 @@ pub mod diagram;
 pub mod dialogs;
 pub mod dock_layout;
 pub mod document_page;
+pub mod document_send;
 pub mod document_share;
 pub(crate) mod document_side;
 pub mod documents;

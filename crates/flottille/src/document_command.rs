@@ -311,7 +311,10 @@ pub fn run(paths: &Paths, action: DocumentAction) -> Result<()> {
                         .into(),
                 );
             };
-            let machine = machine.or_else(|| of["machine"].as_str().map(str::to_owned));
+            // Its own machine says none of itself: the copy here names it.
+            let copy = asking(paths, &document)?.1.unwrap_or_default();
+            let its = copy["document"]["machine"].as_str().map(str::to_owned);
+            let machine = machine.or(its);
             let mut client = match machine {
                 Some(machine) => {
                     Client::connect_on(paths, Some(&machine))?.ok_or("the daemon stopped")?

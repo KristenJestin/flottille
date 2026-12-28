@@ -3,6 +3,7 @@
 //! again only the parts a change touches.
 
 use crate::a11y::Told as _;
+use crate::document_send::{At, DocumentSend};
 use crate::document_share::DocumentRemoval;
 use crate::documents::Document;
 use crate::glyphs;
@@ -515,6 +516,7 @@ pub struct Shell {
     switcher: Entity<Switcher>,
     /// The confirmation that a document is removed.
     document_removal: Entity<DocumentRemoval>,
+    document_send: Entity<DocumentSend>,
     /// The document to open once the page of who handed it shows, and that page.
     document_wanted: Option<(Selection, String)>,
     /// The state of a closed session no list has any more, known by a document it handed.
@@ -1291,6 +1293,10 @@ impl Shell {
             let this = this.clone();
             cx.new(|cx| DocumentRemoval::new(this, cx))
         };
+        let document_send = {
+            let this = this.clone();
+            cx.new(|cx| DocumentSend::new(this, window, cx))
+        };
         let bot_notebook = cx.new(|_| crate::bots::BotNotebook::new());
         let bot_memory = cx.new(|_| crate::bots::BotMemory::new());
         let bot_done = cx.new(|_| crate::done::BotDone::default());
@@ -1328,6 +1334,12 @@ impl Shell {
                 crate::document_share::REMOVAL,
                 &document_removal,
                 DocumentRemoval::is_open,
+                cx,
+            );
+            modals.add_view(
+                crate::document_send::PICK,
+                &document_send,
+                DocumentSend::is_open,
                 cx,
             );
         });
@@ -1495,6 +1507,7 @@ impl Shell {
             arrangement: Arrangement::default(),
             switcher,
             document_removal,
+            document_send,
             document_wanted: None,
             closed_status: cx.new(|_| crate::state::Status::new(crate::state::AgentState::Stopped)),
             extensions,
@@ -4093,6 +4106,97 @@ impl Shell {
         });
     }
 
+    /// The dialogs that send a document to a ticket or a pull request.
+    pub fn document_send(&self) -> &Entity<DocumentSend> {
+        &self.document_send
+    }
+
+    /// Asks which ticket or pull request `subject` goes to: of `project`, as `machine` names it, or
+    /// of the project the user chooses when it is a bot's.
+    pub(crate) fn send_document(
+        &mut self,
+        subject: crate::document_send::Subject,
+        project: Option<String>,
+        machine: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let projects = match project {
+            Some(project) => {
+                let row = self.row_of(machine.as_deref(), &project);
+                let shown = self
+                    .snapshot
+                    .projects
+                    .iter()
+                    .find(|known| known.name == row);
+                let title = shown.map_or(row.as_str(), |known| known.title()).to_owned();
+                vec![At {
+                    project,
+                    title,
+                    machine,
+                }]
+            }
+            None => self.projects_to_send(machine.as_deref()),
+        };
+        self.document_send
+            .update(cx, |send, cx| send.open(subject, projects, window, cx));
+    }
+
+    /// The projects shown, each on the machine a bot's document is sent by: the bot's when it has
+    /// it, else this one, else another that is on. One whose machines are all off is not offered.
+    fn projects_to_send(&self, bot_s: Option<&str>) -> Vec<At> {
+        let shown = (self.snapshot.projects.iter())
+            .filter(|project| !self.hidden.contains(&project.name) && !project.offline());
+        shown
+            .filter_map(|project| {
+                let on = |machine: Option<&str>| {
+                    let home = project.homes.iter().find(|home| match machine {
+                        None => home.here,
+                        Some(name) => home.machine == name,
+                    });
+                    project
+                        .name_on(machine)
+                        .filter(|_| home.is_none_or(|home| home.here || !home.offline))
+                        .map(|name| (name.to_owned(), machine.map(str::to_owned)))
+                };
+                let others = project.homes.iter().filter(|home| !home.here);
+                let mut others = others.filter_map(|home| on(Some(home.machine.as_str())));
+                let (name, machine) = on(bot_s).or_else(|| on(None)).or_else(|| others.next())?;
+                Some(At {
+                    project: name,
+                    title: project.title().to_owned(),
+                    machine,
+                })
+            })
+            .collect()
+    }
+
+    /// Asks `method` of the machine of a project a document is sent to: the answer comes back to
+    /// its dialogs, a machine that is off saying so.
+    pub(crate) fn ask_to_send(
+        &mut self,
+        machine: Option<String>,
+        method: &'static str,
+        params: serde_json::Value,
+        then: crate::document_send::Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reach_with(
+            machine.clone(),
+            true,
+            window,
+            cx,
+            move |shell, window, cx| {
+                shell.ensure_pages(machine.as_deref(), window, cx);
+                if let Some(asks) = shell.actions_of(machine.as_deref()) {
+                    let then = crate::extensions::Then::DocumentSend(then);
+                    asks.ask_once(method, params, then);
+                }
+            },
+        );
+    }
+
     /// The row of the session `agent` an answer names: another machine's answers name its own
     /// id there, and its composer is kept under its row's (#1271).
     fn row_answered(&self, agent: &str) -> String {
@@ -6547,6 +6651,12 @@ impl Shell {
                 };
                 gpui_design_system::toast(said, cx);
             }
+            Outcome::Asked {
+                then: crate::extensions::Then::DocumentSend(then),
+                answer,
+            } => self
+                .document_send
+                .update(cx, |send, cx| send.answered(then, answer, cx)),
             Outcome::Asked {
                 then: crate::extensions::Then::Tunnels(then),
                 answer,

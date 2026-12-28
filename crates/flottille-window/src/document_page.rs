@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use flottille_core::document::merge::Kind;
 use flottille_core::document::reading::{self, Body, Change, Compared, Mark, Run};
-use flottille_protocol::last_copy;
+use flottille_protocol::{last_copy, quote};
 use gpui_design_system::markdown_field::title_size;
 use gpui_design_system::motion::{PANEL, RISE};
 use gpui_design_system::{
@@ -180,6 +180,8 @@ struct Shown {
     of: Option<Version>,
     /// A newer text was read that did not go in: what the user was writing stayed.
     late: bool,
+    /// The passage it was opened on, until the text is read.
+    sought: Option<String>,
     /// The passages both wrote, still to choose.
     choices: Vec<Choice>,
     /// The titles of its text: the passage each is, its level and its words.
@@ -375,6 +377,23 @@ impl DocumentPage {
         Some((shown.title.clone(), text))
     }
 
+    /// The document open, as its machine lists it, and its version read.
+    pub(crate) fn listed(&self, cx: &App) -> Option<(Document, u64)> {
+        let open = self.open.as_ref()?;
+        let list = self.list.read(cx);
+        let mut listed = list.documents().iter();
+        let document = listed.find(|listed| &listed.id == open)?.clone();
+        let read = self.shown.as_ref().and_then(|shown| shown.of.as_ref());
+        let version = read.map_or(document.version.number, |of| of.number);
+        Some((document, version))
+    }
+
+    /// Its machine when it is another, and why it cannot be asked anything.
+    pub(crate) fn there(&self) -> (Option<String>, Option<SharedString>) {
+        let off = self.off.as_ref().map(|off| off.said.clone().into());
+        (self.machine.clone(), off)
+    }
+
     pub(crate) fn session_page(&self) -> WeakEntity<SessionPage> {
         self.page.clone()
     }
@@ -406,16 +425,9 @@ impl DocumentPage {
         let field = self.field()?.clone();
         let shown = self.shown.as_ref()?;
         let version = shown.of.as_ref().map_or(1, |of| of.number);
-        let since = match self.is_pending(cx) {
-            true => ", which I corrected since",
-            false => "",
-        };
-        let title = &shown.title;
+        let from = quote::of_document(&shown.title, version, self.is_pending(cx));
         field.update(cx, |field, cx| field.clear_selection(cx));
-        Some(format!(
-            "{}\n\nFrom the document «{title}», version {version}{since}.",
-            passage.trim_matches('\n')
-        ))
+        Some(format!("{}\n\n{from}", passage.trim_matches('\n')))
     }
 
     /// The word of the header on what was written: `Saved`.
@@ -657,6 +669,7 @@ impl DocumentPage {
                 _comparing: None,
                 of: None,
                 late: false,
+                sought: None,
                 choices: Vec::new(),
                 titles: Arc::default(),
                 drawn: Vec::new(),
@@ -687,6 +700,39 @@ impl DocumentPage {
             }
         }
         cx.notify();
+    }
+
+    /// Opens the document `id` where `passage`, quoted from it, is written.
+    pub(crate) fn open_at(&mut self, id: &str, passage: String, cx: &mut Context<Self>) {
+        self.open(id, Showing::Text, cx);
+        if let Some(shown) = &mut self.shown {
+            shown.sought = Some(passage);
+        }
+        self.seek(cx);
+    }
+
+    /// Goes to the passage sought, once the text is read, and lights it a moment. One that was
+    /// written otherwise since is said, and the text stays where it is.
+    fn seek(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut().filter(|shown| shown.written.is_some()) else {
+            return;
+        };
+        let Some(sought) = shown.sought.take() else {
+            return;
+        };
+        let written = shown.written.as_mut().expect("it is read");
+        match written.places_of(&sought, cx) {
+            Some(places) => {
+                let at = places.start;
+                written.light(places.collect(), cx);
+                self.go_to(at, cx);
+            }
+            None => toast(
+                Toast::notice("That passage changed since")
+                    .detail("The document says something else there now."),
+                cx,
+            ),
+        }
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -1040,6 +1086,7 @@ impl DocumentPage {
         }
         self.titled();
         self.show_choices(cx);
+        self.seek(cx);
         // One handed while this one was on its way: the list has it, and says it once.
         let listed = self.list.read(cx).documents().iter();
         let mut listed = listed.filter(|listed| Some(&listed.id) == self.open.as_ref());

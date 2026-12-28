@@ -2299,6 +2299,39 @@ impl Actions {
             .expect("a thread for a window's action");
     }
 
+    /// Asks `method`, which does something once (a comment posted): an answer that did not come is
+    /// no refusal, for it may be done, and is told as `{"unknown": why}`. Never asked again here.
+    pub(crate) fn ask_once(
+        &self,
+        method: &'static str,
+        params: Value,
+        then: crate::extensions::Then,
+    ) {
+        let (connect, updates, bounds) = (self.connect.clone(), self.updates.clone(), self.bounds);
+        std::thread::Builder::new()
+            .name("flottille-action".into())
+            .spawn(move || {
+                let answer = connected(&connect).and_then(|mut conn| {
+                    match conn.ask_within_coded(method, params, bounds.quick) {
+                        Ok(Ok(answer)) => Ok(answer),
+                        Ok(Err(refused)) if refused.code == "unknown-method" => Err(
+                            "that machine runs an older Flottille: update it to send from it"
+                                .to_owned(),
+                        ),
+                        Ok(Err(refused)) => match Told::of(refused.code, refused.message) {
+                            Told::Refused { why, .. } => Err(why),
+                            Told::Unknown(why) => Ok(json!({"unknown": why})),
+                            Told::Done(answer) => Ok(answer),
+                        },
+                        Err(why) => Ok(json!({"unknown": why})),
+                    }
+                });
+                let outcome = Outcome::Asked { then, answer };
+                let _ = updates.unbounded_send(Update::Done(outcome));
+            })
+            .expect("a thread for a window's action");
+    }
+
     /// Asks `method` of a document the user corrects (`corrections.rs`), as its request `number`:
     /// what is told of it comes as an [`Outcome::Corrected`], and on what this gives, for the
     /// window that closes and waits for it.

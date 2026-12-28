@@ -8,8 +8,8 @@ and keeps, each version of it kept too (#2248, decided with the maintainer on a 
 **Built** (#2387, #2403): the store, the versions, the merge, the agent's tool, the command line,
 the documents of the user's other machines; and in the window (#2424, #2418, #2578) the card, the
 document read and corrected beside its conversation, its versions, the last copy of one whose machine
-is off; and out of it (#2554) copied, saved, quoted, found and removed. **Not yet**: Share to a
-ticket, to a pull request or as PDF, and the phone.
+is off; and out of it (#2554, #2588) copied, saved, sent to a ticket or a pull request, quoted,
+found and removed. **Not yet**: Share as PDF (the engine is to be chosen), and the phone.
 
 ## Where it is
 
@@ -199,11 +199,30 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
   system's own dialog. What was typed and is not saved yet is in both. The file is written by the
   window, on the machine it runs on. One that is there already is written over only once the user
   confirmed it in the window too: not every desktop's dialog asks.
+- **Sent to a ticket or a pull request**, from Share: a search among those of its project, by a
+  number or a few words, the open ones first. A bot's document has no project: the project is chosen
+  first, unless there is one alone. Then one dialog says which, and shows **the exact text that
+  goes**, masked of the project's secrets, as the machine that sends it answers it
+  (`items.comment` in `docs/protocol.md`). It goes as a comment of the user's, never in place of the
+  description. Their click is the leave: no request waits, and no agent has a way to it.
+  - The machine of the project sends it, with the user's own sign-in there, through the writes the
+    agents' `tickets` and `forge` make. A session's document is on that machine: while it is off,
+    Share says so. A bot's goes by the bot's machine when it has the project, else by this one, else
+    by another that has it.
+  - One longer than a comment holds there (65,536 characters on GitHub, 32,767 on Bitbucket and in
+    Jira) is said to be before anything is sent, with what is left: save it to attach it, or copy
+    the part that matters. Jira counts a text its own way: one it refuses all the same was not sent,
+    and its words say why.
+  - **An answer that was lost** is said as such ("It may have been sent"), with the item to open and
+    look at. Nothing is sent again from there.
 - **A passage selected** has a button by it, **Ask Ada about this** (a session's: the agent), and
   `Ctrl+Shift+Q` does the same: it goes in the composer as a passage of the conversation does, a
   chip, with a last line that names the document and its version (`From the document «The week in
   app», version 2.`). That line is in the quote's own text: every machine, draft and phone that reads
-  a quote reads it. A document over the conversation closes, for the composer is under it. There is
+  a quote reads it. A click on the chip in the message sent opens the document on the passage, lit a
+  moment, as a quote of a message leads to it: by that line, for a machine or a phone of before
+  refuses a quote with a field it does not know. A passage written otherwise since is said, and the
+  document opens at its top; so is a document no longer there, which opens nothing. A document over the conversation closes, for the composer is under it. There is
   no button where the session ended.
 - **The search** (`Ctrl K`) finds the documents of every machine, those of one that is off included,
   in a group before the others: by their title, their kind, who handed them, their machine and what

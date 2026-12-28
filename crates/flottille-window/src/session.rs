@@ -100,6 +100,7 @@ use crate::to_end::ToEnd;
 use crate::tree::place_name;
 use crate::waiting::Waiting;
 use flottille_protocol::QuoteSource;
+use flottille_protocol::quote::FromDocument;
 use flottille_protocol::words::{
     READ_ONCE_TIDIED, TIDIES_MEMORY, forwarded, judged, sentences, source as source_line,
 };
@@ -2525,6 +2526,33 @@ impl SessionPage {
         self.quoted_wanted = Some(from.clone());
         self.quietly_sought = false;
         self.seek_quoted(cx);
+    }
+
+    /// A passage quoted from a document was clicked: the document opens on it. It is found by its
+    /// title, as it is now or as the card of the version quoted said it.
+    pub fn show_quoted_document(&mut self, from: &FromDocument, cx: &mut Context<Self>) {
+        let list = self.documents.read(cx).list().read(cx);
+        let titled = list
+            .documents()
+            .iter()
+            .filter(|one| one.title == from.title);
+        // Two of one title: the one that has that version, the last changed first.
+        let found = titled
+            .max_by_key(|one| (one.version.number >= from.version, one.version.at))
+            .map(|one| one.id.clone())
+            .or_else(|| {
+                let id = self.conversation.read(cx).document_handed(from)?;
+                let known = list.documents().iter().any(|one| one.id == id);
+                known.then_some(id)
+            });
+        let Some(id) = found else {
+            let gone = Toast::failure("That document is no longer here").detail(from.title.clone());
+            return toast(gone, cx);
+        };
+        self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        let passage = from.passage.clone();
+        self.documents
+            .update(cx, |page, cx| page.open_at(&id, passage, cx));
     }
 
     /// Shows the message of event `seq` of the conversation shown, as a quote's source is shown:
@@ -7277,6 +7305,16 @@ impl ConversationView {
         (0..self.rows.len()).find(|&at| self.model.seq_of(at) == seq)
     }
 
+    /// The document whose card, among those read, says the title and the version of `from`.
+    fn document_handed(&self, from: &FromDocument) -> Option<String> {
+        self.model.blocks().iter().find_map(|block| match block {
+            Block::Document(handed) => (handed.title == from.title
+                && handed.version == from.version)
+                .then(|| handed.document.clone()),
+            _ => None,
+        })
+    }
+
     /// Brings row `at` to the top of the list and lights it (a quote's source shown): the list
     /// glides there when it knows how far it is, and jumps where it does not (a row above those
     /// it measured).
@@ -11180,6 +11218,8 @@ impl Row {
                     let pictures = pictures.clone();
                     let sources: Vec<Option<QuoteSource>> =
                         quotes.iter().map(|quote| quote.from.clone()).collect();
+                    let documents: Vec<Option<FromDocument>> =
+                        quotes.iter().map(FromDocument::of).collect();
                     TokenText::new(
                         SharedString::from(match pending {
                             Some(key) => format!("pending-{key}-message-tokens"),
@@ -11194,6 +11234,15 @@ impl Row {
                         {
                             if let Some(page) = &page_of_text {
                                 page.update(cx, |page, cx| page.show_quoted(&from, window, cx));
+                            }
+                            return;
+                        }
+                        // One of a document opens it where it is written.
+                        if let Some(from) = crate::quotes::shown_of(id)
+                            .and_then(|at| documents.get(at).cloned().flatten())
+                        {
+                            if let Some(page) = &page_of_text {
+                                page.update(cx, |page, cx| page.show_quoted_document(&from, cx));
                             }
                             return;
                         }
