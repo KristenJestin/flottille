@@ -895,7 +895,9 @@ to update rather than refuse each other's frames without saying why.
   a restart included (`docs/extensions.md`, "Composer command", #2559). **A phone** keeps its own: a
   request of these it sends on its link to one machine for another that is off waits there the same way
   (`Remote::kept_by`), checked as one of an outbox is: signed by a member that may write, within the
-  thirty days. A message whose pictures travel before it (an upload) cannot
+  thirty days. Whoever brings a message first, the session reads it once, by the delivery it names: one
+  known already is answered as taken, its session ended since or not. The user takes it back from the
+  phone (`remote.take_back`), unless it left the machine that keeps it. A message whose pictures travel before it (an upload) cannot
   wait and is refused, as anything else the user sends there is (an answer to a request, a new
   session), with since when. **The close of a session** ("One list of every machine") is kept the
   same way.
@@ -1958,7 +1960,8 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   **Ended** group pinned at the bottom, folded by default, by project, each row with its machine's
   mark, and the group saying once of a machine that is not online that its ended sessions are not
   listed. The folds are kept on the phone, as the window keeps its sidebar's. A session of a
-  machine that is offline is greyed and not opened) and **Machines**
+  machine that is offline is greyed, and opens on what the phone holds of it, for the user to write
+  there, #2585) and **Machines**
   (the hub, reachable or not, and each machine: `Online`, `Offline since 22:14` with why, `Needs an
   update`); **Settings**, from the top bar's gear icon, quiet groups of rows with their value at the
   end (`ui/Rows.kt`, #2460): Flottille (its update and its channel, below), Notifications (and their sound, on
@@ -2097,8 +2100,8 @@ library, and nothing of the core.
   settings, and the words written and not sent (`Drafts.kt`): a message, the first one of a new session,
   an answer to a question, a passage of a document (`docs/documents.md`, "On the phone", which says when
   it goes); not the pictures, nor the quotes. A message's go as Send is tapped, and
-  come back only if the machine refuses it or does not answer, the page left meanwhile too; what was left for a month goes, and all of it when the
-  phone leaves its hub. A message to a machine that is off is still refused, never queued.
+  come back only if the machine refuses it, or does not answer one with pictures, the page left meanwhile too; what was left for a month goes, and all of it when the
+  phone leaves its hub. A message its machine does not have yet is the core's, below.
 - **What an installed app holds for ever**: the address of the releases, the tag (`v…`), the APK's name
   (`flottille-<version>.apk`), GitHub's hosts and the key (or one it handed over to), all in `Published`. Changing one leaves every phone
   behind, updated by hand. `UpdateTest` holds them, and `android_apk` holds the release to them.
@@ -2226,6 +2229,17 @@ recreated.
   send (`agent.cancel`: the agent stays); a line above says the session works and what waits for
   the user. **A child's page has no composer**, no mode and no
   Stop; an ended session says it has ended in place of the composer.
+- **A message to a session or a bot of a machine that is off** (#2585) waits, as from the window: in
+  its page above the composer, `Queued · server is offline since 22:14`, then `Sending…` once that
+  machine is back. The core keeps it in its folder before anything is sent, with the row of whom it is
+  to, so that an app killed shows it again (`corrections.rs`, `messages.rs`: what brings the
+  corrections of a document), and leaves the same signed request with one other machine that is on;
+  those of one conversation go in their order. **Edit** and **Cancel** take it back, from the
+  machine that keeps it first (`remote.take_back`). It is not said taken back when it may still be
+  read: it was sent and not answered, it left that machine, or that machine is off. What its machine
+  refuses once it is back, what waited thirty days, and what waits as the phone or the machine leaves
+  the hub is in a sheet with its words, until the user lets them go. One with pictures or files does
+  not wait: refused, saying why, it stays in the composer. A child's page has no composer.
 - **A root session's menu** (#1977): **Session actions** in the page's top bar opens a panel with
   the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
   result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the

@@ -1125,25 +1125,6 @@ class SessionPageTest {
     }
 
     @Test
-    fun a_message_to_an_offline_machine_is_refused() {
-        val phone = phone(machine = Machine("server", MachineState.Offline, since, "server is offline"))
-        // Opened while the machine was on, then it went off.
-        start(phone)
-        phone.state.value = phone.state.value.copy(machines = listOf(Machine("server", MachineState.Online, since)))
-        open()
-        rule.onNodeWithTag("composer").performTextInput("are you there?")
-        phone.state.value = phone.state.value.copy(machines = listOf(Machine("server", MachineState.Offline, since, "server is offline")))
-        rule.waitForIdle()
-        rule.onNodeWithTag("send").performClick()
-        rule.waitForIdle()
-
-        // Refused, saying since when, and kept in the composer: nothing is queued for later.
-        assertTrue(phone.sent.isEmpty())
-        rule.onNodeWithText("server is offline since 22:14").assertIsDisplayed()
-        rule.onNodeWithTag("composer").assertTextContains("are you there?", substring = true)
-    }
-
-    @Test
     fun a_viewer_s_page_reads_only() {
         val phone = phone(
             page(mode = "auto", working = true),

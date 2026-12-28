@@ -32,6 +32,7 @@ import org.flottille.core.ffi.limitsSaid as limitsSaidIn
 import org.flottille.core.ffi.listenSaid as listenSaidIn
 import org.flottille.core.ffi.timeBetween as timeBetweenIn
 import org.flottille.core.ffi.timeSaid as timeSaidIn
+import org.flottille.core.ffi.waitsSaid as waitsSaidIn
 
 /**
  * The mobile core, as the screens use it (`docs/remote.md`, "The Android app"): `connect` is
@@ -150,6 +151,9 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, files: List<AttachedFile>, quotes: List<Quote>) =
         core.sendBot(machine, bot, text, pictures, files, quotes)
 
+    /** The message that waits is the user's again (`Core::take_message_back`). */
+    suspend fun takeMessageBack(message: Long) = core.takeMessageBack(message.toULong())
+
     /** The picture of a bot whose look is one. */
     suspend fun botPicture(machine: String, bot: String): ByteArray = core.botPicture(machine, bot)
 
@@ -266,6 +270,9 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
         /** The time over a message of the user's on a bot's page, the one before it said at [before]; null when they are close. */
         fun timeBetween(before: Long, at: Long, now: Long, zone: ZoneId, twelve: Boolean): String? =
             timeBetweenIn(moment(before, zone), moment(at, zone), moment(now, zone), twelve)
+
+        /** What a message says while its machine is off. */
+        fun waitsSaid(why: String): String = waitsSaidIn(why)
 
         /** The time over a message a bot told. */
         fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =

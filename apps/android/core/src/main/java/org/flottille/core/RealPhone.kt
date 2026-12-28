@@ -107,6 +107,13 @@ class RealPhone(
             )
         }
 
+    override suspend fun takeMessageBack(message: Long): MessageTakenBack =
+        guarded { core.takeMessageBack(message) }.let { taken ->
+            MessageTakenBack(taken.text, taken.quotes.map { Quote(it.text, it.answer, it.agent, it.seq.toLong()) })
+        }
+
+    override fun waitsSaid(why: String): String = FlottilleCore.waitsSaid(why)
+
     override suspend fun botPicture(machine: String, bot: String): ByteArray = guarded { core.botPicture(machine, bot) }
 
     override suspend fun botSettings(machine: String, bot: String): BotSettings =
@@ -352,7 +359,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
         members = members.map { Member(it.name, it.role, it.icon, it.colour, it.you, it.addedBy) },
         said = said,
-        asides = asides.map { DocumentAside(it.id.toLong(), it.title, it.why, it.words) },
+        asides = asides.map { DocumentAside(it.id.toLong(), it.title, it.why, it.words, it.message) },
+        messages = messages.map { MessageWaiting(it.id.toLong(), it.machine, it.agent, it.text, it.parts.map { part -> part.toPart() }) },
         conversation = conversation?.let { page ->
             Conversation(
                 machine = page.machine,
@@ -369,7 +377,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                         entry.task.toLong(), entry.work, entry.ledTo.toLong(), entry.at.toLong(),
                         entry.given.map { GivenLine(it.kind, it.text, it.about) },
-                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong(), it.picture, it.name) },
+                        entry.parts.map { it.toPart() },
                         entry.document?.let { DocumentCard(it.document, it.title, it.kind, it.version.toLong(), it.line, it.said, it.newer, it.corrected) },
                         entry.limit?.let { LimitKept(it.at.toLong(), it.ended?.toLong(), it.resumed, it.refused, it.sentence) },
                         entry.waits,
@@ -427,6 +435,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
         },
     )
 }
+
+private fun org.flottille.core.ffi.Part.toPart() = Part(words, number.toInt(), quote, agent, seq.toLong(), picture, name)
 
 private fun org.flottille.core.ffi.DocumentPassage.toPassage() = DocumentPassage(
     kind, level.toInt(), mark, markdown, words.map { it.toWords() },

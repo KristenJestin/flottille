@@ -9,7 +9,6 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
@@ -295,7 +294,7 @@ class AppScreensTest {
     }
 
     @Test
-    fun a_session_of_a_machine_offline_is_greyed_and_not_opened() {
+    fun a_session_of_a_machine_offline_is_greyed_and_opens() {
         val phone = FakePhone(
             joined(
                 machines = listOf(machine("server"), machine("laptop", MachineState.Offline, "laptop is offline")),
@@ -307,15 +306,15 @@ class AppScreensTest {
         start(phone)
         rule.onNodeWithTag("tab:sessions").performClick()
 
-        // An offline machine's rows are greyed, their mark a hollow ring, and are not opened.
+        // An offline machine's rows are greyed, their mark a hollow ring; they open, for what the user writes there waits.
         rule.waitForIdle()
         rule.onNodeWithTag("on:laptop:l1", useUnmergedTree = true).assert(hasContentDescription("laptop, offline", substring = true))
-        rule.onNodeWithTag("session:laptop:l1").assertIsNotEnabled()
         rule.onNodeWithTag("session:laptop:l1").assert(
             SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Machine offline"),
         )
         rule.onNodeWithTag("session:laptop:l1").performClick()
-        assertTrue(opened.isEmpty())
+        assertEquals(listOf("laptop" to "l1"), opened)
+        opened.clear()
 
         rule.onNodeWithTag("session:server:s1").assertIsEnabled()
         rule.onNodeWithTag("session:server:s1").performClick()

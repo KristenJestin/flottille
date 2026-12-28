@@ -167,11 +167,40 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         pictures: List<Picture>,
         quotes: List<Quote>,
         seen: List<Long>,
-    ) {
+    ): Boolean {
         sending?.await()
         refuse("send")
         sent += Sent(machine, agent, text, pictures, quotes, seen)
+        return went(machine, agent, text, quotes)
     }
+
+    /** As the core: a message for a machine that is not linked waits. */
+    private fun went(machine: String, agent: String, text: String, quotes: List<Quote>): Boolean {
+        if (state.value.machines.none { it.name == machine && it.state != org.flottille.core.MachineState.Online }) return true
+        waited += org.flottille.core.MessageTakenBack(text, quotes)
+        val chip = Regex("""\[Quote (\d+)]""")
+        val parts = text.split(Regex("""(?=\[Quote \d+])|(?<=\d])""")).filter { it.isNotEmpty() }.map { piece ->
+            val number = chip.matchEntire(piece)?.groupValues?.get(1)?.toInt()
+            if (number == null) org.flottille.core.Part(piece) else org.flottille.core.Part("", number, quotes[number - 1].text)
+        }
+        val waiting = org.flottille.core.MessageWaiting(waited.size.toLong(), machine, agent, text, if (quotes.isEmpty()) emptyList() else parts)
+        state.value = state.value.copy(messages = state.value.messages + waiting)
+        return false
+    }
+
+    /** The messages that waited, by their number less one, and those taken back. */
+    private val waited = mutableListOf<org.flottille.core.MessageTakenBack>()
+    val takenBack = mutableListOf<Long>()
+
+    override suspend fun takeMessageBack(message: Long): org.flottille.core.MessageTakenBack {
+        refuse("takeMessageBack")
+        takenBack += message
+        state.value = state.value.copy(messages = state.value.messages.filter { it.id != message })
+        return waited[message.toInt() - 1]
+    }
+
+    /** The core's own words. */
+    override fun waitsSaid(why: String): String = FlottilleCore.waitsSaid(why)
 
     /** What the bot's page sent its bot (`bot.send`), in order. */
     val sentToBots = mutableListOf<Sent>()
@@ -179,9 +208,10 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** The bytes of each bot's picture, by its id. */
     val botPictures = mutableMapOf<String, ByteArray>()
 
-    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) {
+    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>): Boolean {
         refuse("sendBot")
         sentToBots += Sent(machine, bot, text, pictures, quotes)
+        return went(machine, bot, text, quotes)
     }
 
     override suspend fun botPicture(machine: String, bot: String): ByteArray =

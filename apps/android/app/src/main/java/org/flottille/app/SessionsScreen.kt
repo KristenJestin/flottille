@@ -736,13 +736,12 @@ private fun SessionLine(
                 .padding(start = indent)
                 .fillMaxWidth()
                 .alpha(ink)
-                .background(pressFill(source, enabled = !line.offline))
+                .background(pressFill(source, enabled = true))
                 .testTag(line.key)
                 .semantics { if (line.offline) stateDescription = "Machine offline" }
                 .clickable(
                     interactionSource = source,
                     indication = null,
-                    enabled = !line.offline,
                     role = Role.Button,
                     onClick = { onOpen(session.machine, session.agent) },
                 )

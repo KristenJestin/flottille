@@ -703,7 +703,7 @@ internal suspend fun setAside(phone: Phone, drafts: Drafts, typed: Typed, why: S
     }
 }
 
-/** Words the user wrote in a document that no machine took, one after the other: theirs to copy, and to let go. */
+/** Words the user wrote, in a document or as a message, that no machine took, one after the other: theirs to copy, and to let go. */
 @Composable
 internal fun AsideSheet(phone: Phone, asides: List<DocumentAside>, onToast: (String) -> Unit, onDone: (String) -> Unit) {
     val clipboard = LocalClipboardManager.current
@@ -714,10 +714,10 @@ internal fun AsideSheet(phone: Phone, asides: List<DocumentAside>, onToast: (Str
     // Its words stay while it goes down.
     var last by remember { mutableStateOf(aside) }
     if (aside != null) last = aside
-    Sheet(aside != null, "Your words were not saved", "aside-sheet", { aside?.let { later = later + it.id } }) {
+    Sheet(aside != null, if (last?.message == true) "Your message was not sent" else "Your words were not saved", "aside-sheet", { aside?.let { later = later + it.id } }) {
         val shown = last ?: return@Sheet
         Label(
-            "What you wrote in “${shown.title}”. ${shown.why}",
+            "What you wrote ${if (shown.message) "to" else "in"} “${shown.title}”. ${shown.why}",
             Modifier.padding(horizontal = EDGE, vertical = Space.Sm).testTag("aside-why"),
             color = LocalPalette.current.mute,
         )

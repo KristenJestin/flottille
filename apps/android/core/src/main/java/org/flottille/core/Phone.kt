@@ -455,8 +455,17 @@ sealed interface DocumentSettled {
     data object Aside : DocumentSettled
 }
 
-/** Words the user wrote in the document [title] that no machine took, and [why]: shown until they let them go. */
-data class DocumentAside(val id: Long, val title: String, val why: String, val words: String)
+/**
+ * Words the user wrote in the document [title] that no machine took, and [why]: shown until they let
+ * them go. A [message]'s are those written to [title], and its [id] is the [MessageWaiting]'s.
+ */
+data class DocumentAside(val id: Long, val title: String, val why: String, val words: String, val message: Boolean = false)
+
+/** A message of the user's to [agent] that its machine does not have yet: on its way while that one is online. */
+data class MessageWaiting(val id: Long, val machine: String, val agent: String, val text: String, val parts: List<Part> = emptyList())
+
+/** A message taken back, as it was sent: each quote's marker in its [text]. */
+data class MessageTakenBack(val text: String, val quotes: List<Quote> = emptyList())
 
 /** A passage of the other words of a choice: its [mark] and its [markdown], under [level] items. */
 data class DocumentPiece(val markdown: String, val level: Int = 0, val mark: String = "")
@@ -697,8 +706,10 @@ data class PhoneView(
     val workspaces: List<WorkspaceState> = emptyList(),
     val members: List<Member> = emptyList(),
     val said: List<String> = emptyList(),
-    /** What the user wrote in documents and no machine took, the first set aside first. */
+    /** What the user wrote and no machine took, the first set aside first. */
     val asides: List<DocumentAside> = emptyList(),
+    /** The user's messages that wait for their machine, the first written first. */
+    val messages: List<MessageWaiting> = emptyList(),
     /** The conversation the page on screen follows, none when no page is. */
     val conversation: Conversation? = null,
     /** What waits for the user's Allow or Deny, and the questions that wait for an answer. */
@@ -743,7 +754,7 @@ interface Phone {
     /** Removes this device from the user's list. */
     suspend fun leave()
 
-    /** Follows the conversation of [agent] of [machine]: in the view while it is on screen. */
+    /** Follows the conversation of [agent] of [machine]: in the view while it is on screen, with what the phone knows of it while that machine is off. */
     suspend fun follow(machine: String, agent: String)
 
     /** The page before the oldest messages held. */
@@ -752,7 +763,10 @@ interface Phone {
     /** The page is left: nothing of it is kept. */
     fun unfollow()
 
-    /** A message of the user, with pictures and the passages it quotes in order, as the window's composer sends it. */
+    /**
+     * A message of the user, with pictures and the passages it quotes in order, as the window's composer
+     * sends it: whether its machine has it. One without pictures waits else, in [PhoneView.messages].
+     */
     suspend fun send(
         machine: String,
         agent: String,
@@ -760,10 +774,16 @@ interface Phone {
         pictures: List<Picture>,
         quotes: List<Quote> = emptyList(),
         seen: List<Long> = emptyList(),
-    )
+    ): Boolean
 
     /** A message of the user to the bot [bot] (`bot.send`), as [send] sends one to a session. */
-    suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote> = emptyList())
+    suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote> = emptyList()): Boolean
+
+    /** Takes back the [message] that waits; refused, saying why, when it may be read all the same. */
+    suspend fun takeMessageBack(message: Long): MessageTakenBack
+
+    /** What a message says while its machine is off, for [why]. The window's words. */
+    fun waitsSaid(why: String): String
 
     /** The picture of a bot whose look is one: a 128 px square PNG. */
     suspend fun botPicture(machine: String, bot: String): ByteArray

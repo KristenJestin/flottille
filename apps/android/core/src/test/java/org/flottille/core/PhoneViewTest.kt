@@ -66,7 +66,8 @@ class PhoneViewTest {
         notices = notices,
         dismissed = dismissed,
         said = emptyList(),
-        asides = listOf(org.flottille.core.ffi.DocumentAside(1uL, "The week", "This document was removed.", "Ten merged.")),
+        asides = listOf(org.flottille.core.ffi.DocumentAside(1uL, "The week", "This document was removed.", "Ten merged.", false)),
+        messages = listOf(org.flottille.core.ffi.MessageWaiting(4uL, "server", "a1", "Ship it.", emptyList())),
         listed = listed,
         workspaces = workspaces,
     )

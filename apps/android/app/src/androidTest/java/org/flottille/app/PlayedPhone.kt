@@ -105,7 +105,11 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
         pictures: List<Picture>,
         quotes: List<Quote>,
         seen: List<Long>,
-    ) = Unit
+    ) = true
+
+    override suspend fun takeMessageBack(message: Long) = throw PhoneException("not played")
+
+    override fun waitsSaid(why: String): String = why
 
     /** What the user wrote to a bot, the question's answers and the notifications read, in order. */
     val said = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -123,7 +127,7 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
         said += what
     }
 
-    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
+    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = true
 
     override suspend fun reply(machine: String, bot: String, text: String, delivery: String) {
         check(Regex("user-[0-9a-f]{32}").matches(delivery)) { delivery }
