@@ -28,6 +28,15 @@ pub fn profile_reached(args: &[String]) -> Value {
     json!(reached)
 }
 
+/// The browser's `file` written at once, never half written: a test reads it meanwhile, and the
+/// socket's holder and its Chrome, which end on a file they find empty.
+fn write_whole(file: &std::path::Path, held: &Value) {
+    let written = file.with_extension("json.new");
+    if std::fs::write(&written, held.to_string()).is_ok() {
+        let _ = std::fs::rename(&written, file);
+    }
+}
+
 /// The browser on `AGENT_BROWSER_SOCKET_DIR`, started by this command when none runs there: what
 /// agent-browser's daemon does, which then serves every command of that folder until it is closed.
 /// Whether it started one again after its window was closed.
@@ -48,7 +57,7 @@ pub fn browser(log: &Option<String>, by: &str) -> bool {
             std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
         let browser = json!({"headed": shown.then_some(true),
             "XDG_RUNTIME_DIR": std::env::var("XDG_RUNTIME_DIR").ok()});
-        std::fs::write(&file, browser.to_string()).unwrap();
+        write_whole(&file, &browser);
         // As Chrome does, its profile in the temporary folder.
         let [profile, chromium] = profile_files(&folder);
         let _ = std::fs::create_dir_all(&profile);
@@ -200,11 +209,7 @@ pub fn visited(
         }
         _ => answer["text"].as_str().unwrap_or("ok").to_owned(),
     };
-    // At once, never half written: a test or the socket's holder may read it meanwhile.
-    let written = file.with_extension("json.new");
-    if std::fs::write(&written, held.to_string()).is_ok() {
-        let _ = std::fs::rename(&written, &file);
-    }
+    write_whole(&file, &held);
     Some(Ok(said))
 }
 
@@ -658,10 +663,7 @@ fn open_page(args: &[String], behaviour: &Value) -> Option<String> {
 fn moved_to(args: &[String], url: &str) {
     if let Some((file, mut held)) = held_of(args) {
         held["page"]["url"] = json!(url);
-        let written = file.with_extension("json.new");
-        if std::fs::write(&written, held.to_string()).is_ok() {
-            let _ = std::fs::rename(&written, &file);
-        }
+        write_whole(&file, &held);
     }
 }
 
@@ -773,7 +775,7 @@ pub fn tabs(
         && let Some((file, mut held)) = browser_file()
     {
         held["fail_list"] = json!(true);
-        let _ = std::fs::write(&file, held.to_string());
+        write_whole(&file, &held);
     }
     // A session of its own closed: its daemon and its socket end, its Chrome with them.
     if tool == "agent_browser_close"
@@ -831,7 +833,7 @@ pub fn tabs(
         }
         "agent_browser_tab_list" if held["fail_list"] == true => {
             held["fail_list"] = json!(false);
-            let _ = std::fs::write(&file, held.to_string());
+            write_whole(&file, &held);
             return Some(json!({"content": [{"type": "text",
                 "text": "✗ Browser not responding"}], "isError": true}));
         }
@@ -912,10 +914,7 @@ pub fn tabs(
     }
     held["active"] = json!(active);
     held["tabs"] = json!(tabs);
-    let written = file.with_extension("json.new");
-    if std::fs::write(&written, held.to_string()).is_ok() {
-        let _ = std::fs::rename(&written, &file);
-    }
+    write_whole(&file, &held);
     result
 }
 
@@ -1048,9 +1047,6 @@ pub fn tab_closed(args: &[String], log: &Option<String>) {
     }
     held["active"] = json!(active);
     held["tabs"] = json!(tabs);
-    let written = file.with_extension("json.new");
-    if std::fs::write(&written, held.to_string()).is_ok() {
-        let _ = std::fs::rename(&written, &file);
-    }
+    write_whole(&file, &held);
     println!("✓ Closed");
 }
