@@ -579,8 +579,8 @@ fn in_turn(store: &Store, bot: &Agent) -> flottille_core::Result<Option<Bound>> 
     if !bot.project.is_empty() || bot.state != AgentState::Working {
         return Ok(None);
     }
-    // A request given again after its turn was cut binds the turn that takes it up.
-    let prompts = crate::cut_turn::prompts(store, &bot.id)?;
+    // A request binds every turn that goes on with it, until one ended well or the user wrote.
+    let prompts = crate::cut_turn::gone_on_with(store, &bot.id)?;
     let asked = prompts
         .iter()
         .filter_map(|turn| turn.data["deliveries"].as_array())
@@ -942,6 +942,30 @@ mod tests {
         prompted(&["resume-b1-0-died-2", "user-1"]);
         assert_eq!(bound(&daemon, "b1").unwrap().mode, GateMode::Ask);
         prompted(&["user-2"]);
+        assert_eq!(bound(&daemon, "b1"), None);
+
+        // Refused by a usage limit, and read with something of the user's: the stricter holds.
+        prompted(&[&delivery_id("ada", "m2", Some(GateMode::Ask))]);
+        prompted(&["quota-b1-1-0"]);
+        prompted(&["quota-b1-1-1", "user-3"]);
+        assert_eq!(bound(&daemon, "b1").unwrap().mode, GateMode::Ask);
+        prompted(&["user-4"]);
+        assert_eq!(bound(&daemon, "b1"), None);
+        prompted(&["quota-b1-2-0"]);
+        assert_eq!(bound(&daemon, "b1"), None);
+
+        // Its session replaced before it ended well, then after it did.
+        let replaced = |epoch: u64| {
+            let resume = format!("resume-b1-{epoch}");
+            prompted(&[&flottille_core::prompt::replay_id(&resume)]);
+        };
+        prompted(&[&delivery_id("ada", "m3", Some(GateMode::Ask))]);
+        replaced(1);
+        prompted(&["resume-b1-1-cut-3"]);
+        assert_eq!(bound(&daemon, "b1").unwrap().mode, GateMode::Ask);
+        let ended = json!({"stop_reason": "end_turn"});
+        crate::agents::record(&daemon, "b1", "agent.turn_ended", ended, false);
+        replaced(2);
         assert_eq!(bound(&daemon, "b1"), None);
     }
 

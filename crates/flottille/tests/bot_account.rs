@@ -934,3 +934,64 @@ fn a_bot_whose_accounts_are_both_gone_says_the_one_it_was_to_take() {
             .is_some_and(|why| why.contains("account home is not signed in"))
     });
 }
+
+#[test]
+fn a_request_given_again_on_another_account_keeps_the_mode_of_who_asked() {
+    let user = user_with(json!([
+        {"when": "<cut_message", "do": [{"hold": "refuse"}, limit()]},
+    ]));
+    account(&user, "work");
+    let mcp_of = |id: &str, opened: usize| {
+        answered(&user, id, "good morning");
+        let (url, authorization) = server_of(&user, opened);
+        Mcp::initialize(&url, &authorization)
+    };
+    let (ada, grace) = (bot(&user, "Ada"), bot(&user, "Grace"));
+    for (id, mode) in [(&ada, "ask"), (&grace, "full")] {
+        user.call("bot.set", json!({"bot": id, "mode": mode}))
+            .unwrap();
+    }
+    let his = mcp_of(&ada, 0);
+    mcp_of(&grace, 1);
+    let sent = his.call(
+        "bot_send",
+        json!({"bot": "Grace", "text": "ship the export"}),
+    );
+    assert!(!sent.error, "{}", sent.text);
+    eventually("her limit", || {
+        show(&user, &grace)["quota"].is_object() && agent(&user, &grace)["state"] == "idle"
+    });
+
+    set(&user, &grace, json!("work")).unwrap();
+    let (url, authorization) = server_of(&user, 2);
+    let hers = Mcp::initialize(&url, &authorization);
+    let held = |name: &str| {
+        let made = hers.call(
+            "bot_create",
+            json!({"name": name, "instructions": "Watch.", "scope": "all"}),
+        );
+        made.text.contains("request #")
+    };
+    eventually("it is given again", || !given_again(&user).is_empty());
+    assert!(held("Vega"));
+
+    // Refused there too, then tried again.
+    std::fs::write(user.path("fake/refuse"), "").unwrap();
+    eventually("her limit there", || {
+        show(&user, &grace)["quota"].is_object() && agent(&user, &grace)["state"] == "idle"
+    });
+    user.call("agent.quota_try", json!({"agent": grace}))
+        .unwrap();
+    eventually("the try", || {
+        prompts(&user)
+            .last()
+            .is_some_and(|last| last.contains("may answer now"))
+    });
+    assert!(held("Lyra"));
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].to_string();
+    assert_eq!(
+        requests.matches("asked by Ada, in Ask").count(),
+        2,
+        "{requests}"
+    );
+}
