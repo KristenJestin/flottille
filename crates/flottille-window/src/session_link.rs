@@ -626,7 +626,11 @@ pub enum SessionUpdate {
     /// attached to them do.
     BotTasks(crate::bot_tasks::Tasks),
     /// The documents the session handed its user (`document.list`), read again as they change.
-    Documents(Vec<crate::documents::Document>),
+    Documents {
+        documents: Vec<crate::documents::Document>,
+        /// The corrections the agent reads with the user's next message.
+        untold: usize,
+    },
     /// A bot's page: what it listens to (`bot.listens`), read again as it changes and as
     /// something of it is heard.
     BotListens(crate::listens::Listens),
@@ -661,7 +665,7 @@ impl SessionUpdate {
             SessionUpdate::OptionsRefused(_) => "options refused".into(),
             SessionUpdate::Browsers(_) => "browsers".into(),
             SessionUpdate::BotTasks(_) => "bot tasks".into(),
-            SessionUpdate::Documents(_) => "documents".into(),
+            SessionUpdate::Documents { .. } => "documents".into(),
             SessionUpdate::BotListens(_) => "bot listens".into(),
             SessionUpdate::BrowserLive(_) => "browser live view".into(),
         }
@@ -1599,7 +1603,10 @@ impl Link {
                 stale.browsers = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
-            if name == "document.changed" && data["document"]["agent"] == root {
+            // A message of the user's took their corrections with it.
+            if (name == "document.changed" && data["document"]["agent"] == root)
+                || (name == "agent.prompted" && data["agent"] == root)
+            {
                 stale.documents = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
@@ -2240,7 +2247,8 @@ impl Link {
         let (read, refused) = crate::link::whole(conn, "document.list", asked)?;
         if refused.is_none() {
             let documents = crate::documents::Document::all(&read);
-            self.send(SessionUpdate::Documents(documents));
+            let untold = read["untold"].as_u64().unwrap_or_default() as usize;
+            self.send(SessionUpdate::Documents { documents, untold });
         }
         Ok(())
     }

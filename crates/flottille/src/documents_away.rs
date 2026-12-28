@@ -5,11 +5,10 @@
 //! that merges it here; the copy only reflects.
 
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use flottille_core::document::aside;
 use flottille_core::document::merge::{self, Both, Choice};
 use flottille_core::store::{DocumentCopy, Outgoing, TakenWrite};
 use flottille_link::{
@@ -657,37 +656,14 @@ pub(crate) fn leave_words(
         return Ok(None);
     };
     let title = title(daemon, &outgoing.machine, &params);
-    let slug: String = flottille_core::project::slug(&title)
-        .chars()
-        .take(40)
-        .collect();
-    let nonce = &request.signed.nonce.0;
-    let folder = daemon.paths.corrections();
-    flottille_core::paths::ensure_private_dir(&folder)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
     // Named by its request's own number: another correction of the same document is another file.
-    let file = folder.join(format!(
-        "{}{}.md",
-        match slug.is_empty() {
-            true => String::new(),
-            false => format!("{}-", slug.trim_end_matches('-')),
-        },
-        nonce[..6]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    ));
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&file)
-        .and_then(|mut to| {
-            to.write_all(crate::documents::of_user(text).as_bytes())?;
-            to.sync_all()
-        })?;
-    Ok(Some(file))
+    let nonce = &request.signed.nonce.0;
+    let name: String = nonce[..6]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let text = crate::documents::of_user(text);
+    aside::leave(&daemon.paths.corrections(), &title, &name, &text).map(Some)
 }
 
 /// What the notice says of `outgoing`, a write of a document, once it is dropped: what it was, the

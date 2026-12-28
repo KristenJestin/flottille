@@ -787,7 +787,7 @@ fn the_report_card_of_a_session_on_another_machine_opens_it(cx: &mut TestAppCont
 }
 
 /// The window of the machine `machine`, signing as its device, for what it asks another machine.
-fn window_signing<'a>(
+pub fn window_signing<'a>(
     machine: &crate::remote::Machine,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {

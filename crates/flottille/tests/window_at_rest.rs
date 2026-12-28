@@ -431,6 +431,25 @@ fn the_window_draws_no_frame_at_rest_on_a_document_open_beside_its_conversation(
         (0, 0),
         "(frames drawn, frames asked)"
     );
+
+    // Corrected and saved, its caret in it, it is as still.
+    let at = cx.update(|window, _| {
+        let first = window.find(flottille_window::document_page::block_id(1));
+        first.bounds().center()
+    });
+    cx.simulate_click(at, gpui_kit::Modifiers::default());
+    cx.simulate_input("x");
+    until(&shell, cx, "it is saved", |_| {
+        let shown = user.call("document.show", json!({"document": id})).unwrap();
+        shown["text"] != text
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked) once corrected"
+    );
 }
 
 #[gpui_kit::test]

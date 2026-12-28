@@ -5,7 +5,9 @@
 
 use crate::common;
 
-use std::sync::Arc;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::User;
@@ -16,10 +18,11 @@ use flottille_window::document_page::{self as page, block_id, title_row_id, vers
 use flottille_window::documents::{self, card_id, card_part, row_id, row_line_id};
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
-use gpui_kit::base::{Root, TextSelection};
+use flottille_window::written::{choice_id, keep_id, take_id};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext as _, Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
+    Bounds, ElementId, Entity, EntityInputHandler as _, Modifiers, Pixels, TestAppContext,
+    VisualTestContext, px, size,
 };
 use serde_json::{Value, json};
 
@@ -30,6 +33,12 @@ const WEEK: &str = "# The week in app\n\n14 to 18 December: two incidents closed
 
 fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    set_up(&user);
+    user
+}
+
+/// The project app, and what the agents answer.
+fn set_up(user: &User) {
     user.fake_script(json!({"turns": [
         {"when": "[flottille:user]", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "Here is the week."}}},
@@ -44,7 +53,6 @@ fn user() -> User {
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    user
 }
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
@@ -114,28 +122,6 @@ fn window<'a>(
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
     cx.simulate_resize(size(px(width), px(900.)));
     (shell, cx)
-}
-
-/// [`window`] under the kit's root, which holds the window's text selection, as the real one is.
-fn rooted_window<'a>(
-    user: &User,
-    width: f32,
-    cx: &'a mut TestAppContext,
-) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    let env = gpui_design_system::omarchy::Environment {
-        os_release: user.path("os-release"),
-        state_home: user.path("state"),
-    };
-    cx.update(|cx| flottille_window::init_with(env, cx));
-    let connect: flottille_window::link::Connect = Arc::new(user.connector());
-    let mut built = None;
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let shell = cx.new(|cx| Shell::new_polled(connect, window, cx));
-        built = Some(shell.clone());
-        Root::new(shell, window, cx)
-    });
-    cx.simulate_resize(size(px(width), px(900.)));
-    (built.unwrap(), cx)
 }
 
 fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
@@ -326,7 +312,7 @@ fn a_document_handed_is_a_card_that_opens_beside_the_conversation(cx: &mut TestA
     assert!(text.left() >= talk.right() - px(0.5), "{text:?} {talk:?}");
     assert!((f32::from(text.right()) - 1440.).abs() < 1., "{text:?}");
     let said = lines(&shell, cx);
-    assert_eq!(said[0], "# The week in app");
+    assert_eq!(said[0], "The week in app");
     assert_eq!(said[3], "Sign-in keeps the page you asked for.");
 
     // Closed, the page is as it was.
@@ -576,7 +562,7 @@ fn the_rail_lists_the_documents_folded(cx: &mut TestAppContext) {
     click(&shell, cx, documents::HEADING);
     click(&shell, cx, row_id(&second));
     until(&shell, cx, "its text", |cx| present(cx, block_id(0)));
-    assert_eq!(lines(&shell, cx)[0], "# A faster search");
+    assert_eq!(lines(&shell, cx)[0], "A faster search");
 
     // Removed by the command line, it leaves the rail and the page.
     user.call("document.remove", json!({"document": second}))
@@ -692,14 +678,8 @@ fn a_long_document_builds_what_is_in_sight_and_its_outline_leads_through_it(
     on_its_page(&shell, cx, &id, 1);
     opened(&shell, cx, &id, 1);
 
-    let made = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        let page = session_page(shell, cx);
-        page.read_with(cx, |page, cx| page.documents().read(cx).made())
-    };
     assert_eq!(lines(&shell, cx).len(), 362);
-    let first = made(&shell, cx);
-    assert!(first < 120, "{first} blocks made of 362");
-
+    assert!(!present(cx, block_id(200)) && !present(cx, block_id(361)));
     assert!(present(cx, block_id(0)), "it opens at its start");
 
     // Part 2 is near: the text glides there.
@@ -720,7 +700,7 @@ fn a_selection_goes_from_one_block_of_a_document_to_another(cx: &mut TestAppCont
     let user = user();
     let (_, mcp) = bot(&user);
     let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
-    let (shell, cx) = rooted_window(&user, 1760., cx);
+    let (shell, cx) = window(&user, 1760., cx);
     on_its_page(&shell, cx, &id, 1);
     opened(&shell, cx, &id, 1);
 
@@ -742,7 +722,9 @@ fn a_selection_goes_from_one_block_of_a_document_to_another(cx: &mut TestAppCont
     cx.simulate_mouse_up(to, left, none);
     settle(&shell, cx);
 
-    let selected = cx.update(TextSelection::selected_text);
+    cx.simulate_keystrokes("ctrl-c");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    let selected = copied.unwrap_or_default();
     assert!(selected.contains("incidents closed."), "{selected:?}");
     assert!(selected.contains("What"), "{selected:?}");
 }
@@ -797,13 +779,13 @@ fn a_comparison_asked_of_one_document_is_never_drawn_on_another(cx: &mut TestApp
     });
 
     until(&shell, cx, "the other's text", |cx| {
-        lines(&shell, cx).first().map(String::as_str) == Some("# A faster search")
+        lines(&shell, cx).first().map(String::as_str) == Some("A faster search")
     });
     for _ in 0..20 {
         settle(&shell, cx);
         std::thread::sleep(Duration::from_millis(10));
         assert!(!present(cx, page::BAR), "nothing is compared");
-        assert_eq!(lines(&shell, cx), ["# A faster search", "In two steps."]);
+        assert_eq!(lines(&shell, cx), ["A faster search", "In two steps."]);
     }
 }
 
@@ -853,8 +835,8 @@ fn a_version_that_changes_above_and_below_keeps_the_line_being_read(cx: &mut Tes
     on_its_page(&shell, cx, &id, 1);
     opened(&shell, cx, &id, 1);
     let page = session_page(&shell, cx);
-    let state = page.read_with(cx, |page, cx| {
-        page.documents().read(cx).list_state().unwrap().clone()
+    let field = page.read_with(cx, |page, cx| {
+        page.documents().read(cx).field().unwrap().clone()
     });
     let text = found(cx, page::TEXT).unwrap();
     cx.simulate_event(gpui_kit::ScrollEvent {
@@ -864,8 +846,11 @@ fn a_version_that_changes_above_and_below_keeps_the_line_being_read(cx: &mut Tes
     });
     settle(&shell, cx);
     let read = |cx: &mut VisualTestContext| {
-        let top = state.logical_scroll_top();
-        (lines(&shell, cx)[top.item_ix].clone(), top.offset_in_item)
+        let (first, top) = field.read_with(cx, |field, _| {
+            let first = field.first_in_sight();
+            (first, field.top_of(first))
+        });
+        (lines(&shell, cx)[first].clone(), top)
     };
     let before = read(cx);
     assert!(before.0.starts_with("Line ") && before.0 != "Line 0 of it, and what it says.");
@@ -899,4 +884,779 @@ fn a_version_handed_while_the_text_is_on_its_way_is_the_one_shown(cx: &mut TestA
             == Some("14 to 18 December: three incidents closed.")
             && present(cx, version_id(2))
     });
+}
+
+/// A click past the last word of the passage `at`, and `words` typed there.
+fn written_after(shell: &Entity<Shell>, cx: &mut VisualTestContext, at: usize, words: &str) {
+    let passage = found(cx, block_id(at)).unwrap();
+    let place = gpui_kit::point(passage.right() - px(2.), passage.bottom() - px(8.));
+    cx.simulate_click(place, Modifiers::default());
+    step(shell, cx);
+    cx.simulate_input(words);
+    step(shell, cx);
+}
+
+fn text_of(user: &User, id: &str) -> String {
+    let shown = user.call("document.show", json!({"document": id})).unwrap();
+    shown["text"].as_str().unwrap().to_owned()
+}
+
+/// The user's correction is saved: its text, once the header says so.
+fn saved(shell: &Entity<Shell>, cx: &mut VisualTestContext, user: &User, id: &str, text: &str) {
+    until(shell, cx, "it is saved", |_| text_of(user, id) == text);
+    until(shell, cx, "the word", |cx| {
+        label(cx, page::STATUS).as_deref() == Some("Saved")
+    });
+}
+
+/// The week open from its card, in a window with room for all of it.
+fn week_open<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Mcp, String, Entity<Shell>, &'a mut VisualTestContext) {
+    let (_, mcp) = bot(user);
+    let id = handed(user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = window(user, 1760., cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+    (mcp, id, shell, cx)
+}
+
+#[gpui_kit::test]
+fn the_text_is_corrected_in_place_and_saves_by_itself(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, id, shell, cx) = week_open(&user, cx);
+    assert_eq!(
+        label(cx, page::STATUS).as_deref(),
+        Some("Click the text to correct it")
+    );
+
+    written_after(&shell, cx, 1, " A calm week.");
+
+    assert_eq!(label(cx, page::STATUS).as_deref(), Some("Saving…"));
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    saved(&shell, cx, &user, &id, &mine);
+    until(&shell, cx, "its version", |cx| present(cx, version_id(2)));
+    assert!(
+        label(cx, version_id(2)).unwrap().contains(" · You · "),
+        "the user's"
+    );
+    // Said over the composer until the next message takes it.
+    until(&shell, cx, "what Ada reads", |cx| {
+        label(cx, "session-corrections").as_deref()
+            == Some("Ada reads your correction with your next message.")
+    });
+
+    // More of theirs goes in the same version; the word goes by itself.
+    written_after(&shell, cx, 1, " Really.");
+    let more = mine.replace("A calm week.", "A calm week. Really.");
+    saved(&shell, cx, &user, &id, &more);
+    until(&shell, cx, "nothing said", |cx| {
+        label(cx, page::STATUS).is_none_or(|said| said.is_empty())
+    });
+    assert!(!present(cx, version_id(3)));
+    assert!(present(cx, block_id(1)), "the text stays where it is");
+}
+
+#[gpui_kit::test]
+fn the_line_in_the_margin_marks_what_the_user_corrected(cx: &mut TestAppContext) {
+    let user = user();
+    let (mcp, id, shell, cx) = week_open(&user, cx);
+    let mark = |at: usize| format!("document-block-{at}-mark");
+    assert!(!present(cx, mark(1)));
+
+    written_after(&shell, cx, 1, " A calm week.");
+
+    settle(&shell, cx);
+    assert!(present(cx, mark(1)));
+    assert!(!present(cx, mark(0)) && !present(cx, mark(3)));
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    saved(&shell, cx, &user, &id, &mine);
+    settle(&shell, cx);
+    assert!(present(cx, mark(1)), "it stays once it is saved");
+
+    // Opened again, it is still marked.
+    click(&shell, cx, page::CLOSE);
+    opened(&shell, cx, &id, 1);
+    until(&shell, cx, "the mark again", |cx| present(cx, mark(1)));
+
+    // The agent's next version starts from there: nothing is corrected since.
+    let next = WEEK.replace("The test read", "The test had read");
+    change(&mcp, &id, &next, "One word.");
+    until(&shell, cx, "its version", |cx| present(cx, version_id(3)));
+    settle(&shell, cx);
+    assert!(!present(cx, mark(1)));
+    let said = lines(&shell, cx);
+    assert!(said[1].ends_with("A calm week."), "{said:?}");
+}
+
+#[gpui_kit::test]
+fn both_wrote_the_same_passage_the_user_keeps_or_takes(cx: &mut TestAppContext) {
+    let user = user();
+    let (mcp, id, shell, cx) = week_open(&user, cx);
+    written_after(&shell, cx, 1, " A calm week.");
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    saved(&shell, cx, &user, &id, &mine);
+    let last = found(cx, block_id(5)).unwrap().top();
+
+    let its = WEEK.replace("two incidents closed.", "three incidents closed.");
+    change(&mcp, &id, &its, "The third incident.");
+
+    // The user's words stay, the others unfold under them.
+    until(&shell, cx, "the choice", |cx| present(cx, choice_id(1)));
+    let mut tops = Vec::new();
+    for _ in 0..40 {
+        tops.push(f32::from(found(cx, block_id(5)).unwrap().top()));
+        step(&shell, cx);
+    }
+    eased(&tops);
+    let choice = found(cx, choice_id(1)).unwrap();
+    let passage = found(cx, block_id(1)).unwrap();
+    assert!(choice.top() >= passage.bottom(), "{choice:?} {passage:?}");
+    assert_eq!(
+        label(cx, "document-choice-1-words").as_deref(),
+        Some("14 to 18 December: three incidents closed.")
+    );
+    assert_eq!(
+        label(cx, page::CHOICES).as_deref(),
+        Some("You and Ada both changed 1 passage. Your words are kept.")
+    );
+    assert_eq!(text_of(&user, &id), mine);
+
+    // Theirs kept, the card folds away and nothing else moves.
+    click(&shell, cx, keep_id(1));
+    until(&shell, cx, "it is settled", |_| {
+        let shown = user.call("document.show", json!({"document": id})).unwrap();
+        shown["choices"] == json!([])
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, choice_id(1)) && !present(cx, page::CHOICES));
+    assert!((found(cx, block_id(5)).unwrap().top() - last).abs() < px(1.));
+
+    // Another one, whose other words are taken.
+    let again = its.replace("three incidents", "four incidents");
+    change(&mcp, &id, &again, "And a fourth.");
+    until(&shell, cx, "the second choice", |cx| {
+        present(cx, choice_id(2))
+    });
+    settle(&shell, cx);
+    click(&shell, cx, take_id(2));
+    until(&shell, cx, "its words", |_| text_of(&user, &id) == again);
+    until(&shell, cx, "them in the text", |cx| {
+        lines(&shell, cx)[1].contains("four incidents")
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, choice_id(2)));
+}
+
+#[gpui_kit::test]
+fn a_version_handed_while_the_user_writes_is_merged_with_it(cx: &mut TestAppContext) {
+    let user = user();
+    let (mcp, id, shell, cx) = week_open(&user, cx);
+
+    // Typed, not saved yet, when the bot's comes.
+    written_after(&shell, cx, 1, " A calm week.");
+    change(
+        &mcp,
+        &id,
+        &WEEK.replace("The test read", "The test had read"),
+        "One word.",
+    );
+
+    let both = WEEK
+        .replace("closed.", "closed. A calm week.")
+        .replace("The test read", "The test had read");
+    saved(&shell, cx, &user, &id, &both);
+    until(&shell, cx, "both in the text", |cx| {
+        let said = lines(&shell, cx);
+        said[1].ends_with("A calm week.")
+            && said.iter().any(|line| line.starts_with("The test had"))
+    });
+}
+
+#[gpui_kit::test]
+fn a_page_left_at_once_saves_what_was_written(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, id, shell, cx) = week_open(&user, cx);
+    written_after(&shell, cx, 1, " A calm week.");
+    cx.update(|window, cx| window.click(page::CLOSE, cx));
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    until(&shell, cx, "it is saved", |_| text_of(&user, &id) == mine);
+}
+
+/// How a window's new connections reach its daemon.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Open,
+    /// Nothing answers.
+    Cut,
+    /// A correction is made, its answer lost.
+    Deaf,
+}
+
+type Ways = Arc<Mutex<Way>>;
+
+/// A window on the documents' folder of `user`, whose connections go as the way says.
+fn window_on<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Ways, Entity<Shell>, &'a mut VisualTestContext) {
+    let env = gpui_design_system::omarchy::Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    let folder = user.path("corrections");
+    cx.update(|cx| {
+        flottille_window::init_with(env, cx);
+        flottille_window::keep_corrections_in(folder, cx);
+    });
+    let (way, reached) = (Arc::new(Mutex::new(Way::Open)), user.connector());
+    let now = way.clone();
+    let connect: flottille_window::link::Connect = Arc::new(move || {
+        let way = *now.lock().unwrap();
+        match way {
+            Way::Open => reached(),
+            Way::Cut => Err(std::io::Error::other("nothing answers")),
+            Way::Deaf => deaf(reached()?),
+        }
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(1760.), px(900.)));
+    (way, shell, cx)
+}
+
+/// A connection to `daemon` that ends as a correction is answered.
+fn deaf(daemon: UnixStream) -> std::io::Result<UnixStream> {
+    let (window, ours) = UnixStream::pair()?;
+    std::thread::spawn(move || {
+        let mut answers = BufReader::new(daemon.try_clone().unwrap());
+        for line in BufReader::new(ours.try_clone().unwrap()).lines() {
+            let Ok(line) = line else { break };
+            writeln!(&daemon, "{line}").unwrap();
+            let mut answer = String::new();
+            answers.read_line(&mut answer).unwrap();
+            if line.contains("document.edit") {
+                break;
+            }
+            write!(&ours, "{answer}").unwrap();
+        }
+        ours.shutdown(std::net::Shutdown::Both).ok();
+    });
+    Ok(window)
+}
+
+/// The week open in such a window.
+fn week_on<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Ways, String, Entity<Shell>, &'a mut VisualTestContext) {
+    let (_, mcp) = bot(user);
+    let id = handed(user, &mcp, "The week in app", "summary", WEEK);
+    let (way, shell, cx) = window_on(user, cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+    (way, id, shell, cx)
+}
+
+/// The files of the words no machine took.
+fn left_in_files(user: &User) -> Vec<String> {
+    let files = std::fs::read_dir(user.path("corrections"));
+    let files = files
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|file| file.path());
+    files
+        .filter(|file| file.extension().is_some_and(|end| end == "md"))
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect()
+}
+
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |shell, cx| {
+        let toasts = shell.toasts().read(cx).toasts();
+        toasts.map(|toast| toast.title().to_owned()).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_save_that_fails_is_tried_again_and_loses_nothing(cx: &mut TestAppContext) {
+    let user = user();
+    let (way, id, shell, cx) = week_on(&user, cx);
+
+    *way.lock().unwrap() = Way::Cut;
+    written_after(&shell, cx, 1, " A calm week.");
+    until(&shell, cx, "it is said", |cx| {
+        label(cx, page::STATUS).as_deref() == Some("Not saved, trying again")
+    });
+    assert_eq!(text_of(&user, &id), WEEK);
+
+    // Closed and opened again meanwhile, the words are there, and more goes after them.
+    click(&shell, cx, page::CLOSE);
+    click(&shell, cx, card_part(&id, 1, "open"));
+    until(&shell, cx, "the words", |cx| {
+        let said = lines(&shell, cx);
+        said.get(1)
+            .is_some_and(|line| line.ends_with("A calm week."))
+    });
+    settle(&shell, cx);
+    written_after(&shell, cx, 1, " Really.");
+
+    *way.lock().unwrap() = Way::Open;
+    let mine = WEEK.replace("closed.", "closed. A calm week. Really.");
+    until(&shell, cx, "both are saved", |_| {
+        text_of(&user, &id) == mine
+    });
+}
+
+#[gpui_kit::test]
+fn a_page_left_for_another_saves_what_was_written(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, id, shell, cx) = week_open(&user, cx);
+    let session = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Start here."}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    until(&shell, cx, "the session", |cx| {
+        present(cx, session_id(&session))
+    });
+    settle(&shell, cx);
+
+    written_after(&shell, cx, 1, " A calm week.");
+    cx.update(|window, cx| window.click(session_id(&session), cx));
+
+    until(&shell, cx, "the other page", |cx| !present(cx, page::PAGE));
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    until(&shell, cx, "it is saved", |_| text_of(&user, &id) == mine);
+}
+
+#[gpui_kit::test]
+fn a_window_closed_at_once_saves_what_was_written(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, id, shell, cx) = week_open(&user, cx);
+    written_after(&shell, cx, 1, " A calm week.");
+
+    shell.update(cx, |shell, cx| shell.closing(cx));
+
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    assert_eq!(text_of(&user, &id), mine);
+}
+
+#[gpui_kit::test]
+fn what_is_undone_in_a_document_is_saved_as_it_was(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, id, shell, cx) = week_open(&user, cx);
+    written_after(&shell, cx, 1, " A calm week.");
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    saved(&shell, cx, &user, &id, &mine);
+    settle(&shell, cx);
+
+    // A word or a blank at a time.
+    for _ in 0..6 {
+        cx.simulate_keystrokes("ctrl-z");
+    }
+
+    until(&shell, cx, "it is as it was", |_| {
+        text_of(&user, &id) == WEEK
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "document-block-1-mark"), "nothing corrected");
+}
+
+#[gpui_kit::test]
+fn a_passage_written_above_a_choice_leaves_it_under_its_own(cx: &mut TestAppContext) {
+    let user = user();
+    let (mcp, id, shell, cx) = week_open(&user, cx);
+    written_after(&shell, cx, 3, " Always.");
+    let mine = WEEK.replace("you asked for.", "you asked for. Always.");
+    saved(&shell, cx, &user, &id, &mine);
+    change(
+        &mcp,
+        &id,
+        &WEEK.replace("the page you asked for.", "every page."),
+        "Every page.",
+    );
+    until(&shell, cx, "the choice", |cx| present(cx, choice_id(1)));
+    settle(&shell, cx);
+
+    written_after(&shell, cx, 1, "");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("A calm week.");
+    settle(&shell, cx);
+
+    let said = lines(&shell, cx);
+    assert_eq!(said[2], "A calm week.", "{said:?}");
+    assert!(said[4].ends_with("Always."), "{said:?}");
+    let (own, next) = (
+        found(cx, block_id(4)).unwrap(),
+        found(cx, block_id(5)).unwrap(),
+    );
+    let choice = found(cx, choice_id(1)).unwrap();
+    assert!(choice.top() >= own.bottom(), "{choice:?} {own:?}");
+    assert!(choice.bottom() <= next.top(), "{choice:?} {next:?}");
+    // The bot's version has what was corrected before it: the new passage alone is since.
+    assert!(present(cx, "document-block-2-mark"));
+    assert!(!present(cx, "document-block-4-mark"));
+}
+
+#[gpui_kit::test]
+fn a_passage_taken_out_then_changed_by_the_bot_is_shown_where_it_was(cx: &mut TestAppContext) {
+    let user = user();
+    let (mcp, id, shell, cx) = week_open(&user, cx);
+    let line = "- Sign-in keeps the page you asked for.\n";
+    assert!(WEEK.contains(line), "the week has it");
+    let mine = WEEK.replace(line, "");
+    user.call(
+        "document.edit",
+        json!({"document": id, "text": mine, "from": WEEK}),
+    )
+    .unwrap();
+    until(&shell, cx, "it is gone", |cx| {
+        let said = lines(&shell, cx);
+        !said.iter().any(|line| line.starts_with("Sign-in"))
+    });
+
+    change(
+        &mcp,
+        &id,
+        &WEEK.replace("the page you asked for.", "every page you asked for."),
+        "Every page.",
+    );
+
+    until(&shell, cx, "the choice", |cx| present(cx, choice_id(1)));
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, "document-choice-1-words").as_deref(),
+        Some("Sign-in keeps every page you asked for.")
+    );
+    let (title, next) = (
+        found(cx, block_id(2)).unwrap(),
+        found(cx, block_id(3)).unwrap(),
+    );
+    let choice = found(cx, choice_id(1)).unwrap();
+    assert!(choice.top() >= title.bottom() && choice.bottom() <= next.top());
+
+    // Taken, it is back where it was.
+    click(&shell, cx, take_id(1));
+    until(&shell, cx, "its words", |cx| {
+        lines(&shell, cx)[3] == "Sign-in keeps every page you asked for."
+    });
+}
+
+#[gpui_kit::test]
+fn a_correction_written_as_its_machine_goes_off_waits_and_is_merged_there(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    set_up(&pc.user);
+    set_up(&server.user);
+    let (ada, mcp) = bot(&server.user);
+    let id = handed(&server.user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = crate::window_bot_conversation::window_signing(&pc, cx);
+    cx.simulate_resize(size(px(1760.), px(900.)));
+    until(&shell, cx, "the server's bot", |cx| {
+        shell.read_with(cx, |shell, _| {
+            shell.snapshot().bots.iter().any(|bot| bot.id == ada)
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&ada, window, cx));
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+
+    let stopped = server.user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{}", server.log());
+    pc.wait_for("server", "offline");
+    written_after(&shell, cx, 1, " A calm week.");
+    until(&shell, cx, "it is kept here", |cx| {
+        label(cx, page::STATUS)
+            .is_some_and(|said| said.starts_with("Kept here: server is offline since "))
+    });
+
+    server.user.status();
+    pc.wait_for("server", "online");
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    until(&shell, cx, "it is merged there", |_| {
+        text_of(&server.user, &id) == mine
+    });
+    until(&shell, cx, "its version", |cx| present(cx, version_id(2)));
+    assert!(lines(&shell, cx)[1].ends_with("A calm week."), "it stays");
+}
+
+/// Each key and its frame in a text of 2,000 lines, said. A frame's 16 ms are held only in a build
+/// for speed, which the CI does not make: run it there by hand when the text or its page changes.
+/// They are the middle key's: on a runner some take longer, nearly all of it in the kit's field.
+#[gpui_kit::test]
+fn typing_in_a_document_of_two_thousand_lines_draws_no_slow_frame(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let mut long = String::from("# A long plan\n\nIn many parts.\n");
+    let mut part = 0;
+    while long.lines().count() < 2_000 {
+        part += 1;
+        long.push_str(&format!(
+            "\n## Part {part}\n\nWhat it **says**, and [why](https://a.test/{part}).\n\n\
+             - One step of part {part}\n- Another, of its own\n\n\
+             | Project | Merged |\n|---|---|\n| app | {part} |\n"
+        ));
+    }
+    let id = handed(&user, &mcp, "A long plan", "plan", &long);
+    let (shell, cx) = window(&user, 1760., cx);
+    on_its_page(&shell, cx, &id, 1);
+    let start = Instant::now();
+    opened(&shell, cx, &id, 1);
+    println!("opened and settled in {:?}", start.elapsed());
+    written_after(&shell, cx, 1, "");
+
+    let (mut keys, mut after) = (Vec::new(), Vec::new());
+    for _ in 0..60 {
+        // The key, with the frame that shows it; then the one after, the header's word fading.
+        let start = Instant::now();
+        cx.simulate_input("x");
+        keys.push(start.elapsed());
+        let start = Instant::now();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        after.push(start.elapsed());
+        step(&shell, cx);
+    }
+    keys.sort();
+    after.sort();
+    println!(
+        "{} lines, {} bytes: a key and its frame {:?} (the longest {:?}), the frame after {:?}",
+        long.lines().count(),
+        long.len(),
+        keys[30],
+        keys[59],
+        after[30]
+    );
+    let frame = Duration::from_millis(16);
+    assert!(cfg!(debug_assertions) || (keys[30] < frame && after[30] < frame));
+    let mine = long.replace("many parts.", &format!("many parts.{}", "x".repeat(60)));
+    until(&shell, cx, "it is saved", |_| text_of(&user, &id) == mine);
+}
+
+#[gpui_kit::test]
+fn a_version_that_comes_while_a_letter_is_composed_is_not_undone(cx: &mut TestAppContext) {
+    let user = user();
+    let (mcp, id, shell, cx) = week_open(&user, cx);
+    written_after(&shell, cx, 1, "");
+    let page = session_page(&shell, cx);
+    let field = page.read_with(cx, |page, cx| {
+        page.documents().read(cx).field().unwrap().clone()
+    });
+    // A dead key: the letter is not written yet.
+    field.update_in(cx, |field, window, cx| {
+        field.replace_and_mark_text_in_range(None, "´", None, window, cx)
+    });
+    step(&shell, cx);
+
+    let next = WEEK.replace("The test read", "The test had read");
+    change(&mcp, &id, &next, "One word.");
+    until(&shell, cx, "its version", |cx| present(cx, version_id(2)));
+    settle(&shell, cx);
+    field.update_in(cx, |field, window, cx| {
+        field.replace_text_in_range(None, "é", window, cx)
+    });
+
+    let both = next.replace("closed.", "closed.é");
+    saved(&shell, cx, &user, &id, &both);
+    until(&shell, cx, "both in the text", |cx| {
+        let said = lines(&shell, cx);
+        said[1].ends_with("closed.é") && said.iter().any(|line| line.starts_with("The test had"))
+    });
+}
+
+#[gpui_kit::test]
+fn a_correction_nothing_takes_is_left_in_a_file_the_next_window_says(
+    first: &mut TestAppContext,
+    second: &mut TestAppContext,
+) {
+    let user = user();
+    let (way, id, shell, cx) = week_on(&user, first);
+    *way.lock().unwrap() = Way::Cut;
+    written_after(&shell, cx, 1, " A calm week.");
+    until(&shell, cx, "it is said", |cx| {
+        label(cx, page::STATUS).as_deref() == Some("Not saved, trying again")
+    });
+
+    shell.update(cx, |shell, cx| shell.closing(cx));
+
+    assert_eq!(text_of(&user, &id), WEEK);
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    assert_eq!(left_in_files(&user), [mine]);
+
+    let (_, shell, cx) = window_on(&user, second);
+    let said = "Your last words in “The week in app” were not saved";
+    assert_eq!(toasts(&shell, cx), [said]);
+}
+
+#[gpui_kit::test]
+fn a_document_removed_leaves_the_words_not_saved_in_a_file(cx: &mut TestAppContext) {
+    let user = user();
+    let (way, id, shell, cx) = week_on(&user, cx);
+    *way.lock().unwrap() = Way::Cut;
+    written_after(&shell, cx, 1, " A calm week.");
+    until(&shell, cx, "it is said", |cx| {
+        label(cx, page::STATUS).as_deref() == Some("Not saved, trying again")
+    });
+
+    user.call("document.remove", json!({"document": id}))
+        .unwrap();
+
+    until(&shell, cx, "where the words are", |cx| {
+        let said = "“The week in app” was removed".to_owned();
+        toasts(&shell, cx).contains(&said)
+    });
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    assert_eq!(left_in_files(&user), [mine]);
+    until(&shell, cx, "its page closes", |cx| !present(cx, page::PAGE));
+}
+
+#[gpui_kit::test]
+fn words_undone_after_an_answer_lost_do_not_come_back(cx: &mut TestAppContext) {
+    let user = user();
+    let (way, id, shell, cx) = week_on(&user, cx);
+    *way.lock().unwrap() = Way::Deaf;
+    written_after(&shell, cx, 1, " A calm week.");
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    until(&shell, cx, "made, but not known to be", |cx| {
+        text_of(&user, &id) == mine
+            && label(cx, page::STATUS).as_deref() == Some("Not saved, trying again")
+    });
+
+    for _ in 0..6 {
+        cx.simulate_keystrokes("ctrl-z");
+    }
+    *way.lock().unwrap() = Way::Open;
+
+    until(&shell, cx, "it is as it was", |_| {
+        text_of(&user, &id) == WEEK
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        lines(&shell, cx)[1],
+        "14 to 18 December: two incidents closed."
+    );
+}
+
+#[gpui_kit::test]
+fn a_version_that_came_while_words_were_typed_then_undone_is_shown(cx: &mut TestAppContext) {
+    let user = user();
+    let (mcp, id, shell, cx) = week_open(&user, cx);
+    written_after(&shell, cx, 1, "x");
+    let next = WEEK.replace("The test read", "The test had read");
+    change(&mcp, &id, &next, "One word.");
+    // Typing goes on, so that nothing of it is saved.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !present(cx, version_id(2)) {
+        assert!(Instant::now() < deadline, "its version never came");
+        cx.simulate_input("x");
+        step(&shell, cx);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    step(&shell, cx);
+    assert!(lines(&shell, cx)[1].ends_with('x'));
+
+    cx.simulate_keystrokes("ctrl-z");
+
+    until(&shell, cx, "the version's words", |cx| {
+        let said = lines(&shell, cx);
+        said[1].ends_with("closed.") && said.iter().any(|line| line.starts_with("The test had"))
+    });
+    assert_eq!(text_of(&user, &id), next);
+}
+
+#[gpui_kit::test]
+fn a_page_come_back_to_has_what_was_saved_and_handed_meanwhile(cx: &mut TestAppContext) {
+    let user = user();
+    let (ada, _) = bot(&user);
+    let before = user.received_requests("session/new").len();
+    let started = json!({"project": "app", "message": "Start here."});
+    let session = user.call("agent.run", started).unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (url, authorization) = server_of(&user, before);
+    idle(&user, &session);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let id = handed(&user, &mcp, "The week in app", "summary", WEEK);
+    let (shell, cx) = window(&user, 1760., cx);
+    until(&shell, cx, "the session", |cx| {
+        present(cx, session_id(&session))
+    });
+    settle(&shell, cx);
+    click(&shell, cx, session_id(&session));
+    until(&shell, cx, "its document", |cx| present(cx, row_id(&id)));
+    settle(&shell, cx);
+    click(&shell, cx, row_id(&id));
+    until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
+    settle(&shell, cx);
+    written_after(&shell, cx, 1, " A calm week.");
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&ada, window, cx));
+    until(&shell, cx, "the other page", |cx| !present(cx, page::PAGE));
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    until(&shell, cx, "it is saved", |_| text_of(&user, &id) == mine);
+    let next = WEEK.replace("The test read", "The test had read");
+    change(&mcp, &id, &next, "One word.");
+    settle(&shell, cx);
+
+    cx.update(|window, cx| window.click(session_id(&session), cx));
+
+    until(&shell, cx, "both", |cx| {
+        let said = lines(&shell, cx);
+        said.get(1)
+            .is_some_and(|line| line.ends_with("A calm week."))
+            && said.iter().any(|line| line.starts_with("The test had"))
+    });
+    settle(&shell, cx);
+    let shown = label(cx, page::STATUS).unwrap_or_default();
+    assert!(!shown.starts_with("Saving"), "{shown}");
+}
+
+#[gpui_kit::test]
+fn of_two_presses_on_a_choice_the_first_counts_and_each_choice_waits_for_the_other(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (mcp, id, shell, cx) = week_open(&user, cx);
+    written_after(&shell, cx, 1, " A calm week.");
+    written_after(&shell, cx, 4, " Always.");
+    let mine = WEEK
+        .replace("closed.", "closed. A calm week.")
+        .replace("is reliable.", "is reliable. Always.");
+    saved(&shell, cx, &user, &id, &mine);
+    let its = WEEK
+        .replace("two incidents", "three incidents")
+        .replace("is reliable.", "never fails.");
+    change(&mcp, &id, &its, "Both.");
+    until(&shell, cx, "the choices", |cx| {
+        present(cx, choice_id(1)) && present(cx, choice_id(2))
+    });
+    settle(&shell, cx);
+
+    cx.update(|window, cx| {
+        window.click(keep_id(1), cx);
+        window.click(take_id(1), cx);
+        window.click(take_id(2), cx);
+    });
+
+    let settled = its.replace(
+        "three incidents closed.",
+        "two incidents closed. A calm week.",
+    );
+    until(&shell, cx, "one kept, one taken", |_| {
+        text_of(&user, &id) == settled
+    });
+    until(&shell, cx, "the words taken", |cx| {
+        lines(&shell, cx)[4].ends_with("never fails.")
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, choice_id(1)) && !present(cx, choice_id(2)));
+    assert!(toasts(&shell, cx).is_empty(), "{:?}", toasts(&shell, cx));
 }
