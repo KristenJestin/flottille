@@ -2037,6 +2037,21 @@ Makes version `n` its text again, as a new version of yours: none is lost.
 Writes it to the file, as Markdown, on the machine you type it on. A file that is there is left as
 it is without `--force`.
 
+### `flottille document send <document> (--ticket <n> | --pull <n>) [--project <project>] [--machine <machine>] [--repository <path>] [--post] [--json]`
+
+Sends it to a ticket or a pull request, as a comment of yours, never in place of the description.
+Without `--post` it sends nothing and says the exact text that would go, masked, or why it cannot
+(longer than a comment holds there). With `--post`, that text is posted, by the machine of the
+project, with your own sign-in there. `--project` and `--machine` are the document's own when left
+out; a bot's has no project, which is asked for. `--repository` names that of the pull request when
+the project has several. An answer that was lost says that the comment may be there: look before
+you send it again. `--json` gives `items.comment`'s answer.
+
+```
+$ flottille document send 3f9a0c71be24 --project app --ticket 21 --post
+Sent to ticket #21 of app: https://github.com/acme/app/issues/21
+```
+
 ### `flottille document edit <document> (--file <file> --since <n> | --take <n> | --keep <n>) [--json]`
 
 Corrects it. `--file` gives its whole text from now on (`-` reads what is piped in); `--since` says

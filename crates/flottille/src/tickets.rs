@@ -3040,6 +3040,19 @@ pub(crate) async fn post_comment(
     written_for_user(daemon, project, args).await.map(drop)
 }
 
+/// Why `body` cannot be a comment of the ticket, before anyone is asked: what [`post_comment`]
+/// would refuse.
+pub(crate) fn uncommentable(
+    daemon: &Daemon,
+    project: &Project,
+    key: &Key,
+    body: &str,
+) -> Option<String> {
+    let args = json!({"action": "comment", "ticket": key.text(), "body": body});
+    let why = unwritable(project, keyed(daemon, project), &args)?;
+    Some(why.strip_prefix("refused: ").unwrap_or(&why).to_owned())
+}
+
 /// Creates a ticket of the tracker (its only Jira project), and says which.
 pub(crate) async fn create_ticket(
     daemon: &Daemon,

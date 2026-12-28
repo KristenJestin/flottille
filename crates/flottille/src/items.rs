@@ -1795,7 +1795,7 @@ fn sources_json(daemon: &Daemon, project: &str) -> Result<Value, Failure> {
         .collect())
 }
 
-/// `items.list`, `items.show` and `items.refresh`.
+/// `items.list`, `items.show`, `items.refresh` and `items.comment`.
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Value, Failure> {
     match method {
         "items.list" => {
@@ -1892,6 +1892,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             Ok(json!({"project": project.name,
                 "sources": sources_json(&daemon, &project.name)?}))
         }
+        "items.comment" => crate::item_comment::call(daemon, params).await,
         method => Err(Failure::new(
             "unknown-method",
             format!("unknown method `{method}`"),

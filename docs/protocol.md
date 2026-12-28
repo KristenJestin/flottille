@@ -345,6 +345,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `items.list` | read |
 | `items.show` | read |
 | `items.refresh` | drive |
+| `items.comment` | drive |
 | `run.list` | read |
 | `run.output` | read |
 | `run.check` | drive |
@@ -2460,6 +2461,26 @@ when it could.
 
 `{"project"}`: a round of every source of the project now, whatever its rhythm, after the one
 running when there is one; answers `{project, sources}` once it ended.
+
+#### `items.comment`
+
+`{"project", "kind", "id", "repository"?, "text", "post"?}`: the user's own comment on a ticket or a
+pull request, a document they send there. Their confirmation is the leave: no request waits, and no
+tool of an agent reaches this method. `repository` is a pull request's, and may be left out when the
+project has one with a forge.
+
+Without `post` nothing is written: it answers `text`, exactly what would go (masked of the
+project's secrets, and in the Markdown its forge reads), its `length` and the `limit` of a comment
+there, in characters (65,536 on GitHub, 32,767 on Bitbucket and in Jira), and `problem`: why it
+cannot go, `null` when it can. With it: `project`, `kind`, `id`, `repository`, the item's
+`reference` (`#21`), its `title` and `url` when a round read it, and `service` (`GitHub`,
+`Bitbucket`, `Jira`).
+
+With `post`, `text` must be the one answered before: another is `refused`, and so is one with a
+`problem`. It is posted by the writes the agents' `tickets` and `forge` make, and answered the same,
+`posted` true. A refusal of the forge or the tracker is `refused`: nothing was sent. When its answer
+was lost and reading the comments again does not tell, the error is `unavailable` with
+`{"unknown": true}`: the comment may be there. It is never posted again by itself.
 
 ### The command methods
 

@@ -238,6 +238,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("items.show", Read),
     // It reads the forges and the tracker now and stores what changed.
     ("items.refresh", Drive),
+    // With `post`, it posts the user's comment on the ticket or the pull request.
+    ("items.comment", Drive),
     ("run.list", Read),
     ("run.output", Read),
     // It serves only `run.start`, whose dialog it fills.
