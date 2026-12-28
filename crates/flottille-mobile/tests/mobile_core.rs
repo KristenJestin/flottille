@@ -8159,6 +8159,10 @@ async fn a_message_that_ends_on_a_full_disk_is_tried_as_any() {
     let (_laptop, phone, _) = with_a_laptop_off(&place).await;
     write(&phone, "Ship it.", vec![]).await.unwrap();
     eventually(|| !brought(&place.runner, "laptop").is_empty()).await;
+    // Asked at each try: how many there are is seen.
+    place
+        .runner
+        .refuse_as("remote.take_back", "unavailable", "the store is busy");
     let writes = |mode| {
         let mode = std::fs::Permissions::from_mode(mode);
         std::fs::set_permissions(place.phone_folder(), mode).unwrap();
