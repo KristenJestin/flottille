@@ -1566,7 +1566,11 @@ impl Inner {
         params: Value,
     ) -> Result<Value, MobileError> {
         let mut answers = self.ask(machine, link, method, params).await?;
-        match answers.next().await {
+        let answer = answers.next().await;
+        if let Some(Ok(answer)) = &answer {
+            self.looked_at(machine, answer);
+        }
+        match answer {
             Some(Ok(answer)) => match answer.get("error") {
                 Some(error) => {
                     let why = error["message"]

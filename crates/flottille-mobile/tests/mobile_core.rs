@@ -181,6 +181,8 @@ struct Runner {
     lost: Arc<Mutex<Vec<String>>>,
     /// The methods it refuses, with the code and the sentence it says: a daemon's own refusal.
     refusals: Arc<Mutex<HashMap<String, Refusal>>>,
+    /// The message, by its words, that it cannot take now, and why.
+    busy: Arc<Mutex<Option<(String, String)>>>,
     /// The method it takes and does not answer, for as long as the link holds.
     silent: Arc<Mutex<Option<String>>>,
     links: Arc<Mutex<Vec<Link>>>,
@@ -228,6 +230,7 @@ impl Runner {
             left: Arc::default(),
             lost: Arc::default(),
             refusals: Arc::default(),
+            busy: Arc::default(),
             silent: Arc::default(),
             links: Arc::default(),
             requests: Arc::new(Mutex::new(Requests::new(SystemTime::now()))),
@@ -301,6 +304,12 @@ impl Runner {
     /// How it refuses what `request` asks, if it does.
     fn refusal(&self, request: &Value) -> Option<Refusal> {
         let method = request["signed"]["method"].as_str().unwrap();
+        let params = request["signed"]["params"].as_str().unwrap_or_default();
+        if let Some((words, why)) = &*self.busy.lock().unwrap()
+            && params.contains(words)
+        {
+            return Some(("unavailable".to_owned(), why.clone()));
+        }
         self.refusals.lock().unwrap().get(method).cloned()
     }
 
@@ -496,6 +505,21 @@ impl Runner {
                             .as_str()
                             .is_some_and(|method| flottille_link::KEPT_WRITES.contains(&method));
                         let kept = writes && runner.keeps.load(Ordering::SeqCst);
+                        let method = request["signed"]["method"].as_str().unwrap_or_default();
+                        let other = request["machine"] != runner.name.as_str();
+                        if kept
+                            && other
+                            && runner
+                                .lost
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|lost| lost == method)
+                        {
+                            let _ = runner.keep_left(&request);
+                            stream.end().await;
+                            return;
+                        }
                         let error = |(code, why): (String, String)| json!({"id": id, "error": {"code": code, "message": why}});
                         // A message is known by its delivery alone.
                         let message = request["signed"]["method"] == "agent.send"
@@ -529,12 +553,7 @@ impl Runner {
                         stream.end().await;
                         return;
                     }
-                    let refusal = runner
-                        .refusals
-                        .lock()
-                        .unwrap()
-                        .get(&accepted.method)
-                        .cloned();
+                    let refusal = runner.refusal(&request);
                     if let Some((code, why)) = refusal {
                         let refused =
                             json!({"id": accepted.id, "error": {"code": code, "message": why}});
@@ -8055,32 +8074,109 @@ async fn a_message_that_waited_and_is_not_taken_says_why_and_is_taken_back() {
     let (laptop, phone, members) = with_a_laptop_off(&place).await;
     write(&phone, "/review", vec![]).await.unwrap();
     let why = "app has 8 agents already: wait for one to end";
-    laptop.refuse_as("agent.send", "unavailable", why);
+    *laptop.busy.lock().unwrap() = Some(("/review".to_owned(), why.to_owned()));
     back(&phone, &laptop, members).await;
     let said = format!("laptop: {why}");
     let view = until(&phone, "it says why", |view| {
         view.messages[0].why.as_deref() == Some(&said)
     })
     .await;
-    // What is written next waits behind it, and does not hold the composer.
-    assert!(!write(&phone, "Then sleep.", vec![]).await.unwrap());
-    assert_eq!(
-        phone.view().messages[1].why.as_deref(),
-        Some("laptop has yet to take what was written before")
-    );
+    // What is written next goes at once, as from the window: the laptop knows it did not do it.
+    assert!(write(&phone, "Then sleep.", vec![]).await.unwrap());
+    assert_eq!(waiting_messages(&phone), ["/review"]);
     tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(
-        laptop.taken("agent.send").len(),
-        1,
-        "it is not run at once again"
-    );
+    assert_eq!(brought(&laptop, "laptop"), ["/review", "Then sleep."]);
+    assert_eq!(laptop.taken("agent.send").len(), 2, "it is not run again");
 
-    laptop.refusals.lock().unwrap().clear();
     let taken = phone.take_message_back(view.messages[0].id).await.unwrap();
     assert_eq!(taken.text, "/review");
-    // The other goes at once.
-    until(&phone, "nothing waits", |view| view.messages.is_empty()).await;
-    assert_eq!(brought(&laptop, "laptop"), ["/review", "Then sleep."]);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_put_off_for_the_clocks_goes_as_they_agree_again() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let ahead = SystemTime::now() + Duration::from_secs(600);
+    *place.runner.requests.lock().unwrap() = Requests::new(ahead);
+    let sent = phone.send(
+        "server".to_owned(),
+        "a1".to_owned(),
+        "Ship it.".to_owned(),
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
+    assert!(!sent.await.unwrap());
+    // Tried after 2, 4 and 8 seconds: the next is far.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let tries = place.runner.taken("agent.send").len();
+    let before = SystemTime::now() - Duration::from_secs(600);
+    *place.runner.requests.lock().unwrap() = Requests::new(before);
+    phone.stop("server".into(), "a1".into()).await.unwrap();
+    let gone = async {
+        while !phone.view().messages.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), gone)
+        .await
+        .expect("it goes at once");
+    assert!(place.runner.taken("agent.send").len() > tries);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_given_again_to_a_machine_that_sent_it_is_not_said_taken_back() {
+    let place = Place::new().await;
+    let (laptop, phone, _) = with_a_laptop_off(&place).await;
+    place.runner.lost.lock().unwrap().push("agent.send".into());
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+    eventually(|| !place.runner.taken("agent.send").is_empty()).await;
+    // It brought it, and its machine refuses it a second time.
+    place.runner.delivers(&laptop);
+    place.runner.lost.lock().unwrap().clear();
+    let twice = "refused: this request was received already";
+    place.runner.refuse_as("agent.send", "refused", twice);
+    write(&phone, "Then sleep.", vec![]).await.unwrap();
+    eventually(|| place.runner.taken("agent.send").len() > 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let first = phone.view().messages[0].id;
+    let why = phone.take_message_back(first).await.unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        "Not taken back: it left server for laptop, which may have it"
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_ends_on_a_full_disk_is_tried_as_any() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new().await;
+    let (_laptop, phone, _) = with_a_laptop_off(&place).await;
+    write(&phone, "Ship it.", vec![]).await.unwrap();
+    eventually(|| !brought(&place.runner, "laptop").is_empty()).await;
+    let writes = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(place.phone_folder(), mode).unwrap();
+    };
+    writes(0o500);
+    place
+        .served
+        .with_hub(|hub| hub.remove("laptop").map(drop))
+        .unwrap();
+    eventually(|| !place.runner.taken("remote.take_back").is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let asked = place.runner.taken("remote.take_back").len();
+    assert!(asked <= 3, "asked {asked} times in 3 s");
+    assert!(phone.view().asides.is_empty());
+
+    writes(0o700);
+    let view = until(&phone, "it is said", |view| !view.asides.is_empty()).await;
+    assert_eq!(view.asides[0].words, "Ship it.");
     place.served.stop().await;
 }
 

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use flottille_link::{LinkError, PublicKey, Request};
 use flottille_protocol::document::{field, merge};
@@ -29,6 +29,8 @@ const ATTACHED: &str = "message-";
 /// The waits between two tries on a machine that is linked and does not answer.
 const AGAIN: Duration = Duration::from_secs(2);
 const LONGEST: Duration = Duration::from_secs(30);
+/// The longest for a message whose pictures and files go whole at each try.
+const LONGEST_ATTACHED: Duration = Duration::from_secs(600);
 /// How long the page waits to say what became of what was written in a document.
 const SETTLED: Duration = Duration::from_secs(10);
 /// How a request that is not taken at all is refused (`flottille_link::Requests::check`), by the
@@ -131,6 +133,14 @@ pub(crate) struct Write {
     /// Why its machine, which answers, does not take it for now.
     #[serde(skip)]
     pub why: Option<String>,
+    /// It said that it cannot now: it does not have it, and what is written after a message goes.
+    #[serde(skip)]
+    not_now: bool,
+    /// When it is tried again, and how long that is after the last try.
+    #[serde(skip)]
+    again: Option<Instant>,
+    #[serde(skip)]
+    pause: Duration,
     /// It could not be sent as it was written: it is a version of its own there.
     #[serde(default)]
     waited: bool,
@@ -168,10 +178,10 @@ pub(crate) struct Turn {
 
 /// What there is to do next of a [`Lane`].
 enum Next {
-    /// One is settled: the one after it.
+    /// To look at it again: one was sent, or put off.
     More,
-    /// Its machine does not take it: again after this long, or longer each time when none is said.
-    Again(Option<Duration>),
+    /// Nothing before this long.
+    Again(Duration),
     Over,
 }
 
@@ -185,6 +195,8 @@ pub(crate) struct Corrections {
     turns: HashMap<Lane, Arc<Turn>>,
     /// Those being sent, and whether there may be more to send since.
     sending: HashMap<Lane, bool>,
+    /// The machines whose clock refused what this phone signed, by key, until one of them takes it.
+    clocks: HashSet<String>,
     pub(crate) changed: tokio::sync::watch::Sender<u64>,
 }
 
@@ -228,6 +240,7 @@ impl Corrections {
             awaited: HashSet::new(),
             turns: HashMap::new(),
             sending: HashMap::new(),
+            clocks: HashSet::new(),
             changed: tokio::sync::watch::Sender::new(0),
         };
         (corrections, why)
@@ -341,11 +354,39 @@ impl Corrections {
         }
     }
 
-    /// The first of what waits with `write`, which goes before it.
+    /// What is written with `write` and goes before it, the first.
     pub(crate) fn before(&self, write: &Write) -> Option<&Write> {
-        let mut writes = self.kept.writes.iter();
-        let first = writes.find(|first| first.key == write.key && first.of == write.of);
-        first.filter(|first| first.id != write.id)
+        let writes = self.kept.writes.iter();
+        writes
+            .take_while(|before| before.id != write.id)
+            .find(|before| before.key == write.key && before.of == write.of && !before.is_passed())
+    }
+
+    /// The one of `lane` to send now; else how long until there is one, none when nothing waits.
+    fn next(&self, lane: &Lane) -> Result<Write, Option<Duration>> {
+        let mut soonest: Option<Duration> = None;
+        let writes = self.kept.writes.iter();
+        for write in writes.filter(|write| write.key == lane.0 && write.of == lane.1) {
+            let left = write
+                .again
+                .map(|again| again.duration_since(Instant::now()));
+            let Some(left) = left.filter(|left| !left.is_zero()) else {
+                return Ok(write.clone());
+            };
+            soonest = Some(soonest.map_or(left, |soonest| soonest.min(left)));
+            if !write.is_passed() {
+                break;
+            }
+        }
+        Err(soonest)
+    }
+
+    /// What waits for the machine `key` is tried at once, and as if it had not been.
+    fn anew(&mut self, key: &str) {
+        for write in self.kept.writes.iter_mut().filter(|write| write.key == key) {
+            write.again = None;
+            write.pause = Duration::ZERO;
+        }
     }
 
     /// Changes `write` where it is kept, if it still is.
@@ -525,6 +566,11 @@ impl Corrections {
             .collect()
     }
 
+    /// The message `id` alone did not go as it was written: what follows it goes.
+    fn waited_alone(&mut self, id: u64) {
+        let _ = self.change(id, |write| write.waited = true);
+    }
+
     /// What waits of `of` did not go as it was written.
     fn waited(&mut self, of: &str) {
         let mut new = false;
@@ -549,6 +595,28 @@ impl Write {
             "bot.send" => "This bot was removed.",
             _ => "This document was removed.",
         }
+    }
+
+    /// Whether what is written after it goes before it.
+    fn is_passed(&self) -> bool {
+        self.ending.is_some() || self.is_message() && self.not_now
+    }
+
+    /// Its machine did not take it, for `why`: it is tried again later, and later each time while
+    /// the answer is the same.
+    fn put_off(&mut self, why: Option<String>, not_now: bool) {
+        let least = if not_now { LONGEST } else { AGAIN };
+        let most = match self.attached {
+            true => LONGEST_ATTACHED,
+            false => LONGEST,
+        };
+        self.pause = match self.why == why && self.not_now == not_now {
+            true => (self.pause * 2).clamp(least, most),
+            false => least,
+        };
+        self.again = Some(Instant::now() + self.pause);
+        self.why = why;
+        self.not_now = not_now;
     }
 
     /// Whether its machine refuses it at `now`, thirty days after it was signed.
@@ -680,6 +748,9 @@ impl Inner {
         for lane in waiting {
             if self.state().corrections.starts(&lane) {
                 self.handle.spawn(self.clone().send_all(lane));
+            } else {
+                // One may go past what waits to be tried again.
+                self.turn(&lane.0, &lane.1).wake.notify_waiters();
             }
         }
     }
@@ -692,12 +763,34 @@ impl Inner {
             .clone()
     }
 
-    /// The link of the machine of key `key` is made, or is gone: what waits to try again tries.
+    /// The link of the machine of key `key` is made, or is gone, or its clock agrees again: what
+    /// waits to try again tries.
     pub(crate) fn wake(&self, key: &str) {
-        for ((of, _), turn) in &self.state().corrections.turns {
+        let state = &mut *self.state();
+        state.corrections.anew(key);
+        for ((of, _), turn) in &state.corrections.turns {
             if of == key {
                 turn.wake.notify_waiters();
             }
+        }
+    }
+
+    /// What the machine `name` answered: whether its clock takes what this phone signs again.
+    pub(crate) fn looked_at(&self, name: &str, answer: &Value) {
+        let why = answer["error"]["message"].as_str().unwrap_or_default();
+        if !why.starts_with(UNREAD) {
+            self.clock_agrees(name);
+        }
+    }
+
+    fn clock_agrees(&self, name: &str) {
+        if self.state().corrections.clocks.is_empty() {
+            return;
+        }
+        if let Some(key) = self.key_of(name)
+            && self.state().corrections.clocks.remove(&key)
+        {
+            self.wake(&key);
         }
     }
 
@@ -705,20 +798,21 @@ impl Inner {
     /// tries nothing holds its turn, so that the user may take one back.
     async fn send_all(self: Arc<Self>, lane: Lane) {
         let turn = self.turn(&lane.0, &lane.1);
-        let mut wait = AGAIN;
         loop {
+            // From before it is looked at: what is written meanwhile is not missed.
+            let mut woken = std::pin::pin!(turn.wake.notified());
+            woken.as_mut().enable();
             let next = {
                 let _taken = turn.taken.lock().await;
-                self.send_next(&lane.0, &lane.1).await
+                self.send_next(&lane).await
             };
             match next {
-                Next::More => wait = AGAIN,
+                Next::More => {}
                 Next::Again(after) => {
                     tokio::select! {
-                        _ = tokio::time::sleep(after.unwrap_or(wait)) => {}
-                        _ = turn.wake.notified() => {}
+                        _ = tokio::time::sleep(after) => {}
+                        _ = woken => {}
                     }
-                    wait = (wait * 2).min(LONGEST);
                 }
                 Next::Over => {
                     if self.state().corrections.ends(&lane) {
@@ -729,39 +823,61 @@ impl Inner {
         }
     }
 
-    /// Sends the first of what waits of `of` to the machine `key`; what it cannot be sent now is left
+    /// Sends the first of what waits of `lane` that is not put off; what cannot be sent now is left
     /// with another machine of the user's too.
-    async fn send_next(&self, key: &str, of: &str) -> Next {
-        let (write, name) = {
+    async fn send_next(&self, lane: &Lane) -> Next {
+        let (key, of) = lane;
+        let (next, name) = {
             let state = self.state();
-            let mut writes = state.corrections.kept.writes.iter();
-            let Some(write) = writes.find(|write| write.key == key && write.of == of) else {
-                return Next::Over;
-            };
-            (write.clone(), Inner::named(&state, key))
+            (state.corrections.next(lane), Inner::named(&state, key))
         };
-        if let Some(why) = &write.ending {
-            self.end(&write, why).await;
+        if let Ok(write) = &next
+            && let Some(why) = &write.ending
+        {
+            self.end(write, why).await;
             return Next::More;
         }
-        let Some(name) = name else {
-            return Next::Over;
+        let ending = {
+            let state = self.state();
+            let mut writes = state.corrections.kept.writes.iter();
+            writes.any(|write| write.key == *key && write.of == *of && write.ending.is_some())
         };
-        if !self.is_linked(&name) {
-            self.state().corrections.waited(of);
-            self.leave_with_another(of, key, &name).await;
-            return Next::Over;
-        }
+        let linked = name.filter(|name| {
+            let linked = self.is_linked(name);
+            if !linked {
+                self.state().corrections.waited(of);
+            }
+            linked
+        });
+        let Some(name) = linked else {
+            let name = Inner::named(&self.state(), key);
+            if let Some(name) = name {
+                self.leave_with_another(of, key, &name).await;
+            }
+            // Those that end are still to end.
+            return match next {
+                Err(Some(after)) if ending => Next::Again(after),
+                _ => Next::Over,
+            };
+        };
+        let write = match next {
+            Ok(write) => write,
+            Err(Some(after)) => return Next::Again(after),
+            Err(None) => return Next::Over,
+        };
         let message = write.is_message();
         let awaited = || self.state().corrections.awaited.contains(&write.id);
         // Whether its machine may have it is known again as it was, once it answers that it does not.
-        let held = |why: Option<String>, tried: Option<bool>| {
+        let held = |why: Option<String>, not_now: bool, tried: Option<bool>| {
             let mut state = self.state();
             let _ = state.corrections.change(write.id, |write| {
-                write.why = why;
+                write.put_off(why, not_now);
                 write.tried = tried.unwrap_or(write.tried);
             });
-            state.corrections.waited(of);
+            match not_now {
+                true => state.corrections.waited_alone(write.id),
+                false => state.corrections.waited(of),
+            }
             state.corrections.said();
             state.show_kept();
             drop(state);
@@ -775,21 +891,18 @@ impl Inner {
             Answer::NotNow(why) if message => {
                 // Stopping as it served it, that machine may have done it.
                 let done = why.contains("stopping");
-                held(Some(format!("{name}: {why}")), (!done).then_some(false));
-                return Next::Again(Some(LONGEST));
+                held(
+                    Some(format!("{name}: {why}")),
+                    !done,
+                    (!done).then_some(false),
+                );
             }
             Answer::Unread(why) => {
-                held(Some(clock_said(&name, &why)), Some(write.tried));
-                return Next::Again(None);
+                self.state().corrections.clocks.insert(key.clone());
+                held(Some(clock_said(&name, &why)), false, Some(write.tried));
             }
-            Answer::NotNow(_) | Answer::Nothing => {
-                held(None, None);
-                // Its link went with the answer: left with another at once.
-                return match self.is_linked(&name) {
-                    true => Next::Again(None),
-                    false => Next::More,
-                };
-            }
+            // Its link gone with the answer, it is left with another at once.
+            Answer::NotNow(_) | Answer::Nothing => held(None, false, None),
         }
         Next::More
     }
@@ -813,6 +926,11 @@ impl Inner {
             state.corrections.is_aside(write, why.to_owned(), !back);
             let _ = state.corrections.save();
             state.corrections.said();
+        } else {
+            // The phone cannot write that it is no more: tried again as any is.
+            let _ = state
+                .corrections
+                .change(write.id, |write| write.put_off(None, false));
         }
         state.show_kept();
         drop(state);
@@ -933,7 +1051,11 @@ impl Inner {
         let Ok(mut answers) = link.ask(&message).await else {
             return Answer::Nothing;
         };
-        match answers.next().await {
+        let answer = answers.next().await;
+        if let Some(Ok(answer)) = &answer {
+            self.looked_at(machine, answer);
+        }
+        match answer {
             Some(Ok(answer)) => match answer.get("error") {
                 None => Answer::Done(answer["result"].clone()),
                 Some(error) if error["code"] == flottille_protocol::code::UNAVAILABLE => {
@@ -969,7 +1091,8 @@ impl Inner {
             let with = write.left_with.as_ref().or(offered);
             others.iter().find(|(_, other)| Some(other) == with)
         });
-        for write in writes.iter().filter(|write| write.left_with.is_none()) {
+        let waits = |write: &&Write| write.left_with.is_none() && write.ending.is_none();
+        for write in writes.iter().filter(waits) {
             let signed = match write.machine == name {
                 true => self.state().corrections.request(write),
                 false => None,
@@ -995,6 +1118,8 @@ impl Inner {
                     name: other.0.clone(),
                     nonce: request["signed"]["nonce"].clone(),
                 };
+                // Its answer lost then, it may have sent it on.
+                let before = write.offered.iter().any(|one| one.key == offered.key);
                 let kept = self.state().corrections.change(write.id, |write| {
                     if !write.offered.contains(&offered) {
                         write.offered.push(offered.clone());
@@ -1018,12 +1143,19 @@ impl Inner {
                     }
                     // It may have it, its answer lost: no other is given what follows.
                     Answer::Nothing => return,
+                    // It refuses for its machine what it may have brought it: it is asked what became
+                    // of it before anything is said.
+                    Answer::Refused { why, .. } | Answer::NotNow(why) | Answer::Unread(why)
+                        if before && !is_its_own(&why) =>
+                    {
+                        return;
+                    }
                     // One of before, one that does not have what it is about, or that can keep no
                     // more: it does not have it. The next.
                     Answer::Refused { .. } | Answer::NotNow(_) | Answer::Unread(_) => {
                         let mut state = self.state();
                         let _ = state.corrections.change(write.id, |write| {
-                            write.offered.retain(|one| *one != offered);
+                            write.offered.retain(|one| one.key != offered.key);
                         });
                         continue;
                     }
@@ -1078,6 +1210,9 @@ impl Inner {
             files: Vec::new(),
             ending: None,
             why: None,
+            not_now: false,
+            again: None,
+            pause: Duration::ZERO,
             waited: false,
         };
         let kept = state.corrections.keep(write, attached)?;
@@ -1140,6 +1275,13 @@ impl Inner {
             None => Ok(None),
         }
     }
+}
+
+/// Whether a machine that was given what is for another refuses it, for `why`, itself: it is one of
+/// before, which keeps nothing, or it gave it back.
+fn is_its_own(why: &str) -> bool {
+    let not_for_it = why.starts_with(UNREAD) && why.contains(" is for ");
+    not_for_it || why.contains("it was taken back")
 }
 
 /// Why the machine `name` does not look at what this phone signs, `why` as it says it.
@@ -1351,5 +1493,31 @@ impl Core {
     pub async fn let_aside_go(&self, aside: u64) -> Result<(), MobileError> {
         self.asides(move |all| all.kept.asides.retain(|one| one.id != aside))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_with_pictures_is_tried_later_each_time_up_to_ten_minutes() {
+        let kept = json!({"id": 1, "key": "aa", "machine": "server", "document": "agent:a1",
+            "title": "Fix the login", "method": "agent.send", "params": {}, "words": ""});
+        let mut write: Write = serde_json::from_value(kept).unwrap();
+        let waits = |write: &mut Write, why: &str, not_now| {
+            write.put_off(Some(why.to_owned()), not_now);
+            write.pause.as_secs()
+        };
+        let clocks = "the clocks do not agree";
+        let light: Vec<u64> = (0..6).map(|_| waits(&mut write, clocks, false)).collect();
+        assert_eq!(light, [2, 4, 8, 16, 30, 30]);
+        write.attached = true;
+        let whole: Vec<u64> = (0..6).map(|_| waits(&mut write, clocks, false)).collect();
+        assert_eq!(whole, [60, 120, 240, 480, 600, 600]);
+        // Its answer changed: it starts again.
+        assert_eq!(waits(&mut write, "app has 8 agents already", true), 30);
+        assert_eq!(waits(&mut write, "app has 8 agents already", true), 60);
+        assert_eq!(waits(&mut write, clocks, false), 2);
     }
 }
