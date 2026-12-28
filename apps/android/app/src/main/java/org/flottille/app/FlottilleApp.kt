@@ -110,8 +110,9 @@ fun FlottilleApp(
     background: Background = Background.None,
     sounds: NotifySounds = NotifySounds.Silent,
     updates: UpdateModel? = null,
+    viewer: PictureViewer = remember { PictureViewer() },
 ) {
-    Themed(updates) {
+    Themed(updates, viewer) {
         val palette = LocalPalette.current
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         val context = LocalContext.current
@@ -138,6 +139,7 @@ fun FlottilleApp(
                 page = open
                 settings = false
                 updating = false
+                viewer.close()
                 onOpened()
             }
         }
@@ -328,6 +330,8 @@ fun FlottilleApp(
                 failed = toast?.failed != false,
             )
         }
+        // Over the whole window, the system's bars included, where the page keeps clear of them.
+        PictureLayer(viewer)
     }
 }
 
@@ -344,10 +348,10 @@ internal fun covered(open: Boolean): Boolean {
     return open && whole
 }
 
-/** The app's theme, and what the screens hold the app's own update with. */
+/** The app's theme, what the screens hold the app's own update with, and what a picture opens in. */
 @Composable
-private fun Themed(updates: UpdateModel?, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalUncut provides (updates?.uncut ?: LocalUncut.current)) { FlottilleTheme(content = content) }
+private fun Themed(updates: UpdateModel?, viewer: PictureViewer, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalUncut provides (updates?.uncut ?: LocalUncut.current), LocalPictureViewer provides viewer) { FlottilleTheme(content = content) }
 }
 
 @Composable

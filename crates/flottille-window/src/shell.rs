@@ -6293,9 +6293,6 @@ impl Shell {
             // ever, #2346).
             Outcome::Update { method, .. } if method.starts_with("whatsnew.") => {}
             Outcome::Update { method, answer } => {
-                if let Ok(shown) = &answer {
-                    self.update_shown(shown, cx);
-                }
                 self.version
                     .update(cx, |section, cx| section.answered(method, answer, cx));
             }

@@ -804,6 +804,8 @@ fn a_window_that_says_its_focus_again_and_again_is_no_sign_of_the_user() {
     let mut left = Window::open(&desk.server.user, false, None);
     left.tell(true, None);
     known(&desk, "server");
+    // The pc dates its input early by what the server's clock took to come: more apart than that.
+    a_moment();
     let _window = at_the_pc(&desk);
 
     left.tell(true, None);

@@ -375,8 +375,11 @@ fn its_sidebar_row_has_a_browser_mark_while_it_is_open(cx: &mut TestAppContext) 
         user.call("connection.edit", json!({"name": name, "enabled": false}))
             .unwrap();
     }
+    // Nothing at all: between the two, it says the one still open.
     until(&shell, cx, "the globe says nothing more", |cx| {
-        label(cx, session_browsers_id(&id)).as_deref() != Some("2 browsers open")
+        label(cx, session_browsers_id(&id))
+            .unwrap_or_default()
+            .is_empty()
     });
     cx.update(|window, cx| window.simulate_next_frame(cx));
     assert!(width(cx) > px(0.), "the globe left at once");
