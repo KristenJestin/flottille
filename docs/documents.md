@@ -83,8 +83,9 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
 ## Machines are one
 
 - **A document stays on its machine**, and each of the user's other machines keeps its last copy
-  (`document_copies`): once a link to a runner is made it asks for those that changed since
-  (`MachineMessage::Documents`), then has each as it changes for as long as the link lasts. The copy
+  (`document_copies`): as soon as it is linked to that machine and knows it as a runner, whichever
+  comes last, it asks for those that changed since (`MachineMessage::Documents`), then has each as
+  it changes for as long as both last; made a runner again, it is asked again. The copy
   only reflects, and goes when the document does, when its machine is no runner of the user's any
   more, and with all the others when this machine leaves the hub. 500 a machine and 32 MiB of texts,
   the last changed.

@@ -6,10 +6,9 @@
 
 use crate::common::User;
 use crate::common::mcp::{Mcp, server_of};
-use crate::remote::{
-    Held, Machine, TestHub, eventually, holding, killed_at, pc_and_server_on, signed,
-};
+use crate::remote::{Held, Machine, TestHub, eventually, holding, killed_at, pair, set_up, signed};
 
+use flottille_link::Role;
 use serde_json::{Value, json};
 
 const WATCHED: std::time::Duration = std::time::Duration::from_secs(2);
@@ -22,9 +21,18 @@ fn pc_and_server() -> (TestHub, Machine, Machine) {
 
 /// pc, the machine of `user`, and the server.
 fn pc_of(user: User) -> (TestHub, Machine, Machine) {
+    linked(user, "runner")
+}
+
+/// pc, the machine of `user`, and the server, paired as `role`.
+fn linked(user: User, role: &str) -> (TestHub, Machine, Machine) {
     let server = holding(User::with_fake_agent());
     server.fake_script(json!({"turns": [{"when": "", "do": [{"say": "Ready."}]}]}));
-    let (hub, pc, server) = pc_and_server_on(Machine::of(user), server);
+    let (hub, pc, server) = (TestHub::new(), Machine::of(user), Machine::of(server));
+    set_up(&hub, &pc);
+    pair(&hub, &server, "server", role);
+    pc.wait_for("server", "online");
+    server.wait_for("pc", "online");
     let folder = server.user.path("work/app");
     server.user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -223,6 +231,60 @@ fn the_documents_of_every_machine_are_listed() {
     assert!(ok && said.contains("on server"), "{said}");
     // On its own machine it is no other's.
     assert!(listed(&server)[0]["machine"].is_null());
+}
+
+/// The hub's host makes the machine `name` a `role`, its link staying up.
+fn made(hub: &TestHub, name: &str, role: Role) {
+    hub.with_hub(|hub| hub.change_role(name, role).unwrap());
+}
+
+#[test]
+fn the_documents_of_a_machine_known_as_a_runner_after_its_link_are_copied() {
+    let user = User::with_fake_agent();
+    // pc cannot read its member list as the link is made.
+    let unread = user.path("unread-list");
+    std::fs::write(&unread, "").unwrap();
+    let user = user.with_env("FLOTTILLE_TEST_UNREAD_LIST_FILE", unread.to_str().unwrap());
+    let (hub, pc, server) = pc_of(user);
+    let reached = unread.with_extension("reached");
+    eventually("the list is looked at", || reached.exists());
+    let (_mcp, id) = handed(&server);
+    assert!(listed(&pc).is_empty());
+
+    // It can again, and another list comes on the same link.
+    std::fs::remove_file(&unread).unwrap();
+    made(&hub, "pc", Role::Controller);
+
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+}
+
+#[test]
+fn a_machine_made_a_runner_while_linked_has_its_documents_copied() {
+    let (hub, pc, server) = linked(User::with_fake_agent(), "viewer");
+    let (_mcp, id) = handed(&server);
+    assert!(listed(&pc).is_empty());
+
+    made(&hub, "server", Role::Runner);
+
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    off(&server);
+    pc.wait_for("server", "offline");
+    assert_eq!(text(&pc, &id).as_deref(), Some(PLAN));
+}
+
+#[test]
+fn a_machine_made_a_runner_again_while_linked_has_its_documents_copied_again() {
+    let (hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    eventually("pc's copy", || text(&pc, &id).as_deref() == Some(PLAN));
+    made(&hub, "server", Role::Viewer);
+    eventually("the copy goes with the role", || listed(&pc).is_empty());
+
+    made(&hub, "server", Role::Runner);
+
+    eventually("pc's copy again", || {
+        text(&pc, &id).as_deref() == Some(PLAN)
+    });
 }
 
 #[test]
