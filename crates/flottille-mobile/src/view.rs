@@ -17,6 +17,7 @@ use flottille_protocol::memory_given;
 use flottille_protocol::pictures::{self, by_section};
 use flottille_protocol::prompt::{is_replay, same_message, sections};
 use flottille_protocol::quote;
+use flottille_protocol::refs::Ref;
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::usage_limits::{self, CLOSED_MS, Clock, MESSAGE_WAITS, Near, Room, Wait};
@@ -194,7 +195,7 @@ pub struct SessionView {
     pub limit: Option<String>,
 }
 
-/// Whom a session blocked by someone else waits on, what for and since when.
+/// Whom a session blocked by someone else, or a bot's task, waits on, what for and since when.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct BlockedView {
     /// The people, by the names the forge or the tracker gives them.
@@ -268,16 +269,19 @@ pub struct TaskView {
     pub title: String,
     /// `to_do`, `in_progress`, `waiting_for_you`, `done` or `dropped`.
     pub state: String,
-    /// The state as the window says it (`In progress`).
+    /// The state as the window says it (`In progress`), or whom it waits for in its place (`Waits
+    /// for Maya · review of #12`), unless it waits for the user, who comes first.
     pub said: String,
     /// Not done nor dropped: in the bot's rail.
     pub open: bool,
     pub sessions: Vec<TaskSessionView>,
     /// The card's count of its sessions: `Sessions · 2 launched · 2 running`.
     pub line: String,
-    /// Its tickets and its pull requests, as the bot gave them (#2126).
+    /// Its tickets and its pull requests, ready to be shown (`ABC-12`, `#12`; #2126, #2622).
     pub tickets: Vec<String>,
     pub pulls: Vec<String>,
+    /// The page of each of them that is known, by its words.
+    pub pages: HashMap<String, String>,
     /// What it watches, each as the daemon names it (`ticket #5 of api`).
     pub watches: Vec<String>,
     /// What proves it done, a link or the name of what `proof_file` opens; empty until it is given.
@@ -290,6 +294,9 @@ pub struct TaskView {
     /// How many days it had not moved when its bot was last woken for it, while it still has
     /// not: its line in the rail says `Stuck 4 days`. `None` once it moved.
     pub stuck_days: Option<u64>,
+    /// Whom it waits for, other than the user (#2614); none from a daemon of before.
+    #[uniffi(default = None)]
+    pub waits_for: Option<BlockedView>,
 }
 
 /// A session attached to a task, as its machine last said it: its page opens on [`machine`].
@@ -2801,16 +2808,29 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
             }
         })
         .collect();
+    let waits_for = blocked_view(&task["waits_for"]);
+    let refs = Ref::of_task(task);
+    let said = |ticket: bool| -> Vec<String> {
+        let those = refs.iter().filter(|one| one.ticket == ticket);
+        those.map(|one| one.said.clone()).collect()
+    };
     TaskView {
         id: task["id"].as_u64().unwrap_or_default(),
         title: text(&task["title"]),
-        said: words::task_state_said(&state).to_owned(),
+        said: match &waits_for {
+            Some(wait) if state != "waiting_for_you" => words::task_waits_said(&wait.by, &wait.why),
+            _ => words::task_state_said(&state).to_owned(),
+        },
         open: !matches!(state.as_str(), "done" | "dropped"),
         state,
         line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
         sessions,
-        tickets: texts(&task["tickets"]),
-        pulls: texts(&task["pulls"]),
+        tickets: said(true),
+        pulls: said(false),
+        pages: refs
+            .iter()
+            .filter_map(|one| Some((one.said.clone(), one.url.clone()?)))
+            .collect(),
         watches: task["watches"]
             .as_array()
             .into_iter()
@@ -2830,6 +2850,7 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         }),
         reason: text(&task["reason"]),
         stuck_days: task["stuck_days"].as_u64(),
+        waits_for,
     }
 }
 
@@ -3523,17 +3544,6 @@ fn now_millis() -> u64 {
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
-}
-
-/// The texts of an array, the empty ones left out.
-fn texts(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(text)
-        .filter(|text| !text.is_empty())
-        .collect()
 }
 
 /// What a launch on another machine is doing, in the words of the window's rail (`running`,
@@ -5293,6 +5303,22 @@ mod tests {
         assert_eq!(view.tickets, ["ABC-12"]);
         assert_eq!(view.pulls, ["#7", "#9"]);
         assert_eq!(view.watches, ["ticket ABC-12 of api"]);
+        assert!(view.pages.is_empty());
+    }
+
+    #[test]
+    fn a_task_s_pull_request_reads_as_its_number_whatever_was_given() {
+        // As the daemon says it, then as one of before does: what the bot gave alone.
+        let page = "https://github.com/acme/app/pull/12";
+        let said = serde_json::json!({"id": 3, "title": "Ship", "pulls": [page, "#12"],
+            "refs": [{"kind": "pull", "said": "app #12", "key": "#12", "url": page}]});
+        let mut before = said.clone();
+        before.as_object_mut().unwrap().remove("refs");
+        for (task, short) in [(said, "app #12"), (before, "#12")] {
+            let view = task_view("server", &task);
+            assert_eq!(view.pulls, [short]);
+            assert_eq!(view.pages.get(short).map(String::as_str), Some(page));
+        }
     }
 
     #[test]
@@ -5598,6 +5624,29 @@ mod tests {
     }
 
     #[test]
+    fn a_task_that_waits_for_someone_says_whom_and_not_in_progress() {
+        let mut waits = task(1, "Ship the export", "in_progress", serde_json::json!([]));
+        waits["waits_for"] =
+            serde_json::json!({"by": ["Maya", "Noor"], "why": "review of #12", "since": 7});
+        let view = task_view("server", &waits);
+        assert_eq!(view.said, "Waits for Maya and Noor · review of #12");
+        assert_eq!(view.state, "in_progress");
+        let wait = view.waits_for.unwrap();
+        assert_eq!((wait.by.len(), wait.since), (2, 7));
+
+        // The user comes first when it waits for them too.
+        waits["state"] = "waiting_for_you".into();
+        let view = task_view("server", &waits);
+        assert_eq!(view.said, "Waiting for you");
+        assert!(view.waits_for.is_some());
+
+        // A daemon of before says nothing of it.
+        let before = task(2, "Fix the login", "in_progress", serde_json::json!([]));
+        let view = task_view("server", &before);
+        assert_eq!((view.said.as_str(), view.waits_for), ("In progress", None));
+    }
+
+    #[test]
     fn a_stale_task_carries_its_stuck_days() {
         let mut view = linked_to(&["server"]);
         view.bots(
@@ -5696,6 +5745,27 @@ mod tests {
                 "state": "at_rest", "expression": "awake"}}),
         );
         assert_eq!(faces(&view)[0], "awake");
+        assert_eq!(view.state().bots[0].unread_since, None);
+    }
+
+    #[test]
+    fn a_message_told_in_a_turn_keeps_the_bot_busy_with_its_time() {
+        let mut view = linked_to(&["server"]);
+        let listed = serde_json::json!({"bots": [bot("b1", "Ada", "working", 10)]});
+        view.bots("server", &listed);
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.state", "at": 30, "data": {"bot": "b1",
+                "state": "working", "expression": "busy", "unread_since": 29}}),
+        );
+        assert_eq!(view.state().bots[0].expression, "busy");
+        assert_eq!(view.state().bots[0].unread_since, Some(29));
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.state", "at": 31, "data": {"bot": "b1",
+                "state": "working", "expression": "busy", "unread_since": null}}),
+        );
+        assert_eq!(view.state().bots[0].expression, "busy");
         assert_eq!(view.state().bots[0].unread_since, None);
     }
 

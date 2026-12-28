@@ -1593,6 +1593,18 @@ pub fn bkt_pipeline(result: &str, seconds: u64) -> Value {
         "target": {"ref": {"name": "main"}}, "created_on": stamp(0), "completed_on": stamp(seconds)})
 }
 
+/// The words of a weekly limit whose reset is ahead whatever the time: 1 pm in Paris, but 9 pm
+/// around 1 pm. A reset that just passed (an hour at most) is due at once, so nothing would wait.
+pub fn weekly_limit_ahead() -> String {
+    let paris = jiff::tz::TimeZone::get("Europe/Paris").unwrap();
+    let hour = jiff::Timestamp::now().to_zoned(paris).hour();
+    let reset = match (12..=14).contains(&hour) {
+        true => "9pm",
+        false => "1pm",
+    };
+    format!("You've hit your weekly limit · resets {reset} (Europe/Paris)")
+}
+
 /// The ABI of the kernel's Landlock, 0 where it has none.
 pub fn landlock_abi() -> i64 {
     // SAFETY: with a null attribute and the version flag, the call only returns a number.
@@ -1678,17 +1690,4 @@ pub fn open_rail_menu(cx: &mut gpui_kit::VisualTestContext) {
             .expect("the menu sits in its row")
     });
     cx.update(|window, cx| window.right_click(row, cx));
-}
-
-/// Claude's words for a weekly limit, its reset some hours away whatever the hour of the test: one that
-/// passed less than an hour ago is read as over, never as tomorrow's.
-pub fn weekly_limit() -> String {
-    let paris = jiff::tz::TimeZone::get("Europe/Paris").unwrap();
-    let hour = jiff::Timestamp::now().to_zoned(paris).hour();
-    let resets = if (10..16).contains(&hour) {
-        "9pm"
-    } else {
-        "1pm"
-    };
-    format!("You've hit your weekly limit · resets {resets} (Europe/Paris)")
 }

@@ -21,7 +21,13 @@ fn user() -> User {
 }
 
 fn with_app(user: User) -> User {
-    user.fake_script(json!({"turns": [
+    with_turns(user, json!([]))
+}
+
+/// The same, whose agents play `turns` first.
+fn with_turns(user: User, turns: Value) -> User {
+    let mut turns = turns.as_array().unwrap().clone();
+    let known = json!([
         {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}},
             {"say": "Greeted the user."}]},
         {"when": "Hold on", "do": [{"hold": "release"}, {"say": "Done."}]},
@@ -31,7 +37,9 @@ fn with_app(user: User) -> User {
         {"when": "Is the login merged?", "do": [
             {"mcp": {"tool": "bot_send", "arguments": {"bot": "Ada", "text": "Yes: #12 is in."}}},
             {"say": "Answered Ada."}]}
-    ]}));
+    ]);
+    turns.extend(known.as_array().unwrap().clone());
+    user.fake_script(json!({"turns": turns}));
     for name in ["app", "site"] {
         let folder = user.path(&format!("work/{name}"));
         user.git_init(&folder);
@@ -755,4 +763,178 @@ fn a_message_between_bots_is_masked() {
         assert!(talked.contains("The key is"), "{talked}");
         assert!(!talked.contains(SECRET), "{talked}");
     }
+}
+
+/// The step in which the provider's service fails, of the `category` that says a limit or not.
+fn failure(category: &str, message: &str) -> Value {
+    json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"jetbrains": {"air":
+        {"sessionFailure": {"severity": "error", "category": category, "message": message}}}}}})
+}
+
+/// The provider's refusal at a usage limit, which resets in three hours.
+fn limit() -> Value {
+    let reset = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(3);
+    let reset = reset.strftime("%b %-d, %-I:%M%P (UTC)");
+    failure(
+        "limit",
+        &format!("You've hit your weekly limit · resets {reset}"),
+    )
+}
+
+/// The words every try after a refusal has.
+const GO_ON: &str = "continue where you stopped.";
+
+/// Ada in Ask asked Grace, in Full, for a bot, which a usage limit refused: Grace and her MCP
+/// session. The tries of hers play `tries`, then one lasts until [`finish`].
+fn refused_at_the_limit(tries: Value) -> (User, String, Mcp) {
+    let mut turns = vec![json!({"when": "Refused:", "do": [limit()]})];
+    turns.extend(tries.as_array().unwrap().clone());
+    turns.push(json!({"when": GO_ON, "do": [{"hold": "release"}, {"say": "Done."}]}));
+    let user = with_turns(
+        User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1"),
+        json!(turns),
+    );
+    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, hers) = bot(&user, "Grace", "full", json!(["site"]));
+    passed(&write(&his, "Grace", "Refused: make me a bot."));
+    waits_at_the_limit(&user, &grace, 2);
+    (user, grace, hers)
+}
+
+/// `id` was refused its turn of number `turn`, and waits.
+fn waits_at_the_limit(user: &User, id: &str, turn: usize) {
+    eventually("its limit", || {
+        let agent = user.call("agent.show", json!({"agent": id})).unwrap()["agent"].clone();
+        events(user, id, "agent.prompted").len() == turn
+            && agent["state"] == "idle"
+            && agent["quota"].is_object()
+    });
+}
+
+fn try_now(user: &User, id: &str) {
+    user.call("agent.quota_try", json!({"agent": id})).unwrap();
+}
+
+fn asked_by_ada(user: &User) {
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert!(
+        requests.to_string().contains("asked by Ada, in Ask"),
+        "{requests:#}"
+    );
+}
+
+#[test]
+fn a_request_tried_again_after_a_usage_limit_keeps_the_mode_of_who_asked() {
+    let (user, grace, hers) = refused_at_the_limit(json!([]));
+
+    user.call("test.advance", json!({"ms": 3 * 3600 * 1000 + 5 * 60_000}))
+        .unwrap();
+    working_on(&user, &grace, GO_ON);
+
+    assert!(held(&hers, "Vega"));
+    asked_by_ada(&user);
+    // A turn of its own that ended well ends it.
+    finish(&user, &grace);
+    assert!(!held(&hers, "Lyra"));
+}
+
+#[test]
+fn a_request_tried_again_after_a_try_that_failed_keeps_the_mode_of_who_asked() {
+    let (user, grace, hers) = refused_at_the_limit(json!([{"when": GO_ON, "times": 1,
+        "do": [failure("service", "API Error: connection refused")]}]));
+    try_now(&user, &grace);
+    waits_at_the_limit(&user, &grace, 3);
+
+    user.call("test.advance", json!({"ms": 3 * 3600 * 1000 + 5 * 60_000}))
+        .unwrap();
+    working_on(&user, &grace, GO_ON);
+
+    assert!(held(&hers, "Vega"));
+    asked_by_ada(&user);
+}
+
+#[test]
+fn a_request_tried_now_again_and_again_keeps_the_mode_of_who_asked() {
+    let (user, grace, hers) =
+        refused_at_the_limit(json!([{"when": GO_ON, "times": 2, "do": [limit()]}]));
+    for turn in [3, 4] {
+        try_now(&user, &grace);
+        waits_at_the_limit(&user, &grace, turn);
+    }
+
+    try_now(&user, &grace);
+    working_on(&user, &grace, GO_ON);
+
+    assert!(held(&hers, "Vega"));
+    asked_by_ada(&user);
+}
+
+#[test]
+fn an_agent_started_as_a_request_is_tried_again_is_bound_too() {
+    let (user, grace, hers) = refused_at_the_limit(json!([]));
+    try_now(&user, &grace);
+    working_on(&user, &grace, GO_ON);
+
+    let answer = hers.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "For Ada", "brief": "Read at length."}),
+    );
+
+    let text = passed(&answer);
+    let at = text.find("(agent ").unwrap() + "(agent ".len();
+    let child = user
+        .call("agent.show", json!({"agent": &text[at..at + 12]}))
+        .unwrap();
+    assert_eq!(child["agent"]["gate_mode"], "ask");
+}
+
+#[test]
+fn the_user_s_message_after_a_request_refused_is_not_bound() {
+    let (user, grace, hers) = refused_at_the_limit(json!([]));
+
+    // Refused too, and tried again: what she goes on with is the user's.
+    user.call(
+        "bot.send",
+        json!({"bot": grace, "message": "Refused: ship it."}),
+    )
+    .unwrap();
+    waits_at_the_limit(&user, &grace, 3);
+    try_now(&user, &grace);
+    working_on(&user, &grace, GO_ON);
+
+    assert!(!held(&hers, "Nova"));
+}
+
+#[test]
+fn a_request_a_new_session_goes_on_with_keeps_the_mode_of_who_asked() {
+    let user = with_turns(
+        User::with_fake_agent(),
+        json!([
+            {"when": "started you again", "do": [{"hold": "release"}, {"say": "Done."}]},
+            {"when": "Crash:", "do": [{"die": 3}]},
+        ]),
+    );
+    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
+    bot(&user, "Grace", "full", json!("all"));
+    // The next process finds no session of hers.
+    let file = user.path("fake/script.json");
+    let mut script: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    script["load_error"] = "the session file is gone".into();
+    user.fake_script(script);
+    let opened = user.received_requests("session/new").len();
+
+    // Her process dies in the turn, and the new session goes on from what was said.
+    passed(&write(&his, "Grace", "Crash: make me a bot."));
+    let (url, authorization) = server_of(&user, opened);
+    let hers = Mcp::initialize(&url, &authorization);
+    let again = || user.received_requests("session/prompt").pop().unwrap();
+    eventually("the new session's turn", || {
+        again().to_string().contains("started you again")
+    });
+    assert!(!again().to_string().contains("<cut_message"));
+
+    assert!(held(&hers, "Vega"));
+    asked_by_ada(&user);
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("its end", || !held(&hers, "Lyra"));
 }

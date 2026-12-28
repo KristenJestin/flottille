@@ -1099,6 +1099,9 @@ them in Ask and Auto; in Full a command they run can read them (`docs/vault.md`)
 
 The entries: name, description, every URL, username, project, group and every use (`for`); never
 a secret. `--project` keeps the entries that project's agents see. `--json` prints `vault.list`.
+When the computer's password store is locked, absent or silent, one line above the entries says
+their secrets cannot be read now and why (`unreadable` in `vault.list`); the list never asks for the
+password nor waits more than 3 seconds, and the entries stay listed.
 
 ```
 $ flottille vault list
@@ -1867,6 +1870,20 @@ none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots 
 `--account` has it run on that account of its provider, one signed in, from its next
 turn on, at once when something waits, and `--active-account` on the active one, whichever it is (`docs/bots.md`, "Its account");
 `flottille bot show` lists them, each with how much of it is used, `*` before the one chosen.
+
+### `flottille bot tasks <bot>`
+
+The bot's open tasks, one a line, in the order of its rail and in its words (`docs/bots.md`, "Its
+tasks"): its number, its title, its tickets and pull requests, and where it stands, or whom it waits
+for, what for and since when. `No open task.` when there is none. `--json` prints `bot.tasks`' answer,
+which holds the tasks done and dropped too.
+
+```
+$ flottille bot tasks Ada
+4  Pick the colours: Waiting for you
+3  Ship the export (#12): Waits for Maya · review of #12, since 2026-12-26T14:05:00Z
+7  Fix the login (ABC-12): In progress
+```
 
 ### `flottille bot listens [<bot>]`
 

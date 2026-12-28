@@ -3021,6 +3021,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_face_after_a_turn_is_tired_ten_minutes_after_the_message_not_after_the_turn() {
+        let mut life = Life::new(6, Expression::Awake, Head::Dome, TEAL, FaceSize::Row);
+        // The message came 400 s before the turn ends, in the middle of it: said with the busy
+        // face, which reads no time.
+        life.say(Expression::Busy, -400.0, 0.0, false);
+        assert!(!life.is_tired(10_000.0), "busy is never tired");
+        life.say(Expression::Unread, -400.0, 100.0, false);
+        assert_eq!(life.shows(), Expression::Unread);
+        // Ten minutes after the message is 200 s from now, not 600 s.
+        assert!(!life.is_tired(199.0));
+        assert!(life.is_tired(200.0));
+    }
+
+    #[test]
     fn a_reaction_plays_once_over_a_state_and_never_over_asking() {
         let mut life = Life::new(4, Expression::Busy, Head::Tv, TEAL, FaceSize::Row);
         life.react(Expression::Done, 10.0, false);

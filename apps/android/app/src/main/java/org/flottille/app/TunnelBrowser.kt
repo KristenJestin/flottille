@@ -32,6 +32,7 @@ import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
@@ -57,6 +58,10 @@ fun TunnelBrowser(
     // The page's view, for Back: held in a box, never in state (it is not something to draw).
     val web = remember { arrayOfNulls<WebView>(1) }
     var failed by remember { mutableStateOf<String?>(null) }
+    // A tunnel that ended fails its page too: the end says why.
+    val over = ended?.let { "The tunnel ended: $it" }
+    val unloaded = failed?.let { "The page could not be loaded: $it" }
+    Said(over ?: unloaded)
     BackHandler {
         val shown = web[0]
         if (shown != null && shown.canGoBack()) shown.goBack() else onClose()
@@ -71,8 +76,8 @@ fun TunnelBrowser(
             Label(opened.url, style = Type.Small, color = palette.mute, modifier = Modifier.weight(1f))
             Tag(opened.tunnel.machine)
         }
-        Message(ended?.let { "The tunnel ended: $it" }, modifier = Modifier.padding(horizontal = Space.Lg), tag = "browser-ended")
-        Message(failed?.let { "The page could not be loaded: $it" }, modifier = Modifier.padding(horizontal = Space.Lg), tag = "browser-failed")
+        Message(over, modifier = Modifier.padding(horizontal = Space.Lg), tag = "browser-ended")
+        Message(unloaded, modifier = Modifier.padding(horizontal = Space.Lg), tag = "browser-failed")
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth().testTag("browser-page"),
             factory = { context ->

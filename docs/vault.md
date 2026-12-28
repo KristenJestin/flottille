@@ -17,7 +17,11 @@ KeePassXC…), reached through the `oo7` crate (already part of the window, whic
 it itself). Each secret is an item labelled `Flottille: <name>`, with the attributes
 `application = flottille` and `flottille-entry = <name>`. A save from the window to a locked
 keyring asks it to unlock, which shows the keyring's own prompt, then writes once more; dismissed,
-the dialog says the keyring is locked and keeps what was typed. Any other write (a connection's
+the dialog says the keyring is locked and keeps what was typed. What is said to an agent and to the
+user is the words of a user who does not know what a keyring is: it is "your computer's password
+store", it is locked, and saving an entry in the window (Settings, Vault) asks for its password.
+`vault list` (the method, the command and the agent's tool) says once above the entries, without
+asking and within 3 seconds, when their secrets cannot be read now, and why. Any other write (a connection's
 sign-in, a share, a feature's key) never prompts: it is answered at once that the keyring is
 locked. The device key of remote's clients is one more item,
 `Flottille: device`, told apart from an entry named `device` by its attribute

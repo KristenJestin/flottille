@@ -596,6 +596,7 @@ mod tests {
             ),
             "{text}"
         );
+        assert!(text.contains("Add \"find\": \"<text>\""), "{text}");
     }
 
     #[test]

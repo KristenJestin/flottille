@@ -3,15 +3,20 @@
 //! it launches is attached to the task it serves; the user reads them (`bot.tasks`) and never
 //! manages one. Flottille draws each attached session's state and pull request from what it knows,
 //! posts the task's card in the bot's conversation when work on it starts, and says a drop there.
-//! The sweep watches every open task: one that has not moved for the bot's days wakes it.
+//! The sweep watches every open task: one that has not moved for the bot's days wakes it, and one
+//! that waits for someone else that long, once.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use flottille_core::agent::AgentState;
 use flottille_core::approval;
-use flottille_core::bot::{BotTask, TaskState};
+use flottille_core::bot::{BotTask, TaskState, TaskWait};
+use flottille_core::declared::ProjectTracker;
+use flottille_core::project::Project;
 use flottille_core::store::now_ms;
+use flottille_protocol::refs::{Ref, Reference};
+use flottille_protocol::words;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
@@ -23,11 +28,16 @@ pub const TOOL: &str = "bot_task";
 /// The longest title a task takes, in characters.
 const TITLE_MAX: usize = 120;
 
+/// Whom a task waits for: the names at most, and the characters of each.
+const NAMES_MAX: usize = 5;
+const NAME_MAX: usize = 60;
+
 /// The event of the bot's conversation that holds a task's card, posted once, when work starts.
 pub const CARD: &str = "bot.task_card";
 /// The line of the bot's conversation that says a task was dropped, and why.
 pub const DROPPED: &str = "bot.task_dropped";
-/// The delivery that wakes a bot about one of its tasks that has not moved.
+/// The delivery that wakes a bot about one of its tasks that has not moved, or that has waited for
+/// someone else as long.
 pub const STALE: &str = "task-stale";
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -37,6 +47,8 @@ const NO_PROOF: &str = "refused: a task is done only with its proof: the link of
     a session that reported, or the id of a run that ended well: give it as proof, then say done";
 const NO_REASON: &str = "refused: a task is dropped only with its reason, one line the user reads \
     in your conversation: give it as reason";
+const NO_WHY: &str = "refused: a task waits for someone (waits_for, their names) for something \
+    (why, a few words: review of #12): give both";
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +73,11 @@ struct Call {
     /// A ticket or a pull request the task holds, which it is taken off.
     #[serde(default)]
     remove: Option<String>,
+    /// Whom it waits for, other than the user, and what for; no name, nobody any more.
+    #[serde(default)]
+    waits_for: Option<Vec<String>>,
+    #[serde(default)]
+    why: Option<String>,
 }
 
 #[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +98,55 @@ fn said(state: TaskState) -> &'static str {
         TaskState::WaitingForYou => "waiting for you",
         TaskState::Done => "done",
         TaskState::Dropped => "dropped",
+    }
+}
+
+/// Where a task stands, whom it waits for with it: `in progress, waits for Maya · review of #12`.
+fn stands(task: &BotTask) -> String {
+    match &task.waits_for {
+        Some(wait) => format!(
+            "{}, {}",
+            said(task.state),
+            words::waits_said(&wait.by, &wait.why)
+        ),
+        None => said(task.state).to_owned(),
+    }
+}
+
+/// Whom a call says the task waits for and what for, masked and bounded: `None` when it says
+/// nothing of it, no name when it waits for nobody any more.
+fn waited(
+    names: Option<Vec<String>>,
+    why: Option<String>,
+    mask: impl Fn(Option<String>) -> Option<String>,
+) -> Result<Option<(Vec<String>, String)>, String> {
+    let why = mask(why);
+    let Some(given) = names else {
+        return match why {
+            Some(_) => Err(NO_WHY.into()),
+            None => Ok(None),
+        };
+    };
+    let mut names: Vec<String> = Vec::new();
+    for name in given.into_iter().filter_map(|name| mask(Some(name))) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let long = |text: &str, most| text.chars().count() > most || text.contains(char::is_control);
+    if names.len() > NAMES_MAX || names.iter().any(|name| long(name, NAME_MAX)) {
+        return Err(format!(
+            "refused: waits_for is {NAMES_MAX} names at most, each one line of {NAME_MAX} \
+             characters at most"
+        ));
+    }
+    match (names.is_empty(), why) {
+        (true, None) => Ok(Some((names, String::new()))),
+        (false, Some(why)) if long(&why, TITLE_MAX) => Err(format!(
+            "refused: why is one line of {TITLE_MAX} characters at most"
+        )),
+        (false, Some(why)) => Ok(Some((names, why))),
+        _ => Err(NO_WHY.into()),
     }
 }
 
@@ -124,6 +190,20 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             "refused: a task's title is one line of {TITLE_MAX} characters at most"
         ));
     }
+    let waits = match waited(asked.waits_for.clone(), asked.why.clone(), mask) {
+        Ok(waits) => waits,
+        Err(why) => return Outcome::Invalid(why),
+    };
+    if waits.as_ref().is_some_and(|(by, _)| !by.is_empty())
+        && let Some(state) = state
+        && !matches!(state, TaskState::InProgress | TaskState::WaitingForYou)
+    {
+        return Outcome::Invalid(format!(
+            "refused: a task that waits for someone is in_progress, or waiting_for_you when it \
+             waits for the user too, never {}",
+            state.as_str()
+        ));
+    }
     let proof = match line(asked.proof.clone()) {
         None => None,
         // Looked at before the task is read: what follows is one step, with no wait in it.
@@ -162,6 +242,7 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                 carded: false,
                 woken_at: None,
                 handoff: None,
+                waits_for: None,
                 seen: Default::default(),
                 created_at: now_ms(),
                 updated_at: now_ms(),
@@ -225,26 +306,68 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             }
         }
     }
+    match waits {
+        Some((by, _)) if by.is_empty() => task.waits_for = None,
+        Some((by, why)) => {
+            if task.state == TaskState::ToDo {
+                task.state = TaskState::InProgress;
+            }
+            // The same wait said again lasts since it was first said.
+            let same = |wait: &TaskWait| wait.by == by && wait.why == why;
+            if !task.waits_for.as_ref().is_some_and(same) {
+                task.waits_for = Some(TaskWait {
+                    by,
+                    why,
+                    since: now_ms(),
+                    told: false,
+                });
+            }
+        }
+        // It goes on, or ends; waiting for the user too, it waits for both.
+        None if state.is_some_and(|state| state != TaskState::WaitingForYou) => {
+            task.waits_for = None;
+        }
+        None => {}
+    }
     if let Some(title) = title {
         task.title = title;
     }
     if let Some(pull) = mask(asked.pull) {
-        held(&mut task.pulls, pull);
+        hold(daemon, &mut task, false, pull);
     }
     if let Some(ticket) = mask(asked.ticket) {
-        held(&mut task.tickets, ticket);
+        hold(daemon, &mut task, true, ticket);
     }
     if let Some(gone) = line(asked.remove) {
-        let before = task.pulls.len() + task.tickets.len();
-        task.pulls.retain(|pull| !same(pull, &gone));
-        task.tickets.retain(|ticket| !same(ticket, &gone));
-        if task.pulls.len() + task.tickets.len() == before {
+        let reader = Reader::of(daemon, &task, &mut Drawn::default());
+        let (pull, ticket) = (reader.read(&gone, false), reader.read(&gone, true));
+        let named = |held: &Held| match held.ticket {
+            true => held.read.same(&ticket.read),
+            false => held.read.same(&pull.read),
+        };
+        let mut found = reader.all(&task);
+        found.retain(named);
+        if found.is_empty() {
             return Outcome::Refused(format!(
                 "refused: task {} holds no {gone}: its tickets and pull requests are {}",
                 task.id,
                 links_said(&task)
             ));
         }
+        // A number of two repositories names neither.
+        if found.iter().any(|one| {
+            found
+                .iter()
+                .any(|other| one.ticket == other.ticket && !one.read.same(&other.read))
+        }) {
+            return Outcome::Refused(format!(
+                "refused: task {} holds {gone} of several repositories: name it by its address",
+                task.id
+            ));
+        }
+        task.pulls.retain(|pull| !named(&reader.read(pull, false)));
+        task.tickets
+            .retain(|ticket| !named(&reader.read(ticket, true)));
     }
     if let Some(reason) = mask(asked.reason) {
         task.reason = Some(reason);
@@ -269,12 +392,7 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         }
     }
     if task.state.is_open()
-        && let Some(refused) = held_elsewhere(daemon, &task)
-    {
-        return refused;
-    }
-    if task.state.is_open()
-        && let Some(refused) = held_elsewhere(daemon, &task)
+        && let Some(refused) = held_elsewhere(daemon, &task, &was)
     {
         return refused;
     }
@@ -337,7 +455,7 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             "Task {} \"{}\" added, {}. Give its id as task when you launch a session for it.",
             task.id,
             task.title,
-            said(task.state)
+            stands(&task)
         ),
         Action::Attach => format!(
             "Task {} \"{}\" has {} session(s) attached: {}. One you did not launch works for \
@@ -363,17 +481,24 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             "Task {} \"{}\" is back in your list, {}.",
             task.id,
             task.title,
-            said(task.state)
+            stands(&task)
         ),
         Action::Update if task.state == TaskState::Dropped => format!(
             "Task {} \"{}\" dropped: your conversation says why. reopen puts it back.",
             task.id, task.title
         ),
         Action::Update => format!(
-            "Task {} \"{}\" is {}.",
+            "Task {} \"{}\" is {}.{}",
             task.id,
             task.title,
-            said(task.state)
+            stands(&task),
+            match &was.waits_for {
+                Some(wait) if task.waits_for.is_none() && task.state.is_open() => format!(
+                    " It waits for {} no more: give waits_for again if it still does.",
+                    words::waited_for(&wait.by)
+                ),
+                _ => String::new(),
+            }
         ),
     })
 }
@@ -490,15 +615,154 @@ fn let_go(daemon: &Arc<Daemon>, bot: &str, session: &str) {
     }
 }
 
-/// Whether two names of a ticket or a pull request are the same one (`abc-12` is `ABC-12`).
-fn same(one: &str, other: &str) -> bool {
-    one.trim().eq_ignore_ascii_case(other.trim())
+/// A ticket or a pull request a task holds, as its bot gave it and as it reads.
+struct Held {
+    ticket: bool,
+    given: String,
+    read: Reference,
+    /// Its repository is what Flottille knows of its number, not what the bot gave.
+    found: bool,
 }
 
-/// Adds `link` to `links` unless they hold it already.
-fn held(links: &mut Vec<String>, link: String) {
-    if !links.iter().any(|kept| same(kept, &link)) {
-        links.push(link);
+impl Held {
+    /// Whether its bot gave its page.
+    fn addressed(&self) -> bool {
+        self.read.url.as_deref() == Some(self.given.as_str())
+    }
+}
+
+/// What a task's tickets and pull requests are read with: a number alone is of the repository its
+/// session or its project says.
+struct Reader {
+    /// The task's sessions, as `bot.tasks` gives them.
+    sessions: Vec<Value>,
+    /// The projects of its bot's scope.
+    projects: Vec<Project>,
+    /// The project the task is of, by its place in `projects`: its sessions', else the only one.
+    own: Option<usize>,
+}
+
+impl Reader {
+    fn of(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Reader {
+        let sessions = task
+            .sessions
+            .iter()
+            .map(|id| session_of(daemon, id, drawn))
+            .collect();
+        Reader::with(daemon, task, sessions, drawn)
+    }
+
+    fn with(daemon: &Daemon, task: &BotTask, sessions: Vec<Value>, drawn: &mut Drawn) -> Reader {
+        let scope = daemon
+            .read(|store| store.bot(&task.bot))
+            .ok()
+            .flatten()
+            .map(|bot| bot.scope);
+        let covered = |project: &&Project| scope.as_ref().is_some_and(|s| s.covers(&project.name));
+        let projects: Vec<Project> = drawn
+            .projects(daemon)
+            .iter()
+            .filter(covered)
+            .cloned()
+            .collect();
+        let mut named: Vec<&str> = sessions
+            .iter()
+            .filter_map(|session| session["project"].as_str())
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let own = match named[..] {
+            [] => (projects.len() == 1).then_some(0),
+            [name] => projects.iter().position(|project| project.name == name),
+            _ => None,
+        };
+        Reader {
+            sessions,
+            projects,
+            own,
+        }
+    }
+
+    /// The repository a number alone is of in the task's project: its tracker's for a ticket, its
+    /// only one for a pull request.
+    fn repository(&self, ticket: bool) -> Option<String> {
+        let project = &self.projects[self.own?];
+        let repository = match (ticket, &project.tracker, &project.repositories[..]) {
+            (true, Some(ProjectTracker::Github { repository }), all) => {
+                all.iter().find(|one| one.path == *repository)?
+            }
+            (false, _, [one]) => one,
+            _ => return None,
+        };
+        let forge = repository.forge.as_ref()?;
+        Some(format!("{}/{}", forge.host(), forge.repository()))
+    }
+
+    fn read(&self, given: &str, ticket: bool) -> Held {
+        let mut read = Reference::of(given);
+        let bare = read.repository.is_none();
+        if !ticket {
+            read = read.completed(&self.sessions);
+        }
+        if read.repository.is_none() && read.key.starts_with('#') {
+            read.repository = self.repository(ticket);
+        }
+        Held {
+            ticket,
+            given: given.to_owned(),
+            found: bare && read.repository.is_some(),
+            read,
+        }
+    }
+
+    fn all(&self, task: &BotTask) -> Vec<Held> {
+        let tickets = task.tickets.iter().map(|ticket| self.read(ticket, true));
+        let pulls = task.pulls.iter().map(|pull| self.read(pull, false));
+        tickets.chain(pulls).collect()
+    }
+
+    /// Whether the project of `one` has other repositories: its own is then said.
+    fn several(&self, one: &Reference) -> bool {
+        self.projects.iter().any(|project| {
+            project.repositories.len() > 1
+                && project.repositories.iter().any(|repository| {
+                    repository.forge.as_ref().is_some_and(|forge| {
+                        one.is_of(&format!("{}/{}", forge.host(), forge.repository()))
+                    })
+                })
+        })
+    }
+}
+
+/// Whether two tasks hold the same one: a number whose repository nothing says is that of no
+/// address.
+fn one_of_both(one: &Held, other: &Held) -> bool {
+    one.read.same(&other.read)
+        && match (&one.read.repository, &other.read.repository) {
+            (Some(_), None) => one.found,
+            (None, Some(_)) => other.found,
+            _ => true,
+        }
+}
+
+/// Adds `link` to the task's tickets or pull requests unless they hold it already, under whatever
+/// name; its address is kept rather than its number, for the click.
+fn hold(daemon: &Daemon, task: &mut BotTask, ticket: bool, link: String) {
+    let reader = Reader::of(daemon, task, &mut Drawn::default());
+    let new = reader.read(&link, ticket);
+    let links = match ticket {
+        true => &mut task.tickets,
+        false => &mut task.pulls,
+    };
+    let known = links
+        .iter()
+        .position(|kept| reader.read(kept, ticket).read.same(&new.read));
+    match known {
+        Some(at) if new.addressed() && !reader.read(&links[at], ticket).addressed() => {
+            links[at] = link;
+        }
+        Some(_) => {}
+        None => links.push(link),
     }
 }
 
@@ -517,25 +781,41 @@ fn links_said(task: &BotTask) -> String {
 }
 
 /// A ticket or a pull request is in at most one open task of its bot (#2126): the refusal that
-/// names the task holding one of the task's, if any.
-fn held_elsewhere(daemon: &Daemon, task: &BotTask) -> Option<Outcome> {
+/// names the task holding one the task takes, if any. What it held already (`was`) stays: two tasks
+/// could each hold one under another name before both names were one (#2622).
+fn held_elsewhere(daemon: &Daemon, task: &BotTask, was: &BotTask) -> Option<Outcome> {
+    if task.tickets.is_empty() && task.pulls.is_empty() {
+        return None;
+    }
+    let drawn = &mut Drawn::default();
+    let reader = Reader::of(daemon, task, drawn);
+    let mut taken = reader.all(task);
+    if was.state.is_open() {
+        let had = reader.all(was);
+        taken.retain(|one| !had.iter().any(|kept| one.read.same(&kept.read)));
+    }
+    if taken.is_empty() {
+        return None;
+    }
     let others = match daemon.read(|store| store.bot_tasks(&task.bot)) {
         Ok(tasks) => tasks,
         Err(error) => return Some(Outcome::Failed(error.to_string())),
     };
-    task.tickets.iter().chain(&task.pulls).find_map(|link| {
-        let other = others.iter().find(|other| {
-            other.id != task.id
-                && other.state.is_open()
-                && other
-                    .tickets
-                    .iter()
-                    .chain(&other.pulls)
-                    .any(|kept| same(kept, link))
-        })?;
+    let others: Vec<(String, Vec<Held>)> = others
+        .into_iter()
+        .filter(|other| other.id != task.id && other.state.is_open())
+        .map(|other| {
+            let held = Reader::of(daemon, &other, drawn).all(&other);
+            (other.title, held)
+        })
+        .collect();
+    taken.iter().find_map(|link| {
+        let (title, _) = others
+            .iter()
+            .find(|(_, held)| held.iter().any(|kept| one_of_both(kept, link)))?;
         Some(Outcome::Refused(format!(
-            "refused: {link} is in \"{}\": add to it",
-            other.title
+            "refused: {} is in \"{title}\": add to it",
+            link.given
         )))
     })
 }
@@ -931,6 +1211,8 @@ struct Drawn {
     elsewhere: Option<Vec<crate::across::Away>>,
     /// The roots of the trees a request held for the user waits in.
     held: Option<std::collections::HashSet<String>>,
+    /// The projects of this machine.
+    projects: Option<Vec<Project>>,
 }
 
 impl Drawn {
@@ -948,6 +1230,11 @@ impl Drawn {
                 .map(|request| crate::tree::root_of(daemon, &request.agent))
                 .collect()
         })
+    }
+
+    fn projects(&mut self, daemon: &Daemon) -> &[Project] {
+        self.projects
+            .get_or_insert_with(|| crate::projects::usable(daemon).unwrap_or_default())
     }
 }
 
@@ -1030,6 +1317,19 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         .iter()
         .map(|id| session_of(daemon, id, drawn))
         .collect();
+    let refs: Vec<Value> = match task.tickets.is_empty() && task.pulls.is_empty() {
+        true => Vec::new(),
+        false => {
+            let reader = Reader::with(daemon, task, sessions.clone(), drawn);
+            let held = reader.all(task).into_iter();
+            Ref::gathered(held.map(|one| (one.ticket, one.read)), |one| {
+                reader.several(one)
+            })
+            .iter()
+            .map(Ref::to_json)
+            .collect()
+        }
+    };
     json!({
         "id": task.id,
         "bot": task.bot,
@@ -1038,6 +1338,8 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         "sessions": sessions,
         "pulls": task.pulls,
         "tickets": task.tickets,
+        // The same ready to be shown, each once.
+        "refs": refs,
         "watches": watches(daemon, &task.bot, task.id)
             .iter()
             .map(|watch| {
@@ -1061,6 +1363,9 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         "proof_file": task.proof_file,
         "reason": task.reason,
         "handoff": task.handoff,
+        "waits_for": task.waits_for.as_ref().map(|wait| {
+            json!({"by": wait.by, "why": wait.why, "since": wait.since})
+        }),
         "stuck_days": stuck_days(daemon, task, drawn),
         "created_at": task.created_at,
         "updated_at": task.updated_at,
@@ -1149,14 +1454,49 @@ fn stuck_days(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Option<u64>
 }
 
 /// A task waiting for the user waits on the bot's `ask`, which the reminders of what is
-/// unanswered follow: this watch leaves it alone.
+/// unanswered follow: this watch leaves it alone. One that waits for someone else is not stuck: its
+/// bot is told once that it lasts ([`still_waits`]).
 fn watched(task: &BotTask) -> bool {
-    task.state.is_open() && task.state != TaskState::WaitingForYou
+    task.state.is_open() && task.state != TaskState::WaitingForYou && task.waits_for.is_none()
+}
+
+/// Wakes the bot of `task`, which has waited for someone else for its bot's `days`, once for that
+/// wait: to ask again, or to go on otherwise.
+fn still_waits(daemon: &Arc<Daemon>, task: &BotTask, wait: &TaskWait, days: u32, now: u64) {
+    let waited = now.saturating_sub(wait.since);
+    if wait.told || waited < u64::from(days) * DAY_MS {
+        return;
+    }
+    if let Err(error) = daemon.write(|store| {
+        store.bot_task_wait_told(task.id)?;
+        Ok(((), None::<flottille_core::protocol::Event>))
+    }) {
+        eprintln!("flottille daemon: task {}: {error}", task.id);
+        return;
+    }
+    let days = waited / DAY_MS;
+    let body = format!(
+        "\"{}\" has waited for {} · {} for {days} day{}: ask again, or go on otherwise (task {}).",
+        task.title,
+        words::waited_for(&wait.by),
+        wait.why,
+        if days == 1 { "" } else { "s" },
+        task.id
+    );
+    crate::deliveries::deliver(
+        daemon,
+        &task.bot,
+        STALE,
+        Some(format!("{STALE}-{}-{now}", task.id)),
+        &body,
+        approval::BETWEEN_TURNS,
+    );
 }
 
 /// The watch of the sweep: each open task of each bot of this machine that has not moved for its
-/// bot's days since its last movement, or since its bot was last woken for it, wakes the bot. No
-/// task is ever dropped here, and nothing of it goes to the user.
+/// bot's days since its last movement, or since its bot was last woken for it, wakes the bot; one
+/// that waits for someone else, once after as long. No task is ever dropped here, and nothing of it
+/// goes to the user.
 pub fn watch(daemon: &Arc<Daemon>) {
     let Ok(tasks) = daemon.read(|store| store.open_bot_tasks()) else {
         return;
@@ -1164,7 +1504,7 @@ pub fn watch(daemon: &Arc<Daemon>) {
     let now = now_ms();
     let mut days_of: HashMap<String, Option<u32>> = HashMap::new();
     let mut drawn = Drawn::default();
-    for task in tasks.iter().filter(|task| watched(task)) {
+    for task in &tasks {
         let days = *days_of.entry(task.bot.clone()).or_insert_with(|| {
             daemon
                 .read(|store| store.bot(&task.bot))
@@ -1175,6 +1515,12 @@ pub fn watch(daemon: &Arc<Daemon>) {
         let Some(days) = days else {
             continue;
         };
+        if let Some(wait) = &task.waits_for {
+            still_waits(daemon, task, wait, days, now);
+        }
+        if !watched(task) {
+            continue;
+        }
         // What it sees of its sessions now is kept, so that one that leaves every list still
         // counts from its last turn.
         let seen = seen_now(daemon, task, &mut drawn);

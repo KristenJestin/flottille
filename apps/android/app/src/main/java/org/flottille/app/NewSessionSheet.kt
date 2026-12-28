@@ -59,6 +59,7 @@ import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
@@ -95,11 +96,13 @@ fun NewSessionSheet(
     // What Full's confirmation applies, to the form that asked: none while it is not asked.
     var confirmFull by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Each opening starts from the list: the last form leaves with its project.
+    var opened by remember { mutableStateOf(false) }
     LaunchedEffect(visible) {
         if (visible) {
             project = null
             query = ""
         }
+        opened = visible
     }
     // Back goes from the form to the list, then closes.
     Sheet(visible = visible, title = "New session", tag = "new-session-sheet", onClose = onClose, onBack = { if (project != null) project = null else onClose() }) {
@@ -120,6 +123,8 @@ fun NewSessionSheet(
                 val form = remember(chosen) { FormState().apply { message = Drafts(context)[Drafts.start(chosen)] } }
                 Form(
                     phone, view, zone, chosen, form,
+                    // One that slides away, the last one's as the sheet opens again included, says nothing.
+                    speaks = opened && chosen == project,
                     onBack = { project = null },
                     onFull = { confirmFull = { form.mode = "full" } },
                     onStarted = onStarted,
@@ -237,6 +242,7 @@ private fun Form(
     zone: ZoneId,
     project: ListedProject,
     form: FormState,
+    speaks: Boolean,
     onBack: () -> Unit,
     onFull: () -> Unit,
     onStarted: (String, String) -> Unit,
@@ -286,6 +292,13 @@ private fun Form(
         blocked != null -> "$blocked is not ready: a session starts there once it is prepared"
         else -> form.refused
     }
+    val warning = agent?.warnings?.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    if (speaks) {
+        // A machine that goes, a workspace that is prepared: they come and go by themselves.
+        Said(said, atOnce = online && blocked == null)
+        Said(form.workspaceRefused)
+        Said(warning, atOnce = false)
+    }
     val canStart = online && agent != null && blocked == null && form.message.isNotBlank() && !form.sending
     Column(
         Modifier
@@ -328,7 +341,7 @@ private fun Form(
                         Choice(it.title, form.agent == it.name, { form.agent = it.name }, Modifier.testTag("agent:${it.name}"))
                     }
                 }
-                Message(agent?.warnings?.takeIf { it.isNotEmpty() }?.joinToString(" · "), tag = "new-session-warning", failed = false)
+                Message(warning, tag = "new-session-warning", failed = false)
                 Message(agent?.let { limitsLine(it.limits, System.currentTimeMillis(), zone) }, tag = "new-session-limits", failed = false)
                 Section("Mode") {
                     StartModes.forEach { (value, name) ->

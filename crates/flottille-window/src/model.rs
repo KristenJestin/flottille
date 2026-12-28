@@ -875,7 +875,7 @@ fn is_held_launch(request: &Value) -> bool {
     request["tool"] == "agent_launch" && request["call"]["kind"] == "led"
 }
 
-/// Whom a session blocked by someone else waits on, what for and since when.
+/// Whom a session blocked by someone else, or a bot's task, waits on, what for and since when.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Blocked {
     /// The people, by the names the forge or the tracker gives them.
@@ -902,7 +902,7 @@ pub enum WaitOn {
 }
 
 impl Blocked {
-    fn of(value: &Value) -> Option<Blocked> {
+    pub(crate) fn of(value: &Value) -> Option<Blocked> {
         let by: Vec<String> = value["by"]
             .as_array()?
             .iter()
@@ -932,16 +932,12 @@ impl Blocked {
 
     /// Who, as a row's line says them: `Maya`, `Maya and Noor`, `Maya, Noor and Sam`.
     pub fn who(&self) -> String {
-        match self.by.as_slice() {
-            [] => String::new(),
-            [one] => one.clone(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-        }
+        flottille_protocol::words::waited_for(&self.by)
     }
 
     /// The row's second line: `waits for Maya · review of #123`.
     pub fn line(&self) -> String {
-        format!("waits for {} · {}", self.who(), self.why)
+        flottille_protocol::words::waits_said(&self.by, &self.why)
     }
 }
 
@@ -2997,6 +2993,25 @@ mod tests {
             "expression": "busy"}))
         .unwrap();
         assert_eq!(face_of(&said, false), Expression::Busy);
+    }
+
+    #[test]
+    fn a_busy_bot_with_a_message_not_seen_draws_the_busy_face() {
+        use crate::bots::face_of;
+        use crate::face::Expression;
+        // Its daemon says the message at once, in the middle of a turn: the face is not unread
+        // for it, only for the expression its daemon says.
+        let told = Bot::of(&json!({"id": "b1", "name": "Ada", "state": "working",
+            "expression": "busy", "unread_since": 29}))
+        .unwrap();
+        assert_eq!(told.unread_since, Some(29));
+        assert_eq!(face_of(&told, false), Expression::Busy);
+        assert_eq!(told.status(false, Launched::default()), BotStatus::Working);
+        // The turn over, the same message is the unread face.
+        let over = Bot::of(&json!({"id": "b1", "name": "Ada", "state": "at_rest",
+            "expression": "unread", "unread_since": 29}))
+        .unwrap();
+        assert_eq!(face_of(&over, false), Expression::Unread);
     }
 
     #[test]

@@ -47,6 +47,35 @@ pub fn prompts(store: &Store, agent: &str) -> flottille_core::Result<Vec<Event>>
     }
 }
 
+/// The prompts of what the agent's last turn does, the newest first: its own and those it goes on
+/// with, however many times it was tried again. Those of a turn that was cut ([`prompts`]), that a
+/// usage limit or a failure stopped, or in which its session was replaced.
+pub fn gone_on_with(store: &Store, agent: &str) -> flottille_core::Result<Vec<Event>> {
+    let (mut found, mut cut): (Vec<Event>, bool) = (Vec::new(), false);
+    loop {
+        let next = found.last().map_or(END, |event| event.seq);
+        let before = store.agent_events_named_before(agent, "agent.prompted", next, 1)?;
+        let Some(prompted) = before.into_iter().next() else {
+            return Ok(found);
+        };
+        if let Some(after) = found.last()
+            && !goes_on(after)
+            && !(ids(after).any(replaces) && stopped(store, agent, &prompted, after.seq)?)
+            // What takes up a cut turn gives again what was refused before it too.
+            && !(cut && undone(store, agent, &prompted, after.seq)?)
+        {
+            return Ok(found);
+        }
+        cut |= ids(&prompted).any(takes_up);
+        found.push(prompted);
+    }
+}
+
+/// Whether the delivery `id` starts a session that replaces the agent's, lost or compacted.
+fn replaces(id: &str) -> bool {
+    id.starts_with("resume-") && !takes_up(id)
+}
+
 /// Whether the prompt only has the agent go on with the turn before it: one that was cut, or that a
 /// usage limit refused, tried again (`quota::KIND`), whatever else it holds.
 fn goes_on(prompted: &Event) -> bool {
@@ -66,23 +95,41 @@ fn undone(
     prompted: &Event,
     until: u64,
 ) -> flottille_core::Result<bool> {
-    let during = |name: &str| -> flottille_core::Result<Option<Event>> {
-        let last = store.agent_events_named_before(agent, name, until, 1)?;
-        Ok(last.into_iter().find(|event| event.seq > prompted.seq))
-    };
-    if during("agent.provider_limit")?.is_some() {
+    if during(store, agent, prompted, until, "agent.provider_limit")?.is_some() {
         return Ok(true);
     }
-    if !goes_on(prompted) {
-        return Ok(false);
-    }
+    Ok(goes_on(prompted) && stopped(store, agent, prompted, until)?)
+}
+
+/// Whether the turn of `prompted`, over before the event `until`, did not end well.
+fn stopped(
+    store: &Store,
+    agent: &str,
+    prompted: &Event,
+    until: u64,
+) -> flottille_core::Result<bool> {
+    let during = |name: &str| during(store, agent, prompted, until, name);
     let well = during("agent.turn_ended")?.is_some_and(|ended| {
         !matches!(
             ended.data["stop_reason"].as_str(),
             Some("failed" | "interrupted")
         )
     });
-    Ok(!well || during("agent.provider_error")?.is_some())
+    Ok(!well
+        || during("agent.provider_limit")?.is_some()
+        || during("agent.provider_error")?.is_some())
+}
+
+/// The last event `name` of the turn of `prompted`, over before the event `until`.
+fn during(
+    store: &Store,
+    agent: &str,
+    prompted: &Event,
+    until: u64,
+    name: &str,
+) -> flottille_core::Result<Option<Event>> {
+    let last = store.agent_events_named_before(agent, name, until, 1)?;
+    Ok(last.into_iter().find(|event| event.seq > prompted.seq))
 }
 
 /// The end of the agent's events: past any number, which the store keeps signed.

@@ -4312,10 +4312,7 @@ async fn checked<'a>(
             if let Some(head) =
                 merged_pull(read, &worktree.path).and_then(|p| p.head_commit.as_deref())
             {
-                let beyond = [&log[..], &[head]].concat();
-                merged = git::output(&dir, &beyond, Class::Read)
-                    .await
-                    .is_ok_and(|beyond| beyond.trim().is_empty());
+                merged = none_beyond(&dir, &log, &worktree.base.remote, head).await;
             }
         }
         // Merged into, or contained in, another local branch: integrated there, not lost.
@@ -4353,7 +4350,23 @@ async fn checked<'a>(
                 .await
                 .map_err(|error| cannot_check(&worktree.path, &error))?;
             let left: Vec<&str> = left.lines().filter(|line| !line.is_empty()).collect();
-            if !left.is_empty() {
+            // What a merged pull request took is no more lost on a branch the worktree left: that
+            // of the branch it is on now, when it was read, else the recorded one's own.
+            let mut merged = false;
+            if !left.is_empty() && !remotes.trim().is_empty() {
+                let remote = &worktree.base.remote;
+                let head = read
+                    .as_ref()
+                    .and_then(|read| merged_pull(read, &worktree.path))
+                    .and_then(|pull| pull.head_commit.as_deref());
+                if let Some(head) = head {
+                    merged = none_beyond(&dir, &log, remote, head).await;
+                }
+                if !merged && let Some(head) = merged_head(daemon, workspace, worktree).await {
+                    merged = none_beyond(&dir, &log, remote, &head).await;
+                }
+            }
+            if !left.is_empty() && !merged {
                 unpushed += 1;
                 commits_alone.push(format!(
                     "{} has commits on {nowhere}, kept on its branch {} ({}): {}",
@@ -5919,6 +5932,48 @@ async fn forge_read(daemon: &Daemon, workspace: &Workspace, of: &Checkouts) -> f
     let checkouts = forge::repositories_in(workspace, project.as_ref(), of);
     let branches = branches(workspace, &heads(workspace).await);
     forge::read(&checkouts, &branches, false).await
+}
+
+/// The commit the forge merged of the workspace's recorded branch in `worktree`, whichever branch
+/// that is on now; none when it does not say that its pull request is merged.
+async fn merged_head(
+    daemon: &Daemon,
+    workspace: &Workspace,
+    worktree: &Worktree,
+) -> Option<String> {
+    let project = projects::load_project(daemon, &workspace.project).ok();
+    let checkouts = checkouts(workspace, project.as_ref()).await;
+    let mut asked = forge::repositories_in(workspace, project.as_ref(), &checkouts);
+    asked.retain(|checkout| checkout.path == worktree.path);
+    let read = forge::read(&asked, std::slice::from_ref(&workspace.branch), false).await;
+    merged_pull(&read, &worktree.path)?.head_commit.clone()
+}
+
+/// How long a merged commit the clone does not have is fetched for.
+const MERGED_FETCH: Duration = Duration::from_secs(10);
+
+/// Whether the commits `log` lists in `dir` are all in `head`, the commit the forge merged. One
+/// the clone does not have (the branch was brought up to date on the forge) is fetched from
+/// `remote` first; when it cannot be, nothing is known to be in it.
+async fn none_beyond(dir: &Path, log: &[&str], remote: &str, head: &str) -> bool {
+    if commit_of(dir, head).await.ok().flatten().is_none() {
+        let fetch = [
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--end-of-options",
+            remote,
+            head,
+        ];
+        let fetched = git::output_remote(dir, remote, "fetch", &fetch, Class::Read);
+        if !matches!(tokio::time::timeout(MERGED_FETCH, fetched).await, Ok(Ok(_))) {
+            return false;
+        }
+    }
+    let beyond = [log, &[head]].concat();
+    git::output(dir, &beyond, Class::Read)
+        .await
+        .is_ok_and(|beyond| beyond.trim().is_empty())
 }
 
 /// The pull request of the repository at `path` when the forge says it is merged.

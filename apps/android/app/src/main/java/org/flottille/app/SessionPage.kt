@@ -136,12 +136,14 @@ import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.SwitchRow
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
 import org.flottille.app.ui.Unfold
+import org.flottille.app.ui.toastOver
 import org.flottille.core.Ask
 import org.flottille.core.Blocked
 import org.flottille.core.Child
@@ -382,6 +384,8 @@ fun SessionPage(
     // What the machine refused of an answer stays on its card until it folds.
     val refusedRequests = remember(key) { mutableStateMapOf<Long, Pair<Request, String>>() }
     val refusedAsks = remember(key) { mutableStateMapOf<Long, Pair<Ask, String>>() }
+    refusedRequests.forEach { (number, why) -> androidx.compose.runtime.key("request", number) { Said(why.second) } }
+    refusedAsks.forEach { (asked, why) -> androidx.compose.runtime.key("ask", asked) { Said(why.second) } }
     val folded = remember(key) { mutableStateListOf<String>() }
     val answering = remember(key) { mutableStateListOf<String>() }
 
@@ -431,12 +435,11 @@ fun SessionPage(
         }
     }
 
-    // Said once it is done on its machine, whose event moves the switch and the row's pin.
+    // Its machine's event moves the switch, which says it alone: only a refusal is a toast.
     fun pin(pinned: Boolean) {
         scope.launch {
             try {
                 phone.pin(key.machine, key.agent, pinned)
-                onDone(if (pinned) PINNED else UNPINNED)
             } catch (refused: PhoneException) {
                 onToast(refused.why)
             }
@@ -616,7 +619,7 @@ fun SessionPage(
             // Whom it waits on, since when; it needs nothing of the user (`docs/design.md` §10).
             WaitLine(row?.blocked, zone, now())
             if (page != null) RunsSection(page.runs, view.tunnels.filter { it.machine == key.machine }, opening)
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth().toastOver(shown = follows)) {
                 if (page == null) {
                     Label(
                         if (online) "Loading the conversation…" else "This machine is not reachable.",
@@ -856,11 +859,8 @@ private fun WaitLine(blocked: Blocked?, zone: ZoneId, now: Long) {
 /** The switch of a session's menu that pins it (`agent.pin`), in the window's words. */
 const val PIN_ENTRY = "Stays open: never closed for inactivity"
 
-/** What a pinned row's pin says, and the toast once a session is pinned. */
+/** What a pinned row's pin says. */
 const val PINNED = "Stays open: never closed for inactivity"
-
-/** The toast once a session is unpinned. */
-const val UNPINNED = "May close for inactivity again"
 
 /** Why nothing can be sent to a machine that is not linked, and since when. */
 internal fun offlineSentence(name: String, machine: org.flottille.core.Machine?, zone: ZoneId): String =
@@ -1493,7 +1493,7 @@ private fun MessageWaits(said: String, id: String) {
     }
 }
 
-/** The user's message in its bubble. */
+/** The user's message in its bubble, the pictures sent with it above. */
 @Composable
 private fun Bubble(
     pictures: MessagePictures,

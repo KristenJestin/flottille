@@ -33,7 +33,7 @@ fn user() -> User {
         {"when": "<cut_message", "do": [{"say": "I go on."}]},
         {"when": "the user changed the account", "do": [{"say": "I go on there."}]},
         {"when": "hello", "do": [
-            limit(&common::weekly_limit())]},
+            limit(&common::weekly_limit_ahead())]},
         {"when": "funds", "do": [limit("Your org is out of usage · add funds to continue")]},
         {"when": "unreadable", "do": [limit("You've hit your limit · resets whenever")]},
     ]}));

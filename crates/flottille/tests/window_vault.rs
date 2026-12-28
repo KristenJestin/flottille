@@ -1501,7 +1501,7 @@ fn the_dialog_keeps_its_fields_after_the_refusal(cx: &mut TestAppContext) {
     assert_eq!(
         section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
         Some(
-            "the keyring is locked: the user must unlock it in their session, then try again"
+            "Your computer's password store is still locked. Save again and give its password."
                 .to_owned()
         )
     );

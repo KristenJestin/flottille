@@ -409,6 +409,14 @@ fn lock_the_keyring(user: &User, unlock: Option<&str>) -> std::path::PathBuf {
     keyring
 }
 
+/// What a locked keyring answers (#2621): what the thing is, that it is locked, what to do.
+const LOCKED_WORDS: &str = "your computer's password store is locked: open Flottille's window, \
+    Settings, Vault, and save an entry there, which asks for the store's password; then try again";
+
+/// What the window's own save says when its prompt was dismissed.
+const STILL_LOCKED_WORDS: &str =
+    "Your computer's password store is still locked. Save again and give its password.";
+
 /// How many times the keyring was asked to unlock, as its file counts them.
 fn unlocks_asked(keyring: &Path) -> i64 {
     std::fs::read_to_string(keyring)
@@ -430,12 +438,134 @@ fn a_save_to_a_locked_keyring_says_the_locked_sentence_not_the_dbus_error() {
         )
         .unwrap_err();
     assert_eq!(code, "unavailable");
-    assert_eq!(
-        message,
-        "the keyring is locked: the user must unlock it in their session, then try again"
-    );
+    assert_eq!(message, STILL_LOCKED_WORDS);
     assert_eq!(unlocks_asked(&keyring), 1, "the user was asked once");
     assert!(listed_names(&user).is_empty(), "nothing is stored");
+}
+
+/// #2621: the words are for a user who does not know what a keyring is, passed on by a bot.
+#[test]
+fn a_locked_keyring_says_what_to_do() {
+    let user = User::new();
+    lock_the_keyring(&user, None);
+
+    let (_, message) = user
+        .call("vault.set", json!({"name": "jira", "secret": SECRET}))
+        .unwrap_err();
+    for says in [
+        "password store",
+        "locked",
+        "window",
+        "Settings",
+        "Vault",
+        "password",
+    ] {
+        assert!(message.contains(says), "{says}: {message}");
+    }
+    for never in [
+        "keyring",
+        "their session",
+        "dbus",
+        "D-Bus",
+        "GNOME",
+        "KDE",
+        "KWallet",
+    ] {
+        assert!(!message.contains(never), "{never}: {message}");
+    }
+    assert!(
+        !message.contains("ask the user"),
+        "said to nobody in particular: {message}"
+    );
+}
+
+/// #2621: the user in the window's own dialog is not told to open the window.
+#[test]
+fn a_dismissed_save_from_the_window_says_it_is_still_locked() {
+    let user = User::new();
+    lock_the_keyring(&user, None);
+
+    let (_, message) = user
+        .call(
+            "vault.set",
+            json!({"name": "jira", "secret": SECRET, "unlock": true}),
+        )
+        .unwrap_err();
+    assert_eq!(message, STILL_LOCKED_WORDS);
+    assert!(!message.contains("window"), "{message}");
+}
+
+/// #2621: `vault list` says once, above the entries, that their secrets cannot be read now and
+/// why, to the window's call, the command line and an agent, and asks the keyring nothing.
+#[test]
+fn the_list_says_that_the_secrets_cannot_be_read() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "start", "do": [{"say": "ready"}]}]}));
+    project(&user, "app");
+    set_jira(&user);
+    agent(&user, "app", "start");
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    // Unlocked: nothing is said.
+    let listed = user.call("vault.list", json!({})).unwrap();
+    assert!(listed.get("unreadable").is_none(), "{listed}");
+    let output = user.run(&["vault", "list"]);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("cannot be read"));
+
+    let keyring = lock_the_keyring(&user, Some("accepted"));
+    let asked = Instant::now();
+
+    let listed = user.call("vault.list", json!({})).unwrap();
+    assert_eq!(listed["unreadable"], LOCKED_WORDS, "{listed}");
+    assert_eq!(
+        listed["entries"][0]["name"], "jira",
+        "the entries stay listed"
+    );
+
+    let output = user.run(&["vault", "list"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let said = stdout.find("cannot be read").expect(&stdout);
+    assert!(
+        said < stdout.find("jira").expect(&stdout),
+        "above the entries: {stdout}"
+    );
+    assert_eq!(
+        stdout.matches("cannot be read").count(),
+        1,
+        "said once: {stdout}"
+    );
+    assert!(stdout.contains("password store is locked"), "{stdout}");
+    assert!(stdout.contains("Logs time on Jira"), "{stdout}");
+
+    let answer = mcp.call("vault", json!({"action": "list"}));
+    assert!(!answer.error, "{}", answer.text);
+    let said = answer.text.find("cannot be read").expect(&answer.text);
+    assert!(
+        said < answer.text.find("jira").expect(&answer.text),
+        "{}",
+        answer.text
+    );
+    assert_eq!(
+        answer.text.matches("cannot be read").count(),
+        1,
+        "{}",
+        answer.text
+    );
+    assert!(
+        answer.text.contains("password store is locked"),
+        "{}",
+        answer.text
+    );
+    assert!(!answer.text.contains(SECRET), "{}", answer.text);
+
+    assert!(asked.elapsed() < Duration::from_secs(3), "answered at once");
+    assert_eq!(
+        unlocks_asked(&keyring),
+        0,
+        "the list asked no one for a password"
+    );
 }
 
 #[test]
@@ -485,10 +615,7 @@ fn an_agents_write_to_a_locked_keyring_is_answered_at_once_with_the_locked_sente
         .unwrap_err();
     assert!(asked.elapsed() < Duration::from_secs(3), "answered at once");
     assert_eq!(code, "unavailable");
-    assert_eq!(
-        message,
-        "the keyring is locked: the user must unlock it in their session, then try again"
-    );
+    assert_eq!(message, LOCKED_WORDS);
     assert_eq!(unlocks_asked(&keyring), 0, "no one was asked to unlock");
     assert_eq!(listed_names(&user), ["jira"]);
 }

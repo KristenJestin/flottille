@@ -888,9 +888,9 @@ to update rather than refuse each other's frames without saying why.
   same transaction, whatever the method, and is forgotten once the request can no longer come (30
   days). One that comes again, its answer lost, does nothing and is answered as the first time: taken,
   or refused with the same words. One that could not be served now (the store busy, the daemon
-  stopping) and changed nothing is sent again later. One case escapes it: an extension's command
-  typed as a message (`/review`), whose machine restarts before the command did its work, may be said
-  taken and be lost. A message whose pictures travel before it (an upload) cannot
+  stopping) and changed nothing is sent again later. An extension's command typed as a message
+  (`/review`) is served once it is taken, and is then that machine's to do, a restart included
+  (`docs/extensions.md`, "Composer command", #2559). A message whose pictures travel before it (an upload) cannot
   wait and is refused, as anything else the user sends there is (an answer to a request, a new
   session), with since when. **The close of a session** ("One list of every machine") is kept the
   same way.
@@ -1183,7 +1183,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `ring` | A notification of a runner's that rings where the user is (#2332, `design.md` §11). `{"show": {...}}`: it rings on the receiver by the code that rings there for its own; it says the notification's number on the sender, its kind, its session or bot, its project, its title, its text (masked by the sender), the request's or the question's number, the call when it is said whole, a bot's face and its expression, and what it offers (`offers`, `docs/protocol.md`, `notifications.list`), which the receiver draws as it is; a text is 4000 characters at most, a link an `http(s)` page, and a field the receiver does not know is left aside. Answered `{"taken"}`: `false` when nothing there could show it, and it then rings on every other machine. `{"over": [numbers]}`: these were answered or read, and leave the receiver's screen. Answered `{"now"}`, the receiver's clock in milliseconds; with no number named, only that is asked. Each time a link is made, the sender says again, as `show` with `again`, what it had told the receiver and still waits, which shows it with no sound if it was on its screen, and `over` for the rest; what never came to it, cut on its way or its machine off then, is a plain `show` when it needs the user, the first heard and the others `silent`, and is otherwise counted by the next `show` there (`missed`). One not taken is said again 8 times on a link, spaced from 1 to 60 seconds. It keeps across a restart whom it told, and whether each took it. `{"here": {"age_ms", "focused", "at_ms"?}}`: how long ago the user last gave a window of the sender an input, told when the link is made, once one is known, and at each input, an age since no two clocks agree. Answered `{"now"}` too: the sender asks the receiver's clock first, and says with `at_ms` when that was on it, so that a word long on its way is dated right; a receiver of before leaves it aside and dates the word by when it comes. `{"act": {"notification", "action", "words"}}`: what the user did with it on the sender's desktop, done on the receiver as from its own: `"allow"`, `"deny"`, `{"choose": "<label>"}` (a question's choice) or `{"write": "<words>"}` (a question's answer, or a message to the bot, 100,000 characters at most, its `delivery` beside it so that it is taken once when it is said again). Only on a notification the sender was told of, and only what it offers, Allow only to the words it said whole, refused with why when it is decided or answered already. Never sent to a viewer, nor taken from one. A machine of before refuses it as a kind it does not know, the sender stops sending it on that link, and what would have rung there rings on the others; what that machine has to ring rings on its own desktop, as before. |
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `looks` | What the face of each of a runner's bots has beside its head, its colour and its mouth (`bots.md`, "Its look"): each such bot's id and `wears`, its eyes, its top, its mark and its temper as a string of JSON (512 characters at most); 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the bots and again when one changes, kept by the receiver beside the bots, a name of a later version included, which draws nothing. A message of its own: a machine of before takes a look of 64 characters at most in `bots`, which says the head, the colour and the mouth alone; it refuses this one as a kind it does not know and still takes the bots. |
-| `faces` | What the face of each of a runner's bots shows now, as its daemon says it (`bots.md`, "Its face"): each bot's id and its expression (`busy`, `unread`, `awake`…), with `unread_since` for a message not seen; 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores, every expression 1 to 16 lowercase letters. Sent after the bots and again when one changes, alone when only a face changed (a message seen, a session that starts); kept by the receiver beside the bots, which shows that face for the bot. A machine of 0.7.3 or before is sent the names it knows (`waiting` as `busy`, `unread` as `awake`) and no `unread_since`. A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots, whose face it gives by their state; the sender stops sending it on that link. |
+| `faces` | What the face of each of a runner's bots shows now, as its daemon says it (`bots.md`, "Its face"): each bot's id and its expression (`busy`, `unread`, `awake`…), with `unread_since` for a message not seen, whatever the expression (`busy` too); 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores, every expression 1 to 16 lowercase letters. Sent after the bots and again when one changes, alone when only a face changed (a message seen, a session that starts); kept by the receiver beside the bots, which shows that face for the bot. A machine of 0.7.3 or before is sent the names it knows (`waiting` as `busy`, `unread` as `awake`) and no `unread_since`. A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots, whose face it gives by their state; the sender stops sending it on that link. |
 | `reaction` | What a bot's face plays once, now (`bots.md`, "Its face"): the bot's id, `done` or `error`, and `yours` when the bot is the receiver's and what it reacts to is on the sender (its session there failed, a pull request followed there is merged): its machine then says it as it says its own. Sent once, never kept nor sent again: a machine that is off, or one of before, which refuses it, plays nothing. Answered `{}`, or refused. |
 | `cards` | What each of a runner's bots is to the user's other bots (`bots.md`, "Bots between them"): its id, its role in one sentence (one line, 160 characters at most), whether it covers every project, else those it covers (256 at most), whether it is set apart; 64 at most. Sent after the bots and again when one changes, kept by the receiver beside them and given to its bots alone (`bots`). A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots. |
 | `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
@@ -2217,8 +2217,8 @@ recreated.
   the user. **A child's page has no composer**, no mode and no
   Stop; an ended session says it has ended in place of the composer.
 - **A root session's menu** (#1977): **Session actions** in the page's top bar opens a panel with
-  the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
-  result is a toast, and an entry for each account and provider the session can go on on
+  the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), which
+  says its own state, and an entry for each account and provider the session can go on on
   (`Continue on Claude · home`, `agent.account`, `design.md` §5.9), under where it runs (`Runs on Claude`); a child's page, and a viewer's, have no menu. A pinned session's row has the
   pin after its words.
 - **At a usage limit** (#2575, `design.md` §5.9), a bar unfolds from the composer of a session and of a
@@ -2237,9 +2237,20 @@ recreated.
   reads the line of a session again (`agent.status`) when an event says its wait moved; a page says its
   dates again at midnight. A machine of before 0.7.7 names neither the limit nor its account, and is
   offered no **Try now**. A read lost with its link is asked by the next link, never while the machine is off.
-- **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Paused`, `Bot saved`) is
+- **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Bot saved`) is
   said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
   and everything the core says by itself (`said`), is a failure.
+- **A toast covers no control** (#2576): it stands over the composer, over the keyboard, and over an
+  open sheet, and moves with them. The conversation makes room for it, so a request just answered
+  stays in sight. A sheet that would leave it no room gets shorter while it is there, its title and
+  Close in sight. **A control in sight that shows its new state says it alone** (the pin's switch, a
+  bot's `Show its work`, what it listens to paused or resumed): only its refusal is a toast.
+- **A screen reader says a toast as it comes** (#2594): a failure at once, over what is being said, a
+  success after it. It says its words once, and nothing as the toast moves or folds away.
+  **What a card or a form refuses is said the same way** (#2601, `Said`): at once, once, by the app's one
+  region, and by no toast too. A machine that goes while a session is being started, a warning and the
+  banner of a shared picture wait their turn; what moves often (`Working`, how many wait for the user,
+  whom a session waits for, `Offline since`, `Reconnecting to your hub…`) is not said.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.
   That is the app's half: **the machine refuses a viewer's write too** (`Roles`, `read` and
@@ -2264,12 +2275,12 @@ recreated.
   fill and ink move (`PANEL`) and Full's turns to the alarm colour; Send and Stop cross-fade; the
   attached pictures unfold in the composer and fold away; the menu's icon fades and scales in, its
   panel rises, the switch's track and thumb move (`PANEL`) and its row's fill fades when pressed,
-  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); the bar of a usage limit unfolds
-  from the composer and folds back into it, its ground, its edge and its icon change colour (`PANEL`), its
-  words and its button cross-fade, and what waits, its line in the list and `Waits for the reset` unfold; a picture fades in once read,
+  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); a picture fades in once read,
   its thumbnail and its chip sink when pressed (`PRESS`), the chip's fill fading (`HOVER`), and the
   picture grows over the screen, goes back to its place and zooms as black fades in and out behind
-  it (`PANEL`), its bar fading; the page
+  it (`PANEL`), its bar fading; the bar of a usage limit unfolds
+  from the composer and folds back into it, its ground, its edge and its icon change colour (`PANEL`), its
+  words and its button cross-fade, and what waits, its line in the list and `Waits for the reset` unfold; the page
   and the banner for a shared picture come in and out as Settings does.
 
 **Needs you, as built (#1443).** The bottom bar has its three destinations, each an icon and a
@@ -2323,7 +2334,7 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   (`agent.show`, `agent.tree`) and its tasks (`bot.tasks`), which `bot_task.changed` keeps: the
   conversation carries `bot`, `tasks` (the open ones the oldest first, then the history; each
   with its state said, its sessions and what each line says, `Sessions · 2 launched · 2 running`,
-  and `stuck_days` while it has not moved)
+  `stuck_days` while it has not moved, and `waits_for`, whom it waits for, which `said` says then)
   and `tasks_read`; its entries gain `task` (`bot.task_card`, drawn from the task as it is now) and
   `dropped` (`bot.task_dropped`'s line), what it told (`agent.told`, an `agent` entry of its own)
   and `work` (#2087): whether the entry is the bot's work, by the window's own rule

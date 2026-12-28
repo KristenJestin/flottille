@@ -1563,6 +1563,8 @@ pub(crate) struct ForgeCall {
     run: Option<u64>,
     /// run_logs, step: a step's (a job's) name or id.
     step: Option<String>,
+    /// run_logs: a text to find in the log, case aside, instead of the whole log.
+    find: Option<String>,
     /// step: `start` or `rerun`.
     #[serde(rename = "do")]
     verb: Option<String>,
@@ -4182,6 +4184,19 @@ async fn forge_written(
         Err(Some(why)) => return Outcome::Refused(why),
     };
     let branch = head.branch_or(&workspace.branch);
+    // A pull request is opened for the workspace's branch alone: another one named is no wish
+    // to follow in silence.
+    if asked.action == "create"
+        && let Some(named) = asked.branch.as_deref().filter(|named| *named != branch)
+    {
+        return Outcome::Refused(format!(
+            "refused: forge create opens the pull request of the workspace's branch {}, not {}: \
+             leave branch out, or work in a workspace on {}",
+            masked(branch),
+            masked(named),
+            masked(named)
+        ));
+    }
     // The pull request it opens is this call's while it runs: the round that sees it open does not
     // take it for one opened another way. Kept in the store once it is opened.
     let own = (asked.action == "create").then(|| Own::hold(&place.project, &checkout.path, branch));

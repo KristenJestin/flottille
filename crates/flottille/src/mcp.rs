@@ -349,15 +349,14 @@ const SERVED: [Definition; 45] = [
         name: "forge",
         title: "Pull requests",
         description: "PRs and CI via the user's gh/bkt (no forge sign-in here: never run them). \
-            list, show (review state; detail full: texts, threads), checks, people (who can \
-            review), pipelines, runs, run_view, run_logs read. Others are judged, answered at \
-            once, the result maybe later: create (push the branch first; fill the project's pull \
-            request template in body), edit (body replaces the description), merge (squash by \
-            default; refused with no check, failing checks or changes asked for, unless waive \
-            (the user's words)), review (approve, request_changes wait for the user in every \
-            mode), rerun (failed jobs), close (comment first)… subscribe, unsubscribe and \
-            follow_run pass. Subscribed, events wake you till merge/close. {\"action\": \
-            \"create\", \"repository\": \"api\", \"title\": \"fix\", \"body\": \"...\"}",
+            list, show, checks, people (who can review), pipelines, runs, run_view, run_logs \
+            read. Others are judged, answered at once, the result maybe later: create (push the \
+            branch first; fill the project's pull request template in body), edit (body replaces \
+            the description), merge (refused with no check, failing checks or changes asked for, \
+            unless waive), review (approve, request_changes wait for the user in every mode), \
+            rerun, close (comment first)… subscribe, unsubscribe and follow_run pass. Subscribed, \
+            events wake you till merge/close. {\"action\": \"create\", \"repository\": \"api\", \
+            \"title\": \"fix\"}",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -404,16 +403,17 @@ const SERVED: [Definition; 45] = [
                 "message": {"type": "string", "description": "merge by squash: the squashed commit's message, its subject on the first line; the forge's own when left out."},
                 "events": {"type": "array", "items": {"enum": crate::forge::EVENTS}, "description": "subscribe: what wakes you. approved: the review as a whole turns approved (once each time, saying who and the checks), where review wakes you at each reviewer."},
                 "from": {"enum": crate::subscriptions::FROM, "description": "subscribe: whose reviews and comments count: anyone (the default), or people (no bot nor agent)."},
-                "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you, no need to subscribe again."},
+                "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you."},
                 "task": {"type": "integer", "description": "A bot's subscribe (required): the id of your open task the watch belongs to; it ends with the task."},
                 "session": {"type": "string", "description": "unsubscribe: a session you follow, by its agent id or its title, to stop following it."},
                 "pipeline": {"type": "string", "description": "run: as pipelines lists it (Bitbucket default, custom: <name>, branches: <pattern>; GitHub a workflow's file)."},
                 "variables": {"type": "array", "description": "run: Bitbucket variables, GitHub inputs.", "items": {"type": "object", "properties": {
                     "key": {"type": "string"}, "value": {"type": "string"}, "secured": {"type": "boolean"}
                 }, "required": ["key", "value"], "additionalProperties": false}},
-                "follow": {"type": "boolean", "description": "run: true (the default) follows the run started: a delivery wakes you when it ends (successful, failed with its failed steps, stopped) or waits on a manual step; false starts it alone. forge unsubscribe {run} stops following it."},
+                "follow": {"type": "boolean", "description": "run: true (the default) follows the run started: a delivery wakes you when it ends or waits on a manual step; false starts it alone. forge unsubscribe {run} stops following it."},
                 "run": {"type": "integer", "minimum": 1, "description": "run_view, run_logs, follow_run, stop, step: as runs lists it; unsubscribe: a run you follow."},
                 "step": {"type": "string", "description": "run_logs, step: a step's (job's) name, as run_view lists it."},
+                "find": {"type": "string", "description": "run_logs: lines holding this text (case aside), 2 around each, first 20."},
                 "do": {"type": "string", "enum": ["start", "rerun"], "description": "step: start a manual step, or run one again."}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -982,12 +982,12 @@ const SERVED: [Definition; 45] = [
     Definition {
         name: "bot_task",
         title: "Your tasks",
-        description: "Your tracking of the work, which the user sees and never manages. add a task \
-            per subject the user names (title; to_do). update moves its state and adds a pull or a \
-            ticket (remove takes one off). done only with proof: a link, a file's full path, the \
-            id of a session that reported or a run that ended well; dropped only with reason, \
-            one line. attach adds sessions, which work for you until detach or the task ends; \
-            one launched with task is attached. reopen puts one done or dropped back.",
+        description: "The user's view of your work. add a task per subject they name. update moves \
+            its state and adds a pull or a ticket (remove takes one off). waits_for says whom it \
+            waits for, never the user, and why for what (review of #12), until its next state. done \
+            only with proof: a link, a file's full path, the id of a session that reported or a run \
+            that ended well; dropped only with reason. attach adds sessions, which work for you \
+            until detach or the task ends. reopen puts one done or dropped back.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -995,14 +995,16 @@ const SERVED: [Definition; 45] = [
             json!({"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["add", "update", "attach", "detach", "reopen"]},
                 "task": {"type": "integer", "description": "Except add: the task's id."},
-                "title": {"type": "string", "description": "One line."},
+                "title": {"type": "string"},
                 "state": {"type": "string", "enum": ["to_do", "in_progress", "waiting_for_you", "done", "dropped"]},
                 "sessions": {"type": "array", "items": {"type": "string"}, "description": "Session ids."},
                 "pull": {"type": "string", "description": "A link or a number."},
                 "ticket": {"type": "string", "description": "A key or a link."},
                 "remove": {"type": "string"},
                 "proof": {"type": "string"},
-                "reason": {"type": "string"}
+                "reason": {"type": "string"},
+                "waits_for": {"type": "array", "items": {"type": "string"}},
+                "why": {"type": "string"}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -5991,7 +5993,7 @@ async fn performed_once(
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }
-        "vault" => crate::vault::tool(daemon, grant, args),
+        "vault" => crate::vault::tool(daemon, grant, args).await,
         tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args, pinned).await,
         tool if crate::actions::TOOLS.contains(&tool) => {
             crate::actions::perform(daemon, grant, tool, args, pinned).await

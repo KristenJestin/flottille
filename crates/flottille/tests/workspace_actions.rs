@@ -2130,6 +2130,174 @@ fn in_full_a_workspace_with_commits_on_no_remote_is_held_until_the_discard() {
     assert!(!folder.exists());
 }
 
+// A pull request merged by squash, whose branch the forge deleted: what it holds is not lost.
+
+/// `login` of a project on GitHub, with one commit pushed: its project's folder, its own, its
+/// branch and that commit.
+fn pushed(user: &User) -> (PathBuf, PathBuf, String, String) {
+    let project = project(user);
+    let folder = login(user);
+    let branch = branch_of(user);
+    std::fs::write(folder.join("login.ts"), "login\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "add the login"]);
+    user.git(&folder, &["push", "--quiet", "origin", &branch]);
+    let head = user.git_output(&folder, &["rev-parse", "HEAD"]);
+    (project, folder, branch, head.trim().to_owned())
+}
+
+/// The forge merges `branch` at `head` by squash and deletes it, and a fetch prunes it.
+fn squash_merged(user: &User, project: &Path, branch: &str, head: &str) {
+    std::fs::write(project.join("login.ts"), "login\n").unwrap();
+    user.git(project, &["add", "."]);
+    user.git(project, &["commit", "--quiet", "-m", "add the login (#12)"]);
+    user.git(project, &["push", "--quiet", "origin", "main"]);
+    user.git(project, &["push", "--quiet", "origin", "--delete", branch]);
+    user.git(project, &["fetch", "--quiet", "--prune", "origin"]);
+    // From here on, reached as GitHub is: through the fake `ssh`.
+    user.git(
+        project,
+        &["remote", "set-url", "origin", "git@github.com:acme/app.git"],
+    );
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [
+            {"path": ".", "forge": {"kind": "github", "repository": "acme/app"}}]}),
+    )
+    .unwrap();
+    user.gh_script(json!({"pulls": {"acme/app": {branch: {
+        "number": 12, "title": "Add the login", "state": "MERGED", "headRefName": branch,
+        "headRefOid": head, "baseRefName": "main", "url": "https://github.com/acme/app/pull/12"
+    }}}}));
+}
+
+/// A commit the forge added to `branch` (its base merged into it), which the user's clone never
+/// fetched: the forge keeps it as the head of the pull request.
+fn brought_up_to_date(user: &User, branch: &str) -> String {
+    let there = user.path("forge-side");
+    let remote = user.path("remotes/app.git");
+    user.git(
+        &user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            "--branch",
+            branch,
+            remote.to_str().unwrap(),
+            there.to_str().unwrap(),
+        ],
+    );
+    let said = "bring it up to date";
+    user.git(&there, &["commit", "--quiet", "--allow-empty", "-m", said]);
+    user.git(
+        &there,
+        &["push", "--quiet", "origin", "HEAD:refs/pull/12/head"],
+    );
+    let head = user.git_output(&there, &["rev-parse", "HEAD"]);
+    head.trim().to_owned()
+}
+
+fn commit_after_the_merge(user: &User, folder: &Path) {
+    std::fs::write(folder.join("later.ts"), "later\n").unwrap();
+    user.git(folder, &["add", "."]);
+    user.git(folder, &["commit", "--quiet", "-m", "after the merge"]);
+}
+
+/// The removal a root in Full asks of its own workspace.
+fn asked_in_full(user: &User) -> Answer {
+    let (id, mcp) = root_in_login(user);
+    user.call("agent.mode", json!({"agent": id, "mode": "full"}))
+        .unwrap();
+    mcp.call("workspace", json!({"action": "remove"}))
+}
+
+fn user_on_github() -> User {
+    user().with_fake_gh().with_fake_ssh(&[])
+}
+
+#[test]
+fn a_workspace_squash_merged_is_removed_without_asking() {
+    let user = user_on_github();
+    let (project, folder, branch, head) = pushed(&user);
+    squash_merged(&user, &project, &branch, &head);
+
+    done(asked_in_full(&user));
+
+    assert!(no_request(&user), "a request was held");
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_workspace_squash_merged_then_switched_to_its_base_is_removed_without_asking() {
+    let user = user_on_github();
+    let (project, folder, branch, head) = pushed(&user);
+    squash_merged(&user, &project, &branch, &head);
+    user.git(
+        &folder,
+        &[
+            "switch",
+            "--quiet",
+            "-c",
+            "next",
+            "--no-track",
+            "origin/main",
+        ],
+    );
+
+    done(asked_in_full(&user));
+
+    assert!(no_request(&user), "a request was held");
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_workspace_whose_branch_the_forge_brought_up_to_date_is_removed_once_merged() {
+    let user = user_on_github();
+    let (project, folder, branch, _) = pushed(&user);
+    let head = brought_up_to_date(&user, &branch);
+    squash_merged(&user, &project, &branch, &head);
+
+    done(asked_in_full(&user));
+
+    assert!(no_request(&user), "a request was held");
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_commit_made_after_the_merge_is_still_held() {
+    // On its branch, on its branch left by a switch, and after a merge of a commit only the forge
+    // has.
+    for (switched, updated) in [(false, false), (true, false), (false, true)] {
+        let user = user_on_github();
+        let (project, folder, branch, mut head) = pushed(&user);
+        if updated {
+            head = brought_up_to_date(&user, &branch);
+        }
+        squash_merged(&user, &project, &branch, &head);
+        commit_after_the_merge(&user, &folder);
+        if switched {
+            user.git(
+                &folder,
+                &[
+                    "switch",
+                    "--quiet",
+                    "-c",
+                    "next",
+                    "--no-track",
+                    "origin/main",
+                ],
+            );
+        }
+
+        let number = held(asked_in_full(&user));
+
+        let says = request(&user, number)["says"].to_string();
+        assert!(says.contains("has commits on no remote"), "{says}");
+        assert!(says.contains("after the merge"), "{says}");
+        assert!(folder.join("flaky.sh").exists());
+    }
+}
+
 #[test]
 fn in_auto_the_removal_goes_to_the_judge() {
     let user = judged_user();

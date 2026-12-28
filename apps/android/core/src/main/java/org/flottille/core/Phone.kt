@@ -38,7 +38,7 @@ data class SessionRow(
 )
 
 /**
- * Whom a session blocked by someone else waits on ([by], the names the forge gives them), what for
+ * Whom a session blocked by someone else, or a bot's task, waits on ([by], the names the forge gives them), what for
  * ([why], `review of #12`) and [since] when (milliseconds since the epoch).
  */
 data class Blocked(val by: List<String>, val why: String, val since: Long)
@@ -229,7 +229,7 @@ data class Task(
     val open: Boolean,
     val sessions: List<TaskSession> = emptyList(),
     val line: String = "",
-    /** Its tickets and its pull requests, as the bot gave them; what it watches, each as the daemon names it. */
+    /** Its tickets and its pull requests, ready to be shown (`ABC-12`, `#12`); what it watches, each as the daemon names it. */
     val tickets: List<String> = emptyList(),
     val pulls: List<String> = emptyList(),
     val watches: List<String> = emptyList(),
@@ -239,6 +239,10 @@ data class Task(
     val stuckDays: Long? = null,
     /** The file kept of a [proof] that is no link, opened as a path of a message is. */
     val proofFile: FileLink? = null,
+    /** Whom it waits for, other than the user, [said] then unless it waits for the user too. */
+    val waitsFor: Blocked? = null,
+    /** The page of each of [tickets] and [pulls] that is known, by its words. */
+    val pages: Map<String, String> = emptyMap(),
 )
 
 /**

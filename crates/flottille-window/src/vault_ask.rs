@@ -169,7 +169,7 @@ pub fn secrets_said(keep: &str, same: Option<bool>) -> String {
         Some(true) => "Same secret".to_owned(),
         Some(false) => format!("The secrets differ: {keep}'s is kept"),
         None => {
-            "Whether the secrets are the same cannot be told now: the keyring is locked".to_owned()
+            "Whether the secrets are the same cannot be told now: your computer's password store is locked".to_owned()
         }
     }
 }

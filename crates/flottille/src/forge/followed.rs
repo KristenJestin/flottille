@@ -239,16 +239,12 @@ fn bitbucket_seen(view: &Value) -> Seen {
             failed,
         };
     }
-    // Paused, as Bitbucket says a run that waits on a manual step; else no step runs, one is done
-    // and the next waits.
+    // Only a run Bitbucket says paused waits on a manual step: one step done, none running and
+    // one pending is also a run that waits for a free runner, which nobody starts.
     let paused = state["stage"]["name"] == "PAUSED" || state["name"] == "PAUSED";
-    let runs = steps
-        .iter()
-        .any(|step| !matches!(step_state(step).as_str(), "COMPLETED" | "PENDING"));
-    let done = steps.iter().any(|step| step_state(step) == "COMPLETED");
     let pending = steps.iter().find(|step| step_state(step) == "PENDING");
     match pending {
-        Some(step) if paused || (done && !runs) => Seen::Waiting(format!(
+        Some(step) if paused => Seen::Waiting(format!(
             "on the manual step {}: someone starts it on the run's page (Bitbucket's API cannot)",
             step["name"].as_str().unwrap_or("with no name")
         )),
@@ -519,7 +515,7 @@ mod tests {
             bitbucket_seen(&json!({"pipeline": {"state": state}, "steps": steps}))
         };
         let waiting = view(
-            json!({"name": "IN_PROGRESS"}),
+            json!({"name": "IN_PROGRESS", "stage": {"name": "PAUSED"}}),
             json!([
                 step("build", "COMPLETED", "SUCCESSFUL"),
                 step("deploy", "PENDING", "")
@@ -539,6 +535,17 @@ mod tests {
             json!([step("build", "PENDING", "")]),
         );
         assert_eq!(first, Seen::Running);
+    }
+
+    #[test]
+    fn a_run_that_waits_for_a_runner_is_not_said_to_wait_on_a_manual_step() {
+        // One step done, none running, one pending, and the run not paused: the next step only
+        // waits for a free runner, which nobody starts.
+        let view = bitbucket_seen(&json!({
+            "pipeline": {"state": {"name": "IN_PROGRESS"}},
+            "steps": [step("build", "COMPLETED", "SUCCESSFUL"), step("deploy", "PENDING", "")]
+        }));
+        assert_eq!(view, Seen::Running);
     }
 
     #[test]

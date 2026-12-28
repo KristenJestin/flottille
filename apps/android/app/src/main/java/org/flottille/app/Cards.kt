@@ -57,6 +57,7 @@ import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
@@ -75,7 +76,7 @@ import org.flottille.core.Request
  * does not get; a proposal to write a connection has Deny only, as in the window. A base request
  * stands apart by its tag and the daemon's warning, said as the window says it.
  * [refusal] is what the machine said when it refused the answer (already answered, gone): the card
- * says it, then folds.
+ * says it, then folds; its screen has it said ([Said]).
  */
 @Composable
 fun RequestCard(
@@ -173,8 +174,17 @@ fun RemovalConfirm(
     val request = kept ?: return
     val reworded = now != null && now.words != request.words
     var read by remember(request.number, request.words) { mutableStateOf(false) }
+    val visible = asked != null && now != null
+    val held = when {
+        reworded -> "The request says something else now: read it before you answer."
+        request.allLosses.isEmpty() -> "It says nothing it would lose: answer its card."
+        request.cut && !read -> "Not all of it is here: open the rest first."
+        else -> null
+    }
+    // What it opens with waits its turn; what changes under the user's finger does not.
+    Said(held.takeIf { visible }, atOnce = reworded)
     Confirm(
-        visible = asked != null && now != null,
+        visible = visible,
         title = "${request.says.firstOrNull() ?: "Remove the workspace"}?",
         body = "",
         confirm = "Remove and discard",
@@ -191,15 +201,7 @@ fun RemovalConfirm(
             Losses(request.allLosses, Modifier.testTag("removal-losses"))
             if (request.cut) Missing(request, all = "Show all", onRead = { read = true }) { whole(request) }
         }
-        Message(
-            when {
-                reworded -> "The request says something else now: read it before you answer."
-                request.allLosses.isEmpty() -> "It says nothing it would lose: answer its card."
-                request.cut && !read -> "Not all of it is here: open the rest first."
-                else -> null
-            },
-            tag = "removal-held",
-        )
+        Message(held, tag = "removal-held")
         AnimatedVisibility(
             visible = reworded,
             enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
@@ -229,6 +231,7 @@ private fun Missing(request: Request, all: String = request.missing, onRead: () 
     var shown by remember(request.number, request.words) { mutableIntStateOf(WHOLE_CHARS) }
     var reading by remember(request.number, request.words) { mutableStateOf(false) }
     var why by remember(request.number, request.words) { mutableStateOf<String?>(null) }
+    Said(why)
     Column(Modifier.fillMaxWidth().animateContentSize(Motion.spec(Motion.PANEL)), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
         if (text.isNotEmpty()) {
             Label(text.take(shown), modifier = Modifier.testTag("request-whole:${request.number}"))

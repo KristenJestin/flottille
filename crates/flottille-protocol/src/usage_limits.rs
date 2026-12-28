@@ -127,13 +127,13 @@ pub struct Wait {
     pub again_at: Option<u64>,
     /// How many things came for it meanwhile, the user's own messages aside.
     pub waiting: u64,
-    /// It is a bot's, whose settings have another account to offer.
-    #[serde(default)]
-    pub other_accounts: bool,
     /// Its machine takes a try (`agent.quota_try`): one of before 0.7.7, which counts nothing that
     /// waits, knows none.
     #[serde(default)]
     pub tries: bool,
+    /// It is a bot's, whose settings have another account to offer.
+    #[serde(default)]
+    pub other_accounts: bool,
     /// Where it is about to go on, while its new session is prepared.
     #[serde(default)]
     pub continuing: Option<String>,
@@ -304,8 +304,8 @@ impl Wait {
             tried_at: quota["tried_at"].as_u64(),
             again_at: quota["again_at"].as_u64(),
             waiting: quota["waiting"].as_u64().unwrap_or(0),
-            other_accounts: quota["other_accounts"] == true,
             tries: quota["waiting"].is_u64(),
+            other_accounts: quota["other_accounts"] == true,
             continuing: text_of(&quota["continuing"]),
             places: Vec::new(),
         })
