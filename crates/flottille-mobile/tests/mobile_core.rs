@@ -146,6 +146,9 @@ async fn until(core: &Core, what: &str, holds: impl Fn(&ViewState) -> bool) -> V
 /// A request the runner took, and what its check said.
 type Took = (Value, Result<Accepted, String>);
 
+/// The code and the sentence of a daemon's refusal.
+type Refusal = (String, String);
+
 /// The runner `server`: its endpoint, its daemon's events, and every request it took.
 #[derive(Clone)]
 struct Runner {
@@ -160,10 +163,12 @@ struct Runner {
     /// It answers a write it took already, and keeps those for a machine that is off (`kept_by` of
     /// the daemon's `link.rs`); one of before refuses both.
     keeps: Arc<std::sync::atomic::AtomicBool>,
+    /// What the user wrote that it served, by the number of the request, and how it refused it.
+    served: Arc<Mutex<HashMap<String, Option<Refusal>>>>,
     /// The methods it takes and does not answer: the answer is lost on the way.
     lost: Arc<Mutex<Vec<String>>>,
     /// The methods it refuses, with the code and the sentence it says: a daemon's own refusal.
-    refusals: Arc<Mutex<HashMap<String, (String, String)>>>,
+    refusals: Arc<Mutex<HashMap<String, Refusal>>>,
     links: Arc<Mutex<Vec<Link>>>,
     requests: Arc<Mutex<Requests>>,
     /// The watches subscribed, which no new event can miss from then on.
@@ -205,6 +210,7 @@ impl Runner {
             answers: Arc::new(Mutex::new(answers)),
             paged: Arc::default(),
             keeps: Arc::default(),
+            served: Arc::default(),
             lost: Arc::default(),
             refusals: Arc::default(),
             links: Arc::default(),
@@ -274,6 +280,22 @@ impl Runner {
             .lock()
             .unwrap()
             .insert(method.to_owned(), (code.to_owned(), why.to_owned()));
+    }
+
+    /// How it refuses what `request` asks, if it does.
+    fn refusal(&self, request: &Value) -> Option<Refusal> {
+        let method = request["signed"]["method"].as_str().unwrap();
+        self.refusals.lock().unwrap().get(method).cloned()
+    }
+
+    /// Serves what the user wrote once, and says each time how it was refused then.
+    fn serve_write(&self, request: &Value) -> Option<Refusal> {
+        let nonce = request["signed"]["nonce"].as_str().unwrap().to_owned();
+        let mut served = self.served.lock().unwrap();
+        served
+            .entry(nonce)
+            .or_insert_with(|| self.refusal(request))
+            .clone()
     }
 
     /// What its daemon gives of the session `agent` as `agent.show`: the events it emitted of it
@@ -424,10 +446,17 @@ impl Runner {
                             .as_str()
                             .is_some_and(|method| flottille_link::KEPT_WRITES.contains(&method));
                         let kept = writes && runner.keeps.load(Ordering::SeqCst);
+                        let error = |(code, why): (String, String)| json!({"id": id, "error": {"code": code, "message": why}});
                         let refused = match request["machine"] == runner.name.as_str() {
-                            true if kept => json!({"id": id, "result": {"mark": 3}}),
-                            false if kept => json!({"id": id, "result": {"waits": "it is off"}}),
-                            _ => json!({"id": id, "error": {"code": "refused", "message": why}}),
+                            true if kept => runner
+                                .serve_write(&request)
+                                .map_or_else(|| json!({"id": id, "result": {"mark": 3}}), error),
+                            // One that has nothing of what it is about refuses it.
+                            false if kept => runner.refusal(&request).map_or_else(
+                                || json!({"id": id, "result": {"waits": "it is off"}}),
+                                error,
+                            ),
+                            _ => error(("refused".to_owned(), why)),
                         };
                         stream.send(&line(refused)).await;
                         stream.end().await;
@@ -435,6 +464,9 @@ impl Runner {
                     }
                 };
                 if accepted.method != "events.watch" {
+                    if flottille_link::KEPT_WRITES.contains(&accepted.method.as_str()) {
+                        runner.serve_write(&request);
+                    }
                     if runner.lost.lock().unwrap().contains(&accepted.method) {
                         stream.end().await;
                         return;
@@ -6716,8 +6748,8 @@ async fn what_was_typed_is_there_after_the_app_was_killed_and_goes_once_linked()
     assert_eq!(
         edits(&laptop),
         [
-            json!({"document": "d1", "from": NINE, "text": first}),
-            json!({"document": "d1", "from": first, "text": second}),
+            json!({"document": "d1", "from": NINE, "text": first, "apart": true}),
+            json!({"document": "d1", "from": first, "text": second, "apart": true}),
         ]
     );
     place.served.stop().await;
@@ -6851,7 +6883,7 @@ async fn words_no_machine_takes_are_said_until_the_user_lets_them_go() {
     let phone = place.phone();
     assert_eq!(said(&phone), expected);
     let first = phone.view().asides[0].id;
-    phone.let_aside_go(first).unwrap();
+    phone.let_aside_go(first).await.unwrap();
     assert_eq!(said(&phone), expected[1..]);
     place.served.stop().await;
 }
@@ -6914,5 +6946,174 @@ async fn a_passage_of_a_document_is_quoted_with_no_message_it_was_written_in() {
     let sent = params_of(&place.runner.taken("bot.send")[0]);
     assert_eq!(sent["quotes"][0]["text"], "Eleven merged.");
     assert!(sent["quotes"][0]["from"].is_null());
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_refused_whose_answer_is_lost_is_refused_again_and_said() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    runner.keeps.store(true, Ordering::SeqCst);
+    let (phone, _taken) = place.linked().await;
+    says(runner, 1, NINE);
+    runner.refuse_as("document.edit", "not-found", "there is no document d1");
+    runner.lost.lock().unwrap().push("document.edit".into());
+
+    let made = correct(&phone, "server", NINE, 1, "Ten merged.").await;
+    let settled = phone.correction_settled(made.write).await.unwrap();
+
+    assert_eq!(settled, flottille_mobile::DocumentSettled::Aside);
+    assert_eq!(phone.view().asides[0].words, "Ten merged.");
+    let sent = runner.taken("document.edit");
+    assert_eq!(sent.len(), 2, "as it was, and never signed again");
+    assert_eq!(sent[0].0, sent[1].0);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_of_a_document_is_left_with_one_machine_in_its_order() {
+    let place = Place::new().await;
+    let other = place.runner("spare", 3).await;
+    let (laptop, phone) = with_a_laptop(&place).await;
+    until(&phone, "the spare", |view| machine(view, "spare").online).await;
+    other.watched().await;
+    for relay in [&place.runner, &other] {
+        relay.keeps.store(true, Ordering::SeqCst);
+    }
+    turned_off(&phone, &laptop).await;
+    let first = correct(&phone, "laptop", NINE, 1, "Ten merged.").await;
+    let left = |runner: &Runner| edits(runner).len();
+    eventually(|| left(&place.runner) + left(&other) == 1).await;
+    let (keeper, spare) = match left(&other) {
+        1 => (&other, &place.runner),
+        _ => (&place.runner, &other),
+    };
+    // Its answer said, before that machine goes.
+    phone.correction_settled(first.write).await.unwrap();
+    let members = turned_off(&phone, keeper).await;
+
+    // The same passage again: the other machine is there, and is not given it.
+    correct(&phone, "laptop", NINE, 1, "Eleven merged.").await;
+    // What waits of another document is not stopped by it.
+    let title = "Plan".to_owned();
+    let text = "One.\n".to_owned();
+    let plan = phone.correct_document(
+        "laptop".into(),
+        "d2".into(),
+        title,
+        text,
+        0,
+        "Two.".to_owned(),
+    );
+    plan.await.unwrap();
+    eventually(|| left(spare) == 1).await;
+    assert_eq!(edits(spare)[0]["document"], "d2");
+
+    // It is back: what follows goes there, after the first.
+    *keeper.members.lock().unwrap() = members;
+    eventually(|| left(keeper) == 2).await;
+    let texts: Vec<String> = edits(keeper)
+        .iter()
+        .map(|edit| edit["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(texts[0].contains("Ten merged.") && texts[1].contains("Eleven merged."));
+    assert_eq!(left(spare), 1);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_a_machine_does_not_keep_stops_its_document_alone() {
+    let place = Place::new().await;
+    let (laptop, phone) = with_a_laptop(&place).await;
+    place.runner.keeps.store(true, Ordering::SeqCst);
+    // It has no such choice in its copy.
+    place
+        .runner
+        .refuse_as("document.choose", "not-found", "nothing to choose as 7");
+    turned_off(&phone, &laptop).await;
+    let chosen = phone.choose_passage("laptop".into(), "d1".into(), 7, true);
+    assert!(!chosen.await.unwrap());
+    correct(&phone, "laptop", NINE, 1, "Ten merged.").await;
+    let plan = phone.correct_document(
+        "laptop".into(),
+        "d2".into(),
+        "Plan".into(),
+        "One.\n".into(),
+        0,
+        "Two.".into(),
+    );
+    plan.await.unwrap();
+
+    eventually(|| !edits(&place.runner).is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let left: Vec<Value> = edits(&place.runner)
+        .iter()
+        .map(|edit| edit["document"].clone())
+        .collect();
+    assert_eq!(left, ["d2"], "what follows the choice waits with it");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_left_with_a_machine_is_read_until_its_copy_says_it_holds_it() {
+    let place = Place::new().await;
+    let (laptop, phone) = with_a_laptop(&place).await;
+    place.runner.keeps.store(true, Ordering::SeqCst);
+    let read = || phone.document("laptop".into(), "d1".into());
+    read().await.unwrap();
+    turned_off(&phone, &laptop).await;
+    let made = correct(&phone, "laptop", NINE, 1, "Ten merged.").await;
+    let ten = made.text.unwrap().text;
+    phone.correction_settled(made.write).await.unwrap();
+    eventually(|| edits(&place.runner).len() == 1).await;
+    let copy = |text: &str, holds: Value| {
+        let mut document = week(1, "agent", 1_500);
+        document["machine"] = json!("laptop");
+        document["waiting"] = json!(holds.as_array().unwrap().len());
+        json!({"document": document, "version": 1, "text": text, "given": null, "choices": [],
+            "holds": holds})
+    };
+
+    // Read as it was before it was left there.
+    place.runner.answer("document.show", copy(NINE, json!([])));
+    assert_eq!(read().await.unwrap().text, ten);
+    // It holds it, and what was written over it there since.
+    let nonce = place.runner.taken("document.edit")[0].0["signed"]["nonce"].clone();
+    let over = ten.replace("Ten", "Twelve");
+    place
+        .runner
+        .answer("document.show", copy(&over, json!([nonce, "another"])));
+    assert_eq!(read().await.unwrap().text, over);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_or_a_version_put_back_that_waited_and_is_refused_is_said() {
+    let place = Place::new().await;
+    let (laptop, phone) = with_a_laptop(&place).await;
+    phone.document("laptop".into(), "d1".into()).await.unwrap();
+    let members = turned_off(&phone, &laptop).await;
+    let chosen = phone.choose_passage("laptop".into(), "d1".into(), 7, true);
+    assert!(!chosen.await.unwrap());
+    let restored = phone.restore_document("laptop".into(), "d1".into(), 1);
+    assert_eq!(restored.await.unwrap(), None);
+    laptop.refuse("document.choose", "there is nothing to choose as 7");
+    laptop.refuse("document.restore", "it says so already");
+
+    *laptop.members.lock().unwrap() = members;
+
+    let view = until(&phone, "both said", |view| view.said.len() >= 2).await;
+    assert_eq!(
+        view.said,
+        [
+            "Your choice in “The week” is not made. laptop did not take it: there is nothing to \
+             choose as 7.",
+            "Version 1 of “The week” is not put back. laptop did not take it: it says so already.",
+        ]
+    );
+    // One its page waits for is said there alone.
+    let refused = phone.choose_passage("laptop".into(), "d1".into(), 8, true);
+    assert!(refused.await.is_err());
+    assert_eq!(phone.view().said.len(), 2);
     place.served.stop().await;
 }

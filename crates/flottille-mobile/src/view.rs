@@ -1416,6 +1416,19 @@ impl View {
             .map(|(_, _, shown)| shown.clone())
     }
 
+    /// What a document is called, as its page or its list says it.
+    pub(crate) fn document_title(&self, machine: &str, document: &str) -> String {
+        let shown = self.document_shown(machine, document);
+        let shown = shown.map(|shown| shown.read.shown["document"]["title"].clone());
+        let listed = || {
+            let followed = self.followed.as_ref().filter(|f| f.machine == machine)?;
+            Some(followed.documents.get(document)?["title"].clone())
+        };
+        let title = shown.filter(Value::is_string).or_else(listed);
+        let title = title.as_ref().and_then(Value::as_str);
+        title.unwrap_or("a document").to_owned()
+    }
+
     pub(crate) fn asides(&mut self, asides: Vec<DocumentAside>) {
         self.asides = asides;
     }

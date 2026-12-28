@@ -238,8 +238,14 @@ pub(crate) struct Shown {
 }
 
 impl Shown {
+    /// With those of `writes`, what waits of it, that it does not read with already.
     pub fn page(&self, writes: &[Write]) -> DocumentText {
-        self.read.page(self.copy, writes)
+        let holds = self.read.shown["holds"].as_array().map(Vec::as_slice);
+        let mut writes = writes.to_vec();
+        if let Some(keeper) = &self.keeper {
+            writes.retain(|write| !write.is_in(holds, keeper));
+        }
+        self.read.page(self.copy, &writes)
     }
 }
 
@@ -686,8 +692,9 @@ impl Core {
         let inner = self.inner.clone();
         self.inner
             .on(async move {
-                // Before it is read: one that its machine takes meanwhile is not gone for a moment.
-                let before = inner.writes_of(&document, None);
+                // Before it is read: one that is taken, or left with the machine whose copy is read,
+                // meanwhile is not gone for a moment.
+                let before = inner.writes_of(&document);
                 let mut read = inner.read_document(&machine, &document).await;
                 // The link is being made (the app comes back, a network changes): it is no machine
                 // that is off, and its last copy is not shown for a moment.
@@ -720,15 +727,11 @@ impl Core {
                     },
                 };
                 // A long text is compared whole: off the threads of the links.
-                let writes = match shown.keeper.as_deref() {
-                    Some(keeper) => inner.writes_of(&document, Some(keeper)),
-                    None => before,
-                };
                 inner
                     .state()
                     .view
                     .document_is_shown(&machine, &document, &shown);
-                away(move || shown.page(&writes)).await
+                away(move || shown.page(&before)).await
             })
             .await
     }
