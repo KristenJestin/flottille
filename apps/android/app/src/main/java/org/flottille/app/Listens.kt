@@ -113,12 +113,12 @@ internal fun rememberListening(
     var removing by remember(key) { mutableStateOf<Listen?>(null) }
     val listens = page?.listens.orEmpty()
 
-    fun act(listen: Listen, done: String, refused: String, deed: suspend () -> Unit) {
+    fun act(listen: Listen, done: String?, refused: String, deed: suspend () -> Unit) {
         acting += listen.id
         scope.launch {
             try {
                 deed()
-                onDone(done)
+                if (done != null) onDone(done)
             } catch (why: PhoneException) {
                 onToast("$refused: ${why.why}")
             } finally {
@@ -135,7 +135,8 @@ internal fun rememberListening(
         acting = acting.toSet(),
         onPause = if (readOnly) null else { listen ->
             val paused = !listen.paused
-            act(listen, if (paused) "Paused" else "Listening again", if (paused) "Not paused" else "Not resumed") {
+            // Its row and its button say it: only a refusal is a toast.
+            act(listen, null, if (paused) "Not paused" else "Not resumed") {
                 phone.pauseListen(key.machine, listen.id, paused)
             }
         },
@@ -290,7 +291,11 @@ private fun ListenBody(listen: Listen, said: ListenSaid, listening: Listening) {
                 FButton(
                     pause,
                     { listening.onPause.invoke(listen) },
-                    Modifier.testTag("listen-pause:$id").semantics { contentDescription = "$pause ${listen.title}" },
+                    Modifier.testTag("listen-pause:$id").semantics {
+                        contentDescription = "$pause ${listen.title}"
+                        // What changed, said as it changes: no toast says it.
+                        stateDescription = if (listen.paused) "Paused" else "Listening"
+                    },
                     enabled = free,
                 )
                 FButton(

@@ -2227,8 +2227,8 @@ recreated.
   the user. **A child's page has no composer**, no mode and no
   Stop; an ended session says it has ended in place of the composer.
 - **A root session's menu** (#1977): **Session actions** in the page's top bar opens a panel with
-  the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
-  result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the
+  the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), which
+  says its own state; a child's page, and a viewer's, have no menu. A pinned session's row has the
   pin after its words.
 - **At a usage limit** (#2575, `design.md` §5.9), a bar unfolds from the composer of a session and of a
   bot, in the window's words and its states (`limit_bar_said`, over `flottille_protocol::limit_bar`, on
@@ -2245,9 +2245,14 @@ recreated.
   reads the line of a session again (`agent.status`) when an event says its wait moved; a page says its
   dates again at midnight. A machine of before 0.7.7 names neither the limit nor its account, and is
   offered no **Try now**. A read lost with its link is asked by the next link, never while the machine is off.
-- **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Paused`, `Bot saved`) is
+- **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Bot saved`) is
   said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
   and everything the core says by itself (`said`), is a failure.
+- **A toast covers no control** (#2576): it stands over the composer, over the keyboard, and over an
+  open sheet, and moves with them. The conversation makes room for it, so a request just answered
+  stays in sight. A sheet that would leave it no room gets shorter while it is there, its title and
+  Close in sight. **A control in sight that shows its new state says it alone** (the pin's switch, a
+  bot's `Show its work`, what it listens to paused or resumed): only its refusal is a toast.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.
   That is the app's half: **the machine refuses a viewer's write too** (`Roles`, `read` and

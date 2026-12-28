@@ -28,8 +28,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -415,7 +415,7 @@ fun Sheet(
                         exit = slideOutVertically(Motion.spec(Motion.PANEL)) { it },
                     )
                     .fillMaxWidth()
-                    .heightIn(max = 600.dp)
+                    .toastAbove(tallest = 600.dp)
                     .background(palette.bg, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     // A tap on the panel is not one on the scrim; with no semantics, its rows stay their own.
                     .pointerInput(Unit) { detectTapGestures { } }
