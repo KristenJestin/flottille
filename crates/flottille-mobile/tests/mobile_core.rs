@@ -24,8 +24,8 @@ use flottille_link::{
 };
 use flottille_mobile::{
     AttachedFile, Batch, BotChanges, Core, LimitAct, LimitBarSaid, LimitWaiter, LimitsSaid,
-    Listener, MobileError, Moment, Offsets, Picture, Quote, Reply, Sealer, ViewState, hub_card,
-    limit_bar_said, limits_said, listen_said,
+    Listener, MobileError, Moment, Offsets, Picture, Quote, Reply, RoomView, Sealer, ViewState,
+    hub_card, limit_bar_said, limits_said, listen_said,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -6403,6 +6403,123 @@ async fn the_choice_for_the_reset_is_taken_from_the_phone() {
         "The resume at the reset was not changed: agent a1 does not wait"
     );
     assert_eq!(act(&phone), Some(LimitAct::Resume));
+    place.served.stop().await;
+}
+
+/// Where a session may run, as its machine says it: `next`, it goes on on home.
+fn places(next: bool) -> Value {
+    let place = |account: &str, title: &str, used: Value, runs: bool| {
+        json!({"provider": "claude", "account": account, "title": title, "used": used,
+            "runs": runs, "next": next && !runs, "continues": next == runs})
+    };
+    json!([
+        place("Default", "Claude", json!(100), true),
+        place("home", "Claude · home", json!(38), false)
+    ])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_goes_on_on_another_account_from_the_phone() {
+    let place = Place::new().await;
+    let quota = waits(Some(now() + HOUR), 1);
+    let limit = json!({"quota": quota, "places": places(false)});
+    let phone = on_a_page_at_a_limit(&place, limit).await;
+    let rooms = |phone: &Core| phone.view().conversation.unwrap().rooms;
+    let home = rooms(&phone).remove(0);
+    assert_eq!(rooms(&phone).len(), 1, "not the one it is on");
+    let runs_on = |view: &ViewState| view.conversation.as_ref().unwrap().runs_on.clone();
+    assert_eq!(runs_on(&phone.view()).as_deref(), Some("Claude"));
+    assert_eq!(
+        (home.label.as_str(), home.detail.as_str()),
+        ("Continue on Claude · home", "38% used")
+    );
+    let go = |room: &RoomView| phone.go_on("server".to_owned(), "a1".to_owned(), room.clone());
+
+    // At its limit, its bar says so until its machine does.
+    place.runner.answer(
+        "agent.account",
+        json!({"on": "Claude · home", "changes": true, "now": true}),
+    );
+    assert_eq!(go(&home).await.unwrap(), None);
+    let going = "Weekly · continuing on Claude · home…";
+    assert_eq!(bar(&phone.view()).unwrap().detail, going);
+    assert_eq!(
+        params_of(&place.runner.taken("agent.account")[0]),
+        json!({"agent": "a1", "provider": "claude", "account": "home"})
+    );
+    at_a_limit(&place.runner, "a1", &json!({"places": places(false)}));
+    place.runner.emit(
+        "agent.quota",
+        json!({"agent": "a1", "limited": false, "why": "its account changed"}),
+    );
+    place.runner.emit(
+        "agent.account_changed",
+        json!({"agent": "a1", "provider": "claude", "account": "home", "on": "Claude · home"}),
+    );
+    let view = until(&phone, "the bar gone", |view| {
+        let page = view.conversation.as_ref().unwrap();
+        bar(view).is_none() && page.entries.iter().any(|entry| entry.kind == "changed")
+    })
+    .await;
+    let entries = view.conversation.unwrap().entries;
+    let changed = entries.iter().find(|entry| entry.kind == "changed");
+    assert_eq!(changed.unwrap().text, "Continues on Claude · home");
+
+    // With no limit, its next turn does.
+    let home = rooms(&phone).remove(0);
+    assert_eq!(home.detail, "With its next turn · 38% used");
+    place.runner.answer(
+        "agent.account",
+        json!({"on": "Claude · home", "changes": true, "now": false}),
+    );
+    assert_eq!(
+        go(&home).await.unwrap().as_deref(),
+        Some("Continues on Claude · home with its next turn")
+    );
+    at_a_limit(&place.runner, "a1", &json!({"places": places(true)}));
+    place.runner.emit(
+        "agent.account_pending",
+        json!({"agent": "a1", "on": "Claude · home"}),
+    );
+    let view = until(&phone, "its way back", |view| {
+        let rooms = &view.conversation.as_ref().unwrap().rooms;
+        rooms.iter().any(|room| room.label == "Stay on Claude")
+    })
+    .await;
+    assert_eq!(
+        runs_on(&view).as_deref(),
+        Some("Claude · home with its next turn")
+    );
+
+    place.runner.refuse("agent.account", "agent a1 ended");
+    let why = go(&home).await.unwrap_err();
+    assert_eq!(why.to_string(), "Not continued there: agent a1 ended");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_a_limited_session_is_read_on_the_phone() {
+    let place = Place::new().await;
+    let quota = waits(Some(now() + HOUR), 1);
+    let phone = on_a_page_at_a_limit(&place, json!({"quota": quota})).await;
+    place.runner.answer(
+        "agent.waiting",
+        json!({"more": 0, "waiting": [{"id": "d1", "kind": "command-ended", "at": now(),
+            "text": "\nTests passed\nin 3 s"}]}),
+    );
+    let read = phone.waiting(
+        "server".to_owned(),
+        "a1".to_owned(),
+        now(),
+        false,
+        Arc::new(Utc),
+    );
+    let things = read.await.unwrap();
+    assert_eq!(things.len(), 1);
+    assert_eq!(
+        (things[0].who.as_str(), things[0].said.as_str()),
+        ("Command", "Tests passed")
+    );
     place.served.stop().await;
 }
 

@@ -7,7 +7,7 @@ use crate::state::AgentState;
 use flottille_core::workspace::{Action, FetchOutcome, Step, StepState, Workspace as Record};
 use flottille_protocol::offers::Offers;
 use flottille_protocol::titles::{self, title_of};
-use flottille_protocol::usage_limits::{self, AccountLine, Clock, Wait, Waiter};
+use flottille_protocol::usage_limits::{self, AccountLine, Clock, Room, Wait, Waiter};
 use serde_json::{Value, json};
 
 /// Everything the shell draws, as one fresh read of the daemon gives it.
@@ -809,6 +809,8 @@ pub struct Session {
     pub blocked: Option<Blocked>,
     /// It waits for its account's usage limit to be over.
     pub quota: Option<Wait>,
+    /// Where it may run, the one it is on first: empty while there is no choice.
+    pub places: Vec<Room>,
     /// What it is about, as the daemon derives it: `None` while it held nothing.
     pub subject: Option<Subject>,
     /// The last run it followed ended red, as its tree's line says it (`run`).
@@ -1694,6 +1696,8 @@ struct Carried {
     waiting: Option<(String, String)>,
     /// Its wait at a usage limit.
     quota: Option<Wait>,
+    /// Where it may run.
+    places: Vec<Room>,
 }
 
 impl Carried {
@@ -1764,6 +1768,7 @@ fn carried(listed: Option<&crate::machines::Listed>) -> Carried {
         run_red: session.run_red,
         renamed: session.renamed,
         quota: session.quota,
+        places: session.places,
     })
     .unwrap_or_default()
 }
@@ -1947,7 +1952,7 @@ impl Snapshot {
                 // Between turns, it waits for its quota's reset.
                 // A row of another machine says no state: its list does, and an off one shows none.
                 let quota = (agent["state"].is_null() || agent["state"] == "idle")
-                    .then(|| Wait::of(&agent["quota"]))
+                    .then(|| Wait::of_line(agent))
                     .flatten();
                 // At rest, it waits on a person (`blocked`, as the daemon derives it).
                 let blocked = Blocked::of(&agent["blocked"]).filter(|_| !ended(agent));
@@ -2044,6 +2049,7 @@ impl Snapshot {
                     child: false,
                     blocked: blocked.filter(|_| mark == Some(AgentState::Blocked)),
                     quota,
+                    places: Room::list(agent),
                     subject: Subject::of(&agent["subject"]),
                     run_red: agent["run"]["result"]
                         .as_str()
@@ -2287,6 +2293,7 @@ impl Snapshot {
                 child_of: None,
                 blocked: None,
                 quota: None,
+                places: Vec::new(),
                 subject: None,
                 run_red: false,
                 ..session.clone()
@@ -2415,6 +2422,7 @@ impl Snapshot {
                 child: launched.kind == "child",
                 blocked,
                 quota: there.quota.filter(|_| online),
+                places: if online { there.places } else { Vec::new() },
                 subject: there.subject,
                 run_red: there.run_red,
                 renamed: there.renamed,
@@ -2565,6 +2573,10 @@ impl Snapshot {
                         child: false,
                         blocked,
                         quota: there.quota.filter(|_| off.is_none()),
+                        places: match off {
+                            None => there.places,
+                            Some(_) => Vec::new(),
+                        },
                         subject: there.subject,
                         run_red: there.run_red,
                         renamed: there.renamed,

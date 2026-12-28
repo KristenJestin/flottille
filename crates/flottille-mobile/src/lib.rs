@@ -33,8 +33,8 @@ pub use face_choice::{FaceFamily, FaceOption, FaceSurprise};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
 pub use limits::{
-    LimitAct, LimitBarSaid, LimitLine, LimitRow, LimitWaiter, LimitsSaid, Offsets, limit_bar_said,
-    limits_said,
+    LimitAct, LimitBarSaid, LimitLine, LimitRow, LimitWaiter, LimitsSaid, Offsets, WaitingView,
+    limit_bar_said, limits_said,
 };
 pub use listens::{ListenHeard, ListenSaid, ListenView, NoteWords, listen_said};
 pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};
@@ -44,8 +44,8 @@ pub use tunnel::{Opened, TunnelEnd, TunnelView};
 pub use view::{
     ArgumentView, AskOption, AskQuestion, AskView, BotReactionView, BotView, ChildView,
     ConversationView, DismissedView, Entry, FileLink, GivenLine, ListedProjectView, LossView,
-    MachineView, MemberView, NoticeView, Part, ProjectView, RequestView, RunView, SessionView,
-    SubjectView, TaskSessionView, TaskView, ViewState, WorkspaceView,
+    MachineView, MemberView, NoticeView, Part, ProjectView, RequestView, RoomView, RunView,
+    SessionView, SubjectView, TaskSessionView, TaskView, ViewState, WorkspaceView,
 };
 
 /// Why the core could not do what it was asked: a sentence for the user.

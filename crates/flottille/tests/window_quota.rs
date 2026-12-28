@@ -31,6 +31,7 @@ fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
         {"when": "<cut_message", "do": [{"say": "I go on."}]},
+        {"when": "the user changed the account", "do": [{"say": "I go on there."}]},
         {"when": "hello", "do": [
             limit(&common::weekly_limit_ahead())]},
         {"when": "funds", "do": [limit("Your org is out of usage · add funds to continue")]},
@@ -767,5 +768,274 @@ fn the_app_setting_is_on_by_default_and_the_bar_follows_it(cx: &mut TestAppConte
     let page = open_session(&shell, &id, cx);
     until(&shell, cx, "the bar follows it", |cx| {
         offer(&page, cx) == Some(false)
+    });
+}
+
+/// Another Claude account of the user's, signed in: its sign-in file is there, never read.
+fn account(user: &User, name: &str) {
+    let folder = user.path(&format!("claude-{name}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".credentials.json"), "not even JSON").unwrap();
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": name, "folder": folder}),
+    )
+    .unwrap();
+}
+
+/// Opens the bar's menu, whose entry `id` it picks.
+fn pick(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    settle(cx);
+    cx.update(|window, cx| window.click("limit-more", cx));
+    until(shell, cx, "the entry", |cx| visible(cx, id));
+    settle(cx);
+    cx.update(|window, cx| window.click(id.to_owned(), cx));
+}
+
+/// What the conversation says of the change of its session's account.
+fn changed(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |page, cx| {
+        let conversation = page.conversation().read(cx);
+        conversation.blocks().iter().find_map(|block| match block {
+            flottille_window::conversation::Block::Changed { said } => Some(said.clone()),
+            _ => None,
+        })
+    })
+}
+
+/// What the rail says of the account the session runs on.
+fn account_said(cx: &mut VisualTestContext) -> Option<String> {
+    label(cx, "rail-line-account")
+}
+
+fn runs_on(user: &User, id: &str, account: &str) -> bool {
+    let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+    let agent = &shown["agent"];
+    agent["account"] == account && agent["quota"].is_null() && agent["state"] == "idle"
+}
+
+#[gpui_kit::test]
+fn the_bar_s_menu_has_the_session_go_on_on_another_account(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, _) = spent(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = open_session(&shell, &id, cx);
+    until(&shell, cx, "the bar", |cx| bar(&page, cx).is_some());
+    settle(cx);
+    // One account: nowhere to go.
+    cx.update(|window, cx| window.click("limit-more", cx));
+    until(&shell, cx, "the menu", |cx| visible(cx, "limit-settings"));
+    assert!(!present(cx, "limit-continue-claude-home"));
+    cx.update(|window, cx| window.click("limit-more", cx));
+    settle(cx);
+
+    account(&user, "home");
+    until(&shell, cx, "the page hears of it", |cx| {
+        let tree = page.read_with(cx, |page, _| page.tree().to_vec());
+        tree[0].places.iter().any(|place| place.account == "home")
+    });
+    pick(&shell, cx, "limit-continue-claude-home");
+
+    until(&shell, cx, "the bar says so at once", |cx| {
+        let said = bar(&page, cx).unwrap_or_default();
+        said.contains("continuing on Claude · home…") || changed(&page, cx).is_some()
+    });
+    until(&shell, cx, "it goes on there", |_| {
+        runs_on(&user, &id, "home")
+    });
+    // The same page, the same conversation, which says it; nothing is left of the wait.
+    until(&shell, cx, "the conversation says it", |cx| {
+        changed(&page, cx).as_deref() == Some("Continues on Claude · home")
+    });
+    assert_eq!(session_page(&shell, cx).entity_id(), page.entity_id());
+    until(&shell, cx, "the bar folds away", |cx| {
+        settle(cx);
+        !present(cx, "limit-bar")
+    });
+    // Its page says where it runs.
+    until(&shell, cx, "its account", |cx| {
+        account_said(cx).is_some_and(|said| said.ends_with("Claude · home"))
+    });
+    settle(cx);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn a_session_s_own_menu_changes_its_account_with_its_next_turn(cx: &mut TestAppContext) {
+    let user = user();
+    account(&user, "home");
+    let id = start_only(&user, "good morning");
+    eventually("its first turn", || {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["state"] == "idle"
+    });
+    let (shell, cx) = window(&user, cx);
+    let page = open_session(&shell, &id, cx);
+    settle(cx);
+    common::open_rail_menu(cx);
+    let entry = "rail-agent-continue-claude-home";
+    until(&shell, cx, "the entry", |cx| visible(cx, entry));
+    settle(cx);
+
+    cx.update(|window, cx| window.click(entry, cx));
+
+    until(&shell, cx, "its page says where it goes", |cx| {
+        account_said(cx).is_some_and(|said| said.ends_with("Claude · home with its next turn"))
+    });
+    assert_eq!(changed(&page, cx), None, "not yet");
+    // Its row's menu gives the change up, and offers it again.
+    let goes = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            let places = &s.snapshot().session(&id).unwrap().places;
+            places.iter().any(|place| place.next)
+        })
+    };
+    until(&shell, cx, "its row knows", goes);
+    settle(cx);
+    let row = |entry: &str| format!("session-{id}-continue-claude-{entry}");
+    let open = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.right_click(session_id(&id), cx));
+    };
+    open(cx);
+    until(&shell, cx, "its way back", |cx| {
+        visible(cx, &row("Default"))
+    });
+    assert!(!present(cx, &row("home")));
+    settle(cx);
+    cx.update(|window, cx| window.click(row("Default"), cx));
+    until(&shell, cx, "it stays", |cx| !goes(cx));
+    settle(cx);
+    open(cx);
+    until(&shell, cx, "it is offered again", |cx| {
+        visible(cx, &row("home"))
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(row("home"), cx));
+    until(&shell, cx, "it is asked", |_| {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["account"] == "home"
+    });
+
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "good evening"}),
+    )
+    .unwrap();
+
+    until(&shell, cx, "the conversation says it", |cx| {
+        changed(&page, cx).as_deref() == Some("Continues on Claude · home")
+    });
+}
+
+#[gpui_kit::test]
+fn a_session_of_another_machine_goes_on_there_on_another_account(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(user()), user());
+    account(&server.user, "home");
+    let (id, _) = spent(&server.user);
+    let (shell, cx) = window_signing(&pc, cx);
+    let row = flottille_window::model::elsewhere_id("server", &id);
+    until(&shell, cx, "its row", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().elsewhere(&row).is_some())
+    });
+    shell.update_in(cx, |s, window, cx| {
+        s.open(flottille_window::shell::Selection::Session(row), window, cx)
+    });
+    until(&shell, cx, "its bar", |cx| {
+        let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
+        page.is_some_and(|page| bar(&page, cx).is_some())
+    });
+
+    pick(&shell, cx, "limit-continue-claude-home");
+
+    until(&shell, cx, "its machine takes it", |_| {
+        runs_on(&server.user, &id, "home")
+    });
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the conversation says it", |cx| {
+        changed(&page, cx).as_deref() == Some("Continues on Claude · home")
+    });
+}
+
+#[gpui_kit::test]
+fn what_waits_for_a_limited_session_unfolds(cx: &mut TestAppContext) {
+    let user = user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    // Its reset is not known: no hour of the day ends the limit under the test.
+    let id = start(&user, "unreadable");
+    let (url, authorization) = common::mcp::server_of(&user, 0);
+    let mcp = common::mcp::Mcp::initialize(&url, &authorization);
+    let wake = mcp.call("wake", json!({"minutes": 5, "why": "look at the export"}));
+    assert!(!wake.error, "{}", wake.text);
+    user.call("test.advance", json!({"ms": 6 * 60_000}))
+        .unwrap();
+    eventually("it waits", || quota(&user, &id)["waiting"] == 1);
+    let (shell, cx) = window(&user, cx);
+    let _page = open_session(&shell, &id, cx);
+    until(&shell, cx, "it is counted", |cx| {
+        label(cx, "limit-waiting").as_deref() == Some("1 thing waits for it")
+    });
+    settle(cx);
+    assert!(!present(cx, "limit-waiting-list"), "folded");
+
+    cx.update(|window, cx| window.click("limit-waiting", cx));
+
+    until(&shell, cx, "the list", |cx| {
+        present(cx, "limit-waiting-list")
+    });
+    settle(cx);
+    let key = user.call("agent.waiting", json!({"agent": id})).unwrap()["waiting"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let row = label(cx, &format!("limit-waiting-row-{key}")).unwrap();
+    assert!(
+        row.starts_with("News: the timer: look at the export"),
+        "{row}"
+    );
+    cx.update(|window, cx| window.click("limit-waiting", cx));
+    until(&shell, cx, "it folds away", |cx| {
+        one_frame(cx);
+        !present(cx, "limit-waiting-list")
+    });
+}
+
+#[gpui_kit::test]
+fn the_other_accounts_usage_is_said_under_the_limited_one(cx: &mut TestAppContext) {
+    let user = user();
+    account(&user, "home");
+    let (id, _) = spent(&user);
+    let other = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for id in [&id, &other] {
+        eventually("the wait", || quota(&user, id).is_object());
+    }
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the account's line", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().limits.len() == 1)
+    });
+    settle(cx);
+    let key = shell.read_with(cx, |s, _| s.snapshot().limits[0].key.clone());
+    let place = |account: &str| format!("limit-line-place-claude-{account}-{key}");
+    assert!(!present(cx, &place("home")), "folded");
+
+    cx.update(|window, cx| window.click(format!("limit-line-card-{key}"), cx));
+    settle(cx);
+
+    assert_eq!(
+        label(cx, &place("Default")).as_deref(),
+        Some("Claude: 100%")
+    );
+    // Nobody ran on it since Flottille started: said, never guessed.
+    assert_eq!(
+        label(cx, &place("home")).as_deref(),
+        Some("Claude · home: not known yet")
+    );
+    cx.update(|window, cx| window.click(format!("limit-line-card-{key}"), cx));
+    until(&shell, cx, "it folds away", |cx| {
+        one_frame(cx);
+        !present(cx, &place("home"))
     });
 }

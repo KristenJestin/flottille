@@ -376,6 +376,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.resume` | drive |
 | `agent.quota_resume` | drive |
 | `agent.quota_try` | drive |
+| `agent.account` | drive |
+| `agent.waiting` | read |
 | `agent.reload_tools` | drive |
 | `agent.compact` | drive |
 | `agent.rename` | drive |
@@ -2747,7 +2749,7 @@ released; its `state_reason` says why its last turn failed when that left its se
 `docs/agents.md`, "A failed turn"), or one of the final states: `ended`, `failed` (`state_reason`
 says why). A final state is never left, but for an ended or failed root the user resumes
 (`agent.resume`).
-`provider` is the provider it runs on, for life (`docs/agents.md`, "Providers"); `account` the
+`provider` is the provider it runs on, until the user gives it another (`agent.account`; `docs/agents.md`, "Providers"); `account` the
 Claude account its tree runs on, by its name, for life (`docs/agents.md`, "Accounts"; `null` for
 an agent of before, which runs on the first one). `chosen` is what
 was asked, or the project's default model, `null` for the agent's default; `taken` what the agent reported
@@ -3202,8 +3204,13 @@ reset to wait for (null otherwise), `resume`, whether it goes on by itself then,
 `limit`, the limit's name (`Weekly`, `5-hour`, `Opus`; null when it is not known), `account`, the
 account it is of (`Claude`, `Claude · work`), `tried_at`, when its last try was refused, `again_at`,
 when one refused alone tries again, `waiting`, how many things came for it meanwhile, the user's
-messages aside, and `other_accounts`, whether it is a bot's whose settings offer another account. `limit_near`, on a session's line only while there is one, is the window of its account used the
+messages aside, `continuing`, where it is about to go on (`Claude · home`; null otherwise), and `other_accounts`, whether it is a bot's whose settings offer another account. `limit_near`, on a session's line only while there is one, is the window of its account used the
 most, from 90%: `limit`, `used` (percent), `reset_at`, `account`.
+
+`places`, on the line of a session of the user's or a led one while its machine has more than one, are the accounts and the
+providers it may run on, the one it is on first: `provider`, `account` (empty for a provider that has one), `title`,
+`used` in percent (null until a session on it said it), `runs`, whether it is there, `next`, whether it goes there with its next
+turn, `waits`, why it does not yet (`not signed in`, `not ready`, `removed`; null otherwise), and `continues`, whether `agent.account` takes it.
 
 #### `agent.quota_try`
 
@@ -3211,10 +3218,25 @@ most, from 90%: `limit`, `used` (percent), `reset_at`, `account`.
 (`docs/design.md` §5.9). Answers `{}`; refused again, it waits on. Refused for a session that does not
 wait and for a child.
 
+#### `agent.account`
+
+`{"agent", "provider", "account"?}`: this session goes on on `account` of `provider` (`docs/agents.md`, "A change
+of account"), at once when it waits at its usage limit, else with its next turn. Named where it is, a change
+that was to come is given up. `account` is named for a provider that has accounts, never chosen: left out, it is refused with those
+there are. Answers `{"on", "changes", "now"}`: the place as it is said, whether it is to change, and whether at once. The events
+are `agent.account_pending`, then `agent.account_changed`. Refused, naming where it can go, for a place that cannot run now or
+whose own limit is reached; for a child; and for a session that ended. A bot's is `bot.set`.
+
+#### `agent.waiting`
+
+`{"agent"}`: what came for it while it waits at a usage limit, the oldest first, the last 50:
+`{"waiting": [{"id", "kind", "at", "text"}], "more"}`, `text` the start of what it will read, masked of the secrets of its
+place, `more` how many older ones are left out. A bot's too.
+
 #### `agent.options`
 
 `{"agent", "model"?, "effort"?}`, at least one of the two. Changes the model and the effort of a
-running agent between turns (`docs/agents.md`, "The options"); its provider never changes. The
+running agent between turns (`docs/agents.md`, "The options"); its provider is `agent.account`'s to change. The
 change is checked as an agent's start is, against the models its provider is known to offer, then
 held as the agent's `pending` options and set on its session before its next prompt: at once when
 it is between turns, once its turn ends otherwise. Answers `{"agent", "after", "dropped"?}`, the

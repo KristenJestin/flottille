@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
-use flottille_core::agent::AgentState;
+use flottille_core::agent::{Agent, AgentState};
 use flottille_core::paths::Paths;
 use flottille_core::provider::{self, Account, DEFAULT_ACCOUNT, Settings, WITH_ACCOUNTS};
+use flottille_core::store::Next;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
@@ -233,6 +234,24 @@ fn all(settings: &Settings) -> Vec<(String, Option<PathBuf>)> {
         .collect()
 }
 
+/// The accounts of `provider` an agent can run on now, by name. A key in the environment signs every
+/// one in as the same: one alone is then named.
+pub fn usable(paths: &Paths, provider: &str, settings: &Settings) -> Vec<String> {
+    let mut usable: Vec<String> = all(settings)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| cannot_run(paths, provider, name).is_none())
+        .collect();
+    let by_key = crate::providers::get(provider).is_some_and(|provider| {
+        let set = |key: &&str| std::env::var_os(key).is_some_and(|value| !value.is_empty());
+        provider.api_keys.iter().any(set)
+    });
+    if by_key {
+        usable.truncate(1);
+    }
+    usable
+}
+
 /// The accounts as `provider.list` gives them.
 pub fn listed(settings: &Settings) -> Value {
     let active = settings.active_account();
@@ -274,7 +293,7 @@ pub fn offered(daemon: &Daemon, provider: &'static str, chosen: Option<&str>) ->
         let name = account["name"].as_str().unwrap_or_default().to_owned();
         account["here"] = true.into();
         account["used"] = crate::providers::most_used(daemon, provider, &name)
-            .max(crate::quota::spent(daemon, provider, &name).then_some(100))
+            .max(crate::quota::spent(daemon, provider, &name, None).then_some(100))
             .into();
     }
     offered.extend(gone.map(|name| {
@@ -440,15 +459,28 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             let paths = daemon.paths.clone();
             daemon
                 .write(|store| {
-                    let running: Vec<String> = store
-                        .live_agents()?
-                        .into_iter()
-                        .filter(|agent| agent.account.as_deref() == Some(name.as_str()))
-                        .map(|agent| match &agent.title {
-                            Some(title) => format!("{} ({title})", agent.id),
-                            None => agent.id,
-                        })
-                        .collect();
+                    // At rest and about to go elsewhere, one runs on the account it leaves no more.
+                    let uses = |agent: &Agent, next: Option<&Next>| {
+                        let leaves = agent.state == AgentState::Idle
+                            && next.is_some_and(|next| {
+                                let to = next.provider.as_deref().unwrap_or(&provider);
+                                (to != provider || next.account != name)
+                                    && crate::providers::get(to).is_some_and(|to| {
+                                        crate::places::can_run(&paths, to, &next.account)
+                                    })
+                            });
+                        (agent.account.as_deref() == Some(name.as_str()) && !leaves)
+                            || next.is_some_and(|next| next.account == name)
+                    };
+                    let mut running = Vec::new();
+                    for agent in store.live_agents()? {
+                        if uses(&agent, store.next(&agent.id)?.as_ref()) {
+                            running.push(match agent.title {
+                                Some(title) => format!("{} ({title})", agent.id),
+                                None => agent.id,
+                            });
+                        }
+                    }
                     if !running.is_empty() {
                         return Ok((
                             Err(Failure::refused(format!(
@@ -463,14 +495,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     // holds it; nobody stops it, and it changes account.
                     let mut bots = Vec::new();
                     for bot in store.bot_records()? {
-                        let next = store.next_account(&bot.id)?;
-                        // At rest and about to change, it runs on the one it leaves no more.
-                        let leaves = bot.state == AgentState::Idle
-                            && next.as_deref().is_some_and(|next| {
-                                next != name && cannot_run(&paths, &provider, next).is_none()
-                            });
-                        let on = bot.account.as_deref() == Some(name.as_str()) && !leaves;
-                        if !bot.state.is_final() && (on || next.as_deref() == Some(name.as_str())) {
+                        let next = store.next(&bot.id)?;
+                        if !bot.state.is_final() && uses(&bot, next.as_ref()) {
                             let named = store.bot(&bot.id)?.map(|bot| bot.name);
                             bots.push(format!("{} ({})", bot.id, named.unwrap_or_default()));
                         }

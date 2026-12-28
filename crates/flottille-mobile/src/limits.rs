@@ -6,12 +6,14 @@ use std::sync::Arc;
 
 use flottille_protocol::limit_bar::{Bar, Ends};
 use flottille_protocol::usage_limits::{
-    self, Clock, DONT_RESUME, NOT_CHOSEN, NOT_TRIED, RESUME, TRY_NOW, Wait, Waiter,
+    self, Clock, DONT_RESUME, NOT_CHOSEN, NOT_CONTINUED, NOT_TRIED, RESUME, TRY_NOW,
+    WAITING_UNREAD, Wait, Waiter, Waiting,
 };
 use serde_json::json;
 
 use crate::MobileError;
 use crate::mobile::{Core, Note};
+use crate::view::RoomView;
 
 /// The phone's time zone: how far east of UTC its clock is at an instant, in seconds.
 #[uniffi::export(with_foreign)]
@@ -68,6 +70,19 @@ pub struct LimitLine {
     pub key: String,
     pub title: String,
     pub who: String,
+    pub when: String,
+    /// How much of each account and provider there is is used, the limited one first.
+    pub rooms: Vec<RoomView>,
+}
+
+/// One of the things that wait for a session or a bot at its limit.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct WaitingView {
+    pub id: String,
+    /// Who or what it is from: `Ada`, `Command`, `Request`.
+    pub who: String,
+    pub said: String,
+    /// When it came: `11:04`, `Sat 26 Dec, 11:04`.
     pub when: String,
 }
 
@@ -170,6 +185,7 @@ pub fn limits_said(
         title: line.title,
         who: line.who,
         when: line.when,
+        rooms: line.places.iter().map(RoomView::of).collect(),
     });
     LimitsSaid {
         lines: lines.collect(),
@@ -232,6 +248,75 @@ impl Core {
                     inner.note(Note::Changed);
                 }
                 answer.map(drop).map_err(|why| not_done(NOT_TRIED, why))
+            })
+            .await
+    }
+
+    /// The session `agent` of `machine` goes on on `room`, one its page offers (`agent.account`): at
+    /// once when it waits at its usage limit, which its bar says meanwhile; else with its next turn,
+    /// and what is said of it then. A refusal leaves it as it was.
+    pub async fn go_on(
+        &self,
+        machine: String,
+        agent: String,
+        room: RoomView,
+    ) -> Result<Option<String>, MobileError> {
+        if !self.inner.state().view.go_on(&machine, &agent, &room.title) {
+            return Ok(None);
+        }
+        self.inner.note(Note::Changed);
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let mut asked = json!({"agent": agent, "provider": room.provider});
+                if !room.account.is_empty() {
+                    asked["account"] = room.account.into();
+                }
+                let answer = inner.call(&machine, "agent.account", asked).await;
+                let now = answer.as_ref().is_ok_and(|answer| answer["now"] == true);
+                inner.state().view.went_on(&machine, &agent, now);
+                inner.note(Note::Changed);
+                let answer = answer.map_err(|why| not_done(NOT_CONTINUED, why))?;
+                Ok((!now).then(|| match answer["changes"] == true {
+                    true => format!("Continues on {} with its next turn", room.title),
+                    false => format!("Stays on {}", room.title),
+                }))
+            })
+            .await
+    }
+
+    /// What came for the session or the bot `agent` of `machine` while it waits at its usage limit,
+    /// the oldest first (`agent.waiting`), as read at `now`.
+    pub async fn waiting(
+        &self,
+        machine: String,
+        agent: String,
+        now: u64,
+        twelve: bool,
+        offsets: Arc<dyn Offsets>,
+    ) -> Result<Vec<WaitingView>, MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let answer = inner
+                    .call(&machine, "agent.waiting", json!({"agent": agent}))
+                    .await
+                    .map_err(|why| not_done(WAITING_UNREAD, why))?;
+                let offset = |ms: u64| i64::from(offsets.at(ms));
+                let clock = Clock {
+                    now,
+                    offset: &offset,
+                    twelve,
+                };
+                let things = Waiting::list(&answer).into_iter();
+                Ok(things
+                    .map(|thing| WaitingView {
+                        when: thing.when(&clock),
+                        id: thing.id,
+                        who: thing.who,
+                        said: thing.said,
+                    })
+                    .collect())
             })
             .await
     }

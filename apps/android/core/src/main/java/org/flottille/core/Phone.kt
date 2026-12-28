@@ -115,8 +115,25 @@ data class LimitBarSaid(
 /** One that waits at a usage limit: its [id], its [wait] as its row gives it, its name when it is a [bot]. */
 data class LimitWaiter(val id: String, val wait: String, val bot: String? = null)
 
-/** The one line of a limit several wait on: whose it is, [who] waits and [until] when. */
-data class LimitLine(val key: String, val title: String, val who: String, val until: String)
+/**
+ * An account ([account], empty for a provider that has one) or a [provider] a session may run on, by its [title]: how
+ * much of it is [used], in words, and in [percent] when it is known. In a menu, its entry is [label] and [detail] under it.
+ */
+data class Room(
+    val provider: String,
+    val account: String,
+    val title: String,
+    val used: String,
+    val percent: Int? = null,
+    val label: String = "",
+    val detail: String = "",
+)
+
+/** One of the things that wait for a session or a bot at its usage limit: [who] or what it is from, its first words, [at] when, in words. */
+data class WaitingThing(val id: String, val who: String, val said: String, val at: String)
+
+/** The one line of a limit several wait on: whose it is, [who] waits and [until] when; [rooms]: how much of every account is used. */
+data class LimitLine(val key: String, val title: String, val who: String, val until: String, val rooms: List<Room> = emptyList())
 
 /** What the row [id] says of its wait: [said], empty when a [LimitLine] says it for several, and the [whole] of it for its mark. */
 data class LimitRow(val id: String, val said: String, val whole: String)
@@ -334,6 +351,10 @@ data class Conversation(
     val deaf: String? = null,
     /** What stands over its composer at a usage limit or near one, which [Phone.limitBarSaid] says; none otherwise. */
     val limit: String? = null,
+    /** Where the session may go on ([Phone.goOn]); empty while there is no choice, and for a bot. */
+    val rooms: List<Room> = emptyList(),
+    /** Where the session runs, and goes with its next turn, in words; none while there is no choice. */
+    val runsOn: String? = null,
 )
 
 /**
@@ -713,6 +734,15 @@ interface Phone {
 
     /** It tries at once with what waits for it (`agent.quota_try`). */
     suspend fun quotaTry(machine: String, agent: String)
+
+    /**
+     * The session goes on on [room], one its page offers (`agent.account`): at once when it waits at its usage limit,
+     * which its bar says; else with its next turn, and what is said of it is returned.
+     */
+    suspend fun goOn(machine: String, agent: String, room: Room): String?
+
+    /** What came for [agent] while it waits at its usage limit, the oldest first (`agent.waiting`), read as [timeBetween] reads. */
+    suspend fun waiting(machine: String, agent: String, now: Long, zone: ZoneId, twelve: Boolean): List<WaitingThing>
 
     /** The line of a limit near is closed, on the page followed: for every session of its account until that reset, on this phone. */
     fun closeLimit()

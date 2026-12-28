@@ -159,6 +159,10 @@ pub enum Block {
         at: u64,
         over: Option<(u64, bool)>,
     },
+    /// Its account or its provider changed: what is said of it.
+    Changed {
+        said: String,
+    },
     /// Under a message the user wrote while the limit held: it was refused and waits, until the wait
     /// is `over`; so it is from the start, while nobody knows.
     MessageWaits {
@@ -821,6 +825,7 @@ pub fn in_sight(block: &Block) -> bool {
         | Block::Links { .. }
         | Block::TaskCard { .. }
         | Block::Limit { .. }
+        | Block::Changed { .. }
         | Block::MessageWaits { .. }
         | Block::Compacting { .. } => true,
         Block::Notice { kind, .. } => {
@@ -1446,7 +1451,10 @@ impl Conversation {
         (0..page.blocks.len()).any(|at| {
             let own = matches!(
                 page.blocks[at],
-                Block::Notice { .. } | Block::Limit { .. } | Block::MessageWaits { .. }
+                Block::Notice { .. }
+                    | Block::Limit { .. }
+                    | Block::Changed { .. }
+                    | Block::MessageWaits { .. }
             );
             !page.is_work(at) && !own
         })
@@ -2174,6 +2182,13 @@ impl Conversation {
                 self.limited(data["again_at"].is_u64(), event.at)
             }
             "agent.quota" => self.limit_over(event.at, data["why"] != "the quota reset"),
+            "agent.account_changed" => {
+                let mut changes = self.close(Some(event.at));
+                changes.extend(self.push(Block::Changed {
+                    said: flottille_protocol::usage_limits::changed_said(data),
+                }));
+                changes
+            }
             // One line, its summary folded under it: in the row of the step that ran, if any.
             "agent.compacted" => self.end_compaction(Block::Notice {
                 kind: COMPACTED_KIND.into(),
@@ -2181,6 +2196,12 @@ impl Conversation {
             }),
             // An agent that wrote no handoff is told by the mark that follows.
             "agent.compaction_failed" if data["source"] == "agent" => Vec::new(),
+            // Not needed any more, and nothing failed: the user chose otherwise.
+            "agent.compaction_failed" if data["given_up"] == true => {
+                self.end_compaction(Block::Changed {
+                    said: flottille_protocol::usage_limits::given_up_said(data),
+                })
+            }
             "agent.compaction_failed" => self.end_compaction(Block::Notice {
                 kind: COMPACTION_FAILED_KIND.into(),
                 text: format!("The conversation was not compacted: {}", text("reason")),
@@ -2341,7 +2362,13 @@ impl Conversation {
         let mut last = self.blocks.iter();
         let row = last.rposition(|block| matches!(block, Block::Limit { .. }))?;
         let mut since = self.blocks[row + 1..].iter();
-        let spoke = since.any(|block| matches!(block, Block::Text { .. } | Block::Steps { .. }));
+        // On another account, a limit is another one.
+        let spoke = since.any(|block| {
+            matches!(
+                block,
+                Block::Text { .. } | Block::Steps { .. } | Block::Changed { .. }
+            )
+        });
         (!spoke).then_some(row)
     }
 

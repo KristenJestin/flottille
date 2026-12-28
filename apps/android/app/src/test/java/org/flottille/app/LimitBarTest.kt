@@ -31,7 +31,9 @@ import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 import org.flottille.core.Project
+import org.flottille.core.Room
 import org.flottille.core.SessionRow
+import org.flottille.core.WaitingThing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -324,6 +326,84 @@ class LimitBarTest {
         rule.waitForIdle()
         assertFalse(exists(line))
         tagged("waits:server:a1").assertTextEquals("resumes Sun 27 Dec, 13:00")
+    }
+
+    private val home = Room("claude", "home", "Claude · home", "38%", 38, "Continue on Claude · home", "38% used")
+
+    @Test
+    fun the_bar_s_menu_has_the_session_go_on_on_another_account() {
+        val phone = start(bar(limited()))
+        assertFalse("one account: nowhere to go", exists("limit-more"))
+        update(phone) { it.copy(rooms = listOf(home)) }
+        val going = limited().dropLast(1) + ",\"continuing\":\"Claude · home\"}"
+        phone.nextLimits.add(bar(going))
+        tagged("limit-more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("limit-room:claude:home").assertTextContains("Continue on Claude · home").assertTextContains("38% used").performClick()
+        // The spinner turns: nothing is waited for until idle.
+        rule.mainClock.advanceTimeBy(1000)
+        assertEquals(listOf("server:a1" to "Claude · home"), phone.wentOn)
+        said("Usage limit reached · Weekly · continuing on Claude · home…")
+        assertFalse("nothing else to choose meanwhile", exists("limit-more") || exists("limit-act"))
+
+        // There, its conversation says it.
+        update(phone) { it.copy(limit = null, rooms = emptyList(), entries = entries() + Entry(5, "changed", "Continues on Claude · home")) }
+        tagged("limit:5").assertTextEquals("Continues on Claude · home")
+    }
+
+    @Test
+    fun a_session_s_own_menu_changes_its_account_with_its_next_turn() {
+        val phone = start()
+        update(phone) { it.copy(rooms = listOf(home.copy(detail = "With its next turn · 38% used")), runsOn = "Claude") }
+        phone.goesOnSaid = "Continues on Claude · home with its next turn"
+        tagged("open-session-menu").performClick()
+        rule.waitForIdle()
+        tagged("session-runs-on").assertTextEquals("Runs on Claude")
+        rule.onNodeWithTag("session-room:claude:home").assertTextContains("With its next turn · 38% used").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("server:a1" to "Claude · home"), phone.wentOn)
+        rule.assertToast("Continues on Claude · home with its next turn", Palette.Light, failed = false)
+
+        phone.refusals["goOn"] = "Not continued there: agent a1 cannot run on Claude · home here"
+        tagged("open-session-menu").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("session-room:claude:home").performClick()
+        rule.waitForIdle()
+        rule.assertToast("Not continued there: agent a1 cannot run on Claude · home here", Palette.Light, failed = true)
+    }
+
+    @Test
+    fun what_waits_for_a_limited_session_unfolds() {
+        val phone = start(bar(limited(waiting = 1)))
+        phone.things = listOf(WaitingThing("d1", "Ada", "Rebase on main, please.", "10:12"))
+        assertFalse(exists("limit-waiting-list"))
+        tagged("limit-waiting-open").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("limit-waiting:d1").assertTextContains("Ada").assertTextContains("Rebase on main, please.").assertTextContains("10:12")
+        // One more came: it is read again.
+        phone.things += WaitingThing("d2", "Command", "Tests passed", "10:40")
+        update(phone) { it.copy(limit = bar(limited(waiting = 2))) }
+        assertTrue(exists("limit-waiting:d2"))
+        tagged("limit-waiting-open").performClick()
+        rule.waitForIdle()
+        assertFalse(exists("limit-waiting-list"))
+    }
+
+    @Test
+    fun the_other_accounts_usage_is_said_under_the_limited_one() {
+        val places = """"places":[{"provider":"claude","account":"Default","title":"Claude","used":100,"runs":true,"next":false,"continues":false},
+            {"provider":"claude","account":"home","title":"Claude · home","used":null,"runs":false,"next":false,"continues":true}],"""
+        val limit = limited(more = "\"limit\":\"Weekly\",\"account\":\"Claude\",$places")
+        start(open = null, sessions = listOf(row("a1", limit), row("a2", limit)))
+        val line = "Claude:Weekly:$sunday"
+        assertFalse(exists("limit-line-rooms:$line"))
+        rule.onNodeWithTag("limit-line:$line").performClick()
+        rule.waitForIdle()
+        assertTrue(exists("limit-line-rooms:$line"))
+        rule.onNodeWithTag("limit-line:$line").assertTextContains("Claude · home").assertTextContains("100%").assertTextContains("not known yet")
+        rule.onNodeWithTag("limit-line:$line").performClick()
+        rule.waitForIdle()
+        assertFalse(exists("limit-line-rooms:$line"))
     }
 
     @Test

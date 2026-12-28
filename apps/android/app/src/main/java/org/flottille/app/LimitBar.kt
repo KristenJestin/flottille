@@ -5,21 +5,31 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,10 +37,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -41,9 +53,11 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -76,6 +90,8 @@ import org.flottille.core.LimitsSaid
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
+import org.flottille.core.Room
+import org.flottille.core.WaitingThing
 
 // The usage limits on the phone (`docs/design.md` §5.9): the bar over a composer, the one line of a
 // limit several wait on. Their words, and what the bar says when, are the core's.
@@ -113,10 +129,12 @@ private fun twelveHours(): Boolean = !DateFormat.is24HourFormat(LocalContext.cur
  * What a usage limit says over the composer of the page [key], [limit] as the core holds it, [whom] the bot whose
  * page it is (empty for a session's): that it is reached and when it goes on, with the user's choice, or `Try now`
  * when nobody knows when; for a moment, that it is over; near it, one quiet line that is closed once. A viewer
- * reads it, and only closes that line. A machine that is off takes no choice: [offline] says why.
+ * reads it, and only closes that line. A machine that is off takes no choice: [offline] says why. [onMore] opens where
+ * else the session may go on; none while it may not.
  *
  * The bar unfolds from the composer and folds back into it, its last words with it; its ground, its edge and its
- * icon go from one state to another, its words and its button fade as they change, and what waits is counted over it.
+ * icon go from one state to another, its words and its button fade as they change, and what waits is counted over it,
+ * which unfolds to the list of it.
  */
 @Composable
 internal fun LimitBar(
@@ -129,6 +147,7 @@ internal fun LimitBar(
     now: Long,
     zone: ZoneId,
     onToast: (String) -> Unit,
+    onMore: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val twelve = twelveHours()
@@ -152,32 +171,124 @@ internal fun LimitBar(
         }
     }
     Column(Modifier.fillMaxWidth()) {
-        Waiting(said?.waiting)
+        Waiting(key, said?.waiting) {
+            offline?.let { throw PhoneException(it) }
+            phone.waiting(key.machine, key.agent, now, zone, twelve)
+        }
         AnimatedVisibility(
             visible = said != null,
             modifier = Modifier.testTag("limit-fold"),
             enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER), expandFrom = Alignment.Top),
             exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL), shrinkTowards = Alignment.Top),
         ) {
-            last?.let { Bar(it, readOnly, act) }
+            last?.let { Bar(it, readOnly, act, onMore.takeIf { said?.trying == false && !said.over && said.act != LimitAct.Close }) }
         }
     }
 }
 
-/** What came meanwhile, counted over the bar: it unfolds with the first and folds away with the last. */
+/**
+ * What came meanwhile, counted over the bar: it unfolds with the first and folds away with the last. A tap unfolds
+ * the list of it, [read] again as its count changes, whose things come and go one by one.
+ */
 @Composable
-private fun Waiting(said: String?) {
+private fun Waiting(key: SessionKey, said: String?, read: suspend () -> List<WaitingThing>) {
     val palette = LocalPalette.current
     var shown by remember { mutableStateOf(said.orEmpty()) }
     if (said != null) shown = said
+    var open by remember(key) { mutableStateOf(false) }
+    var things by remember(key) { mutableStateOf(emptyList<WaitingThing>()) }
+    var refused by remember(key) { mutableStateOf<String?>(null) }
+    val reads by rememberUpdatedState(read)
+    LaunchedEffect(key, open, said) {
+        if (!open || said == null) return@LaunchedEffect
+        try {
+            things = reads()
+            refused = null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (why: PhoneException) {
+            refused = why.why
+        }
+    }
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val ink by animateColorAsState(if (pressed) palette.text else palette.mute, Motion.spec(Motion.HOVER), label = "limit waiting ink")
+    val turn by animateFloatAsState(if (open) 90f else 0f, Motion.spec(Motion.PANEL), label = "limit waiting chevron")
     AnimatedVisibility(
         visible = said != null,
         enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
         exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
     ) {
-        Box(Modifier.fillMaxWidth().padding(start = Space.Lg, end = Space.Lg, bottom = Space.Sm), contentAlignment = Alignment.Center) {
-            Crossfade(shown, animationSpec = Motion.spec(Motion.HOVER), label = "limit waiting") {
-                Label(it, Modifier.testTag("limit-waiting"), style = Type.Small.copy(textAlign = TextAlign.Center), color = palette.mute)
+        Column(Modifier.fillMaxWidth().padding(start = Space.Lg, end = Space.Lg, bottom = Space.Sm), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(
+                Modifier
+                    .clickable(interactionSource = source, indication = null, role = Role.Button) { open = !open }
+                    .testTag("limit-waiting-open")
+                    .semantics { stateDescription = if (open) "Unfolded" else "Folded" }
+                    .padding(vertical = Space.Xs),
+                horizontalArrangement = Arrangement.spacedBy(Space.Xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Crossfade(shown, Modifier.weight(1f, fill = false), animationSpec = Motion.spec(Motion.HOVER), label = "limit waiting") {
+                    Label(it, Modifier.testTag("limit-waiting"), style = Type.Small.copy(textAlign = TextAlign.Center), color = ink)
+                }
+                Box(Modifier.rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
+            }
+            AnimatedVisibility(
+                visible = open && (things.isNotEmpty() || refused != null),
+                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = Space.Xs)
+                        .heightIn(max = 240.dp)
+                        .background(palette.card, RoundedCornerShape(8.dp))
+                        .border(1.dp, palette.line, RoundedCornerShape(8.dp))
+                        .animateContentSize(Motion.spec(Motion.PANEL))
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = Space.Md, vertical = Space.Xs)
+                        .testTag("limit-waiting-list"),
+                ) {
+                    refused?.let { Label(it, Modifier.padding(vertical = Space.Xs), style = Type.Small, color = palette.mute) }
+                    Unfolding(things, id = { it.id }) { thing ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = Space.Xs).testTag("limit-waiting:${thing.id}").semantics(mergeDescendants = true) {}) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
+                                Label(thing.who, Modifier.weight(1f), style = Type.Small.copy(fontWeight = FontWeight.Medium))
+                                Label(thing.at, style = Type.Small, color = palette.faint)
+                            }
+                            Label(thing.said, style = Type.Small, color = palette.mute)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Where a session may go on, one entry each: `Continue on Claude · home`, and how much of it is used under it. */
+@Composable
+internal fun Rooms(rooms: List<Room>, tag: String, onGo: (Room) -> Unit) {
+    Unfolding(rooms, id = { "${it.provider}:${it.account}" }) { room ->
+        val palette = LocalPalette.current
+        val source = remember { MutableInteractionSource() }
+        val pressed by source.collectIsPressedAsState()
+        val fill by animateColorAsState(if (pressed) palette.hover else palette.hover.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "room fill")
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(fill)
+                .clickable(interactionSource = source, indication = null, role = Role.Button) { onGo(room) }
+                .testTag("$tag:${room.provider}:${room.account}")
+                .padding(horizontal = Space.Xl - Space.Xs, vertical = Space.Md),
+            horizontalArrangement = Arrangement.spacedBy(Space.Md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Glyph(Icons.Swap, palette.mute, size = 16.dp)
+            Column(Modifier.weight(1f)) {
+                Label(room.label)
+                Label(room.detail, style = Type.Small, color = palette.mute)
             }
         }
     }
@@ -187,7 +298,7 @@ private fun Waiting(said: String?) {
 private val Round = 10.dp
 
 @Composable
-private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit) {
+private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit, onMore: (() -> Unit)?) {
     val palette = LocalPalette.current
     val closes = bar.act == LimitAct.Close
     val tone = if (bar.over) palette.ok else palette.pend
@@ -267,7 +378,20 @@ private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit)
                 }
             },
         )
+        Folded(onMore) { more -> IconButton(Icons.More, "Where it can go on", more, Modifier.testTag("limit-more"), size = LINE) }
     }
+}
+
+/** [content] of what is there, which unfolds as it comes and folds away as it goes. */
+@Composable
+private fun <T : Any> Folded(what: T?, content: @Composable (T) -> Unit) {
+    var last by remember { mutableStateOf(what) }
+    if (what != null) last = what
+    AnimatedVisibility(
+        visible = what != null,
+        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandHorizontally(Motion.spec(Motion.ENTER)),
+        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkHorizontally(Motion.spec(Motion.PANEL)),
+    ) { last?.let { content(it) } }
 }
 
 /** The height of the bar's first line, its button's too: a tap reaches it over 48 dp, as Compose widens it. */
@@ -310,18 +434,28 @@ internal fun rememberLimits(phone: Phone?, view: PhoneView, now: Long, zone: Zon
     }
 }
 
-/** The one line of a limit several wait on, over them all: whose it is, who waits, until when. Its words fade as they change. */
+/**
+ * The one line of a limit several wait on, over them all: whose it is, who waits, until when. Its words fade as they
+ * change. A tap unfolds how much of every account and provider is used, while there are several.
+ */
 @Composable
 internal fun LimitLineCard(line: LimitLine, modifier: Modifier) {
     val palette = LocalPalette.current
     val shape = RoundedCornerShape(8.dp)
+    var open by rememberSaveable(line.key) { mutableStateOf(false) }
+    val unfolds = line.rooms.isNotEmpty()
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val fill by animateColorAsState(lerp(palette.bg, palette.pend, if (pressed) 0.12f else 0.07f), Motion.spec(Motion.HOVER), label = "limit line fill")
+    val turn by animateFloatAsState(if (open) 90f else 0f, Motion.spec(Motion.PANEL), label = "limit line chevron")
     Row(
         modifier
             .fillMaxWidth()
             .padding(horizontal = Space.Lg)
             .padding(bottom = Space.Sm)
-            .background(lerp(palette.bg, palette.pend, 0.07f), shape)
+            .background(fill, shape)
             .border(1.dp, lerp(palette.line, palette.pend, 0.3f), shape)
+            .then(if (unfolds) Modifier.clickable(interactionSource = source, indication = null, role = Role.Button) { open = !open } else Modifier)
             .testTag("limit-line:${line.key}")
             .semantics(mergeDescendants = true) {}
             .animateContentSize(Motion.spec(Motion.PANEL))
@@ -335,6 +469,34 @@ internal fun LimitLineCard(line: LimitLine, modifier: Modifier) {
                 Crossfade(words, animationSpec = Motion.spec(Motion.HOVER), label = "limit line") {
                     Label(it, style = Type.Small, color = palette.mute)
                 }
+            }
+            AnimatedVisibility(
+                visible = open && unfolds,
+                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) {
+                Column(Modifier.padding(top = Space.Sm).testTag("limit-line-rooms:${line.key}"), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+                    line.rooms.forEach { Usage(it) }
+                }
+            }
+        }
+        if (unfolds) Box(Modifier.padding(top = 4.dp).rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
+    }
+}
+
+/** How much of an account is used: its name, the words, and its bar when it is known, which moves as it does. */
+@Composable
+private fun Usage(room: Room) {
+    val palette = LocalPalette.current
+    val used by animateFloatAsState((room.percent ?: 0) / 100f, Motion.spec(Motion.PANEL), label = "account used")
+    Column(verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
+            Label(room.title, Modifier.weight(1f), style = Type.Small, color = palette.mute)
+            Label(room.used, style = Type.Small, color = palette.mute)
+        }
+        if (room.percent != null) {
+            Box(Modifier.fillMaxWidth().height(3.dp).background(palette.line2, CircleShape)) {
+                Box(Modifier.fillMaxWidth(used).height(3.dp).background(palette.mute, CircleShape))
             }
         }
     }

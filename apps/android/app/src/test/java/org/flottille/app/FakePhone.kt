@@ -480,6 +480,23 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         limitTaken()
     }
 
+    /** Each account or provider a session was told to go on on, what is said of it, and what waits for one at its limit. */
+    val wentOn = mutableListOf<Pair<String, String>>()
+    var goesOnSaid: String? = null
+    var things = listOf<org.flottille.core.WaitingThing>()
+
+    override suspend fun goOn(machine: String, agent: String, room: org.flottille.core.Room): String? {
+        refuse("goOn")
+        wentOn += "$machine:$agent" to room.title
+        limitTaken()
+        return goesOnSaid
+    }
+
+    override suspend fun waiting(machine: String, agent: String, now: Long, zone: java.time.ZoneId, twelve: Boolean): List<org.flottille.core.WaitingThing> {
+        refuse("waiting")
+        return things
+    }
+
     override fun closeLimit() = limitTaken()
 
     override fun isLocal(url: String): Boolean = Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)
