@@ -106,6 +106,9 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
   - A version restored is on its machine alone (a copy is of the last one): the copy says that
     something waits, and reads as before until then. The passages the waiting corrections leave to
     choose are numbered there: they are chosen once they are merged.
+  - Each is served there once, that machine restarted or not: sent again because its answer was lost,
+    a correction does not go over what was written since, and a choice or a version restored is not
+    said to be dropped.
   - Its removal, and the older versions, are asked there: refused until that machine is back.
 - **A correction dropped is never lost**: its document was removed there meanwhile, that machine did
   not link for 30 days, or refused it. Its text is left as a Markdown file in Flottille's data

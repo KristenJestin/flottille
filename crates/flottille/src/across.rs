@@ -231,7 +231,7 @@ impl Drop for Sender {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -1974,6 +1974,14 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
     }
     let answered = now_ms().saturating_sub(ANSWERS_KEPT.as_millis() as u64);
     let _ = daemon.write(|store| store.forget_served_calls(answered).map(|()| ((), None)));
+    let now = crate::link::wall_now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let _ = daemon.write(|store| {
+        store
+            .forget_served_writes(now.as_millis() as u64)
+            .map(|()| ((), None))
+    });
     // The words of a correction are in a file before it is dropped: kept while they cannot be.
     let mut words = BTreeMap::new();
     let mut but = Vec::new();
@@ -5362,6 +5370,18 @@ pub(crate) async fn held_while(name: &str) {
         let _ = std::fs::write(file.with_extension("reached"), "");
         while file.exists() {
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// [`held_while`], for what a blocking thread does.
+pub(crate) fn held_here(name: &str) {
+    if let Some(file) = hold_file(name)
+        && file.exists()
+    {
+        let _ = std::fs::write(file.with_extension("reached"), "");
+        while file.exists() {
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }

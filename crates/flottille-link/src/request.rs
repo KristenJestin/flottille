@@ -387,8 +387,8 @@ pub const KEPT_WRITES: [&str; 5] = [
 /// Checks a message the user wrote while `machine`, this one, was off, kept by another machine
 /// and sent when it linked again: signed by a member that may write (a runner or a controller),
 /// for this machine, one of [`KEPT_WRITES`], and counting for `CLOSE_LASTS` from when it was
-/// signed, by `now`. Its nonce is not checked here: the receiver serves it once (`ClosesServed`),
-/// and a message that names its delivery is stored once whatever the times it comes.
+/// signed, by `now`. Its nonce is not checked here: the receiver serves it once, by its store
+/// (`flottille_core::store::Served`).
 pub fn kept_write(
     request: &Request,
     machine: &str,

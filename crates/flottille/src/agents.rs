@@ -413,6 +413,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 .await
                 .map_err(|e| Failure::new("unavailable", format!("images not kept: {e}")))??
             };
+            crate::across::held_while("FLOTTILLE_TEST_HELD_SEND_FILE").await;
             // It may have ended while the command's file was read or the pictures scaled: nothing
             // waits from here to the message written.
             find(daemon, &agent.id)
