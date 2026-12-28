@@ -308,7 +308,7 @@ an entry to the vault, not a request with rules of its own.
   the agent that asked (and an inbox entry, which names the host and whose entry it is, the
   project's or every project's, as the form will save it: a login's is the project's unless asked
   `every`); it counts in the section's number, the session's row in the sidebar shows the same
-  "waits for you" mark as for a held request, and the bell rings until it is answered. Its lines:
+  "waits for you" mark as for a held request, and it is counted until it is answered. Its lines:
   the entry's name, the host of its URL **on a line of its own** (where the secret
   will go: the agent chose it; the daemon's reading, never the window's), its project and the
   agent's reason; under **Details**, what it is for, its use and who asked. Its buttons are **New
@@ -363,7 +363,7 @@ differ.
 - **Always held for the user**, in every mode, Full included: no rule applies it. The call is
   answered at once (`… is held for the user, who accepts, edits or dismisses it`), and the answer
   comes later as a delivery.
-- **Its card**, in **Waiting for you** with the asked entries' (and the inbox, the bell, the
+- **Its card**, in **Waiting for you** with the asked entries' (and the inbox, the
   session's "waits for you" mark, the conversation's quiet line `proposed an edit of the vault
   entry <name> · waiting for you`, then `… · accepted`, `… · saved` or `… · dismissed`): **Proposes
   a vault edit**, the entry's name, each field changed on a line of its own as before → after

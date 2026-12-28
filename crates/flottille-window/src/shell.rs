@@ -20,11 +20,11 @@ use gpui_design_system::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, LineCap, LineJoin, Modifiers, MouseButton, NavigationDirection,
-    ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
-    StatefulInteractiveElement, StrokeOptions, Styled, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window, canvas, div, point, px,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, LineCap, LineJoin, Modifiers, MouseButton, NavigationDirection, ParentElement,
+    PathBuilder, PathStyle, Pixels, Render, SharedString, StatefulInteractiveElement,
+    StrokeOptions, Styled, Subscription, Task, TestSupportExt as _, WeakEntity, Window, canvas,
+    div, point, px,
 };
 
 use crate::actions::{Actions, Answer, Command, Details, Goes, Outcome, Pick, Reading, RunFrom};
@@ -3500,7 +3500,6 @@ impl Shell {
         if !self.switcher.read(cx).is_open() && keys_held(cx) {
             return;
         }
-        self.set_bell(false, cx);
         self.left.update(cx, |drawer, cx| drawer.close(cx));
         self.switcher
             .update(cx, |switcher, cx| switcher.toggle(window, cx));
@@ -9506,7 +9505,6 @@ impl Shell {
         if selection == Selection::WhatsNew {
             self.open_whats_new(window, cx);
             self.left.update(cx, |drawer, cx| drawer.close(cx));
-            self.set_bell(false, cx);
             return;
         }
         // A machine still reading its key gives way: this page is the one asked last.
@@ -9533,7 +9531,6 @@ impl Shell {
             self.reach(machine, selection, window, cx);
         }
         self.left.update(cx, |drawer, cx| drawer.close(cx));
-        self.set_bell(false, cx);
     }
 
     /// What's new, a dialog of the host over the page shown, which stays as it is: opened, it is
@@ -9712,7 +9709,6 @@ impl Shell {
             }
         }
         self.left.update(cx, |drawer, cx| drawer.close(cx));
-        self.set_bell(false, cx);
         // The page that held the focus is gone.
         window.focus(&self.focus, cx);
     }
@@ -10529,7 +10525,10 @@ impl Render for TopBar {
             waiting => Button::icon(
                 "open-tree",
                 Icon::Menu,
-                format!("Projects · {waiting} need you"),
+                match waiting {
+                    1 => "Projects · 1 needs you".to_owned(),
+                    waiting => format!("Projects · {waiting} need you"),
+                },
             )
             .badge(Badge::count(waiting)),
         };

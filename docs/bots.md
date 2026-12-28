@@ -77,7 +77,7 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   rendered as any agent message is (Markdown whole: headings, lists, tables, code, Mermaid,
   links), with a row of the notification centre (`told`, ringing as a report does), read as it
   arrives when the bot's page is in front in a focused window, on any machine, the user at it (an
-  input in the last two minutes); the bell, the desktop and the phone say the bot's messages as one
+  input in the last two minutes); the desktop and the phone say the bot's messages as one
   (`docs/design.md`, §10 and §11). Nothing else of the bot notifies: a turn that ends with text and
   no `tell` rings nothing.
 - **Everything else is its work**: its steps and tool calls, its thoughts, the text it ends a turn
@@ -406,7 +406,7 @@ from one to the other. It does so for a reason, never to talk.
 - **The user sees it all**: each message is an event of both conversations (`bot.talked`,
   `docs/events.md`), and the exchange is one line of each, `Ada → Grace · 3 messages`, who started it
   first, how many wait for a machine that is off said last (`· 2 waiting`), whether **Show its work** is on or not. A click unfolds the whole of it, each message after
-  its writer's name; the line grows where it is as messages come. No bell for it: a bot tells the user
+  its writer's name; the line grows where it is as messages come. No notification for it: a bot tells the user
   (`tell`) when something needs them. The phone shows the same line, from the same code.
 - **No endless talk.** An exchange stops at **6 messages** with no progress between: nothing of the
   user (a message or an answer to one of the two), no change of a task of theirs (an update that
@@ -1057,14 +1057,14 @@ is at rest, and dozes after ten minutes: it is never offline.
 **A face says its state by its expression and its moves alone**, with no sign nor object added to
 them, at any size, for any client (#2381). What it may wear (below) says who the bot is, never what
 it does.
-What a row, a header or the bell says beside it is theirs.
+What a row or a header says beside it is theirs.
 
 The expression is one answer, the daemon's (`expression` of a bot, `bot.state`, by
-`flottille_core::bot::FaceMoment`): the window, its bell, the phone and `flottille bot face`
+`flottille_core::bot::FaceMoment`): the window, the phone and `flottille bot face`
 show it and compute none. Another machine shows the one the bot's machine says, sent over the
 link in a message of its own (`faces`, `docs/remote.md`), which a machine of before refuses alone:
-its bots are listed with no face, and a window gives theirs by their state and what its bell
-counts of them, as it did. A machine of 0.7.3 or before, which has no face for a bot that waits
+its bots are listed with no face, and a window gives theirs by their state and what waits
+of them, as it did. A machine of 0.7.3 or before, which has no face for a bot that waits
 nor for a message not seen, is told busy and awake, and so is a phone or a window of then served over a
 link. Faces kept from a machine are forgotten each
 time it links again, so that one gone back to an older version shows no face of before; and when a
@@ -1121,7 +1121,7 @@ so that a frame of it redraws it alone, not the list around it; a row drawn agai
 built drawing when its pose did not change. A page with a composer is such a view only while its `/`
 list is closed (the list is drawn over the page, deferred, only while it is open or folds away).
 With reduced motion an expression is a still, a reaction too, and a change jumps. A face is shown
-in the sidebar's rows (36 px), on its page's header (40 px) and beside a bell's group or a session's
+in the sidebar's rows (36 px), on its page's header (40 px) and beside a session's
 row it leads (14 px, the slot's own size). New bot and its settings show the face being
 chosen, large, over the grids that choose it ("Choosing a face").
 
@@ -1317,8 +1317,8 @@ what waits for it waits there; it comes back by itself with its machine.
   bot does not open at start. Its page, opened from a notification or the switcher, stays in
   front whatever else is hidden or shown, and its menus offer **Show on this machine** instead. A
   removed bot leaves the list. When every bot is hidden, the section says so in one faint line,
-  `Every bot is hidden on this machine`, and nothing else. Its questions and requests are still in the notification centre and
-  ring as they would, and the quick switcher still finds it under Bots and opens its page.
+  `Every bot is hidden on this machine`, and nothing else. While a question or a request of it waits, it is back in the sidebar, and
+  rings as it would (#2625), and the quick switcher still finds it under Bots and opens its page.
   Settings, General, **Hidden** lists it with the hidden projects, its **Show**
   bringing it back; `flottille bot hide|unhide <bot>` and `bot list --hidden` are the same methods.
 - **The quick switcher** (Ctrl K) finds it under **Bots**, by its name or the first words of its role
@@ -1338,7 +1338,7 @@ what waits for it waits there; it comes back by itself with its machine.
   taking the other's place.
 - **Its unread mark**: from the moment it tells a message the user has not seen (its page not in
   front in a focused window) until its page is seen, its row shows the small dot a session's row
-  shows for something new, when no other mark takes its place. It is the notification centre's
+  shows for something new, when no other mark takes its place. It is its notification's
   unread, counted once: seeing its page reads both.
 - **New bot** asks a name, a look (a colour, an icon, a face made as "Choosing a face" says, or a picture of the user's) and the role, an
   empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
@@ -1417,9 +1417,8 @@ what waits for it waits there; it comes back by itself with its machine.
 - **Its scope in its settings**: "All projects", or, switched off, the projects it covers as
   chips, each of which can be removed: none is forced. The list unfolds when "All projects" is unticked and folds away when it is ticked.
 - **Its questions** are the real ask card in its conversation: its options, several questions,
-  "Something else…". The bell gathers them with every other notification, grouped under the
-  bot's avatar and name, and a click opens its page; its row's pulsing dot says it needs the
-  user.
+  "Something else…". Its row's pulsing dot says it needs the
+  user, and a click on the row opens its page.
 - **Its rail** (#2124): the session's rail, the same column at the right of its page, the same
   look, the same drawer in a narrower window, a sheet on the phone; no other kind of panel. Its
   header's toggle (`Hide the rail`, `Show the rail`), filled while the rail is open, closes and

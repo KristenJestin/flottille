@@ -375,7 +375,7 @@ fn a_narrow_window_counts_what_waits_on_the_button_of_its_sidebar(cx: &mut TestA
 
     let number = hold(&mcp);
     until(&shell, cx, "the button counts the request", |cx| {
-        label("open-tree", cx).as_deref() == Some("Projects · 1 need you")
+        label("open-tree", cx).as_deref() == Some("Projects · 1 needs you")
     });
 
     user.call("approval.deny", json!({"number": number}))

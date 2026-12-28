@@ -3029,7 +3029,7 @@ either way). The check and the withdrawal are one transaction: `refused` with "a
 the agent" when the root took the message first (nothing changes), "that message was withdrawn
 already", or for a child; `not-found` when no such message waits for the agent. Only the user's
 messages (`kind` `user`) can be taken back. A question the message had answered, before a turn that
-failed gave it back, waits again (`waiting_on_answer`, `questions`, the bell).
+failed gave it back, waits again (`waiting_on_answer`, `questions`, its notification).
 
 #### `agent.send_now`
 
@@ -3289,7 +3289,7 @@ names of the commands, in the order of their first use, and `received` what the 
 for it; one that quoted passages has its `quotes` too (as `agent.send` took them, masked), `text`
 being the user's own words and `received` what the agent will receive. `answering`, for the root,
 the asks answered from their card (`agent.answer`) whose answers it has not taken, each `{"question", "delivery"}`: they no
-longer wait for the user (`questions`, `needs_user`, the bell), and do again once `agent.unqueue` takes the delivery back; empty for
+longer wait for the user (`questions`, `needs_user`, its notification), and do again once `agent.unqueue` takes the delivery back; empty for
 a child, absent from a daemon of before. `extensions` is what the extensions active in its project say of it, each under its name
 (`docs/extensions.md`, "Data"), `{}` when none does: Specs' is `{"spec", "title", "status",
 "work"}`, the spec a session it started writes (`work` `writing`) or develops (`developing`).
@@ -3991,8 +3991,8 @@ marked read. The user's own list, read and unread, is the notification centre (`
 ### `notifications.list`
 
 `{"after"?, "limit"?, "unread"?, "cursor"?}`. The notification centre: one list of what the daemon tells the
-user, kept in its store, which every client reads and marks (the window's bell, the command line,
-and later the phone). `{"notifications": [...], "unread": {"needs_you", "new"}, "more"}`, oldest
+user, kept in its store, which every client reads and marks (the window, the command line,
+the phone). `{"notifications": [...], "unread": {"needs_you", "new"}, "more"}`, oldest
 first: of the `limit`, those that fit in one answer ("What one answer holds"), the first after
 `after`, else the newest, `more` saying that some were left out.
 A notification is:
@@ -4088,7 +4088,7 @@ by default); with it, the first `limit` numbered after it; `unread` leaves out t
 `{"ids": [...]}`, `{"session": "<root>"}` or `{"all": true}`: exactly one of the three. Marks those
 notifications read (what is read already keeps the time it was read) and answers `{"read": [ids]}`,
 the numbers that changed. The window marks a session's notifications read when the user opens the
-session or clicks a row; what arrives in the session already open stays unread, the window being
+session, and those a toast alone says once it said them; what arrives in the session already open stays unread, the window being
 perhaps open with nobody looking. Reading a request does not answer it: it stays `resolved:
 false` until it is decided. Every change is told by the event `notifications.changed`
 (`docs/events.md`), so that every client follows.
@@ -4256,7 +4256,7 @@ result:
   after ten minutes at rest, else `awake`. The one answer every client shows, and computes none; a
   client shows a face it knows for a name it does not. A bot of another machine has the one its
   machine says, one of 0.7.3 or before `thinking` too (busy now); `null` for one of a machine of
-  before 0.7, which says none: a client gives it by its state and what its bell counts of it. Given
+  before 0.7, which says none: a client gives it by its state and what waits of it. Given
   whatever its look; `bot.state` says each change of it, and `bot.reaction` what its face plays
   over it (`done`, which is no expression of a state, and `error`).
 - `unread_since`: when the newest message not seen came, whatever the expression (a bot that

@@ -2610,7 +2610,7 @@ user chose and wrote under it.
 **A message the user writes in the composer answers an ask only when they saw it** (#2219): the one
 whose card was in front of them as they sent it (docked and unfolded on the page they wrote from;
 `seen` of `agent.send`). The phone says the asks whose card is in sight the same way. Any other ask stays open, in the page
-and in the bell, and the agent reads it beside the message, once per prompt, as an `unanswered`
+and on its row, and the agent reads it beside the message, once per prompt, as an `unanswered`
 delivery: `Your question still waits (#33): the user's message does not answer it, and its answer
 comes apart: <question>`. When what was in front of the user is not known (the command line, an older
 window or phone, a machine that was off), it says so instead: `The user wrote this while your
@@ -2624,7 +2624,7 @@ agent gets, as the answer of each question, `Closed without an answer: go on wit
 
 A question a session asked the user is also answered by **a bot that passes on what the user told
 it**, when its message says so: `session_send {session, text, answers: <the question's number>}`, the
-number as `session_read` gives it. The question then leaves the page and the bell. Without
+number as `session_read` gives it. The question then leaves the page and its row. Without
 `answers` the message answers nothing, and what `session_send` answers says it: `Its question #33 to
 the user still waits`. `answers` is a bot's alone. For a question that waits no more, the words go all the same and
 the bot is told. On another machine it is the same: the bot is answered what that machine said, and

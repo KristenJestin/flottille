@@ -1344,7 +1344,7 @@ held, no child of its own that still runs), is reminded once (`reminder`); after
 A question waits for its answer from the call (`ask`) until the one asked writes to the agent: a
 child then waits on its parent, a led session on its pilot (`session_send`), any other root on the
 user, who sees it in
-`flottille status` and under the window's bell (`waiting_on_answer`, `docs/protocol.md`).
+`flottille status` and on its row of the window (`waiting_on_answer`, `docs/protocol.md`).
 
 ### A death
 
