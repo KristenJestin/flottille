@@ -1193,7 +1193,14 @@ each tab's CDP target id when the answer gives them, else its `t<N>` id (agent-b
 later, never given again by one Chrome), from the structured answer or its lines; the tabs of a
 Chrome seen ended (by the window's watch, or before an action) are forgotten, the next one giving
 its ids again, and a version whose tabs have no id, named by their place alone, has its tabs
-owned by no one. A browser started again on its page (a switch between shown and headless, by the
+owned by no one. A session whose socket does not accept at once (its daemon busy) is neither one
+that ended nor one that runs (#2606): it is looked at again, a fifth of a second at most. Still not
+told before an action, the tabs known are kept and the daemon goes first to the agent's own tab, or
+to a new one when it has none or that one is gone, then reads the tabs: that starts no Chrome the
+action would not, and the action is neither refused for it nor made in another's tab. Not told
+after an action, it is a look that failed (above). Not told as an agent ends, its tabs are closed
+once the socket answers, ten seconds later at most; past that they stay, which the daemon's log
+says. Playwright MCP's browser whose processes cannot be read keeps its tabs' agents too. A browser started again on its page (a switch between shown and headless, by the
 user or an agent, or a login, which may reopen at another address) gives each tab it reopens the
 agents of every tab it had; agent-browser's sessions of their own, which such a switch does not
 restart, keep theirs. When an agent ends or fails (`agent.ended`, `agent.failed`, each of a tree

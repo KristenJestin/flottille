@@ -14,6 +14,7 @@ pub mod command;
 pub mod commands;
 pub mod declared;
 pub mod detect;
+pub mod document;
 pub mod error;
 pub mod filters;
 pub mod finding;

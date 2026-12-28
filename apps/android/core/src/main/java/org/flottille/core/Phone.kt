@@ -72,7 +72,7 @@ data class Entry(
     val at: Long = 0,
     /** The memory an agent was given, as the list a `memory` delivery unfolds to in place of [text]. */
     val given: List<GivenLine> = emptyList(),
-    /** A message of the user that quotes: what they wrote, cut at its quotes, drawn in place of [text]. */
+    /** A message of the user that quotes or places its pictures: what they wrote, cut there, drawn in place of [text]. */
     val parts: List<Part> = emptyList(),
     /** For a `limit` entry, the wait at a usage limit it says ([Phone.limitSaid]). */
     val limit: LimitKept? = null,
@@ -86,10 +86,19 @@ data class Entry(
 data class LimitKept(val at: Long, val ended: Long? = null, val resumed: Boolean = false, val refused: Boolean = false, val sentence: String? = null)
 
 /**
- * A part of a message that quotes: its [words], or with a [number] the [quote] that stands there and
- * where it was written, the conversation of [agent] (empty when it is not said) and its entry's [seq].
+ * A part of a message that is cut: its [words], or with a [number] what stands there. That is a [quote]
+ * and where it was written, the conversation of [agent] (empty when it is not said) and its entry's
+ * [seq]; or one of the entry's images, [picture], and the [name] its sender gave it.
  */
-data class Part(val words: String, val number: Int = 0, val quote: String = "", val agent: String = "", val seq: Long = 0)
+data class Part(
+    val words: String,
+    val number: Int = 0,
+    val quote: String = "",
+    val agent: String = "",
+    val seq: Long = 0,
+    val picture: String = "",
+    val name: String = "",
+)
 
 /** One line of the memory given: [kind] is `part` (a heading), `memory` ([about]: its kind and its date) or `more`. */
 data class GivenLine(val kind: String, val text: String, val about: String = "")
