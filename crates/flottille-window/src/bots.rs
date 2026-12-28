@@ -18,7 +18,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollAnchor, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, WeakEntity, Window,
     div, img, px,
 };
@@ -2705,6 +2705,12 @@ pub struct BotSettings {
     form: Opened,
     /// The removal's confirmation is open.
     removing: bool,
+    /// The account chosen, `None` for the active one.
+    account: Option<String>,
+    /// The bot whose settings are asked for its account, and where it is in the dialog: it opens
+    /// there.
+    leads_to_account: Option<String>,
+    account_at: ScrollAnchor,
     /// The routines it owns, read from its machine once the dialog opened.
     routines: Vec<crate::routines::Routine>,
     routine_rows: Listing<()>,
@@ -2773,9 +2779,13 @@ impl BotSettings {
             gpui_design_system::follow_theme(&mut field, cx);
             field
         });
+        let maker = Maker::new();
         Self {
             _suggests: suggests(&role, cx),
-            maker: Maker::new(),
+            account: None,
+            leads_to_account: None,
+            account_at: ScrollAnchor::for_handle(maker.scroll.clone()),
+            maker,
             shell,
             bot: None,
             projects: Vec::new(),
@@ -2886,6 +2896,52 @@ impl BotSettings {
         cx.notify();
     }
 
+    /// The settings of `bot`, opened next, open on its account.
+    pub fn lead_to_account(&mut self, bot: &str) {
+        self.leads_to_account = Some(bot.to_owned());
+    }
+
+    /// Its account, beside its model: the active one, or one of its machine's, each with how much of
+    /// it is used. `None` while there is nothing to choose.
+    fn account_field(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let offered = self.bot.as_ref()?.accounts.clone();
+        let chosen = offered.iter().position(|one| one.name == self.account)?;
+        let detail = SharedString::from(offered[chosen].detail.clone());
+        let options = offered.iter().map(|one| {
+            let key = one.name.clone().unwrap_or_else(|| "active-one".to_owned());
+            SelectOption::new(key, one.title.clone()).line(one.detail.clone())
+        });
+        let this = cx.entity().downgrade();
+        let names: Vec<Option<String>> = offered.iter().map(|one| one.name.clone()).collect();
+        let select =
+            Select::new("bot-settings-account", options, chosen).on_choose(move |at, _, cx| {
+                let account = names[at].clone();
+                this.update(cx, |this, cx| {
+                    this.account = account;
+                    cx.notify();
+                })
+                .ok();
+            });
+        let ink = palette(cx).mute;
+        // How much of it is used: another account's fades in where it was.
+        let used = changing("bot-settings-account-detail", detail, move |said| {
+            div()
+                .id("bot-settings-account-used")
+                .reads(said.clone())
+                .text_size(px(12.))
+                .text_color(ink)
+                .child(said)
+                .test_support()
+                .into_any_element()
+        });
+        Some(
+            Field::new("bot-settings-account-field", "Account", select)
+                .trailing(used)
+                .hint("It goes on there at once, or once its turn ended.")
+                .into_any_element(),
+        )
+    }
+
     fn set_bot_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
         self.bot_model = model;
         cx.notify();
@@ -2964,6 +3020,20 @@ impl BotSettings {
         self.look = LookChoice::of_bot(&bot);
         self.stale_days = bot.stale_days;
         self.ceiling = bot.ceiling;
+        self.account = bot.account.clone();
+        let leads = self.leads_to_account.take();
+        if leads.as_ref() == Some(&bot.id) && !bot.accounts.is_empty() {
+            // Where it is is known once the dialog was drawn.
+            let (at, this) = (self.account_at.clone(), cx.entity().downgrade());
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    at.scroll_to(window, cx);
+                    window.on_next_frame(move |_, cx| {
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                });
+            });
+        }
         self.apart = bot.apart;
         self.scope_all = bot.scope.is_none();
         self.scope = bot.scope.clone().unwrap_or_default();
@@ -3049,6 +3119,9 @@ impl BotSettings {
         }
         if self.apart != bot.apart {
             changes.insert("apart".into(), self.apart.into());
+        }
+        if self.account != bot.account {
+            changes.insert("account".into(), json!(self.account));
         }
         // The scope, as a set: the order of its projects changes nothing.
         let scope = self.chosen_scope();
@@ -3403,7 +3476,7 @@ impl Render for BotSettings {
             )
             .into_any_element();
         // One under the other: side by side, a model's name would be cut.
-        let models = vec![
+        let mut models = vec![
             model_field(
                 "bot-settings-bot-model".into(),
                 "Model of the bot",
@@ -3429,6 +3502,9 @@ impl Render for BotSettings {
                 cx,
             ),
         ];
+        if let Some(account) = self.account_field(cx) {
+            models.insert(1, account);
+        }
         let sections_of = vec![
             section(
                 "bot-settings-name-look-section".into(),
@@ -3466,13 +3542,17 @@ impl Render for BotSettings {
                 vec![mode_radios("bot-settings", self.mode, Self::set_mode, cx)],
                 cx,
             ),
-            section(
-                "bot-settings-models-section".into(),
-                "Models",
-                "Left alone, each uses the provider's recommended model.",
-                models,
-                cx,
-            ),
+            div()
+                .id("bot-settings-models-line")
+                .anchor_scroll(Some(self.account_at.clone()))
+                .child(section(
+                    "bot-settings-models-section".into(),
+                    "Models",
+                    "Left alone, each uses the provider's recommended model.",
+                    models,
+                    cx,
+                ))
+                .into_any_element(),
             section(
                 "bot-settings-tasks-section".into(),
                 "Tasks",

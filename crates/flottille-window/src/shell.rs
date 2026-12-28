@@ -12167,6 +12167,13 @@ impl Shell {
         );
     }
 
+    /// Opens the settings of the bot `id` on its account: the bar of its usage limit leads there.
+    pub fn open_bot_account(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.bot_settings
+            .update(cx, |settings, _| settings.lead_to_account(id));
+        self.open_bot_settings(id, window, cx);
+    }
+
     /// Reads the notebook of the bot `id` on its machine, then shows it, read only.
     pub fn open_bot_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(bot) = self.snapshot.bot(id).cloned() else {

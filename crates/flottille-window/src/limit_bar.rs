@@ -94,6 +94,7 @@ pub struct LimitBar {
     session: String,
     /// Whom what came waits for: `it`, or the bot by its name.
     whom: String,
+    is_bot: bool,
     /// The composer's width, as last drawn.
     width: Rc<Cell<Pixels>>,
     wait: Option<Wait>,
@@ -108,8 +109,45 @@ pub struct LimitBar {
     /// What was last drawn, which folds away with the bar.
     last: Option<Line>,
     menu: Entity<Menu>,
+    /// The menu leads to the bot's account too.
+    offers_account: bool,
     spinner: Entity<StateIcon>,
     folding: Option<Task<()>>,
+}
+
+/// The menu of the bar: for a `bot` (its id, its name) that may run on another account, where it is
+/// chosen, then the setting of what happens at a reset.
+fn more(shell: WeakEntity<Shell>, bot: Option<(String, String)>, cx: &mut App) -> Entity<Menu> {
+    cx.new(|cx| {
+        let mut menu = Menu::new("limit-more", "More", cx);
+        if let Some((id, name)) = bot {
+            let shell = shell.clone();
+            menu = menu
+                .entry(
+                    "limit-account",
+                    format!("{name}'s settings"),
+                    Some(crate::glyphs::BOT),
+                    move |window, cx| {
+                        shell
+                            .update(cx, |shell, cx| shell.open_bot_account(&id, window, cx))
+                            .ok();
+                    },
+                )
+                .detail(format!("Another account for {name}"));
+        }
+        menu.entry(
+            "limit-settings",
+            "Usage limit settings",
+            Some(Icon::Settings),
+            move |window, cx| {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.open_settings_at(Reveal::Sessions, window, cx)
+                    })
+                    .ok();
+            },
+        )
+    })
 }
 
 impl LimitBar {
@@ -120,27 +158,14 @@ impl LimitBar {
         width: Rc<Cell<Pixels>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = shell.clone();
-        let menu = cx.new(|cx| {
-            Menu::new("limit-more", "More", cx).entry(
-                "limit-settings",
-                "Usage limit settings",
-                Some(Icon::Settings),
-                move |window, cx| {
-                    settings
-                        .update(cx, |shell, cx| {
-                            shell.open_settings_at(Reveal::Sessions, window, cx)
-                        })
-                        .ok();
-                },
-            )
-        });
+        let menu = more(shell.clone(), None, cx);
         let status = cx.new(|_| Status::new(AgentState::Running));
         Self {
             asks,
             shell,
             session,
             whom: "it".to_owned(),
+            is_bot: false,
             width,
             wait: None,
             kept: None,
@@ -150,6 +175,7 @@ impl LimitBar {
             asked: None,
             last: None,
             menu,
+            offers_account: false,
             spinner: cx.new(|cx| StateIcon::new(status, cx)),
             folding: None,
         }
@@ -158,6 +184,7 @@ impl LimitBar {
     /// It is a bot's: what came waits for it by its name.
     pub fn of_bot(&mut self, name: &str) {
         self.whom = name.to_owned();
+        self.is_bot = true;
     }
 
     /// What the tree says of the session: its wait, the limit it comes near, whether its turn runs.
@@ -185,8 +212,14 @@ impl LimitBar {
             }
             self.ran |= running;
         }
-        if wait.is_some() {
-            self.kept = wait.clone();
+        if let Some(wait) = &wait {
+            self.kept = Some(wait.clone());
+            let offers = self.is_bot && wait.other_accounts;
+            if offers != self.offers_account {
+                self.offers_account = offers;
+                let bot = offers.then(|| (self.session.clone(), self.whom.clone()));
+                self.menu = more(self.shell.clone(), bot, cx);
+            }
         }
         self.wait = wait;
         self.near = near;
