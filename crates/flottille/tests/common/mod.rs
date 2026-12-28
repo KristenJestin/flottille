@@ -1679,3 +1679,16 @@ pub fn open_rail_menu(cx: &mut gpui_kit::VisualTestContext) {
     });
     cx.update(|window, cx| window.right_click(row, cx));
 }
+
+/// Claude's words for a weekly limit, its reset some hours away whatever the hour of the test: one that
+/// passed less than an hour ago is read as over, never as tomorrow's.
+pub fn weekly_limit() -> String {
+    let paris = jiff::tz::TimeZone::get("Europe/Paris").unwrap();
+    let hour = jiff::Timestamp::now().to_zoned(paris).hour();
+    let resets = if (10..16).contains(&hour) {
+        "9pm"
+    } else {
+        "1pm"
+    };
+    format!("You've hit your weekly limit · resets {resets} (Europe/Paris)")
+}

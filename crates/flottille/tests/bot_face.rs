@@ -32,7 +32,7 @@ fn user() -> User {
             failure("service", "The service is overloaded.")]},
         {"when": "spend", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
-            failure("limit", "You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
+            failure("limit", &common::weekly_limit())]},
         // Its words say no reset: the windows of its account do.
         {"when": "drain", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "On it."}}},
