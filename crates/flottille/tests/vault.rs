@@ -410,9 +410,12 @@ fn lock_the_keyring(user: &User, unlock: Option<&str>) -> std::path::PathBuf {
 }
 
 /// What a locked keyring answers (#2621): what the thing is, that it is locked, what to do.
-const LOCKED_WORDS: &str = "your computer's password store is locked. To unlock it, ask the user \
-    to open Flottille's window, go to Settings, then Vault, and save an entry there: saving asks \
-    for the store's password. Then try again";
+const LOCKED_WORDS: &str = "your computer's password store is locked: open Flottille's window, \
+    Settings, Vault, and save an entry there, which asks for the store's password; then try again";
+
+/// What the window's own save says when its prompt was dismissed.
+const STILL_LOCKED_WORDS: &str =
+    "Your computer's password store is still locked. Save again and give its password.";
 
 /// How many times the keyring was asked to unlock, as its file counts them.
 fn unlocks_asked(keyring: &Path) -> i64 {
@@ -435,7 +438,7 @@ fn a_save_to_a_locked_keyring_says_the_locked_sentence_not_the_dbus_error() {
         )
         .unwrap_err();
     assert_eq!(code, "unavailable");
-    assert_eq!(message, LOCKED_WORDS);
+    assert_eq!(message, STILL_LOCKED_WORDS);
     assert_eq!(unlocks_asked(&keyring), 1, "the user was asked once");
     assert!(listed_names(&user).is_empty(), "nothing is stored");
 }
@@ -470,6 +473,26 @@ fn a_locked_keyring_says_what_to_do() {
     ] {
         assert!(!message.contains(never), "{never}: {message}");
     }
+    assert!(
+        !message.contains("ask the user"),
+        "said to nobody in particular: {message}"
+    );
+}
+
+/// #2621: the user in the window's own dialog is not told to open the window.
+#[test]
+fn a_dismissed_save_from_the_window_says_it_is_still_locked() {
+    let user = User::new();
+    lock_the_keyring(&user, None);
+
+    let (_, message) = user
+        .call(
+            "vault.set",
+            json!({"name": "jira", "secret": SECRET, "unlock": true}),
+        )
+        .unwrap_err();
+    assert_eq!(message, STILL_LOCKED_WORDS);
+    assert!(!message.contains("window"), "{message}");
 }
 
 /// #2621: `vault list` says once, above the entries, that their secrets cannot be read now and

@@ -110,12 +110,21 @@ pub enum Keyring {
     },
 }
 
-/// What a locked keyring answers: nothing waits for the user to unlock it. For a user who does
-/// not know what a keyring is, passed on by a bot: what it is, that it is locked, and the way
-/// that works on any desktop (a save from the window asks for the password, `Keyring::unlock`).
-pub const LOCKED: &str = "your computer's password store is locked. To unlock it, ask the user \
-                          to open Flottille's window, go to Settings, then Vault, and save an \
-                          entry there: saving asks for the store's password. Then try again";
+/// What a locked keyring answers: nothing waits for the user to unlock it. For whoever reads it,
+/// an agent or the command line, who may not know what a keyring is: what it is, that it is
+/// locked, and the way that works on any desktop (a save from the window asks for the password,
+/// `Keyring::unlock`).
+pub const LOCKED: &str = "your computer's password store is locked: open Flottille's window, \
+                          Settings, Vault, and save an entry there, which asks for the store's \
+                          password; then try again";
+
+/// What the window's own save says when its prompt was dismissed (`unlock: true`): its user is
+/// already in the window.
+pub const STILL_LOCKED: &str =
+    "Your computer's password store is still locked. Save again and give its password.";
+
+/// What a keyring that does not answer within `SECRET_WAIT` says, whatever it was asked.
+pub const NO_ANSWER: &str = "your computer's password store did not answer in time";
 
 impl Keyring {
     /// The keyring the configuration chooses: the system's unless the tests' file says otherwise.
@@ -227,9 +236,7 @@ impl Keyring {
         };
         tokio::time::timeout(SECRET_WAIT, looked)
             .await
-            .unwrap_or_else(|_| {
-                Some("your computer's password store did not answer in time".into())
-            })
+            .unwrap_or_else(|_| Some(NO_ANSWER.into()))
     }
 
     /// The secret of `name`, or `LOCKED` at once: a locked item is never read, which would ask
@@ -1015,7 +1022,11 @@ async fn set(
             }
             stored => stored,
         }
-        .map_err(unavailable)?;
+        // The user in front of the window's save is not told to open the window.
+        .map_err(|why| match asked.unlock && why == LOCKED {
+            true => unavailable(STILL_LOCKED.to_owned()),
+            false => unavailable(why),
+        })?;
     } else if let Some(new) = &renaming {
         // The item moves under its new name: on the system's keyring its label and attributes
         // are rewritten, its secret never read.
@@ -2149,7 +2160,7 @@ pub async fn secret(
 pub async fn holds_secret(daemon: &Daemon, name: &str) -> Result<bool, String> {
     tokio::time::timeout(SECRET_WAIT, daemon.vault.read(name))
         .await
-        .map_err(|_| format!("the keyring did not answer in time: {LOCKED}"))?
+        .map_err(|_| NO_ANSWER.to_owned())?
         .map(|secret| secret.is_some_and(|secret| !secret.is_empty()))
 }
 
@@ -2176,7 +2187,7 @@ pub async fn every_project_s(
     }
     tokio::time::timeout(SECRET_WAIT, daemon.vault.read(name))
         .await
-        .map_err(|_| format!("the keyring did not answer in time: {LOCKED}"))??
+        .map_err(|_| NO_ANSWER.to_owned())??
         .ok_or_else(|| format!("the keyring no longer holds the secret of {name}"))
         .inspect(|secret| secrets::add_vault_value(secret))
 }
@@ -2198,7 +2209,7 @@ async fn given(
     entry.usable_for(bound)?;
     let secret = tokio::time::timeout(SECRET_WAIT, keyring.read(name))
         .await
-        .map_err(|_| format!("the keyring did not answer in time: {LOCKED}"))??
+        .map_err(|_| NO_ANSWER.to_owned())??
         .ok_or_else(|| format!("the keyring no longer holds the secret of {name}"))?;
     // Masked at the moment of use: a login the edit could not mask (a locked keyring, an edit at
     // the same time as another) is masked before the tool writes anything.

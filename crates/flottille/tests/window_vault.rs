@@ -1501,9 +1501,7 @@ fn the_dialog_keeps_its_fields_after_the_refusal(cx: &mut TestAppContext) {
     assert_eq!(
         section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
         Some(
-            "your computer's password store is locked. To unlock it, ask the user to open \
-             Flottille's window, go to Settings, then Vault, and save an entry there: saving \
-             asks for the store's password. Then try again"
+            "Your computer's password store is still locked. Save again and give its password."
                 .to_owned()
         )
     );
