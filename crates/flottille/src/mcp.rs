@@ -349,15 +349,14 @@ const SERVED: [Definition; 45] = [
         name: "forge",
         title: "Pull requests",
         description: "PRs and CI via the user's gh/bkt (no forge sign-in here: never run them). \
-            list, show (review state; detail full: texts, threads), checks, people (who can \
-            review), pipelines, runs, run_view, run_logs read. Others are judged, answered at \
-            once, the result maybe later: create (push the branch first; fill the project's pull \
-            request template in body), edit (body replaces the description), merge (squash by \
-            default; refused with no check, failing checks or changes asked for, unless waive \
-            (the user's words)), review (approve, request_changes wait for the user in every \
-            mode), rerun (failed jobs), close (comment first)… subscribe, unsubscribe and \
-            follow_run pass. Subscribed, events wake you till merge/close. {\"action\": \
-            \"create\", \"repository\": \"api\", \"title\": \"fix\", \"body\": \"...\"}",
+            list, show, checks, people (who can review), pipelines, runs, run_view, run_logs \
+            read. Others are judged, answered at once, the result maybe later: create (push the \
+            branch first; fill the project's pull request template in body), edit (body replaces \
+            the description), merge (refused with no check, failing checks or changes asked for, \
+            unless waive), review (approve, request_changes wait for the user in every mode), \
+            rerun, close (comment first)… subscribe, unsubscribe and follow_run pass. Subscribed, \
+            events wake you till merge/close. {\"action\": \"create\", \"repository\": \"api\", \
+            \"title\": \"fix\"}",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -371,15 +370,15 @@ const SERVED: [Definition; 45] = [
                 "state": {"type": "string", "enum": ["open", "closed", "merged", "all"]},
                 "branch": {"type": "string", "description": "list: its source branch. pipelines, runs, run: the branch to read or run on; left out, your workspace's, in main the project folder's, which a run says; with a pull request of your own in main, name its branch."},
                 "author": {"type": "string", "description": "list: whose pull requests, as the forge names them."},
-                "since": {"type": "string", "description": "list: those merged from this day on (2026-12-14), read on the forge."},
+                "since": {"type": "string", "description": "list: those merged from this day on (2026-12-14)."},
                 "until": {"type": "string", "description": "list: those merged up to this day, included."},
                 "detail": {"type": "string", "enum": ["short", "full"], "description": "show: full adds the comments, with their ids, and a Jira work item's custom fields (name, id, value)."},
                 "fresh": {"type": "boolean", "description": "list: read the forge now, for a pull request just opened; the last round's list otherwise. show: read the pull request again; one read in the last 30 s is given again otherwise (detail full and checks always read)."},
-                "title": {"type": "string", "description": "create, edit: the pull request's title. create needs the branch pushed first (git push -u origin <branch>)."},
-                "body": {"type": "string", "description": "create, edit: description (edit: empty empties it; leave it out to keep it); comment: the comment. reply: the reply. review: its words. Adapted to the forge's Markdown. create without it takes the project's pull request template when it has one (project settings shows it): fill the template in body rather than replace it."},
+                "title": {"type": "string", "description": "create, edit: the pull request's title."},
+                "body": {"type": "string", "description": "create, edit: description (edit: empty empties it; leave it out to keep it); comment: the comment. reply: the reply. review: its words. create without it takes the project's pull request template when it has one (project settings shows it): fill the template in body."},
                 "draft": {"type": "boolean", "description": "create: open as a draft. edit: false marks it ready for review, true makes it a draft again."},
-                "reviewers": {"type": "array", "items": {"type": "string"}, "description": "create: reviewers asked when it is opened, on GitHub and Bitbucket alike (no edit afterwards), besides the project's; each by display name, nickname, account id or e-mail; people finds them. edit takes reviewers_add."},
-                "query": {"type": "string", "description": "people: lists who can be named a reviewer (a display name, nickname or e-mail does for reviewers); these words narrow it."},
+                "reviewers": {"type": "array", "items": {"type": "string"}, "description": "create: reviewers asked when it is opened (no edit afterwards), besides the project's; each by display name, nickname, account id or e-mail; people finds them. edit takes reviewers_add."},
+                "query": {"type": "string", "description": "people: lists who can be named a reviewer; these words narrow it."},
                 "labels": {"type": "array", "items": {"type": "string"}, "description": "create: labels (GitHub only)."},
                 "delete_branch_on_merge": {"type": "boolean", "description": "create: delete the source branch when it is merged."},
                 "subscribe": {"type": "boolean", "description": "create: false opens it without its automatic subscription."},
