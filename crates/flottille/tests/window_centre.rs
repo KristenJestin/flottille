@@ -184,9 +184,7 @@ fn at_the_window(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn an_incident_is_said_in_a_toast_that_opens_its_page_and_leaves_once_it_is_over(
-    cx: &mut TestAppContext,
-) {
+fn an_incident_is_said_in_a_toast_that_stays_and_leaves_once_it_is_over(cx: &mut TestAppContext) {
     use common::status_pages::{KEEP, Page, StatusPages, incident, jira_project};
     let pages = StatusPages::start(Page::Incidents(json!([incident(
         "inc1",
@@ -201,7 +199,6 @@ fn an_incident_is_said_in_a_toast_that_opens_its_page_and_leaves_once_it_is_over
     let (url, authorization) = common::mcp::server_of(&user, opened);
     let mcp = common::mcp::Mcp::initialize(&url, &authorization);
     let (shell, cx) = window(&user, cx);
-    let opener = recording_opener(&shell, cx);
     at_the_window(&shell, cx);
 
     mcp.call("tickets", json!({"action": "show", "ticket": "ABC-9"}));
@@ -231,7 +228,6 @@ fn an_incident_is_said_in_a_toast_that_opens_its_page_and_leaves_once_it_is_over
     until(&shell, cx, "the toast leaves with the incident", |cx| {
         toasts(&shell, cx).is_empty()
     });
-    assert!(opener.lock().unwrap().is_empty(), "nothing opens by itself");
 }
 
 /// A notification of the daemon's store, written before the window reads it.
@@ -317,6 +313,27 @@ fn what_nothing_else_in_the_window_says_is_said_in_a_toast_that_stays(cx: &mut T
     });
     settle(cx);
     assert_eq!(toasts(&shell, cx).len(), said.len(), "once each");
+}
+
+#[gpui_kit::test]
+fn the_button_of_an_incident_s_toast_opens_its_status_page(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user);
+    kept(&user, "incident", None, "one", now_ms());
+    let (shell, cx) = window(&user, cx);
+    let opened = recording_opener(&shell, cx);
+    at_the_window(&shell, cx);
+    until(&shell, cx, "the toast", |cx| has("toast-1-action", cx));
+    settle(cx);
+    assert!(opened.lock().unwrap().is_empty(), "nothing opens by itself");
+
+    cx.update(|window, cx| window.click("toast-1-action", cx));
+    settle(cx);
+
+    assert_eq!(
+        opened.lock().unwrap().clone(),
+        [std::path::PathBuf::from("https://status.example/one")]
+    );
 }
 
 #[gpui_kit::test]
