@@ -1,7 +1,7 @@
 //! The memory's tab of Settings (`docs/memory.md`, "In the window", #1906), on GPUI's test
 //! platform in front of a real daemon in temporary folders, its providers the fake ones: the
 //! switch, what a session is given, how long it is kept, the memory writer's model and the notes
-//! waiting with File now, the types (New type, Edit, Retire) and the global entries. No window
+//! waiting with File now, the types (New type, Edit, Retire) and the line of what the global memory left. No window
 //! opens on a screen, no real agent runs.
 
 use crate::common;
@@ -166,12 +166,13 @@ fn the_memory_is_a_tab_of_settings_after_features(cx: &mut TestAppContext) {
         "memory-keep",
         "memory-writer",
         "memory-types",
-        "memory-global",
     ] {
         until(&shell, cx, &format!("the section {section} shows"), |cx| {
             present(cx, &format!("{section}-title"))
         });
     }
+    // Nothing is left of the global memory here: nothing says so.
+    assert!(!present(cx, "memory-left"));
 }
 
 #[gpui_kit::test]
@@ -421,57 +422,27 @@ fn a_type_s_menu_stays_open_when_the_types_are_read_again(cx: &mut TestAppContex
     assert!(said(cx).is_some_and(|said| said.ends_with("Kept short.")));
 }
 
+/// What the global memory (removed, #2629) left is one line that says how to take it out, there
+/// only while the machine holds some.
 #[gpui_kit::test]
-fn the_global_entries_are_listed_in_the_memory_tab(cx: &mut TestAppContext) {
+fn the_entries_left_by_the_global_memory_are_one_line_while_there_are_some(
+    cx: &mut TestAppContext,
+) {
     let user = user();
-    user.call(
-        "memory.write",
-        json!({"scope": "global", "type": "memo",
-            "title": "Commits are squashed at the merge, never by hand"}),
-    )
-    .unwrap();
+    user.left_global("G-7Q2MXK4D", "Answers are short");
+    user.left_global("G-AAAAAAAA", "Commits are squashed at the merge");
     let (shell, cx) = memory_tab(&user, cx);
-    let id = user.call("memory.list", json!({})).unwrap()["entries"][0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    shows(
-        &shell,
-        cx,
-        &format!("memory-global-{id}"),
-        "Commits are squashed at the merge",
-    );
-    shows(&shell, cx, "memory-global-count", "1");
-    // One written now comes into the list, unfolding.
-    user.call(
-        "memory.write",
-        json!({"scope": "global", "type": "memo", "title": "Answers are short"}),
-    )
-    .unwrap();
-    shows(&shell, cx, "memory-global-count", "2");
-}
-
-#[gpui_kit::test]
-fn a_global_entry_says_whether_the_hub_has_it(cx: &mut TestAppContext) {
-    use crate::remote::{Machine, TestHub, set_up};
-    let user = user();
-    let config = user.path("config/flottille");
-    std::fs::create_dir_all(&config).unwrap();
-    let pc = Machine::of(user);
-    let id = pc
-        .user
-        .call(
-            "memory.write",
-            json!({"scope": "global", "type": "memo", "title": "Answers are short"}),
-        )
-        .unwrap()["entry"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let hub = TestHub::new();
-    set_up(&hub, &pc);
-    let (shell, cx) = memory_tab(&pc.user, cx);
-    shows(&shell, cx, &format!("memory-global-{id}-hub"), "In the hub");
+    shows(&shell, cx, "memory-left", "2 entries");
+    shows(&shell, cx, "memory-left", "flottille memory list");
+    user.call("memory.remove", json!({"id": "G-7Q2MXK4D"}))
+        .unwrap();
+    shows(&shell, cx, "memory-left", "1 entry");
+    user.call("memory.remove", json!({"id": "G-AAAAAAAA"}))
+        .unwrap();
+    until(&shell, cx, "the line folds away", |cx| {
+        settle(cx);
+        !present(cx, "memory-left")
+    });
 }
 
 /// One frame of the window, with nothing the daemon said taken in.
@@ -496,7 +467,6 @@ fn the_tab_s_cards_wait_as_skeletons_until_the_daemon_answers(cx: &mut TestAppCo
         "memory-given-card-skeleton",
         "memory-keep-card-skeleton",
         "memory-writer-card-skeleton",
-        "memory-global-skeleton",
     ] {
         assert!(present(cx, skeleton), "{skeleton} while it waits");
     }
@@ -505,7 +475,7 @@ fn the_tab_s_cards_wait_as_skeletons_until_the_daemon_answers(cx: &mut TestAppCo
     shows(&shell, cx, "memory-keep-recorded", "365 days");
     until(&shell, cx, "the skeletons go", |cx| {
         settle(cx);
-        !present(cx, "memory-keep-card-skeleton") && !present(cx, "memory-global-skeleton")
+        !present(cx, "memory-keep-card-skeleton")
     });
 }
 
@@ -557,34 +527,6 @@ fn the_reason_notes_wait_unfolds_and_folds_away(cx: &mut TestAppContext) {
         settle(cx);
         !present(cx, "memory-notes-why")
     });
-}
-
-#[gpui_kit::test]
-fn the_global_entries_show_more_than_a_page(cx: &mut TestAppContext) {
-    let user = user();
-    let page = flottille_window::memory::tab::PAGE;
-    for n in 0..page + 3 {
-        user.call(
-            "memory.write",
-            json!({"scope": "global", "type": "memo", "title": format!("Global memo {n}")}),
-        )
-        .unwrap();
-    }
-    let (shell, cx) = memory_tab(&user, cx);
-    let read = |cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .settings_page()
-                .map_or(0, |page| page.read(cx).memory().read(cx).global_len())
-        })
-    };
-    until(&shell, cx, "the first page", |cx| read(cx) == page);
-    shows(&shell, cx, "memory-global-count", &(page + 3).to_string());
-    cx.simulate_resize(size(px(1280.), px(12000.)));
-    settle(cx);
-    click(&shell, cx, "memory-global-more");
-    until(&shell, cx, "the next page", |cx| read(cx) == page + 3);
 }
 
 #[gpui_kit::test]

@@ -10,29 +10,13 @@ use serde_json::{Value, json};
 
 use super::memory::{add_sources, entry_of, link, number_of};
 use super::{Store, append_event, now_ms};
-use crate::memory::{Edit, Entry, UserWritten, global_id};
+use crate::memory::{Edit, Entry, UserWritten};
 use crate::protocol::Event;
 use crate::{Error, Result};
 
 const DAY: u64 = 24 * 3_600_000;
 /// How a recorded entry's author is stored.
 const FLOTTILLE: &str = "\"flottille\"";
-
-/// A global id no entry has, nor had before a move.
-pub(super) fn fresh_global_id(connection: &Connection) -> Result<String> {
-    loop {
-        let id = global_id()?;
-        let taken: bool = connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM memory_entries WHERE id = ?1) \
-             OR EXISTS (SELECT 1 FROM memory_moved WHERE old = ?1)",
-            [&id],
-            |row| row.get(0),
-        )?;
-        if !taken {
-            return Ok(id);
-        }
-    }
-}
 
 /// The entry `id`, refused when there is none.
 fn existing(connection: &Connection, id: &str) -> Result<(i64, Entry)> {
@@ -50,30 +34,6 @@ fn not_recorded(entry: &Entry, what: &str) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-/// Why a global entry holding these texts is refused, if it is: the clean check, run in the
-/// transaction that writes.
-pub type Clean<'a> = &'a dyn Fn(&[&str]) -> Option<String>;
-
-/// The texts of an entry the clean check reads: its title, body and fields.
-fn texts_of<'a>(title: &'a str, body: &'a str, fields: &'a Value) -> Vec<&'a str> {
-    let mut texts = vec![title, body];
-    texts.extend(
-        fields
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(_, v)| v.as_str()),
-    );
-    texts
-}
-
-fn clean(check: Clean, texts: &[&str]) -> Result<()> {
-    match check(texts) {
-        Some(why) => Err(Error::Refused(why)),
-        None => Ok(()),
-    }
 }
 
 /// The entries `n` replaces, read before its `replaces` links go.
@@ -118,17 +78,16 @@ fn type_json(row: &rusqlite::Row) -> rusqlite::Result<Value> {
         "name": row.get::<_, String>(0)?,
         "when": row.get::<_, String>(1)?,
         "writers": row.get::<_, String>(2)?,
-        "scopes": row.get::<_, String>(3)?,
-        "fields": serde_json::from_str::<Value>(&row.get::<_, String>(4)?).unwrap_or(Value::Null),
-        "by": row.get::<_, String>(5)?,
-        "retired": row.get::<_, bool>(6)?,
+        "fields": serde_json::from_str::<Value>(&row.get::<_, String>(3)?).unwrap_or(Value::Null),
+        "by": row.get::<_, String>(4)?,
+        "retired": row.get::<_, bool>(5)?,
     }))
 }
 
 fn type_named(connection: &Connection, name: &str) -> Result<Option<Value>> {
     Ok(connection
         .query_row(
-            "SELECT name, use_when, writers, scopes, fields, made_by, retired FROM memory_types \
+            "SELECT name, use_when, writers, fields, made_by, retired FROM memory_types \
              WHERE name = ?1",
             [name],
             type_json,
@@ -142,17 +101,11 @@ impl Store {
     pub fn user_write_memory(&mut self, written: &UserWritten) -> Result<(Entry, Vec<Event>)> {
         let transaction = self.connection.transaction()?;
         let now = now_ms();
-        let local = written.project.is_some() || written.bot.is_some();
-        let id = match local {
-            true => "M-new".to_owned(),
-            false => fresh_global_id(&transaction)?,
-        };
         let n: i64 = transaction.query_row(
             "INSERT INTO memory_entries (id, project, type, at, written_at, updated_at, by, \
              title, body, fields, bot) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, '\"user\"', ?6, ?7, ?8, ?9) RETURNING n",
+             VALUES ('M-new', ?1, ?2, ?3, ?4, ?4, '\"user\"', ?5, ?6, ?7, ?8) RETURNING n",
             params![
-                id,
                 written.project,
                 written.kind,
                 written.at,
@@ -164,9 +117,7 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        if local {
-            transaction.execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
-        }
+        transaction.execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
         add_sources(&transaction, n, &written.sources)?;
         let mut events = Vec::new();
         let entry = entry_of(&transaction, n)?;
@@ -195,21 +146,10 @@ impl Store {
     /// The user's edit of the entry `id`: the text it had kept as a revision, the entry marked
     /// `corrected`, which the memory writer no longer updates. With its `memory.changed`
     /// `edited`.
-    /// A global entry's new text passes `check` first.
-    pub fn edit_memory(&mut self, id: &str, edit: &Edit, check: Clean) -> Result<(Entry, Event)> {
+    pub fn edit_memory(&mut self, id: &str, edit: &Edit) -> Result<(Entry, Event)> {
         let transaction = self.connection.transaction()?;
         let (n, before) = existing(&transaction, id)?;
         not_recorded(&before, "edited")?;
-        if before.global() {
-            clean(
-                check,
-                &texts_of(
-                    edit.title.as_ref().unwrap_or(&before.title),
-                    edit.body.as_ref().unwrap_or(&before.body),
-                    edit.fields.as_ref().unwrap_or(&before.fields),
-                ),
-            )?;
-        }
         // `edited`: the user replaced this text, which the digest reads (`memory_rewritten`).
         transaction.execute(
             "INSERT INTO memory_revisions (entry, at, by, title, body, fields) \
@@ -243,39 +183,23 @@ impl Store {
         Ok((entry, event))
     }
 
-    /// Moves the entry `id` to `project`, or to the global scope (`None`), where it passes
-    /// `check` first. It leaves what was its old place's: its sources, files, commits, links and
-    /// revisions, and of each note all but its agent's role and time; an entry it replaced that
-    /// nothing else replaces is current again. To the other scope it takes a new id, and the old
-    /// one leads to it (`memory_moved_to`). With its `memory.changed` `moved`, `to` its id now.
+    /// Moves the entry `id` to `project`, or to `bot`'s own memory. It leaves what was its old
+    /// place's: its sources, files, commits, links and revisions, and of each note all but its
+    /// agent's role and time; an entry it replaced that nothing else replaces is current again. One
+    /// left from the global memory takes a new id, and the old one leads to it (`memory_moved_to`).
+    /// With its `memory.changed` `moved`, `to` its id now.
     pub fn move_memory(
         &mut self,
         id: &str,
         project: Option<&str>,
         bot: Option<&str>,
-        check: Clean,
     ) -> Result<(Entry, Vec<Event>)> {
         let transaction = self.connection.transaction()?;
         let (n, before) = existing(&transaction, id)?;
         not_recorded(&before, "moved")?;
-        if project.is_none() && bot.is_none() {
-            clean(
-                check,
-                &texts_of(&before.title, &before.body, &before.fields),
-            )?;
-        }
         let olds = replaced_by(&transaction, n)?;
-        // A project's entry and a bot's are `M-<n>`, a global one `G-…`.
-        let numbered =
-            |project: Option<&str>, bot: Option<&str>| project.is_some() || bot.is_some();
-        let new_id = match (
-            numbered(before.project.as_deref(), before.bot.as_deref()),
-            numbered(project, bot),
-        ) {
-            (_, false) => fresh_global_id(&transaction)?,
-            (false, true) => format!("M-{n}"),
-            (true, true) => before.id.clone(),
-        };
+        // One left from the global memory was `G-…`.
+        let new_id = format!("M-{n}");
         if new_id != before.id {
             transaction.execute(
                 "INSERT OR REPLACE INTO memory_moved (old, entry) VALUES (?1, ?2)",
@@ -295,7 +219,7 @@ impl Store {
         )?;
         {
             // Another place reads nothing of the old one: of each note, its agent's role and its
-            // time, as the writer's own global entries keep; the texts it had were the place's.
+            // time; the texts it had were the place's.
             let noted_by: Vec<Value> = before
                 .noted_by
                 .as_array()
@@ -372,15 +296,6 @@ impl Store {
         Ok((entry, Some(event)))
     }
 
-    /// How many entries of the type `name` there are of a project, and global.
-    pub fn memory_type_entries(&self, name: &str) -> Result<(u64, u64)> {
-        Ok(self.connection.query_row(
-            "SELECT count(project), count(*) - count(project) FROM memory_entries WHERE type = ?1",
-            [name],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?)
-    }
-
     /// The projects that have entries.
     pub fn memory_projects(&self) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare(
@@ -402,24 +317,23 @@ impl Store {
         name: &str,
         when: &str,
         writers: &str,
-        scopes: &str,
         fields: &Value,
     ) -> Result<(Value, Event)> {
         let transaction = self.connection.transaction()?;
         let change = match type_named(&transaction, name)? {
             Some(_) => {
                 transaction.execute(
-                    "UPDATE memory_types SET use_when = ?2, writers = ?3, scopes = ?4, \
-                     fields = ?5 WHERE name = ?1",
-                    params![name, when, writers, scopes, fields.to_string()],
+                    "UPDATE memory_types SET use_when = ?2, writers = ?3, fields = ?4 \
+                     WHERE name = ?1",
+                    params![name, when, writers, fields.to_string()],
                 )?;
                 "edited"
             }
             None => {
                 transaction.execute(
                     "INSERT INTO memory_types (name, use_when, writers, scopes, fields, made_by) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'user')",
-                    params![name, when, writers, scopes, fields.to_string()],
+                     VALUES (?1, ?2, ?3, 'both', ?4, 'user')",
+                    params![name, when, writers, fields.to_string()],
                 )?;
                 "added"
             }
@@ -461,7 +375,8 @@ impl Store {
     /// oldest written, never a pinned one, one another entry links to, nor one that replaces
     /// another. Each bot's own memory (`docs/memory.md`, "A bot's memory") is bounded so too, by
     /// the same days, above `BOT_ENTRIES` entries of a bot. One `memory.cut` per project or bot
-    /// that lost any, saying how many went and why. The global entries are the hub's to bound.
+    /// that lost any, saying how many went and why. Those left from the global memory
+    /// are never cut.
     pub fn cut_memory(
         &mut self,
         projects: &[String],
@@ -542,8 +457,7 @@ impl Store {
     }
 }
 
-/// The entries a bot's own memory keeps at most, as the hub keeps of the global ones
-/// (`docs/memory.md`, "On disk").
+/// The entries a bot's own memory keeps at most (`docs/memory.md`, "On disk").
 pub const BOT_ENTRIES: u64 = 1_000;
 
 /// Whose entries they are: a project's, or a bot's own (`None`, the bot's id).
@@ -556,7 +470,7 @@ fn owner(row: &rusqlite::Row) -> rusqlite::Result<Owner> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::Source;
+    use crate::memory::{Filter, Source};
 
     fn memo(project: Option<&str>, title: &str) -> UserWritten {
         UserWritten {
@@ -570,26 +484,63 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_move_to_the_other_scope_and_back_leads_every_old_id_to_the_entry() {
-        let mut store = Store::open_in_memory().unwrap();
-        let (entry, _) = store.user_write_memory(&memo(Some("web"), "x")).unwrap();
-        let pass = |_: &[&str]| None;
-        let (global, events) = store.move_memory(&entry.id, None, None, &pass).unwrap();
-        assert!(global.id.starts_with("G-"));
-        assert_eq!(global.sources, []);
-        assert_eq!(events[0].data["to"], json!(global.id));
-        let (back, _) = store
-            .move_memory(&global.id, Some("api"), None, &pass)
+    /// An entry left from the global memory (removed, #2629), as a release that had it wrote it.
+    fn left(store: &Store, id: &str, kind: &str) {
+        store
+            .connection
+            .execute(
+                "INSERT INTO memory_entries (id, type, at, written_at, updated_at, by, title) \
+                 VALUES (?1, ?2, 1000, 1000, 1000, '\"user\"', 'Squash at the merge')",
+                [id, kind],
+            )
             .unwrap();
-        assert_eq!(back.id, entry.id, "its project id is its number again");
+    }
+
+    #[test]
+    fn an_entry_of_the_global_memory_is_listed_alone_and_moves_out_for_good() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO memory_types (name, use_when, writers, scopes, made_by) \
+                 VALUES ('habit', 'A habit of the user''s.', 'agents', 'global', 'writer')",
+                [],
+            )
+            .unwrap();
+        left(&store, "G-7Q2MXK4D", "habit");
+        let (own, _) = store.user_write_memory(&memo(Some("web"), "x")).unwrap();
+        let ids = |store: &Store, filter: &Filter| -> Vec<String> {
+            let (entries, _) = store.memory_entries(filter).unwrap();
+            entries.into_iter().map(|entry| entry.id).collect()
+        };
+        let of_web = Filter {
+            project: Some("web".into()),
+            ..Filter::default()
+        };
+        let of_a_bot = Filter {
+            bot: Some("bot-1".into()),
+            ..of_web.clone()
+        };
+        assert_eq!(ids(&store, &of_web), [own.id.as_str()]);
+        assert_eq!(ids(&store, &of_a_bot), [own.id.as_str()]);
+        assert_eq!(ids(&store, &Filter::default()), ["G-7Q2MXK4D"]);
+        // The cut never takes it.
+        store.cut_memory(&["web".into()], 1, Some(1), 100).unwrap();
+        assert_eq!(ids(&store, &Filter::default()), ["G-7Q2MXK4D"]);
+
+        let (moved, events) = store.move_memory("G-7Q2MXK4D", Some("api"), None).unwrap();
+
+        assert_eq!(moved.id, format!("M-{}", moved.n));
+        assert_eq!(events[0].data["to"], json!(moved.id));
+        assert!(ids(&store, &Filter::default()).is_empty());
         assert_eq!(
-            store.memory_moved_to(&global.id).unwrap(),
-            Some(back.id.clone())
+            store.memory_moved_to("G-7Q2MXK4D").unwrap(),
+            Some(moved.id.clone())
         );
-        assert_eq!(store.memory_moved_to(&entry.id).unwrap(), None);
-        store.remove_memory(&back.id).unwrap();
-        assert_eq!(store.memory_moved_to(&global.id).unwrap(), None);
+        let (again, _) = store.move_memory(&moved.id, Some("web"), None).unwrap();
+        assert_eq!(again.id, moved.id, "a project's entry keeps its number");
+        store.remove_memory(&again.id).unwrap();
+        assert_eq!(store.memory_moved_to("G-7Q2MXK4D").unwrap(), None);
     }
 
     #[test]
@@ -606,9 +557,7 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-        let refused = store
-            .edit_memory(&entry.id, &Edit::default(), &|_: &[&str]| None)
-            .unwrap_err();
+        let refused = store.edit_memory(&entry.id, &Edit::default()).unwrap_err();
         assert!(refused.to_string().contains("recorded"), "{refused}");
     }
 }

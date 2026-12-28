@@ -83,8 +83,7 @@ static RUNS: Mutex<Option<HashMap<String, Run>>> = Mutex::new(None);
 /// What one run has done so far.
 struct Run {
     project: String,
-    /// The bot whose notes it files, and the projects of its scope: its note may go to any of
-    /// them, the global memory or its own.
+    /// The bot whose notes it files, in its own memory, and the projects of its scope.
     bot: Option<(flottille_core::bot::Bot, Vec<String>)>,
     /// The notes of its batch, by their number.
     notes: HashMap<i64, Note>,
@@ -929,7 +928,6 @@ struct Asked {
     // define_type
     name: Option<String>,
     when: Option<String>,
-    scopes: Option<String>,
     // drop
     why: Option<String>,
 }
@@ -1146,30 +1144,28 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         }
         .to_owned()
     });
-    let (global, own) = match (scope.as_str(), &bot) {
+    let own = match (scope.as_str(), &bot) {
         ("project", Some(_)) => {
             return Outcome::Refused(
-                "refused: a bot's note goes to its own memory (scope bot, the default), or the \
-                 global one by its rule: nothing is filed into a project's memory from a bot's \
-                 notes"
+                "refused: a bot's note goes to its own memory (leave scope out): nothing is filed \
+                 into a project's memory from a bot's notes"
                     .into(),
             );
         }
-        ("project", None) => (false, false),
-        ("global", _) => (true, false),
-        ("bot", Some(_)) => (false, true),
+        ("project", None) => false,
+        ("bot", Some(_)) => true,
         (other, Some(_)) => {
-            return Outcome::Invalid(format!(
-                "write: scope is project, global or bot, not {other}"
-            ));
+            return Outcome::Invalid(format!("write: scope is bot, not {other}: leave it out"));
         }
         (other, None) => {
-            return Outcome::Invalid(format!("write: scope is project or global, not {other}"));
+            return Outcome::Invalid(format!(
+                "write: scope is project, not {other}: leave it out"
+            ));
         }
     };
     // The project it goes to: the batch's.
     let project = match &asked.project {
-        _ if global || own => home.clone(),
+        _ if own => home.clone(),
         None => home.clone(),
         Some(named) if *named == home => named.clone(),
         Some(_) => {
@@ -1178,15 +1174,6 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             ));
         }
     };
-    let scopes = found["scopes"].as_str().unwrap_or("both");
-    if scopes == "global" && !global {
-        return Outcome::Refused(format!("refused: {kind} is a global type"));
-    }
-    if scopes == "project" && global {
-        return Outcome::Refused(format!(
-            "refused: {kind} is a type of the project: write it with scope project"
-        ));
-    }
     let title = title_of(asked.title.as_deref().unwrap_or_default());
     if title.is_empty() {
         return Outcome::Invalid("write: title is one line, 120 characters at most".into());
@@ -1238,19 +1225,6 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             "write: an entry of the bot's own has no files: they are a project's".into(),
         );
     }
-    if global {
-        if asked.files.as_ref().is_some_and(|files| !files.is_empty()) {
-            return Outcome::Invalid(
-                "write: a global entry has no files: they are a project's".into(),
-            );
-        }
-        // A global entry is read in every project: it names nothing proper to one (D9).
-        let mut texts = vec![title.as_str(), body.as_str()];
-        texts.extend(fields.values().filter_map(Value::as_str));
-        if let Some(why) = crate::memory_clean::refused(daemon, &texts) {
-            return Outcome::Refused(why);
-        }
-    }
     let mut sources: Vec<Source> = match memory_tool::sources_of(asked.sources.unwrap_or_default())
     {
         Ok(sources) => sources,
@@ -1272,11 +1246,7 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     }
     sources.dedup();
     let mut files: Vec<String> = asked.files.clone().unwrap_or_default();
-    if global {
-        // Its sources are inside the project it was learned in, which does not travel either.
-        sources.clear();
-    }
-    for note in notes.iter().filter(|_| !global && !own) {
+    for note in notes.iter().filter(|_| !own) {
         files.extend(
             note.sources
                 .iter()
@@ -1291,7 +1261,7 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     }
     let masked = |text: &str| crate::forge::masked(text);
     let written = Written {
-        project: (!global && !own).then(|| project.clone()),
+        project: (!own).then(|| project.clone()),
         bot: bot.as_ref().filter(|_| own).map(|(bot, _)| bot.id.clone()),
         kind: kind.clone(),
         at: notes.iter().map(|note| note.at).min().unwrap_or_default(),
@@ -1312,15 +1282,6 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         noted_by: notes
             .iter()
             .map(|note| {
-                if global {
-                    // Its session, place, branch and the note's text are the project's; a bot's
-                    // name is no project's.
-                    let mut by = json!({"role": note.noted_by["role"], "at": note.at});
-                    if let Some(bot) = note.noted_by.get("bot") {
-                        by["bot"] = bot.clone();
-                    }
-                    return by;
-                }
                 let mut by = note.noted_by.clone();
                 by["note"] = json!({"id": note.name(), "text": note.text, "why": note.why});
                 by["at"] = note.at.into();
@@ -1330,41 +1291,11 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         related: asked.related.clone().unwrap_or_default(),
         replaces: None,
     };
-    // The hub keeps a global entry of a size at most, sealed for every machine (D16): weighed as
-    // it would be once filed, an update with the notes and marks it adds to the entry's.
-    if global {
-        let updated = asked
-            .update
-            .as_deref()
-            .and_then(|id| daemon.read(|store| store.memory_entry(id)).ok().flatten())
-            .filter(|entry| entry.global());
-        let plain = match updated {
-            Some(mut entry) => {
-                entry.title.clone_from(&written.title);
-                entry.body.clone_from(&written.body);
-                entry.fields = written.fields.clone();
-                if let Some(noted_by) = entry.noted_by.as_array_mut() {
-                    noted_by.extend(written.noted_by.iter().cloned());
-                }
-                for field in &written.outside {
-                    if !entry.outside.contains(field) {
-                        entry.outside.push(field.clone());
-                    }
-                }
-                flottille_core::store::global_plain(&entry)
-            }
-            None => flottille_core::store::written_plain(&written),
-        };
-        if let Some(why) = crate::memory_hub::too_large(daemon, &plain) {
-            return Outcome::Refused(why);
-        }
-    }
     // An entry links, updates and replaces only entries of its own scope.
     let owner = (written.project.clone(), written.bot.clone());
     let in_project = |id: &str| -> Result<flottille_core::memory::Entry, Outcome> {
         match daemon.read(|store| store.memory_entry(id)) {
             Ok(Some(entry)) if (entry.project.clone(), entry.bot.clone()) == owner => Ok(entry),
-            Ok(_) if global => Err(Outcome::Invalid(format!("there is no global entry {id}"))),
             Ok(_) if own => Err(Outcome::Invalid(format!(
                 "there is no entry {id} in the bot's own memory"
             ))),
@@ -1617,10 +1548,6 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                 .into(),
         );
     }
-    let scopes = asked.scopes.unwrap_or_else(|| "project".to_owned());
-    if !matches!(scopes.as_str(), "project" | "global" | "both") {
-        return Outcome::Invalid("define_type: scopes is project, global or both".into());
-    }
     let given = asked.fields.unwrap_or_default();
     if given.len() > TYPE_FIELDS_MAX {
         return Outcome::Invalid(format!(
@@ -1644,22 +1571,6 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         };
         fields.push(json!({"name": field, "required": required}));
     }
-    // A type of the global scope is read in every project, as its entries are (D9).
-    if scopes != "project" {
-        // A name's words are joined by `_`: each is looked for as a word.
-        let mut names = vec![name.replace('_', " ")];
-        names.extend(
-            fields
-                .iter()
-                .filter_map(|field| field["name"].as_str())
-                .map(|field| field.replace('_', " ")),
-        );
-        let mut texts: Vec<&str> = names.iter().map(String::as_str).collect();
-        texts.push(&when);
-        if let Some(why) = crate::memory_clean::refused(daemon, &texts) {
-            return Outcome::Refused(why);
-        }
-    }
     let types = daemon
         .read(|store| store.memory_types())
         .unwrap_or_default();
@@ -1674,7 +1585,7 @@ fn define_type(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         ));
     }
     let made = daemon.write(|store| {
-        let event = store.define_memory_type(&name, &when, &scopes, &Value::Array(fields))?;
+        let event = store.define_memory_type(&name, &when, &Value::Array(fields))?;
         Ok(((), Some(event)))
     });
     match made {
@@ -1718,16 +1629,10 @@ mod tests {
     }
 
     #[test]
-    fn the_writers_guide_says_global_or_project() {
-        for said in [
-            "## Global or project",
-            "anything that names or depends on this project",
-            "only what is about the user and would hold in any project",
-            "When in doubt, it is of the project.",
-            "in general words",
-        ] {
-            assert!(INSTRUCTIONS.contains(said), "{said}");
-        }
+    fn the_writers_guide_leaves_no_choice_of_where_a_note_goes() {
+        assert!(INSTRUCTIONS.contains("Every entry is of the project of the batch"));
+        assert!(INSTRUCTIONS.contains("goes to **the bot's own memory**"));
+        assert!(!INSTRUCTIONS.to_lowercase().contains("global"));
         assert!(!INSTRUCTIONS.contains("for now"));
     }
 

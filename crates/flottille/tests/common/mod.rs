@@ -1023,6 +1023,19 @@ impl User {
         self.command(args).output().unwrap()
     }
 
+    /// An entry titled `title` a release that had the global memory (removed, #2629) left in the
+    /// store, of the id `id` (`G-` and 8 characters).
+    pub fn left_global(&self, id: &str, title: &str) {
+        self.status();
+        let db = rusqlite::Connection::open(self.path("state/flottille/flottille.db")).unwrap();
+        db.execute(
+            "INSERT INTO memory_entries (id, type, at, written_at, updated_at, by, title) \
+             VALUES (?1, 'memo', 1000, 1000, 1000, '\"user\"', ?2)",
+            [id, title],
+        )
+        .unwrap();
+    }
+
     pub fn status(&self) -> Value {
         let output = self.run(&["status", "--json"]);
         assert!(

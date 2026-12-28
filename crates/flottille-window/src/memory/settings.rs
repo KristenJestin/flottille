@@ -1,22 +1,24 @@
 //! The memory's tab of Settings (`docs/memory.md`, "In the window"): the switch "Keep the memory of
 //! the work" at its top; what a session is given (the digest's size); how long it is kept; the
 //! memory writer (its model, the notes waiting, why, and File now); the types (New type, Edit,
-//! Retire); the global entries, each saying whether the hub has it. Every value is edited in a
+//! Retire); and, while this machine holds some, the entries of no project that the global memory
+//! (removed, #2629) left. Every value is edited in a
 //! dialog (rule 13), opened over Settings by the window's host. The window writes nothing
 //! itself: each change is the daemon's (`memory.set`, `memory.file_now`, `memory.type_set`,
 //! `memory.type_retire`), and the tab shows what the daemon says next.
 //!
 //! What moves: the sections enter one after the other, and fold away with the switch; the line of
 //! the notes waiting, a refusal under a field, the notice of a model Flottille picked unfold and
-//! fold away; a type or a global entry unfolds into its list and folds away from it; a value
+//! fold away, and so does the line of the entries left; a type unfolds into its list and folds
+//! away from it; a value
 //! changed fades in where the former one was; every button and row fades its hover.
 
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, Card, Chosen, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal,
-    ModelChoice, RadioChoices, Section, Skeleton, Switch, Toast, Type as _, awaiting, changing,
-    enter, palette, presence, presence_of, space, toast,
+    Button, Card, Chosen, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, ModelChoice,
+    RadioChoices, Section, Skeleton, Switch, Toast, Type as _, awaiting, changing, enter, palette,
+    presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
@@ -25,7 +27,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-use super::{Entry, Kind, counted, entries_of, kinds_of};
+use super::{Kind, counted, kinds_of};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, menu_of, perform_later, spaced, stack};
@@ -61,8 +63,6 @@ pub enum Then {
     Notes { asked: u64 },
     /// `memory.types`.
     Types { asked: u64 },
-    /// `memory.list` of the global entries: the first page, or the next after `more`.
-    Global { asked: u64, more: bool },
     /// `memory.set` of `what` (`on`, `writer`, `keep`, `digest`).
     Set(For<&'static str>),
     /// `memory.file_now`.
@@ -108,13 +108,6 @@ pub struct MemorySettings {
     kinds: Option<Vec<Kind>>,
     type_rows: Listing<Kind>,
     menus: HashMap<String, Entity<Menu>>,
-    global_asked: u64,
-    /// The global entries' next page, while one remains, and how many there are in all.
-    global_cursor: Option<String>,
-    global_total: Option<u64>,
-    global_loading: bool,
-    global: Option<Vec<Entry>>,
-    global_rows: Listing<Entry>,
     /// What was saved and is not read again, on which Edit waits: `keep` and `digest`, and the
     /// types.
     unread: Unread,
@@ -130,7 +123,6 @@ pub struct MemorySettings {
     type_editing: Option<Kind>,
     type_fields: Option<TypeFields>,
     type_writers: usize,
-    type_scopes: usize,
     type_problem: Option<SharedString>,
     /// The type asked to be retired.
     retiring: Option<String>,
@@ -144,21 +136,6 @@ const WRITERS: [(&str, &str, &str); 2] = [
         "Filed by the memory writer from the agents' notes, or written by you.",
     ),
     ("user", "You alone", "Only you write entries of it."),
-];
-
-/// The scopes a type may take, as the dialog offers them.
-const SCOPES: [(&str, &str, &str); 3] = [
-    (
-        "both",
-        "A project or global",
-        "Kept in a project, or about you in every project.",
-    ),
-    ("project", "A project", "Kept with the project it is about."),
-    (
-        "global",
-        "Global",
-        "About you, read in every project; it names none.",
-    ),
 ];
 
 impl MemorySettings {
@@ -181,12 +158,6 @@ impl MemorySettings {
             kinds: None,
             type_rows: Listing::default(),
             menus: HashMap::new(),
-            global_asked: 0,
-            global_cursor: None,
-            global_total: None,
-            global_loading: false,
-            global: None,
-            global_rows: Listing::default(),
             unread,
             unread_types,
             keep_form: Opened::default(),
@@ -199,7 +170,6 @@ impl MemorySettings {
             type_editing: None,
             type_fields: None,
             type_writers: 0,
-            type_scopes: 0,
             type_problem: None,
             retiring: None,
         }
@@ -235,7 +205,6 @@ impl MemorySettings {
         self.read_settings(cx);
         self.read_notes(cx);
         self.read_types(cx);
-        self.read_global(cx);
     }
 
     fn ask(&self, method: &str, params: Value, then: Then, cx: &mut App) {
@@ -268,38 +237,8 @@ impl MemorySettings {
         self.ask("memory.types", json!({}), Then::Types { asked }, cx);
     }
 
-    fn read_global(&mut self, cx: &mut App) {
-        self.global_asked += 1;
-        self.global_loading = false;
-        let asked = self.global_asked;
-        self.ask(
-            "memory.list",
-            json!({"scope": "global", "limit": super::tab::PAGE}),
-            Then::Global { asked, more: false },
-            cx,
-        );
-    }
-
-    /// Reads the global entries' next page: "Show more", and Settings' scroll reaching it.
-    pub fn load_more_global(&mut self, cx: &mut App) {
-        let Some(cursor) = self.global_cursor.clone() else {
-            return;
-        };
-        if self.global_loading {
-            return;
-        }
-        self.global_loading = true;
-        let asked = self.global_asked;
-        self.ask(
-            "memory.list",
-            json!({"scope": "global", "limit": super::tab::PAGE, "cursor": cursor}),
-            Then::Global { asked, more: true },
-            cx,
-        );
-    }
-
     /// An event of the memory: what it changes is read again, once the tab was shown.
-    pub fn changed(&mut self, name: &str, global: bool, cx: &mut Context<Self>) {
+    pub fn changed(&mut self, name: &str, cx: &mut Context<Self>) {
         if !self.started {
             return;
         }
@@ -310,9 +249,8 @@ impl MemorySettings {
             }
             "memory.noted" | "memory.filed" | "memory.writer_waiting" => self.read_notes(cx),
             "memory.type_changed" => self.read_types(cx),
-            "memory.written" | "memory.changed" if global => self.read_global(cx),
-            // The hub took one, or one was not shared: what each row says of the hub changes.
-            "memory.shared" | "memory.not_shared" => self.read_global(cx),
+            // One left from the global memory moved or removed: how many there are.
+            "memory.changed" if self.left() > 0 => self.read_settings(cx),
             _ => {}
         }
     }
@@ -367,30 +305,6 @@ impl MemorySettings {
                             self.open_type(Some(kind), window, cx);
                         }
                     }
-                    cx.notify();
-                }
-            }
-            Then::Global { asked, more } => {
-                if more {
-                    self.global_loading = false;
-                }
-                if asked == self.global_asked
-                    && let Ok(answer) = answer
-                {
-                    self.global_cursor = answer["cursor"].as_str().map(str::to_owned);
-                    if let Some(total) = answer["total"].as_u64() {
-                        self.global_total = Some(total);
-                    }
-                    let mut entries = match (more, self.global.take()) {
-                        (true, Some(before)) => before,
-                        _ => Vec::new(),
-                    };
-                    for entry in entries_of(&answer) {
-                        if !entries.iter().any(|known| known.id == entry.id) {
-                            entries.push(entry);
-                        }
-                    }
-                    self.global = Some(entries);
                     cx.notify();
                 }
             }
@@ -475,9 +389,11 @@ impl MemorySettings {
         self.settings.as_ref().and_then(|read| read.as_ref().ok())
     }
 
-    /// How many global entries are read so far, every page.
-    pub fn global_len(&self) -> usize {
-        self.global.as_ref().map_or(0, Vec::len)
+    /// How many entries of no project the global memory (removed, #2629) left on this machine.
+    pub fn left(&self) -> u64 {
+        self.said()
+            .and_then(|said| said["global_left"].as_u64())
+            .unwrap_or(0)
     }
 
     /// Whether the memory is on on this machine, as the switch shows it.
@@ -786,10 +702,6 @@ impl MemorySettings {
             .as_ref()
             .and_then(|kind| WRITERS.iter().position(|(key, ..)| *key == kind.writers))
             .unwrap_or(0);
-        self.type_scopes = kind
-            .as_ref()
-            .and_then(|kind| SCOPES.iter().position(|(key, ..)| *key == kind.scopes))
-            .unwrap_or(0);
         self.type_editing = kind;
         self.type_problem = None;
         self.type_form.open(());
@@ -808,7 +720,7 @@ impl MemorySettings {
             return;
         }
         let mut params = json!({"name": name, "when": when});
-        // A built-in type keeps its writers, its scopes and its fields: only its sentence is
+        // A built-in type keeps its writers and its fields: only its sentence is
         // the user's.
         let built_in = self
             .type_editing
@@ -816,7 +728,6 @@ impl MemorySettings {
             .is_some_and(|kind| kind.by == "built-in");
         if !built_in {
             params["writers"] = json!(WRITERS[self.type_writers].0);
-            params["scopes"] = json!(SCOPES[self.type_scopes].0);
             let typed = Self::typed(&fields.fields, cx);
             let named: Vec<Value> = typed
                 .split(',')
@@ -1015,25 +926,10 @@ impl MemorySettings {
                 .ok();
             })
         };
-        let scopes = {
-            let this = this.downgrade();
-            let mut radios = RadioChoices::new("memory-type-scopes", "Where it is kept");
-            for (key, title, line) in SCOPES {
-                radios = radios.choice(key, title, line);
-            }
-            radios.chosen(s.type_scopes).on_choose(move |at, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.type_scopes = at;
-                    cx.notify();
-                })
-                .ok();
-            })
-        };
         let own = div()
             .flex()
             .flex_col()
             .child(spaced(space::MD, writers))
-            .child(spaced(space::MD, scopes))
             .child(spaced(
                 space::MD,
                 Field::new(
@@ -1522,106 +1418,42 @@ impl MemorySettings {
             .into_any_element()
     }
 
-    fn global_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The entries the global memory left, while there are some: how to keep or remove them.
+    fn left_line(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
-        if let Some(entries) = &self.global {
-            self.global_rows.sync(
-                entries
-                    .iter()
-                    .map(|entry| (entry.id.clone(), entry.clone())),
-                now,
-                reduce,
-            );
-        }
-        let mut list = ListCard::new("memory-global-list");
-        for row in self.global_rows.rows() {
-            let entry = row.value;
-            let mut parts = vec![entry.kind.clone(), crate::session::said_at(entry.at)];
-            if !entry.marks().is_empty() {
-                parts.push(entry.marks().join(", "));
-            }
-            let line = parts.join(" · ");
-            // Whether the hub has it, or it waits on this machine (`docs/memory.md`): its own
-            // line, which fades to its new words as the hub takes the entry.
-            let hub_id = format!("memory-global-{}-hub", entry.id);
-            let hub = presence_of(
-                named(format!("{hub_id}-block")),
-                entry.hub_said().map(SharedString::from),
-                move |said| {
-                    changing(named(format!("{hub_id}-change")), said, move |said| {
-                        div()
-                            .id(named(hub_id))
-                            .reads(said.clone())
-                            .text_size(px(12.))
-                            .text_color(p.faint)
-                            .child(said)
-                            .test_support()
-                            .into_any_element()
-                    })
-                    .into_any_element()
-                },
-            );
-            list = list.item(
-                ElementId::Name(format!("memory-global-item-{}", row.key).into()),
-                row.placement,
-                ListRow::new(
-                    ElementId::Name(format!("memory-global-{}", entry.id).into()),
-                    SharedString::from(entry.title.clone()),
-                )
-                .leading(
-                    gpui_design_system::icon(crate::tree::GLOBE)
-                        .size(px(14.))
-                        .text_color(p.faint),
-                )
-                .line(SharedString::from(line))
-                .below(hub),
-            );
-        }
-        let shown = self.global.as_ref().map_or(0, Vec::len);
-        let count = self.global_total.unwrap_or(shown as u64);
-        let empty = self.global.as_ref().is_some_and(Vec::is_empty);
-        let more = div().flex().justify_center().child(
-            Button::quiet("memory-global-more", "Show more")
-                .disabled(self.global_loading)
-                .on_click(cx.listener(|this, _, _, cx| this.load_more_global(cx))),
-        );
-        Section::new("memory-global", "Global entries")
-            .count(count.to_string())
-            .sentence(
-                "What is about you and holds in any project: read in every project, and kept in \
-                 your hub when you have one, so that it follows you to each machine.",
-            )
-            // A skeleton until the daemon first listed them (rule 11).
-            .child(awaiting(
-                "memory-global-wait",
-                self.global.is_none(),
-                Skeleton::new("memory-global-skeleton").h(px(104.)),
+        let left = (self.left() > 0).then(|| SharedString::from(left_said(self.left())));
+        presence_of("memory-left-block", left, move |said| {
+            changing("memory-left-change", said, move |said| {
                 div()
-                    .flex()
-                    .flex_col()
-                    .child(presence("memory-global-list-block", shown > 0, list))
-                    .child(
-                        presence(
-                            "memory-global-more-block",
-                            self.global_cursor.is_some(),
-                            more,
-                        )
-                        .space(space::MD),
-                    )
-                    .child(presence(
-                        "memory-global-none-block",
-                        empty,
-                        EmptyLine::new(
-                            "memory-global-none",
-                            crate::tree::GLOBE,
-                            "No global entry yet. The memory writer files here what an agent \
-                             learns of how you work; you can move an entry of a project here.",
-                        ),
-                    )),
-            ))
+                    .id("memory-left")
+                    .reads(said.clone())
+                    .text_size(px(12.5))
+                    .text_color(p.mute)
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            })
             .into_any_element()
+        })
+        .space(space::XL)
+        .into_any_element()
     }
+}
+
+/// What the line of the `left` entries of no project says.
+fn left_said(left: u64) -> String {
+    let (entries, them) = match left {
+        1 => ("1 entry kept by an earlier version is".to_owned(), "it"),
+        n => (
+            format!("{n} entries kept by an earlier version are"),
+            "them",
+        ),
+    };
+    format!(
+        "{entries} of no project: no session or bot reads {them} any more. Run `flottille memory \
+         list` in a terminal to see {them}, then move {them} to a project or a bot, or remove \
+         {them}."
+    )
 }
 
 /// Whether a type's menu offers to retire it: Flottille's own stay, and one retired is.
@@ -1637,7 +1469,6 @@ impl Render for MemorySettings {
             ("keep", self.keep_section(cx)),
             ("writer", self.writer(cx)),
             ("types", self.types(cx)),
-            ("global", self.global_section(cx)),
         ];
         // The sections enter one after the other, under the switch, and fold away with it.
         let column = sections.into_iter().enumerate().fold(
@@ -1663,5 +1494,6 @@ impl Render for MemorySettings {
             .flex_col()
             .child(enter("enter-memory-switch", 0, self.switch(cx)))
             .child(column)
+            .child(self.left_line(cx))
     }
 }

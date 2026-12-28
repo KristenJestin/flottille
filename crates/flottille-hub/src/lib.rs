@@ -20,7 +20,7 @@
 //! ```
 //!
 //! Beside it, `memory.json` (600) holds the user's global memory, sealed by the machines for each
-//! other (`docs/memory.md`, "Machines and the hub"): the latest copy of each id, and a tombstone
+//! other (`docs/memory.md`, "What was global"): the latest copy of each id, and a tombstone
 //! for each removal, kept a year, each with the hub's mark of when it was kept. Written whole in
 //! the same way, apart from `hub.json`, so that a device's facts do not write the memory again.
 //!
@@ -192,7 +192,7 @@ pub struct Hub<C: Clock = SystemClock> {
 }
 
 /// What `memory.json` holds: the user's global memory, sealed by the machines for each other
-/// (`docs/memory.md`, "Machines and the hub"). Each copy and tombstone carries the hub's mark of
+/// (`docs/memory.md`, "What was global"). Each copy and tombstone carries the hub's mark of
 /// when it was kept, which a machine asks from: a time in the hub's milliseconds, each later than
 /// the one before.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -755,7 +755,7 @@ impl<C: Clock> Hub<C> {
     }
 
     /// A global entry of the user's memory, or a global type, sealed by a member's machine
-    /// (`docs/memory.md`, "Machines and the hub"): kept when it checks (`Remembered::check`: a
+    /// (`docs/memory.md`, "What was global"): kept when it checks (`Remembered::check`: a
     /// global id, [`ENTRY_LIMIT`](flottille_link::ENTRY_LIMIT) bytes, a runner's or a controller's
     /// machine), is no later than the hub's clock allows, is later than a removal of its id, and
     /// wins over the copy kept (`Remembered::wins_over`); a new id while the hub keeps

@@ -1,17 +1,15 @@
 //! A project's Memory tab (`docs/memory.md`, "In the window"), after Routines while the memory is
-//! on in the project: the project's entries and the global ones as one list, grouped by day under
-//! its date, newest first; a Scope filter (This project, Global, Both, the default) beside the
-//! others (type, author, dates, ticket, file, the session the rail opened it on) and a search. A
-//! row says its type, its title, its time, its author, its scope (`Global` as a chip) and its
-//! marks; it unfolds to the entry whole, its sources and links each a link, its revisions folded,
-//! and its actions: Pin or Unpin, Edit, Move to global… or Move to a project…, Copy to my rules,
+//! on in the project: the project's entries as one list, grouped by day under its date, newest
+//! first; filters (type, author, dates, ticket, file, the session the rail opened it on) and a
+//! search. A row says its type, its title, its time, its author and its marks; it unfolds to the entry whole, its sources and links each a link, its revisions folded,
+//! and its actions: Pin or Unpin, Edit, Move…, Copy to my rules,
 //! Remove…. New entry is at its top. The window writes nothing itself: every change is the
 //! daemon's (`memory.*`), and the list shows what the daemon says next.
 //!
 //! What moves: the tab's sections enter one after the other; a day unfolds when it gets its first
 //! row and folds away with its last; a row unfolds when it arrives (at the top of its day as an
 //! entry is recorded), folds away when it leaves (removed, moved, or out of a filter) and slides
-//! when another comes; a row's detail unfolds and folds; a mark (pinned, the Global chip) unfolds
+//! when another comes; a row's detail unfolds and folds; a mark (pinned) unfolds
 //! in its row and folds away from it; a line that says nothing was found, a refusal, the session's
 //! filter unfold and fold away; the chevrons turn; every button, row and link fades its hover.
 
@@ -19,11 +17,10 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::{
     Block, Button, Card, Disclosure, EmptyLine, Field, Group, Grouped, Icon, Item, LabelledLine,
-    Menu, Placement, SearchField, Section, Segmented, Select, SelectOption, Skeleton, Toast,
-    awaiting, changing, enter, palette, presence, presence_of, space, toast,
+    Menu, Placement, SearchField, Section, Select, SelectOption, Skeleton, Toast, awaiting,
+    changing, enter, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _, Window, div,
@@ -57,7 +54,7 @@ pub enum Then {
     Saved { editing: Option<String>, asked: For },
     /// `memory.move` of `id`, with the opening it was asked from.
     Moved { id: String, asked: For },
-    /// `rules.append` of an entry: to `project`'s rules, or to the user's for a global entry.
+    /// `rules.append` of an entry: to `project`'s rules, or to the user's for a bot's own.
     Copied { project: Option<String> },
     /// `memory.notes` of a bot's memory, the read `asked`: its notes waiting.
     Notes { asked: u64 },
@@ -71,13 +68,6 @@ pub const FILE_NOW_ALL: &str =
 
 /// The entries a page of the list holds.
 pub const PAGE: usize = 50;
-
-/// The scopes of the filter, in their order; Both is the default.
-const SCOPES: [(&str, &str); 3] = [
-    ("project", "This project"),
-    ("global", "Global"),
-    ("both", "Both"),
-];
 
 /// Who wrote it, as the author filter offers it.
 const AUTHORS: [(&str, &str); 4] = [
@@ -144,7 +134,6 @@ pub struct MemoryTab {
     revisions: HashMap<String, Vec<Value>>,
     revisions_open: HashSet<String>,
     menus: HashMap<String, Entity<Menu>>,
-    scope: usize,
     kind: Option<String>,
     author: usize,
     /// The session the rail opened the tab on: its id and its title.
@@ -208,7 +197,6 @@ impl MemoryTab {
             revisions: HashMap::new(),
             revisions_open: HashSet::new(),
             menus: HashMap::new(),
-            scope: 2,
             kind: None,
             author: 0,
             session: None,
@@ -397,7 +385,7 @@ impl MemoryTab {
     /// What the filters ask the daemon: the same for each page.
     fn list_params(&self, cx: &App) -> Value {
         let mut params = match &self.owner {
-            Owner::Project(project) => json!({"project": project, "scope": SCOPES[self.scope].0,
+            Owner::Project(project) => json!({"project": project, "scope": "project",
                 "state": "all", "limit": PAGE}),
             Owner::Bot { id, .. } => json!({"bot": id, "state": "all", "limit": PAGE}),
         };
@@ -429,7 +417,6 @@ impl MemoryTab {
     /// tab so.
     pub fn filter_session(&mut self, session: String, title: String, cx: &mut Context<Self>) {
         self.session = Some((session, title));
-        self.scope = 0;
         self.started = true;
         self.read(cx);
         cx.notify();
@@ -740,12 +727,12 @@ impl MemoryTab {
     }
 
     /// Copies the entry to the rules, in their part added from the memory: a project entry to that
-    /// project's, a global one to the user's (`rules.append`, which the daemon does at once).
+    /// project's, a bot's to the user's (`rules.append`, which the daemon does at once).
     fn copy_to_rules(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.entry(id) else {
             return;
         };
-        let project = entry.project.clone().filter(|_| !entry.global());
+        let project = entry.project.clone();
         let text = entry.as_rule();
         self.ask(
             "rules.append",
@@ -876,7 +863,6 @@ impl MemoryTab {
             // Out of the filters: the list is read again without them.
             self.kind = None;
             self.author = 0;
-            self.scope = 2;
             self.session = None;
             self.read(cx);
         }
@@ -939,17 +925,6 @@ impl MemoryTab {
     fn filters(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let this = cx.entity().downgrade();
-        let scope = Segmented::new("memory-scope", "Scope", SCOPES, self.scope).on_choose({
-            let this = this.clone();
-            move |at, _, cx| {
-                this.update(cx, |tab, cx| {
-                    tab.scope = at;
-                    tab.read(cx);
-                    cx.notify();
-                })
-                .ok();
-            }
-        });
         let kinds = std::iter::once(SelectOption::new("all", "All types")).chain(
             self.kinds
                 .iter()
@@ -1068,8 +1043,6 @@ impl MemoryTab {
                     .flex_wrap()
                     .items_end()
                     .gap(space::LG)
-                    // A bot's own memory is one scope.
-                    .when(self.owner.project().is_some(), |row| row.child(scope))
                     .child(labelled(
                         "memory-type-filter-label",
                         "Type",
@@ -1110,7 +1083,6 @@ impl MemoryTab {
     fn menu(&mut self, entry: &Entry, cx: &mut Context<Self>) -> Entity<Menu> {
         let id = entry.id.clone();
         let movable = !entry.recorded();
-        let global = entry.global();
         if let Some(menu) = self.menus.get(&id) {
             return menu.clone();
         }
@@ -1120,14 +1092,9 @@ impl MemoryTab {
             let mut menu = Menu::new(menu_id, "More", cx);
             if movable {
                 let (this, id) = (this.clone(), id.clone());
-                let label = if global {
-                    "Move to a project…"
-                } else {
-                    "Move to global…"
-                };
                 menu = menu.entry(
                     "memory-entry-move",
-                    label,
+                    "Move…",
                     Some(Icon::Change),
                     move |_, cx| {
                         this.update(cx, |tab, cx| tab.move_entry(&id, cx)).ok();
@@ -1391,9 +1358,6 @@ impl MemoryTab {
         let id = format!("memory-entry-{}", entry.id);
         let open = self.open.contains(&entry.id);
         let mut tags = vec![entry.kind.clone()];
-        if entry.global() {
-            tags.push("Global".to_owned());
-        }
         let pinned = self.pinned(entry);
         for mark in entry.marks() {
             if mark != "pinned" {
@@ -1642,8 +1606,7 @@ impl Render for MemoryTab {
         let sentence = match &self.owner {
             Owner::Project(_) => {
                 "What happened in this project and why, each dated: what Flottille recorded, \
-                 what the memory writer filed from the agents' notes, and your own entries. The \
-                 global ones are read in every project."
+                 what the memory writer filed from the agents' notes, and your own entries."
             }
             Owner::Bot { .. } => {
                 "What this bot keeps of how it works for you, each dated: what the memory \

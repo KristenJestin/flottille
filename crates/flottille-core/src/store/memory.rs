@@ -13,9 +13,6 @@ use crate::memory::{
 use crate::protocol::Event;
 use crate::{Error, Result};
 
-mod hub;
-pub use hub::{Global, HubCopy, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, global_plain, written_plain};
-
 const ENTRY: &str = "e.n, e.id, e.project, e.type, e.at, e.written_at, e.updated_at, e.by, e.title, \
     e.body, e.fields, e.files, e.commits, e.state, e.corrected, e.outside, e.filled, e.pinned, \
     e.noted_by, e.bot";
@@ -106,9 +103,9 @@ fn cursor_of(text: &str) -> Result<Cursor> {
     })
 }
 
-/// Which owners' entries `filter` reads, as a condition: its projects', the global ones, its
-/// bot's own, as its scope says (`both`: every one of them). A global entry is of no project and
-/// no bot; a bot's own is never read unless the filter names that bot.
+/// Which owners' entries `filter` reads, as a condition: its projects' and its bot's own, as its
+/// scope says (`both`: every one of them). A bot's own is never read unless the filter names that
+/// bot, nor one left from the global memory (of no project and no bot) unless it is asked for.
 fn scope_condition(filter: &Filter, values: &mut Vec<Sql>) -> String {
     let scope = filter.scope.as_deref().unwrap_or("both");
     let projects: Vec<&String> = filter.project.iter().chain(&filter.projects).collect();
@@ -129,8 +126,9 @@ fn scope_condition(filter: &Filter, values: &mut Vec<Sql>) -> String {
         values.push(Sql::Text(bot.clone()));
         owners.push(format!("e.bot = ?{}", values.len()));
     }
-    // The global ones when asked, and when nothing else is: no project and no bot named.
-    if scope == "global" || scope == "both" || owners.is_empty() && scope == "project" {
+    // Those left from the global memory: when asked, or when nothing else is named.
+    let unnamed = filter.project.is_none() && filter.projects.is_empty() && filter.bot.is_none();
+    if scope == "global" || scope == "both" && unnamed {
         owners.push("(e.project IS NULL AND e.bot IS NULL)".into());
     }
     match owners.is_empty() {
@@ -560,7 +558,7 @@ impl Store {
     /// first.
     pub fn memory_types(&self) -> Result<Vec<Value>> {
         let mut statement = self.connection.prepare(
-            "SELECT name, use_when, writers, scopes, fields, made_by, retired FROM memory_types \
+            "SELECT name, use_when, writers, fields, made_by, retired FROM memory_types \
              ORDER BY made_by != 'built-in', rowid",
         )?;
         let rows = statement.query_map([], |row| {
@@ -568,10 +566,9 @@ impl Store {
                 "name": row.get::<_, String>(0)?,
                 "when": row.get::<_, String>(1)?,
                 "writers": row.get::<_, String>(2)?,
-                "scopes": row.get::<_, String>(3)?,
-                "fields": json_of(row.get(4)?),
-                "by": row.get::<_, String>(5)?,
-                "retired": row.get::<_, bool>(6)?,
+                "fields": json_of(row.get(3)?),
+                "by": row.get::<_, String>(4)?,
+                "retired": row.get::<_, bool>(5)?,
             }))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -994,19 +991,7 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        match (&written.project, &written.bot) {
-            (Some(_), _) | (None, Some(_)) => {
-                transaction
-                    .execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
-            }
-            (None, None) => {
-                let id = super::memory_corrections::fresh_global_id(&transaction)?;
-                transaction.execute(
-                    "UPDATE memory_entries SET id = ?2 WHERE n = ?1",
-                    params![n, id],
-                )?;
-            }
-        }
+        transaction.execute("UPDATE memory_entries SET id = 'M-' || n WHERE n = ?1", [n])?;
         add_sources(&transaction, n, &written.sources)?;
         for related in &written.related {
             if let Some(other) = number_of(&transaction, related)? {
@@ -1158,7 +1143,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The current entries of `project` (the global ones for `None`) of the type `kind` that may
+    /// The current entries of `project`, or of `bot`'s own memory, of the type `kind` that may
     /// be the same thing as one
     /// titled `title`, about `sources` and `files` (`docs/memory.md`, "Search first"): those whose
     /// title shares enough of its words, or that name the same ticket, pull request or file. The
@@ -1247,18 +1232,12 @@ impl Store {
     }
 
     /// Defines a type the memory writer needs, with its `memory.type_changed` event.
-    pub fn define_memory_type(
-        &mut self,
-        name: &str,
-        when: &str,
-        scopes: &str,
-        fields: &Value,
-    ) -> Result<Event> {
+    pub fn define_memory_type(&mut self, name: &str, when: &str, fields: &Value) -> Result<Event> {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT INTO memory_types (name, use_when, writers, scopes, fields, made_by) \
-             VALUES (?1, ?2, 'agents', ?3, ?4, 'writer')",
-            params![name, when, scopes, fields.to_string()],
+             VALUES (?1, ?2, 'agents', 'both', ?3, 'writer')",
+            params![name, when, fields.to_string()],
         )?;
         let event = append_event(
             &transaction,
@@ -1396,8 +1375,6 @@ mod tests {
         }
         let recorded = |name: &str| types.iter().find(|t| t["name"] == name).unwrap().clone();
         assert_eq!(recorded("pull")["writers"], "flottille");
-        assert_eq!(recorded("pull")["scopes"], "project");
-        assert_eq!(recorded("decision")["scopes"], "both");
     }
 
     #[test]

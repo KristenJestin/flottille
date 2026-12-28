@@ -1717,7 +1717,7 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_settings_and_a_feature_s_pag
     for (tab, shown) in [
         ("approvals", "judge-model"),
         ("features", "features-review"),
-        // The memory of the work (#1906): its sections, its types and its global entries.
+        // The memory of the work (#1906): its sections and its types.
         ("memory", "memory-types-title"),
         ("vault", "vault-title"),
         // Remote has a tab of its own: off, its notice and its button are all it shows.

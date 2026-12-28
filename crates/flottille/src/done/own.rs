@@ -242,7 +242,7 @@ fn ticket_of(said: &str) -> Option<String> {
 }
 
 /// The decisions the memory holds of the period: the projects', and with every project asked the
-/// global ones and the bots' own; for one bot, its own beside its projects'.
+/// bots' own; for one bot, its own beside its projects'.
 fn decisions(
     store: &Store,
     projects: &BTreeSet<&str>,
@@ -270,10 +270,7 @@ fn decisions(
     let own = match bots {
         // A decision of its own is of no project.
         Bots::One { bot, named: false } => vec![bot.id.clone()],
-        Bots::Any { all: true } => {
-            filters.push(filter("global"));
-            store.bots()?.into_iter().map(|bot| bot.id).collect()
-        }
+        Bots::Any { all: true } => store.bots()?.into_iter().map(|bot| bot.id).collect(),
         Bots::Any { all: false } | Bots::One { named: true, .. } | Bots::No => Vec::new(),
     };
     filters.extend(own.into_iter().map(|bot| Filter {
@@ -301,11 +298,8 @@ fn decision(entry: Entry, machine: &str) -> Line {
         .find(|source| source.kind == "ticket")
         .and_then(|source| ticket_of(&source.value));
     Line {
-        // A global entry is the same on every machine; another's number is its machine's own.
-        id: match entry.global() {
-            true => format!("decision:{}", entry.id),
-            false => format!("decision:{machine}:{}", entry.id),
-        },
+        // An entry's number is its machine's own.
+        id: format!("decision:{machine}:{}", entry.id),
         kind: Kind::Decision,
         at: entry.at,
         who: Some(Who::user()),

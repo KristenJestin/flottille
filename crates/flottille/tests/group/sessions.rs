@@ -41,12 +41,12 @@ mod led_sessions;
 mod memory_corrections;
 #[path = "../memory_digest.rs"]
 mod memory_digest;
+#[path = "../memory_left.rs"]
+mod memory_left;
 #[path = "../memory_notes.rs"]
 mod memory_notes;
 #[path = "../memory_records.rs"]
 mod memory_records;
-#[path = "../memory_scope.rs"]
-mod memory_scope;
 #[path = "../memory_stale.rs"]
 mod memory_stale;
 #[path = "../new_session.rs"]

@@ -446,7 +446,7 @@ edited by hand past the limit is cut to it: agents get the first 8,000 character
 daemon's log, `rules.show`, `project {action: "rules"}` and the editor say why.
 
 **Added from the memory.** The memory's **Copy to my rules** adds an entry's text to an
-**added** part of the rules, kept apart from the text above: a global entry's to the user's
+**added** part of the rules, kept apart from the text above: a bot's own entry to the user's
 (`rules-added.md` in the configuration folder), a project entry's to that project's (the
 `rules_added` key of its file). An agent gets the added part right after the text it adds to,
 whatever that text is: the user's rules, all machines', or the default, which an addition never

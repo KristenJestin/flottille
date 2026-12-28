@@ -70,10 +70,7 @@ mod routines;
 mod served;
 pub use bots::WatchElsewhere;
 pub use commands::doing;
-pub use memory::{
-    Global, HubCopy, NoteBatch, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain,
-    written_plain,
-};
+pub use memory::{NoteBatch, WriterState};
 pub use routines::{Listed, NewRun};
 pub use served::{Served, serving};
 

@@ -172,11 +172,9 @@ pub enum MachineMessage {
     /// after its sessions and again when they change, kept by the receiver beside them. A message
     /// of its own for the reason of `projects`. Answered `{}`, or refused.
     Routines(crate::RoutineList),
-    /// What is proper to each of the sender's projects that a global entry of the memory may not
-    /// name: its private words, its tracker's keys, its workspaces' branches (`docs/memory.md`,
-    /// "Global or project"). Sent by a runner after its projects and again when they change, kept
-    /// by the receiver for its clean check and never shown to a client. A message of its own for
-    /// the reason of `projects`. Answered `{}`, or refused.
+    /// What was proper to each of the sender's projects, for the check of a global entry of the
+    /// memory (`docs/memory.md`, "What was global"). A machine of a release that has that memory
+    /// sends it; answered `{}`, and not kept.
     Words(crate::WordList),
     /// The receiver's sessions and bots whose page is in front in a focused window of the sender
     /// (`docs/remote.md`, "What a machine may send"): sent when it changes, kept by the receiver

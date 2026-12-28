@@ -77,10 +77,6 @@ mod remote_done;
 mod remote_files;
 #[path = "../remote_ghosts.rs"]
 mod remote_ghosts;
-#[path = "../remote_global_memory.rs"]
-mod remote_global_memory;
-#[path = "../remote_global_memory_trust.rs"]
-mod remote_global_memory_trust;
 #[path = "../remote_hub.rs"]
 mod remote_hub;
 #[path = "../remote_hub_only.rs"]
@@ -99,8 +95,8 @@ mod remote_link;
 mod remote_listed_state;
 #[path = "../remote_machines_told.rs"]
 mod remote_machines_told;
-#[path = "../remote_memory.rs"]
-mod remote_memory;
+#[path = "../remote_memory_left.rs"]
+mod remote_memory_left;
 #[path = "../remote_phone.rs"]
 mod remote_phone;
 #[path = "../remote_project_needs.rs"]

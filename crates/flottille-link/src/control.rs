@@ -604,7 +604,7 @@ pub enum Ask {
     /// can open it, tells the hub to drop it. Asked only of a hub whose welcome said `unshare`.
     Unshare { name: String, at: u64 },
     /// A global entry of the user's memory, or a global type, sealed by this machine
-    /// (`docs/memory.md`, "Machines and the hub"): the hub keeps the latest copy of each id. Asked
+    /// (`docs/memory.md`, "What was global"): the hub keeps the latest copy of each id. Asked
     /// only of a hub whose welcome said `memory`.
     Remember { sealed: Remembered },
     /// A global entry, or type, removed: the hub drops its copy and keeps the tombstone. Asked only

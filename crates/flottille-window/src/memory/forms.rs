@@ -1,14 +1,14 @@
 //! The dialogs of a project's Memory tab: **New entry** and an entry's **Edit** (one form: a type,
-//! a scope, a date, a title, a body, the type's own fields, and for a new one its sources picked
-//! among the project's sessions, tickets and pull requests), and **Move** (to the other scope, to
-//! another project, or into the own memory of a bot of its machine). A refusal of the daemon (the clean check of a global entry among them)
+//! a date, a title, a body, the type's own fields, and for a new one its sources picked
+//! among the project's sessions, tickets and pull requests), and **Move** (to
+//! another project, or into the own memory of a bot of its machine). A refusal of the daemon
 //! unfolds under the form, saying why, and the dialog stays.
 
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, ChipOption, ChipPicker, Field, RadioChoices, Select, SelectOption, follow_theme,
-    palette, presence, space,
+    Button, ChipOption, ChipPicker, Field, Select, SelectOption, follow_theme, palette, presence,
+    space,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -58,8 +58,6 @@ pub struct EntryForm {
     kinds: Vec<Kind>,
     /// The type chosen, by its name.
     kind: String,
-    /// A new entry is of the project (`false`) or global (`true`).
-    global: bool,
     /// What its sources may be: `kind:value` and what they say.
     offered: Vec<(String, String)>,
     sources: Vec<SharedString>,
@@ -68,7 +66,7 @@ pub struct EntryForm {
 
 impl EntryForm {
     pub fn new(shell: ShellOf, owner: Owner) -> Self {
-        // An id is one entry's alone, and a global entry is in the tab of every project.
+        // An id is one entry's alone.
         let unread = Unread::of(&shell, "memory");
         Self {
             shell,
@@ -81,7 +79,6 @@ impl EntryForm {
             own: HashMap::new(),
             kinds: Vec::new(),
             kind: "memo".to_owned(),
-            global: false,
             offered: Vec::new(),
             sources: Vec::new(),
             problem: None,
@@ -104,17 +101,11 @@ impl EntryForm {
         }
     }
 
-    /// The types a new entry may be of, in the scope chosen.
+    /// The types a new entry may be of.
     fn writable(&self) -> Vec<&Kind> {
-        // A bot's own entry is of no project, as a global one is.
-        let scope = if self.global || self.owner.bot().is_some() {
-            "global"
-        } else {
-            "project"
-        };
         self.kinds
             .iter()
-            .filter(|kind| kind.written_by_the_user() && kind.takes(scope))
+            .filter(|kind| kind.written_by_the_user())
             .collect()
     }
 
@@ -184,7 +175,6 @@ impl EntryForm {
             field.update(cx, |f, cx| f.set_value("", window, cx));
         }
         self.editing = None;
-        self.global = false;
         let kind = {
             let writable = self.writable();
             writable
@@ -215,7 +205,6 @@ impl EntryForm {
             field.update(cx, |f, cx| f.set_value(value, window, cx));
         }
         self.kind = entry.kind.clone();
-        self.global = entry.global();
         self.editing = Some(entry.clone());
         self.offered = Vec::new();
         self.sources = Vec::new();
@@ -289,13 +278,12 @@ impl EntryForm {
             }
             None => {
                 params["type"] = json!(self.kind);
-                match (self.global, self.owner.bot()) {
-                    (_, Some(bot)) => {
+                match self.owner.bot() {
+                    Some(bot) => {
                         params["scope"] = json!("bot");
                         params["bot"] = json!(bot);
                     }
-                    (true, None) => params["scope"] = json!("global"),
-                    (false, None) => {
+                    None => {
                         params["scope"] = json!("project");
                         params["project"] = json!(self.project);
                         let sources: Vec<Value> = self
@@ -385,28 +373,6 @@ impl Render for EntryForm {
                 }
             })
         };
-        let scope = {
-            let this = cx.entity().downgrade();
-            RadioChoices::new("memory-form-scope", "Where it is kept")
-                .choice(
-                    "project",
-                    "This project",
-                    "Kept with the project, read by its sessions.",
-                )
-                .choice(
-                    "global",
-                    "Global",
-                    "About you, read in every project: it names none.",
-                )
-                .chosen(usize::from(self.global))
-                .on_choose(move |at, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.global = at == 1;
-                        cx.notify();
-                    })
-                    .ok();
-                })
-        };
         let own: Vec<(String, bool)> = self
             .kind()
             .map(|kind| kind.fields.clone())
@@ -475,15 +441,6 @@ impl Render for EntryForm {
                 )
                 .space(space::MD),
             )
-            // A bot's own entry is kept in its memory: there is nothing to choose.
-            .child(
-                presence(
-                    "memory-form-scope-block",
-                    new && self.owner.bot().is_none(),
-                    scope,
-                )
-                .space(space::MD),
-            )
             .child(spaced(
                 space::MD,
                 Field::new(
@@ -510,10 +467,7 @@ impl Render for EntryForm {
                 )
                 .hint("A day, 2026-11-12, or an instant, 2026-11-12T14:03Z; now when left empty."),
             ))
-            .child(
-                presence("memory-form-sources-block", new && !self.global, sources)
-                    .space(space::MD),
-            )
+            .child(presence("memory-form-sources-block", new, sources).space(space::MD))
             .child(crate::commands::problem_line(
                 "memory-form-problem",
                 self.problem.clone(),
@@ -542,13 +496,12 @@ impl Render for EntryForm {
 /// Where an entry may be moved.
 #[derive(Clone, Debug, PartialEq)]
 enum Place {
-    Global,
     Project(String),
     /// A bot's own memory, on the entry's machine.
     Bot(Box<crate::model::Bot>),
 }
 
-/// Move: to the other scope, to another project, or into a bot's own memory.
+/// Move: to another project, or into a bot's own memory.
 pub struct MoveForm {
     shell: ShellOf,
     owner: Owner,
@@ -579,8 +532,8 @@ impl MoveForm {
         self.form.is_open()
     }
 
-    /// Opens it on `entry`: a project's entry may go global or to another project, a global one to
-    /// a project; either into the memory of one of `bots`, those of its machine
+    /// Opens it on `entry`: to another project, or into the memory of one of `bots`, those of its
+    /// machine
     /// (`docs/memory.md`, "A bot's memory"), but the one it is of.
     pub fn open(
         &mut self,
@@ -589,16 +542,11 @@ impl MoveForm {
         bots: Vec<crate::model::Bot>,
         cx: &mut Context<Self>,
     ) {
-        let mut places = Vec::new();
-        if !entry.global() {
-            places.push(Place::Global);
-        }
-        places.extend(
-            projects
-                .into_iter()
-                .filter(|project| entry.global() || *project != self.project)
-                .map(Place::Project),
-        );
+        let mut places: Vec<Place> = projects
+            .into_iter()
+            .filter(|project| *project != self.project)
+            .map(Place::Project)
+            .collect();
         places.extend(
             bots.into_iter()
                 .filter(|bot| entry.bot.as_ref() != Some(&bot.id))
@@ -628,7 +576,6 @@ impl MoveForm {
             return;
         };
         let params = match place {
-            Place::Global => json!({"id": entry.id, "scope": "global"}),
             Place::Project(project) => {
                 json!({"id": entry.id, "scope": "project", "project": project})
             }
@@ -655,15 +602,6 @@ impl Render for MoveForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let title = match &self.entry {
-            Some(entry)
-                if entry.global()
-                    && !self
-                        .places
-                        .iter()
-                        .any(|place| matches!(place, Place::Bot(_))) =>
-            {
-                format!("Move {} to a project", entry.id)
-            }
             Some(entry) => format!("Move {}", entry.id),
             None => "Move".to_owned(),
         };
@@ -673,8 +611,6 @@ impl Render for MoveForm {
             Select::new(
                 "memory-move-to",
                 places.iter().map(|place| match place {
-                    Place::Global => SelectOption::new("global", "Global")
-                        .line("About you, read in every project: it may name none."),
                     Place::Project(project) => SelectOption::new(project.clone(), project.clone()),
                     Place::Bot(bot) => {
                         crate::bots::option(bot, format!("bot-{}", bot.id)).group("Bots")
@@ -692,10 +628,10 @@ impl Render for MoveForm {
             })
         };
         crate::dialogs::modal("memory-move-form", title, self.form.is_open(), cx)
-            .sentence(
-                "It leaves its sources, files and links, which were its place's, and takes a new \
-                 id when it changes scope.",
-            )
+            .sentence(match self.places.is_empty() {
+                true => "There is no other project nor bot to move it to.",
+                false => "It leaves its sources, files and links, which were its place's.",
+            })
             .on_close(move |_, cx| {
                 this.update(cx, |this, cx| {
                     this.form.close();

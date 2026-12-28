@@ -23,7 +23,6 @@ pub mod item;
 pub mod leads;
 pub mod listen;
 pub mod memory;
-pub mod memory_clean;
 pub mod notification;
 pub mod notification_settings;
 pub mod params;
