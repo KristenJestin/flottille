@@ -104,6 +104,31 @@ fn correct(pc: &Machine, id: &str, text: &str, since: &str) -> (bool, String) {
 }
 
 #[test]
+fn a_document_of_another_machine_says_that_its_session_is_closed() {
+    let (_hub, pc, server) = pc_and_server();
+    let (_mcp, id) = handed(&server);
+    let said = |key: &str| {
+        let listed = listed(&pc);
+        let found = listed.into_iter().find(|one| one["id"] == id.as_str());
+        found.map_or(Value::Null, |one| one[key].clone())
+    };
+    eventually("its session listed", || said("closed") == false);
+    assert_eq!(said("line"), "We build it on Monday.");
+
+    let there = server.user.call("document.list", json!({})).unwrap();
+    let agent = there["documents"][0]["agent"].clone();
+    server
+        .user
+        .call("agent.stop", json!({"agent": agent}))
+        .unwrap();
+
+    eventually("its end", || said("closed") == true);
+    off(&server);
+    pc.wait_for("server", "offline");
+    assert_eq!(said("closed"), true);
+}
+
+#[test]
 fn a_document_of_a_machine_that_is_off_is_read_from_its_last_copy() {
     let (_hub, pc, server) = pc_and_server();
     let (_mcp, id) = handed(&server);

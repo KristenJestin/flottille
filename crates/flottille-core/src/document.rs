@@ -60,6 +60,8 @@ pub struct Document {
     pub project: String,
     pub title: String,
     pub kind: String,
+    /// What it is about, in one line; none when it has no paragraph.
+    pub line: Option<String>,
     /// Its last version, whose text is the document's.
     pub version: Version,
     /// The passages both wrote, not chosen yet.
@@ -117,6 +119,7 @@ impl Document {
             "project": Some(&self.project).filter(|project| !project.is_empty()),
             "title": self.title,
             "kind": self.kind,
+            "line": self.line,
             "version": self.version.to_json(),
             "choices": self.choices.len(),
             "created_at": self.created_at,

@@ -10,9 +10,10 @@ use crate::Result;
 use crate::document::merge::Choice;
 use crate::document::{By, Document, MAX_VERSIONS, Text, Version};
 
-/// A document with its last version, whose text is only counted.
+/// A document with its last version, whose text is counted, and its start read for the line that
+/// says what it is about.
 const DOCUMENT: &str = "SELECT d.id, d.agent, d.author, d.project, d.title, d.kind, d.choices, \
-    d.created_at, v.number, v.writer, v.said, v.at, length(v.text), d.numbered FROM documents d \
+    d.created_at, v.number, v.writer, v.said, v.at, length(v.text), d.numbered, substr(v.text, 1, 4000) FROM documents d \
     JOIN document_versions v ON v.document = d.id AND v.number = \
     (SELECT max(number) FROM document_versions WHERE document = d.id)";
 
@@ -62,6 +63,7 @@ fn copy_row(row: &rusqlite::Row) -> rusqlite::Result<DocumentCopy> {
 
 fn document_row(row: &rusqlite::Row) -> rusqlite::Result<Document> {
     let choices: String = row.get(6)?;
+    let start: String = row.get(14)?;
     Ok(Document {
         id: row.get(0)?,
         agent: row.get(1)?,
@@ -69,6 +71,7 @@ fn document_row(row: &rusqlite::Row) -> rusqlite::Result<Document> {
         project: row.get(3)?,
         title: row.get(4)?,
         kind: row.get(5)?,
+        line: crate::document::reading::line(&start),
         choices: serde_json::from_str(&choices).unwrap_or_default(),
         created_at: row.get(7)?,
         version: version_row(row, 8)?,
@@ -435,6 +438,7 @@ mod tests {
             project: "app".into(),
             title: "Plan".into(),
             kind: "plan".into(),
+            line: None,
             version: Version {
                 number,
                 by,
@@ -475,6 +479,7 @@ mod tests {
         assert_eq!(kept.version.number, 2);
         assert_eq!(kept.version.by, By::User);
         assert_eq!(kept.version.characters, 6);
+        assert_eq!(kept.line.as_deref(), Some("Mine."));
         assert_eq!(
             store.documents(Some("a1"), None).unwrap(),
             std::slice::from_ref(&kept)

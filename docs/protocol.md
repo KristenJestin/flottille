@@ -4521,9 +4521,10 @@ asked of the document's machine, and refused here naming it. `document.edit` wit
 `document.choose` and `document.restore` sent to a machine that is off wait here and are answered
 `{"waits": why}`, and so are those sent as it is back while others of the same document still wait:
 each goes in its turn; a choice its last copy here does not have is `not-found` at once. A
-**document** is `{"id", "agent", "author", "project", "title", "kind", "version", "choices",
+**document** is `{"id", "agent", "author", "project", "title", "kind", "line", "version", "choices",
 "created_at"}`: `author` the name of who handed it (null for a session with no title), `project`
-null for a bot's, `version` its last **version**, `choices` how many passages are left to choose. A
+null for a bot's, `line` what it is about, its first paragraph cut to a line (null when it has none,
+left out by a machine that does not say it), `version` its last **version**, `choices` how many passages are left to choose. A
 version is `{"number", "by", "said", "at", "characters"}`, `by` `agent` or `user`. `not-found` for a
 document or a version that is not there.
 
@@ -4531,7 +4532,8 @@ document or a version that is not there.
 
 `{"agent"?, "project"?, "cursor"?}`: `{"documents": [...], "more", "cursor"?, "untold"?}`, the last
 changed first; by creation, page by page, when one answer does not hold them all ("What one answer
-holds"). With `agent`, `untold` counts the user's corrections it reads with their next message.
+holds"). Each document says `closed` too: the session or the bot that handed it is closed for good;
+of another machine's, as that machine last listed its own. With `agent`, `untold` counts the user's corrections it reads with their next message.
 
 #### `document.show`
 
