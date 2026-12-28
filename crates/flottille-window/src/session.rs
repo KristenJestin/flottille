@@ -12499,19 +12499,24 @@ impl Row {
                         div()
                             .id(id("dropped-said"))
                             .min_w_0()
+                            .flex_1()
                             .flex()
-                            .flex_wrap()
                             .gap_x(space::XS)
-                            .child(changing(id("dropped-lead"), lead, |lead| {
-                                div().child(lead).into_any_element()
-                            }))
-                            .child(
+                            .child(div().flex_none().child(changing(
+                                id("dropped-lead"),
+                                lead,
+                                |lead| div().child(lead).into_any_element(),
+                            )))
+                            // The title is the event's long one until the tasks are read.
+                            .child(changing(id("dropped-title"), short, move |short| {
                                 div()
                                     .min_w_0()
+                                    .flex_1()
                                     .font_weight(gpui_kit::FontWeight::MEDIUM)
                                     .text_color(p.text)
-                                    .child(SharedString::from(short)),
-                            )
+                                    .child(short)
+                                    .into_any_element()
+                            }))
                             .test_support(),
                     )
                     .presses(cx.listener(|this, _, _, cx| {
@@ -12522,7 +12527,7 @@ impl Row {
                     id("dropped-put-back"),
                     flottille_protocol::words::TASK_PUT_BACK,
                 )
-                .disabled(self.putting)
+                .disabled(self.putting || !offers)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.putting {
                         return;
@@ -12554,11 +12559,18 @@ impl Row {
                             .flex()
                             .flex_col()
                             .items_start()
-                            .gap(space::SM)
                             .pl(space::LG)
                             .pb(space::XS)
                             .child(why)
-                            .when(offers, |d| d.child(button)),
+                            // It folds away and fades out, its gap with it, once the task is open.
+                            .child(
+                                presence(
+                                    id("dropped-put-back-fold"),
+                                    offers,
+                                    div().flex().child(button),
+                                )
+                                .space(space::SM),
+                            ),
                     ))
                     .test_support()
                     .into_any_element()

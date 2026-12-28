@@ -402,6 +402,27 @@ class BotsTest {
     }
 
     @Test
+    fun put_it_back_folds_away_with_its_gap_once_the_task_is_open_again() {
+        val phone = phone(page = adaPage(entries = dropped, tasks = listOf(gone)))
+        start(phone)
+        rule.onNodeWithTag("dropped-line:3").performClick()
+        rule.waitForIdle()
+        val with = height("dropped:3")
+
+        rule.mainClock.autoAdvance = false
+        val back = goneLine.copy(summary = "Back in the tasks: Add the export")
+        phone.state.value = phone.state.value.copy(conversation = adaPage(entries = listOf(dropped[0], back), tasks = listOf(gone.copy(state = "to_do", said = "To do", open = true))))
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(100)
+        val folding = height("dropped:3")
+        rule.onNodeWithTag("dropped-put-back:3").assertExists()
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithTag("dropped-put-back:3").assertDoesNotExist()
+        val without = height("dropped:3")
+        assertTrue("it folds away: $without < $folding < $with", without < folding && folding < with)
+    }
+
+    @Test
     fun a_dropped_task_no_longer_known_has_its_reason_and_no_button() {
         start(phone(page = adaPage(entries = dropped, tasks = emptyList())))
         rule.onNodeWithTag("dropped-line:3").performClick()

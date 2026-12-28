@@ -1976,7 +1976,7 @@ impl Conversation {
                 }
                 None => Vec::new(),
             },
-            // A bot that leads this session now, attached to its task, or gave it back (#2127).
+            // A task its bot dropped: one quiet line (#2642).
             "bot.task_dropped" => {
                 let mut changes = self.close(Some(event.at));
                 changes.extend(self.push(Block::TaskDropped {
@@ -1986,6 +1986,7 @@ impl Conversation {
                 }));
                 changes
             }
+            // A bot that leads this session now, attached to its task, or gave it back (#2127).
             "bot.took" | "bot.gave_back" => {
                 let mut changes = self.close(Some(event.at));
                 changes.extend(self.push(Block::Notice {

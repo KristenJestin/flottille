@@ -573,7 +573,11 @@ fn a_task_open_again_says_back_in_the_tasks_with_no_button_and_done_since_once_d
     let toggle = dropped(cx, "toggle");
     click(&shell, cx, toggle);
     let button = dropped(cx, "put-back");
+    let fold = dropped(cx, "put-back-fold");
     until(&shell, cx, "its button", |cx| present(cx, button.clone()));
+    settle(&shell, cx);
+    let full = height(cx, fold.clone());
+    assert!(full > 0., "the button is drawn: {full}");
 
     let reopened = mcp.call("bot_task", json!({"action": "reopen", "task": task}));
     assert!(!reopened.error, "{}", reopened.text);
@@ -581,9 +585,17 @@ fn a_task_open_again_says_back_in_the_tasks_with_no_button_and_done_since_once_d
     until(&shell, cx, "it says it is back, with no reload", |cx| {
         label(cx, line.clone()).as_deref() == Some("Back in the tasks: Alert when the API is down")
     });
-    until(&shell, cx, "its button folds away", |cx| {
-        !present(cx, button.clone())
-    });
+    // The button folds away with its gap, drawn part of the way.
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height(cx, fold.clone()));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it folds away: {heights:?}"
+    );
+    assert!(!present(cx, button.clone()), "and leaves");
     // Its reason and its references stay under the click.
     let why = dropped(cx, "why");
     assert!(present(cx, why));

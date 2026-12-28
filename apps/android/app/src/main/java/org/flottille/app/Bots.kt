@@ -756,7 +756,7 @@ internal fun DroppedLine(entry: Entry, task: Task?, onLink: (String) -> Unit, on
             }
         }
         Folding(unfolded) {
-            Column(Modifier.padding(start = 26.dp, bottom = Space.Xs), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+            Column(Modifier.padding(start = 26.dp, bottom = Space.Xs)) {
                 val refs = task?.let { it.tickets + it.pulls }.orEmpty()
                 FlowRow(Modifier.testTag("dropped-why:${entry.task}"), horizontalArrangement = Arrangement.spacedBy(Space.Xs)) {
                     if (entry.text.isNotEmpty() && entry.summary.isNotEmpty()) Label(entry.text, style = Type.Small, color = palette.mute)
@@ -771,18 +771,22 @@ internal fun DroppedLine(entry: Entry, task: Task?, onLink: (String) -> Unit, on
                         )
                     }
                 }
-                if (task != null && task.state == "dropped") {
-                    FButton(
-                        PUT_IT_BACK,
-                        {
-                            if (!putting) {
-                                putting = true
-                                scope.launch { if (!onPutBack(task.putBack)) putting = false }
-                            }
-                        },
-                        Modifier.testTag("dropped-put-back:${entry.task}"),
-                        enabled = !putting,
-                    )
+                // It folds away and fades out, its gap with it, once the task is open again.
+                val offers = task != null && task.state == "dropped"
+                Folding(offers) {
+                    Box(Modifier.padding(top = Space.Sm)) {
+                        FButton(
+                            PUT_IT_BACK,
+                            {
+                                if (!putting && task != null) {
+                                    putting = true
+                                    scope.launch { if (!onPutBack(task.putBack)) putting = false }
+                                }
+                            },
+                            Modifier.testTag("dropped-put-back:${entry.task}"),
+                            enabled = !putting && offers,
+                        )
+                    }
                 }
             }
         }
