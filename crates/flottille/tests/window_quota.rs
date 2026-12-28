@@ -475,7 +475,7 @@ fn the_bar_of_a_limited_bot_leads_to_its_account(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, _| s.snapshot().bot(&id).is_some())
     });
     shell.update_in(cx, |s, window, cx| s.open_bot(&id, window, cx));
-    until(&shell, cx, "its bar", |cx| visible(cx, "limit-more"));
+    until(&shell, cx, "its bar", |cx| present(cx, "limit-dont-resume"));
     settle(cx);
     // One account: there is no other to lead to.
     cx.update(|window, cx| window.click("limit-more", cx));
@@ -493,16 +493,18 @@ fn the_bar_of_a_limited_bot_leads_to_its_account(cx: &mut TestAppContext) {
         json!({"provider": "claude", "name": "work", "folder": folder}),
     )
     .unwrap();
-    until(&shell, cx, "the other account is offered", |cx| {
-        cx.update(|window, cx| window.click("limit-more", cx));
-        settle(cx);
-        let there = present(cx, "limit-account");
-        if !there {
-            cx.update(|window, cx| window.click("limit-more", cx));
-            settle(cx);
-        }
-        there
+    until(&shell, cx, "the window hears of the other account", |cx| {
+        shell.read_with(cx, |s, _| {
+            let quota = s.snapshot().bot(&id).and_then(|bot| bot.quota.clone());
+            quota.is_some_and(|wait| wait.other_accounts)
+        })
     });
+    settle(cx);
+    cx.update(|window, cx| window.click("limit-more", cx));
+    until(&shell, cx, "the other account is offered", |cx| {
+        present(cx, "limit-account")
+    });
+    settle(cx);
     cx.update(|window, cx| window.click("limit-account", cx));
     until(&shell, cx, "its settings", |cx| {
         present(cx, "bot-settings-account")
@@ -529,6 +531,7 @@ fn the_bar_of_a_limited_bot_leads_to_its_account(cx: &mut TestAppContext) {
         shown["agent"]["account"] == "work" && shown["agent"]["quota"].is_null()
     });
     until(&shell, cx, "its bar folds away", |cx| {
+        settle(cx);
         !present(cx, "limit-bar")
     });
 }

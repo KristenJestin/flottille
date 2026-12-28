@@ -212,14 +212,8 @@ impl LimitBar {
             }
             self.ran |= running;
         }
-        if let Some(wait) = &wait {
-            self.kept = Some(wait.clone());
-            let offers = self.is_bot && wait.other_accounts;
-            if offers != self.offers_account {
-                self.offers_account = offers;
-                let bot = offers.then(|| (self.session.clone(), self.whom.clone()));
-                self.menu = more(self.shell.clone(), bot, cx);
-            }
+        if wait.is_some() {
+            self.kept = wait.clone();
         }
         self.wait = wait;
         self.near = near;
@@ -427,6 +421,28 @@ impl LimitBar {
         self.line(&clock_now(), cx).map(|line| words(&line))
     }
 
+    /// The menu leads to the bot's account while there is another to choose, as the window's list of
+    /// bots says it: read again as an account is added, which the page's tree is not. One that is
+    /// open stays as it is.
+    fn follow_accounts(&mut self, cx: &mut Context<Self>) {
+        if !self.is_bot || self.menu.read(cx).is_open() {
+            return;
+        }
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        let bot = shell.read(cx).snapshot().bot(&self.session);
+        let Some(wait) = bot.and_then(|bot| bot.quota.as_ref()) else {
+            return;
+        };
+        let offers = wait.other_accounts;
+        if offers != self.offers_account {
+            self.offers_account = offers;
+            let bot = offers.then(|| (self.session.clone(), self.whom.clone()));
+            self.menu = more(self.shell.clone(), bot, cx);
+        }
+    }
+
     fn button(&self, ends: Ends, cx: &mut Context<Self>) -> Option<AnyElement> {
         let this = cx.entity().downgrade();
         let (id, label, off) = match ends {
@@ -545,6 +561,7 @@ fn words(line: &Line) -> String {
 impl Render for LimitBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::timings::built::<Self>(cx);
+        self.follow_accounts(cx);
         let now = self.line(&clock_now(), cx);
         let shown = now.is_some();
         if now.is_some() {
