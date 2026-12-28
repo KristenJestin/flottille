@@ -22,6 +22,7 @@ use flottille_link::{
     NoticeKind, PeerState, PublicKey, Pushed, Request, Role, Session, Tls,
 };
 use flottille_protocol::attached;
+use flottille_protocol::limit_bar;
 use flottille_protocol::offers::Offers;
 use flottille_protocol::pages::{self, Pages};
 use serde_json::{Value, json};
@@ -41,6 +42,9 @@ const SEEN_FILE: &str = "seen.json";
 /// The notices handled, each its runner's machine key and its number: the hub sends what it keeps
 /// at each session (`flottille-hub`'s `server.rs`), and the phone handles each once.
 const NOTICED_FILE: &str = "noticed.json";
+/// The lines of a limit near the user closed, each with the reset it is closed for: the window's
+/// daemon keeps those its user closed there, and no other device reads them.
+const CLOSED_FILE: &str = "closed_limits.json";
 /// The most notices remembered as handled: more than the hub keeps.
 const NOTICED_KEPT: usize = 512;
 /// How long a batch waits for more events after its first.
@@ -174,6 +178,9 @@ pub(crate) struct State {
     /// The notices handled, the oldest first, each its runner's machine key (`machine_id`) and its
     /// number: one sent again is dropped.
     noticed: VecDeque<(String, u64)>,
+    /// The agents whose line is being read for what it says of their usage limit, by machine and
+    /// id, and whether it is to be read once more after ([`Inner::read_limit`]).
+    reading: HashMap<(String, String), bool>,
 }
 
 impl Core {
@@ -271,6 +278,12 @@ pub(crate) enum Note {
         bot: String,
         listens: Value,
     },
+    /// The line of an agent, read again for what it says of its usage limit.
+    Limit {
+        machine: String,
+        agent: String,
+        line: Value,
+    },
     Changed,
 }
 
@@ -306,6 +319,12 @@ impl Core {
             .build()
             .map_err(|error| MobileError::new(format!("the core cannot start: {error}")))?;
         let mut view = View::default();
+        // A file that cannot be read closes nothing: a line shows once more.
+        view.keep_closed(
+            read_json(&folder.join(CLOSED_FILE))
+                .unwrap_or_default()
+                .unwrap_or_default(),
+        );
         if let (Some(device), Some(key)) = (&device, &key)
             && let Ok(members) = device.members()
         {
@@ -328,6 +347,7 @@ impl Core {
                 dialling: None,
                 seen,
                 noticed,
+                reading: HashMap::new(),
             }),
             ids: AtomicU64::new(1),
             connections: AtomicU64::new(1),
@@ -1666,6 +1686,10 @@ impl Inner {
                         }
                     });
                 }
+                let limited = self.state().view.limit_to_read(machine, event);
+                for agent in limited {
+                    self.read_limit(machine, agent);
+                }
                 // The followed bot's agents on other machines follow their news, as the window's
                 // rail does: one launched, what that machine says of them in a `remote.` event, or
                 // a delivery to the bot.
@@ -2073,6 +2097,66 @@ impl Inner {
         self.note(Note::Changed);
     }
 
+    /// Reads the line of `agent` of `machine` again, for what it says of its usage limit: one read
+    /// at a time, and once more when it was asked again meanwhile, so that the last one read is the
+    /// newest.
+    fn read_limit(self: &Arc<Self>, machine: &str, agent: String) {
+        let key = (machine.to_owned(), agent);
+        if let Some(again) = self.state().reading.get_mut(&key) {
+            *again = true;
+            return;
+        }
+        self.state().reading.insert(key.clone(), false);
+        let inner = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let (machine, agent) = key.clone();
+                let asked = json!({"agent": agent});
+                let read = inner.linked_call(&machine, "agent.status", asked).await;
+                // The link ended on the way: over the next one.
+                let lost = matches!(read, Err(MobileError::Unanswered { .. }));
+                if let Ok(read) = read
+                    && let line = read["agent"].clone()
+                    && line.is_object()
+                {
+                    inner.note(Note::Limit {
+                        machine,
+                        agent,
+                        line,
+                    });
+                }
+                let mut state = inner.state();
+                match state.reading.get_mut(&key) {
+                    Some(again) if *again || lost => *again = false,
+                    _ => {
+                        state.reading.remove(&key);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// The line of a limit near of the page followed is closed, and kept so on the phone.
+    pub(crate) fn close_limit(&self) {
+        // Written under the state's lock: two writers never cross.
+        let mut state = self.state();
+        if let Some(closed) = state.view.close_limit() {
+            let _ = write_json(&self.folder.join(CLOSED_FILE), closed);
+        }
+    }
+
+    /// What the bar of the page followed says for the moment `moment` ends in a while.
+    fn fold_soon(self: &Arc<Self>, moment: u64) {
+        let inner = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(limit_bar::OVER_MS)).await;
+            if inner.state().view.fold(moment) {
+                inner.note(Note::Changed);
+            }
+        });
+    }
+
     /// `method` on `machine` once it is linked, within `NOTICE_WAIT`.
     async fn linked_call(
         &self,
@@ -2253,8 +2337,16 @@ async fn pump(
                         bot,
                         listens,
                     } => state.view.listens(&machine, &bot, &listens),
+                    Note::Limit {
+                        machine,
+                        agent,
+                        line,
+                    } => state.view.limit_read(&machine, &agent, &line),
                     Note::Changed => {}
                 }
+            }
+            if let Some(moment) = state.view.folds() {
+                inner.fold_soon(moment);
             }
             let batch = Batch {
                 events,
