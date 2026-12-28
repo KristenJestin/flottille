@@ -157,6 +157,9 @@ pub struct Room {
     pub runs: bool,
     /// The session goes there with its next turn.
     pub next: bool,
+    /// Why it does not go there yet: `not signed in`, `not ready`, `removed`.
+    #[serde(default)]
+    pub waits: Option<String>,
     pub continues: bool,
 }
 
@@ -174,6 +177,7 @@ impl Room {
                 used: place["used"].as_u64().map(|used| used.min(100)),
                 runs: place["runs"] == true,
                 next: place["next"] == true,
+                waits: text_of(&place["waits"]),
                 continues: place["continues"] == true,
             })
             .collect()
@@ -202,18 +206,23 @@ impl Room {
 
     /// How much of it is used, as its line says it.
     pub fn used_said(&self) -> String {
-        match self.used {
-            Some(used) => format!("{used}%"),
-            None => "not known yet".to_owned(),
+        match (&self.waits, self.used) {
+            (Some(why), _) => why.clone(),
+            (None, Some(used)) => format!("{used}%"),
+            (None, None) => "not known yet".to_owned(),
         }
     }
 }
 
 /// Where the session of `places` runs, as its page says it: `Claude · work`, and once the user chose
-/// another, `Claude · home with its next turn`. `None` while there is no choice.
+/// another, `Claude · home with its next turn`, or `Claude · home · not signed in` while it cannot go
+/// there. `None` while there is no choice.
 pub fn runs_said(places: &[Room]) -> Option<String> {
     let of = |is: fn(&Room) -> bool| places.iter().find(|place| is(place));
-    let next = of(|place| place.next).map(|next| format!("{} with its next turn", next.title));
+    let next = of(|place| place.next).map(|next| match &next.waits {
+        Some(why) => format!("{} · {why}", next.title),
+        None => format!("{} with its next turn", next.title),
+    });
     next.or_else(|| of(|place| place.runs).map(|runs| runs.title.clone()))
 }
 
@@ -221,6 +230,12 @@ pub fn runs_said(places: &[Room]) -> Option<String> {
 pub fn changed_said(data: &Value) -> String {
     let on = text_of(&data["on"]).unwrap_or_default();
     format!("Continues on {on}")
+}
+
+/// What the conversation says of a compaction no longer needed (`given_up` of
+/// `agent.compaction_failed`): `You stayed on Claude`.
+pub fn given_up_said(data: &Value) -> String {
+    crate::listens::capitalised(data["reason"].as_str().unwrap_or_default())
 }
 
 /// One of the things that wait for a session or a bot at its limit (`agent.waiting`).
@@ -614,6 +629,28 @@ mod tests {
             quota[key] = change.clone();
         }
         Wait::of(&quota).unwrap()
+    }
+
+    #[test]
+    fn a_place_chosen_that_cannot_run_says_why_it_waits() {
+        let place = |title: &str, runs: bool, waits: Value| {
+            json!({"provider": "claude", "account": title, "title": title, "used": null,
+                "runs": runs, "next": !runs, "waits": waits, "continues": runs})
+        };
+        let said = |waits: Value| {
+            let line = json!({"places": [place("Claude", true, Value::Null),
+                place("Claude · home", false, waits)]});
+            runs_said(&Room::list(&line)).unwrap()
+        };
+        assert_eq!(said(Value::Null), "Claude · home with its next turn");
+        assert_eq!(
+            said(json!("not signed in")),
+            "Claude · home · not signed in"
+        );
+        assert_eq!(
+            given_up_said(&json!({"reason": "you stayed on Claude"})),
+            "You stayed on Claude"
+        );
     }
 
     #[test]

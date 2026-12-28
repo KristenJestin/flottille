@@ -1438,10 +1438,19 @@ account it runs on, never which one.
 
 - **It stays the same agent**: its id, its conversation, its place in the tree, its helpers, its runs, its
   requests and what they came to, its watches, its routine and whoever leads it. Its open questions stay open too, where
-  any other replacement closes them: nothing of the agent's asked for this one.
+  any other replacement closes them: nothing of the agent's asked for this one. The new session is told them, and the answer to
+  one asked before it always quotes the question.
+- **Its new place is looked at for real** (its program's version asked, its sign-in) before its summary is asked for, and again just
+  before the write: when it cannot run, the agent stays where it is, its line saying why.
+- **The session it had is kept until the new one opened** (`agents.former`), its record with it. A first start that
+  fails there, for whatever reason, ends nothing: the agent is at rest, its line says `it did not start on OpenCode: …`, what
+  waited is kept, and it starts again once the user writes to it, or goes on elsewhere. Gone back to the
+  account it had, limited or not, it has that very session again, resumed, with its model, and is given only what waited.
 - **Its summary** is the compactor's, as a replacement's. When the compactor's own account is at its usage
-  limit, it is asked where the agent goes; when none is set or it fails, the latest messages stand alone. What
-  the compactor is given is masked of the secrets of the place too. The agent waits as before meanwhile: nothing
+  limit, it is asked where the agent goes. When none is set, it fails, or nothing was said since the last
+  summary (which none is asked for then), **the last one stands**: a compactor's or the agent's own handoff, with the latest
+  messages word for word, those kept with it included. So it is for every replacement. A session about to change is not compacted
+  first by itself, as a bot is not. What the compactor is given is masked of the secrets of the place too. The agent waits as before meanwhile: nothing
   is changed until the one write.
 - **When the secrets of its place cannot be read** (its folder does not answer), nothing could be masked: the
   agent stays on the account it has, waits, and its line says why (`the account was not changed yet: …`). It is tried

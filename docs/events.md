@@ -1325,6 +1325,9 @@ session, and its CLI's own compaction stays. A failed handoff of an agent that w
 (`source` `agent`) is said the same way, and its new session starts all the same, without it
 (`agent.compacted` with `missing`).
 
+`given_up` is `true` when nothing failed: the user chose otherwise while the summary for a change of account was written, or its new
+place cannot run after all; `reason` says it (`you stayed on Claude`).
+
 | Field | |
 |---|---|
 | `agent` | |

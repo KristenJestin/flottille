@@ -3210,7 +3210,7 @@ most, from 90%: `limit`, `used` (percent), `reset_at`, `account`.
 `places`, on the line of a session of the user's or a led one while its machine has more than one, are the accounts and the
 providers it may run on, the one it is on first: `provider`, `account` (empty for a provider that has one), `title`,
 `used` in percent (null until a session on it said it), `runs`, whether it is there, `next`, whether it goes there with its next
-turn, and `continues`, whether `agent.account` takes it.
+turn, `waits`, why it does not yet (`not signed in`, `not ready`, `removed`; null otherwise), and `continues`, whether `agent.account` takes it.
 
 #### `agent.quota_try`
 

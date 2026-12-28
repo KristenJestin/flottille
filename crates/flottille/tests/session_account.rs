@@ -381,6 +381,10 @@ fn a_question_asked_before_the_change_is_answered_after_it() {
     refused(&user, &id);
     go_on(&user, &id, "home").unwrap();
     on(&user, &id, "home");
+    // What it reads is whole: the question it does not remember asking, then its answer.
+    let told = prompts(&user).pop().unwrap();
+    assert!(told.contains("wait for the answer"), "{told}");
+    assert!(told.contains("Which colour?"), "{told}");
     let open = user.call("agent.status", json!({"agent": id})).unwrap()["questions"].clone();
     let seq = open[0]["seq"].as_u64().expect("it is open still");
 
@@ -391,6 +395,8 @@ fn a_question_asked_before_the_change_is_answered_after_it() {
     .unwrap();
 
     eventually("the answer", || prompted_with(&user, "Blue.") == 1);
+    let told = prompts(&user).pop().unwrap();
+    assert!(told.contains("> Which colour?\\n\\nBlue."), "{told}");
 }
 
 #[test]
@@ -813,4 +819,380 @@ fn a_daemon_stopped_while_the_summary_is_written_goes_on_there_once() {
     let refused = prompts_of(&user, "claude");
     let again = refused.iter().filter(|p| p.contains("<cut_message"));
     assert_eq!(again.count(), 1);
+}
+
+const DETAILS: &str = "the header row is bold, the dates are in ISO";
+
+/// A session on Claude, at rest after its first turn, its summaries written as `compaction` says.
+fn at_rest(user: &User, compaction: &str, turns: Value) -> String {
+    std::fs::write(user.path("config/flottille/compaction.toml"), compaction).unwrap();
+    let mut played = script(turns);
+    played["models"] = json!(["fake-small", "fake-large"]);
+    user.provider_script("claude", played);
+    app(user);
+    let started = user
+        .call(
+            "agent.start",
+            json!({"project": "app", "message": "my lucky number is 12", "provider": "claude"}),
+        )
+        .unwrap();
+    let id = started["agent"]["id"].as_str().unwrap().to_owned();
+    turns_ended(user, &id, 1);
+    id
+}
+
+fn turns_ended(user: &User, id: &str, count: usize) {
+    eventually(&format!("{count} turns"), || {
+        events(user, id, "agent.turn_ended").len() >= count && show(user, id)["state"] == "idle"
+    });
+}
+
+const COMPACTOR: &str = "[compactor]\nprovider = \"opencode\"\n";
+
+/// A context past what compacts it, in the turn that says [`DETAILS`].
+fn long_turn() -> Value {
+    json!({"when": "long turn", "times": 1, "do": [{"hold": "release"},
+        {"say": format!("{DETAILS}. ").repeat(20)},
+        {"usage": {"used": 150_000, "size": 200_000}}]})
+}
+
+#[test]
+fn a_session_about_to_change_is_summarised_once() {
+    let user = user_of_providers("opencode");
+    account(&user, "home");
+    let id = at_rest(&user, COMPACTOR, json!([long_turn()]));
+    send(&user, &id, "long turn");
+    eventually("its turn", || prompts_of(&user, "claude").len() == 2);
+    go_on(&user, &id, "home").unwrap();
+    std::fs::write(user.path("fake-claude/release"), "").unwrap();
+    turns_ended(&user, &id, 2);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(
+        prompts_of(&user, "opencode").len(),
+        0,
+        "not compacted first"
+    );
+
+    send(&user, &id, "good evening");
+    on(&user, &id, "home");
+
+    assert_eq!(prompts_of(&user, "opencode").len(), 1);
+    let given = prompts_of(&user, "claude").pop().unwrap();
+    assert!(given.contains("Ship the export."), "{given}");
+    assert!(given.contains(DETAILS), "{given}");
+    assert!(given.contains("good evening"), "{given}");
+}
+
+/// The session `id` compacted by hand, its new session started.
+fn compacted(user: &User, id: &str) {
+    let turns = events(user, id, "agent.turn_ended").len();
+    user.call("agent.compact", json!({"agent": id})).unwrap();
+    eventually("its compaction", || {
+        !events(user, id, "agent.compacted").is_empty()
+    });
+    turns_ended(user, id, turns + 1);
+}
+
+#[test]
+fn a_summary_that_fails_leaves_the_one_before() {
+    let user = user_of_providers("opencode");
+    account(&user, "home");
+    let id = at_rest(&user, COMPACTOR, json!([]));
+    send(&user, &id, DETAILS);
+    turns_ended(&user, &id, 2);
+    compacted(&user, &id);
+    user.provider_script("opencode", json!({"open_error": "overloaded"}));
+    go_on(&user, &id, "home").unwrap();
+
+    send(&user, &id, "good evening");
+    on(&user, &id, "home");
+
+    let given = prompts_of(&user, "claude").pop().unwrap();
+    assert!(given.contains("Ship the export."), "the last one: {given}");
+    assert!(given.contains(DETAILS), "what was kept with it: {given}");
+    assert!(given.contains("good evening"), "{given}");
+}
+
+#[test]
+fn a_session_that_wrote_its_own_handoff_keeps_it_with_no_compactor() {
+    let user = user_of_providers("");
+    account(&user, "home");
+    let handoff = "## Task\nShip the export by Friday.";
+    let turns = json!([{"when": "flottille:handoff", "do": [{"say": handoff}]}]);
+    let own = "summary = \"agent\"\ncompactor = \"none\"\n";
+    let id = at_rest(&user, own, turns);
+    send(&user, &id, DETAILS);
+    turns_ended(&user, &id, 2);
+    compacted(&user, &id);
+    go_on(&user, &id, "home").unwrap();
+
+    send(&user, &id, "good evening");
+    on(&user, &id, "home");
+
+    let given = prompts_of(&user, "claude").pop().unwrap();
+    assert!(given.contains("Ship the export by Friday."), "{given}");
+    assert!(given.contains(DETAILS), "{given}");
+}
+
+#[test]
+fn two_changes_with_nothing_said_between_keep_the_summary() {
+    let user = user_of_providers("opencode");
+    account(&user, "home");
+    account(&user, "away");
+    let id = limited_on_claude(&user);
+    let file = user.path("fake-claude/script.json");
+    let mut slow: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    slow["init_wait"] = json!(2500);
+    user.provider_script("claude", slow);
+    go_on(&user, &id, "home").unwrap();
+    eventually("it starts there", || {
+        let now = show(&user, &id);
+        now["epoch"] == 1 && now["state"] == "starting"
+    });
+
+    go_on(&user, &id, "away").unwrap();
+    eventually("it is on the second", || {
+        let now = show(&user, &id);
+        now["account"] == "away" && now["epoch"] == 2 && now["state"] == "idle"
+    });
+
+    assert_eq!(
+        prompts_of(&user, "opencode").len(),
+        1,
+        "nothing to add to it"
+    );
+    eventually("its first turn there", || {
+        prompts_of(&user, "claude").len() == 3
+    });
+    let given = prompts_of(&user, "claude").pop().unwrap();
+    assert!(given.contains("Ship the export."), "{given}");
+    assert!(given.contains("my lucky number is 12"), "{given}");
+    assert_eq!(given.matches("<cut_message").count(), 1, "{given}");
+}
+
+#[test]
+fn the_message_that_made_it_change_is_in_the_next_hand_over() {
+    let user = user();
+    account(&user, "home");
+    account(&user, "away");
+    let (id, _) = session(&user, "hello");
+    go_on(&user, &id, "home").unwrap();
+    send(&user, &id, "mind the header row");
+    on(&user, &id, "home");
+
+    go_on(&user, &id, "away").unwrap();
+    send(&user, &id, "good night");
+    on(&user, &id, "away");
+
+    let given = prompts(&user).pop().unwrap();
+    assert!(given.contains("mind the header row"), "{given}");
+}
+
+/// The requests `method` the fake agent of Claude took.
+fn asked_of_claude(user: &User, method: &str) -> Vec<Value> {
+    let received = user.provider_received("claude");
+    let asked = received
+        .into_iter()
+        .filter(|entry| entry["received"]["method"] == method);
+    asked.collect()
+}
+
+/// It is at rest, its line saying that it did not start on `on`.
+fn did_not_start(user: &User, id: &str, on: &str) {
+    eventually("it says it did not start", || {
+        let now = show(user, id);
+        let line = now["state_reason"].to_string();
+        now["state"] == "idle" && line.contains(&format!("did not start on {on}"))
+    });
+}
+
+#[test]
+fn a_session_whose_new_place_does_not_start_is_at_rest_with_what_waits() {
+    for broken in [
+        json!({"open_error": "no such model"}),
+        json!({"die_on_open": 3}),
+    ] {
+        let user = user_of_providers("");
+        let opened = std::fs::read_to_string(user.path("fake-opencode/script.json")).unwrap();
+        user.provider_script("opencode", broken.clone());
+        let id = limited_on_claude(&user);
+        user.call(
+            "agent.account",
+            json!({"agent": id, "provider": "opencode"}),
+        )
+        .unwrap();
+        did_not_start(&user, &id, "OpenCode");
+        std::thread::sleep(Duration::from_millis(700));
+        did_not_start(&user, &id, "OpenCode");
+        assert_eq!(offered(&user, &id), ["Claude"], "{broken}");
+
+        // A restart leaves it so; it starts once the user writes, with all that waited.
+        assert!(user.run(&["daemon", "stop"]).status.success());
+        user.status();
+        std::fs::write(user.path("fake-opencode/script.json"), &opened).unwrap();
+        send(&user, &id, "good evening");
+        eventually("it is there", || {
+            !prompts_of(&user, "opencode").is_empty() && show(&user, &id)["state"] == "idle"
+        });
+        let given = prompts_of(&user, "opencode").concat();
+        assert!(given.contains("my lucky number is 12"), "{given}");
+        assert_eq!(given.matches("<cut_message").count(), 1, "{given}");
+        assert_eq!(given.matches("good evening").count(), 1, "{given}");
+    }
+}
+
+#[test]
+fn a_session_goes_back_to_the_session_it_had_when_the_new_one_never_opened() {
+    let user = user_of_providers("");
+    user.provider_script("opencode", json!({"open_error": "no such model"}));
+    let id = limited_on_claude(&user);
+    let before = show(&user, &id);
+    let asked = json!({"agent": id, "provider": "opencode"});
+    user.call("agent.account", asked).unwrap();
+    did_not_start(&user, &id, "OpenCode");
+
+    go_on(&user, &id, "Default").unwrap();
+    eventually("it is back", || show(&user, &id)["provider"] == "claude");
+    send(&user, &id, "good evening");
+
+    eventually("it goes on", || {
+        let prompts = prompts_of(&user, "claude");
+        prompts.last().unwrap().contains("good evening") && show(&user, &id)["state"] == "idle"
+    });
+    let now = show(&user, &id);
+    assert_eq!(now["native_id"], before["native_id"], "the same session");
+    assert_eq!(now["chosen"], before["chosen"], "with its model");
+    assert_eq!(asked_of_claude(&user, "session/new").len(), 1);
+    let given = prompts_of(&user, "claude").pop().unwrap();
+    assert!(!given.contains("started you again"), "it knows: {given}");
+}
+
+#[test]
+fn a_session_stays_where_it_is_when_the_new_place_cannot_run_after_all() {
+    let user = user_of_providers("opencode");
+    account(&user, "home");
+    let id = limited_on_claude(&user);
+    let native = show(&user, &id)["native_id"].clone();
+    user.provider_script(
+        "opencode",
+        json!({"turns": [{"when": "", "do": [{"hold": "release"}, {"say": SUMMARY}]}]}),
+    );
+    go_on(&user, &id, "home").unwrap();
+    eventually("its summary", || prompts_of(&user, "opencode").len() == 1);
+
+    // Signed out while the summary is written.
+    std::fs::remove_file(user.path("claude-home/.credentials.json")).unwrap();
+    std::fs::write(user.path("fake-opencode/release"), "").unwrap();
+
+    eventually("it says why", || {
+        let line = show(&user, &id)["state_reason"].to_string();
+        line.contains("the account was not changed yet") && line.contains("not signed in")
+    });
+    let now = show(&user, &id);
+    assert_eq!((&now["epoch"], &now["native_id"]), (&json!(0), &native));
+    assert!(now["quota"].is_object(), "it waits as before: {now}");
+}
+
+#[test]
+fn a_codex_nobody_looked_at_is_looked_at_before_the_session_goes_there() {
+    let user = user_of_providers("").with_env("FLOTTILLE_AGENT_COMMAND_CODEX", "");
+    std::fs::create_dir_all(user.path("bin")).unwrap();
+    let codex = user.path("bin/codex");
+    std::fs::write(&codex, "#!/bin/sh\nexit 1\n").unwrap();
+    let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&codex, runs).unwrap();
+    let path = format!(
+        "{}:{}",
+        user.path("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let user = user.with_env("PATH", &path);
+    std::fs::create_dir_all(user.path("home/.codex")).unwrap();
+    std::fs::write(user.path("home/.codex/auth.json"), "not even JSON").unwrap();
+    user.write_providers("[opencode]\nenabled = false\n[codex]\nenabled = true\n");
+    let id = limited_on_claude(&user);
+    let native = show(&user, &id)["native_id"].clone();
+    // Nobody asked its version yet: it may be ready, or be known not to be.
+    if user
+        .call("agent.account", json!({"agent": id, "provider": "codex"}))
+        .is_ok()
+    {
+        eventually("it says why", || {
+            let line = show(&user, &id)["state_reason"].to_string();
+            line.contains("the account was not changed yet")
+        });
+    }
+    let now = show(&user, &id);
+    assert_eq!(now["state"], "idle");
+    assert_eq!(
+        (&now["provider"], &now["native_id"]),
+        (&json!("claude"), &native)
+    );
+    assert!(now["quota"].is_object(), "{now}");
+}
+
+#[test]
+fn a_place_chosen_that_is_signed_out_is_shown_and_given_up() {
+    let user = user();
+    account(&user, "home");
+    let (id, _) = session(&user, "hello");
+    go_on(&user, &id, "home").unwrap();
+    std::fs::remove_file(user.path("claude-home/.credentials.json")).unwrap();
+
+    let places = show(&user, &id)["places"].clone();
+    let home = &places[1];
+    assert_eq!(
+        (&home["account"], &home["next"]),
+        (&json!("home"), &json!(true))
+    );
+    assert_eq!(home["waits"], "not signed in", "{places}");
+    assert_eq!(offered(&user, &id), ["Claude"], "to stay");
+    let shown = user.run(&["agent", "show", &id]).stdout;
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(shown.contains("Claude · home · not signed in"), "{shown}");
+
+    let answer = go_on(&user, &id, "Default").unwrap();
+    assert_eq!(
+        answer,
+        json!({"on": "Claude", "changes": false, "now": false})
+    );
+    let given_up = events(&user, &id, "agent.account_pending").pop().unwrap();
+    assert_eq!(given_up["on"], Value::Null);
+    assert!(show(&user, &id)["places"].is_null(), "one account again");
+}
+
+#[test]
+fn a_change_given_up_while_its_summary_is_written_says_so() {
+    let user = user_of_providers("opencode");
+    account(&user, "home");
+    account(&user, "away");
+    let id = limited_on_claude(&user);
+    let native = show(&user, &id)["native_id"].clone();
+    user.provider_script(
+        "opencode",
+        json!({"turns": [
+            {"when": "", "times": 2, "do": [{"hold": "release"}, {"say": SUMMARY}]},
+            {"when": "", "do": [{"say": SUMMARY}]},
+        ]}),
+    );
+    let ended = || events(&user, &id, "agent.compaction_failed");
+
+    go_on(&user, &id, "home").unwrap();
+    eventually("its summary", || prompts_of(&user, "opencode").len() == 1);
+    go_on(&user, &id, "Default").unwrap();
+
+    eventually("it is over", || ended().len() == 1);
+    assert_eq!(ended()[0]["reason"], "you stayed on Claude");
+    assert_eq!(ended()[0]["given_up"], true);
+    let now = show(&user, &id);
+    assert_eq!((&now["epoch"], &now["native_id"]), (&json!(0), &native));
+    assert!(now["quota"].is_object(), "it waits as before: {now}");
+
+    // Another place chosen meanwhile: it goes there, and there alone.
+    go_on(&user, &id, "home").unwrap();
+    eventually("its summary", || prompts_of(&user, "opencode").len() == 2);
+    go_on(&user, &id, "away").unwrap();
+    on(&user, &id, "away");
+    assert_eq!(ended()[1]["reason"], "you chose Claude · away meanwhile");
+    assert_eq!(show(&user, &id)["epoch"], 1);
 }

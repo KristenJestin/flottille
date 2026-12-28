@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used, WAITS_FOR_ITS_LEAD};
@@ -2212,6 +2213,8 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- The provider an agent is about to run on with `next_account`, when it is another than its own
     -- (#2573, `docs/agents.md`, "A change of account"): NULL while it keeps its own.
     ALTER TABLE agents ADD COLUMN next_provider TEXT;
+    -- The session it had before it went there, as JSON, until the new one opened: NULL once it did.
+    ALTER TABLE agents ADD COLUMN former TEXT;
 "#,
     ),
 ];
@@ -2328,6 +2331,9 @@ pub struct Renewal<'a> {
     /// Where it runs from now on, when that is what changes: it then waits no more for the limit of
     /// the account it had.
     pub to: Option<&'a Move<'a>>,
+    /// It goes back to the session it had there ([`Store::former`]), which the one that replaced it
+    /// never opened for.
+    pub back: bool,
     /// The starts of the ids of what its old sessions were still to be given.
     pub superseded: &'a [&'a str],
     /// What the new session starts from, in order.
@@ -2341,6 +2347,20 @@ pub struct Next {
     pub provider: Option<String>,
     /// The account, by its name; empty for a provider that has one.
     pub account: String,
+}
+
+/// What an agent had where it ran before its last change, whose new session has not opened yet: the
+/// session it goes back to, as it was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Former {
+    pub provider: String,
+    pub account: Option<String>,
+    pub native_id: String,
+    agent_version: Option<String>,
+    images: Option<bool>,
+    chosen: Choices,
+    taken: Choices,
+    tools: Vec<String>,
 }
 
 /// An agent runs somewhere else from now on ([`Renewal::to`], [`Store::take_next`]).
@@ -8053,6 +8073,10 @@ impl Store {
                 .ok_or_else(|| Error::Refused(format!("there is no agent {id}")))?;
             return Ok((agent, events));
         }
+        let former = former_in(&transaction, id)?;
+        if renewal.to.is_some() {
+            keep_former_in(&transaction, id)?;
+        }
         let mut events = Vec::new();
         events.extend(give_back_in(&transaction, id)?);
         events.extend(supersede_like_in(&transaction, id, renewal.superseded)?);
@@ -8101,6 +8125,9 @@ impl Store {
             if let Some(to) = renewal.to {
                 events.extend(take_next_in(&transaction, id, to)?);
             }
+            if let Some(former) = former.filter(|_| renewal.back) {
+                return_to_in(&transaction, id, &former)?;
+            }
             for delivery in renewal.given {
                 events.extend(deliver_in(&transaction, delivery)?);
             }
@@ -8126,6 +8153,21 @@ impl Store {
             ],
         )?;
         Ok(self.next(id)?.is_some())
+    }
+
+    /// The session the agent had before its last change, while the new one has not opened.
+    pub fn former(&self, id: &str) -> Result<Option<Former>> {
+        former_in(&self.connection, id)
+    }
+
+    /// The same, which nothing goes back to any more: its new session opened, or it ended.
+    pub fn take_former(&mut self, id: &str) -> Result<Option<Former>> {
+        let former = former_in(&self.connection, id)?;
+        if former.is_some() {
+            self.connection
+                .execute("UPDATE agents SET former = NULL WHERE id = ?1", params![id])?;
+        }
+        Ok(former)
     }
 
     /// Where the agent is about to run, once its turn ended.
@@ -9632,6 +9674,70 @@ fn deliver_in(connection: &Connection, delivery: &Delivery) -> Result<Option<Eve
         json!({"agent": delivery.agent, "delivery": delivery.id, "kind": delivery.kind,
             "urgency": delivery.urgency}),
     )?))
+}
+
+fn former_in(connection: &Connection, id: &str) -> Result<Option<Former>> {
+    let former: Option<Option<String>> = connection
+        .prepare_cached("SELECT former FROM agents WHERE id = ?1")?
+        .query_row(params![id], |row| row.get(0))
+        .optional()?;
+    Ok(match former.flatten() {
+        Some(former) => Some(serde_json::from_str(&former)?),
+        None => None,
+    })
+}
+
+/// Keeps the session the agent has, about to be replaced somewhere else. One that never opened leaves
+/// the one kept before it.
+fn keep_former_in(connection: &Connection, id: &str) -> Result<()> {
+    let agent = connection
+        .prepare_cached(&format!("SELECT {AGENT_COLUMNS} FROM agents WHERE id = ?1"))?
+        .query_row(params![id], agent_row)
+        .optional()?
+        .transpose()?;
+    let Some((agent, native_id)) = agent.and_then(|a| a.native_id.clone().map(|id| (a, id))) else {
+        return Ok(());
+    };
+    let former = Former {
+        provider: agent.provider,
+        account: agent.account,
+        native_id,
+        agent_version: agent.agent_version,
+        images: agent.images,
+        chosen: agent.chosen,
+        taken: agent.taken,
+        tools: agent.tools,
+    };
+    connection.execute(
+        "UPDATE agents SET former = ?2 WHERE id = ?1",
+        params![id, serde_json::to_string(&former)?],
+    )?;
+    Ok(())
+}
+
+/// The agent has the session `former` again.
+fn return_to_in(connection: &Connection, id: &str, former: &Former) -> Result<()> {
+    connection.execute(
+        "UPDATE agents SET former = NULL, provider = ?2, account = ?3, native_id = ?4, \
+         agent_version = ?5, images = ?6, chosen_model = ?7, chosen_effort = ?8, chosen_mode = ?9, \
+         taken_model = ?10, taken_effort = ?11, taken_mode = ?12, tools = ?13 WHERE id = ?1",
+        params![
+            id,
+            former.provider,
+            former.account,
+            former.native_id,
+            former.agent_version,
+            former.images,
+            former.chosen.model,
+            former.chosen.effort,
+            former.chosen.mode,
+            former.taken.model,
+            former.taken.effort,
+            former.taken.mode,
+            serde_json::to_string(&former.tools)?
+        ],
+    )?;
+    Ok(())
 }
 
 fn next_in(connection: &Connection, id: &str) -> Result<Option<Next>> {

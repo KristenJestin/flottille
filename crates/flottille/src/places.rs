@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use flottille_core::agent::Agent;
 use flottille_core::paths::Paths;
-use flottille_core::provider::{Settings, WITH_ACCOUNTS};
+use flottille_core::provider::{DEFAULT_ACCOUNT, Settings, WITH_ACCOUNTS};
 use flottille_core::store::{Next, QuotaLimit};
 use serde_json::{Value, json};
 
@@ -61,6 +61,42 @@ pub fn can_run(paths: &Paths, provider: &'static Provider, account: &str) -> boo
     }
 }
 
+/// [`can_run`] looked at for real, its program asked, off the runtime's thread: why `agent` cannot
+/// start on `next` now.
+pub async fn startable(daemon: &Daemon, agent: &Agent, next: &Next) -> Result<(), String> {
+    let name = next.provider.as_deref().unwrap_or(&agent.provider);
+    let provider = providers::get(name).ok_or_else(|| format!("there is no provider {name}"))?;
+    let (paths, account) = (daemon.paths.clone(), next.account.clone());
+    crate::timings::spawn_blocking(move || {
+        providers::startable(&paths, provider)?;
+        match why_not(&paths, provider, &account) {
+            None => Ok(()),
+            Some(why) => Err(format!(
+                "{} is {why}",
+                crate::quota::account_said(provider.name, &account)
+            )),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Why an agent cannot run on `account` of `provider` now, in the few words its place is shown with;
+/// `None` when it can, as far as is known.
+fn why_not(paths: &Paths, provider: &'static Provider, account: &str) -> Option<&'static str> {
+    if can_run(paths, provider, account) {
+        return None;
+    }
+    let settings = Settings::load(paths).unwrap_or_default();
+    let check = Check::of(provider, paths, &settings, Version::Known);
+    let named = account == DEFAULT_ACCOUNT || settings.accounts.iter().any(|a| a.name == account);
+    Some(match WITH_ACCOUNTS.contains(&provider.name) {
+        _ if !check.ready() => "not ready",
+        true if !named => "removed",
+        _ => "not signed in",
+    })
+}
+
 impl Places {
     pub fn read(daemon: &Daemon) -> Places {
         let settings = Settings::load(&daemon.paths).unwrap_or_default();
@@ -99,7 +135,8 @@ impl Places {
     }
 
     /// `places` of a session's line, the one it is on first: how much of each is used, whether the
-    /// session runs there (`runs`), is about to (`next`), and may go there (`continues`). `null` with
+    /// session runs there (`runs`), is about to (`next`, and why it waits, `waits`, while it cannot
+    /// run there), and may go there (`continues`). `null` with
     /// a single one, and for a child, a bot's record or a session that ended, which choose none.
     pub fn shown(&self, daemon: &Daemon, agent: &Agent) -> Value {
         if agent.is_child()
@@ -111,7 +148,16 @@ impl Places {
         }
         let own = crate::accounts::counted(&agent.provider, agent.account.as_deref());
         let runs = |place: &Place| place.provider == agent.provider && place.account == own;
-        let next = agents::to_come(daemon, &agent.id);
+        // Chosen, whether it can run there now or not: it is given up all the same.
+        let next = daemon.read(|store| store.next(&agent.id)).ok().flatten();
+        let former = daemon.read(|store| store.former(&agent.id)).ok().flatten();
+        let had = |place: &Place| {
+            former.as_ref().is_some_and(|former| {
+                former.provider == place.provider
+                    && crate::accounts::counted(&former.provider, former.account.as_deref())
+                        == place.account
+            })
+        };
         let is_next = |place: &Place| {
             next.as_ref().is_some_and(|next| {
                 next.provider.as_deref().unwrap_or(&agent.provider) == place.provider
@@ -129,6 +175,23 @@ impl Places {
                 used: providers::most_used(daemon, provider.name, &own),
             });
         places.extend(&gone);
+        let waits = next.as_ref().and_then(|next| {
+            let name = next.provider.as_deref().unwrap_or(&agent.provider);
+            why_not(&daemon.paths, providers::get(name)?, &next.account)
+        });
+        let chosen = next
+            .as_ref()
+            .filter(|_| !places.iter().any(|place| is_next(place)))
+            .and_then(|next| {
+                let name = next.provider.as_deref().unwrap_or(&agent.provider);
+                let provider = providers::get(name)?.name;
+                Some(Place {
+                    provider,
+                    account: next.account.clone(),
+                    used: providers::most_used(daemon, provider, &next.account),
+                })
+            });
+        places.extend(&chosen);
         if places.len() < 2 {
             return Value::Null;
         }
@@ -140,11 +203,13 @@ impl Places {
             let continues = match next {
                 // Back where it is: the change is given up.
                 Some(_) if runs => true,
-                _ => !runs && !comes && !limited,
+                // The session it had is kept there while the new one never opened: it goes back to
+                // it, its limit reached or not.
+                _ => !runs && !comes && (!limited || had(place)),
             };
             json!({"provider": place.provider, "account": place.account, "title": place.title(),
                 "used": place.used.max(limited.then_some(100)), "runs": runs, "next": comes,
-                "continues": continues})
+                "waits": waits.filter(|_| comes), "continues": continues})
         });
         shown.collect()
     }
@@ -192,6 +257,9 @@ pub fn call(daemon: &Arc<Daemon>, params: Value) -> Result<Value, Failure> {
         .iter()
         .find(|place| place["provider"] == *asked.provider && place["account"] == *account);
     match found {
+        Some(place) if let Some(why) = place["waits"].as_str() => {
+            return refused(format!("waits for {on} already, which is {why}"));
+        }
         Some(place) if place["continues"] == true || place["next"] == true => {}
         Some(place) if place["runs"] == true => return refused(format!("runs on {on} already")),
         Some(_) => {

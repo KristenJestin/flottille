@@ -779,7 +779,7 @@ wait ends: a new session of that provider takes over behind the same page, with 
 once, pictures and files with them (`docs/agents.md`, "A change of account"). The bar says
 `continuing on Claude · home…` until it is there, a restart in between included, and a line of the conversation
 says `Continues on Claude · home`. The session's own menu has the same entries with no limit reached: it goes there
-with its next turn, and `Stay on Claude` gives that up. Its page says where it runs. Only the user asks it
+with its next turn, and `Stay on Claude` gives that up. Its page says where it runs, or why it does not go there yet (`Claude · home · not signed in`). Only the user asks it
 (`agent.account`, `flottille agent account`), for a session of any machine; an account is named, never chosen for them. A
 child stays where it started, and goes with its parent's end.
 
