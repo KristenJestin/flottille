@@ -762,7 +762,8 @@ agent. Each machine keeps the limits of the accounts it runs on, by the same cod
 `Usage limit reached · Weekly · resumes Sunday 27 December, 13:00`, joined to the composer, in the
 ink of what waits, never of what needs the user. The limit has its name (`Weekly`, `5-hour`, `Opus`)
 from its provider's words, else from the window that was full. `Don't resume` turns to `Resume at
-the reset`, the bar then drawn quiet, and its "⋯" leads to the setting. With no known reset it says
+the reset`, the bar then drawn quiet, and its "⋯" leads to the setting, a bot's also to its account while there is
+another (`docs/bots.md`, "Its account"): changing it ends the wait. With no known reset it says
 so (`reset time unknown`, `still reached at 12:17` after a try) and offers `Try now`
 (`agent.quota_try`; not of a machine of before 0.7.7, which has no such method), which tries at once with what waits; a refusal that is no limit of the account's
 says when it tries again. When the provider's words are no reset to wait for (`Your org is out of
@@ -946,7 +947,8 @@ by `reference/multi-repo-case.md`:
 - **Copy of ignored files**: `copy` steps take globs (`.env`, `.env.*`), per repository, never
   overwrite.
 - **Removal** refuses a worktree with uncommitted files **or commits not on any remote**
-  (`git log HEAD --not --remotes`), names them, and never forces. Commits contained in another
+  (`git log HEAD --not --remotes`), names them, and never forces. Commits no further than the one
+  the forge says it merged are not lost, on the branch the worktree left too. Commits contained in another
   local branch of the repository (`git merge-base --is-ancestor`) are integrated, not lost: the
   removal goes on, and deletes the branch saying where it is (`it is integrated into dev`).
 
@@ -2202,7 +2204,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   `docs/bots.md`), each under the one sent before it. **Its place is chosen once, as it is sent**
   (#2439): there when a turn runs, the bot tidies its memory or something waits there already, else in
   the conversation, where it stays even if the daemon holds it after all. Read, it leaves the list in
-  the very frame the conversation draws it in, its room folding away empty: never drawn twice,
+  the very frame the conversation draws it in, its room folding away empty: never drawn twice.
+  Wherever the conversation was scrolled, sending scrolls it to its end, as the button back to the
+  end does, and what comes after is followed (#2613). It waits there,
   until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and

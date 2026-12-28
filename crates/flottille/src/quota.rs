@@ -367,6 +367,8 @@ pub fn limited(daemon: &Daemon, agent: &Agent) -> bool {
         .read(|store| store.quota_wait(&agent.id))
         .is_ok_and(|wait| wait.is_some_and(|wait| !wait.going))
         || limit_of(&limits(daemon), agent).is_some()
+            // About to run on another account, it is not at the limit of this one.
+            && crate::agents::account_to_come(daemon, &agent.id).is_none()
 }
 
 /// What the parent of `child`, stopped by its usage limit, is told of it: once, not at each try.
@@ -414,12 +416,11 @@ pub fn holds(daemon: &Daemon, agent: &Agent, queued: &[Delivery]) -> bool {
         return false;
     }
     // Not resumed, it stays at rest until something new comes: a nudge of Flottille's is none.
-    let nudges = |delivery: &Delivery| NUDGES.contains(&delivery.kind.as_str());
-    if let Some(held) = wait.as_ref().and_then(|wait| wait.held.as_ref())
+    if let Some(resting) = wait.as_ref().filter(|wait| wait.held.is_some())
         && queued
             .iter()
             .filter(wakes)
-            .any(|delivery| !held.contains(&delivery.id) && !nudges(delivery))
+            .any(|delivery| !held_back(resting, delivery))
     {
         end(daemon, &agent.id, "something new came");
         wait = None;
@@ -442,6 +443,14 @@ pub fn holds(daemon: &Daemon, agent: &Agent, queued: &[Delivery]) -> bool {
         });
     }
     true
+}
+
+/// Whether `delivery` leaves at rest the agent of `wait`, which the user chose not to resume: it
+/// waited already when the limit was over, or is a nudge of Flottille's.
+pub fn held_back(wait: &QuotaWait, delivery: &Delivery) -> bool {
+    wait.held
+        .as_ref()
+        .is_some_and(|held| held.contains(&delivery.id) || NUDGES.contains(&delivery.kind.as_str()))
 }
 
 fn new_wait(agent: &str, reset_at: Option<u64>, stopped: bool) -> QuotaWait {
@@ -509,6 +518,13 @@ pub fn reset_of(
         .max()
 }
 
+/// Whether the whole of `provider`'s `account` is at its usage limit, its reset known or not.
+pub fn spent(daemon: &Daemon, provider: &str, account: &str) -> bool {
+    limits(daemon).iter().any(|limit| {
+        limit.provider == provider && limit.account == account && limit.model.is_empty()
+    })
+}
+
 /// What `agent.list` and the tree say of a session's wait: `null` when it does not wait.
 pub fn shown(daemon: &Daemon, agent: &Agent) -> Value {
     if agent.is_child() {
@@ -542,7 +558,10 @@ pub fn shown_of(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Val
                 "limit": limit.and_then(|limit| name_of(limit, &words)), "sentence": sentence,
                 "account": shown_account(agent),
                 "tried_at": (wait.tries > 0).then_some(wait.limited_at),
-                "again_at": wait.again_at, "waiting": waiting(daemon, agent)})
+                "again_at": wait.again_at, "waiting": waiting(daemon, agent),
+                // A bot's is chosen in its settings.
+                "other_accounts": crate::accounts::several(&daemon.paths, &agent.provider)
+                    && crate::bots::is_bot(daemon, &agent.id)})
         }
         _ => Value::Null,
     }
@@ -625,6 +644,8 @@ pub fn near(daemon: &Daemon, agent: &Agent, wait: Option<&QuotaWait>) -> Value {
         .filter(|window| used(window) >= Some(flottille_protocol::usage_limits::NEAR_PERCENT))
         .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
         .max_by_key(|window| used(window));
+    // About to run on another account, this one's says nothing of it.
+    let near = near.filter(|_| crate::agents::account_to_come(daemon, &agent.id).is_none());
     near.map_or(Value::Null, |window| {
         json!({"limit": flottille_protocol::words::limit_name(window["minutes"].as_u64()),
             "used": window["used_percent"], "reset_at": window["resets_at"],

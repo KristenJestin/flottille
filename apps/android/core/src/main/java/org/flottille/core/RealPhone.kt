@@ -115,6 +115,7 @@ class RealPhone(
                 it.name, it.role, it.mode, it.allProjects, it.scope, it.staleDays.toInt(), it.ceiling.toLong(), it.apart,
                 it.botModel, it.botEffort, it.sessionsModel, it.sessionsEffort, it.helpersModel, it.helpersEffort, it.machine,
                 it.face?.let(FaceLife::look), it.takesParts,
+                it.accounts.map { one -> BotAccount(one.name, one.title, one.detail, one.chosen) },
             )
         }
 
@@ -132,6 +133,7 @@ class RealPhone(
                     staleDays = changes.staleDays?.toUInt(),
                     ceiling = changes.ceiling?.toULong(),
                     apart = changes.apart,
+                    account = changes.account,
                     showWork = changes.showWork,
                     default = changes.default,
                     face = changes.face?.let { org.flottille.core.ffi.FaceChange(FaceLife.crossing(it.had), FaceLife.crossing(it.look), it.parts) },
@@ -331,7 +333,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                         entry.task.toLong(), entry.work, entry.ledTo.toLong(), entry.at.toLong(),
                         entry.given.map { GivenLine(it.kind, it.text, it.about) },
-                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong()) },
+                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong(), it.picture, it.name) },
                         entry.limit?.let { LimitKept(it.at.toLong(), it.ended?.toLong(), it.resumed, it.refused, it.sentence) },
                         entry.waits,
                     )
@@ -346,6 +348,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         task.line, task.tickets, task.pulls, task.watches, task.proof, task.reason,
                         task.stuckDays?.toLong(),
                         task.proofFile?.let { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
+                        task.waitsFor?.let { Blocked(it.by, it.why, it.since.toLong()) },
+                        task.pages,
                     )
                 },
                 tasksRead = page.tasksRead,

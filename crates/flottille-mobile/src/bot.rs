@@ -1,6 +1,7 @@
 //! A bot's ⋯ on the phone (`docs/bots.md`, "Its settings"): what the window's bot menu reads and
 //! changes, through the same methods, on the bot's machine.
 
+use flottille_protocol::accounts::Offered;
 use serde_json::{Map, Value, json};
 
 use crate::MobileError;
@@ -46,6 +47,19 @@ pub struct BotSettings {
     pub helpers_effort: String,
     /// The machine it runs on.
     pub machine: String,
+    /// The accounts it may run on, the active one first: empty while there is nothing to choose.
+    pub accounts: Vec<BotAccount>,
+}
+
+/// One of the accounts a bot may run on.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BotAccount {
+    /// Its name, as [`BotChanges::account`] takes it: empty for the active one, whichever it is.
+    pub name: String,
+    pub title: String,
+    /// How much of it is used, or why it cannot run a bot.
+    pub detail: String,
+    pub chosen: bool,
 }
 
 /// A face given to a bot in the place of the one it had.
@@ -115,6 +129,9 @@ pub struct BotChanges {
     pub ceiling: Option<u64>,
     #[uniffi(default = None)]
     pub apart: Option<bool>,
+    /// The account it runs on, by its name; empty for the active one.
+    #[uniffi(default = None)]
+    pub account: Option<String>,
     #[uniffi(default = None)]
     pub show_work: Option<bool>,
     #[uniffi(default = None)]
@@ -166,6 +183,15 @@ pub(crate) fn settings(machine: &str, shown: &Value) -> BotSettings {
         helpers_model: text(&models["helpers"]),
         helpers_effort: text(&models["helpers_effort"]),
         machine: bot["machine"].as_str().unwrap_or(machine).to_owned(),
+        accounts: Offered::list(bot)
+            .into_iter()
+            .map(|offered| BotAccount {
+                name: offered.name.unwrap_or_default(),
+                title: offered.title,
+                detail: offered.detail,
+                chosen: offered.chosen,
+            })
+            .collect(),
     }
 }
 
@@ -194,6 +220,11 @@ pub(crate) fn set_params(bot: &str, changes: BotChanges) -> Value {
     put("stale_days", changes.stale_days.map(Value::from));
     put("ceiling", changes.ceiling.map(Value::from));
     put("apart", changes.apart.map(Value::from));
+    let account = |name: String| match name.is_empty() {
+        true => Value::Null,
+        false => name.into(),
+    };
+    put("account", changes.account.map(account));
     put("show_work", changes.show_work.map(Value::from));
     put("default", changes.default.map(Value::from));
     Value::Object(params)

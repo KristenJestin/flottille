@@ -1,6 +1,7 @@
 //! The socket protocol: one JSON object per line (`docs/protocol.md`). Serde only, so that a
 //! client speaks it without the store or the daemon.
 
+pub mod accounts;
 pub mod address;
 pub mod attached;
 mod catalogue;
@@ -16,6 +17,7 @@ pub mod pages;
 pub mod pictures;
 pub mod prompt;
 pub mod quote;
+pub mod refs;
 pub mod routines;
 pub mod talk;
 pub mod titles;

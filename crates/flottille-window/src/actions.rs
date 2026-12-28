@@ -1526,10 +1526,11 @@ pub enum Outcome {
     NewSessionModeSet {
         refused: Option<String>,
     },
-    /// A Claude account was added, removed or chosen, or the daemon refused with why.
+    /// A Claude account was added, removed or chosen, and how many bots follow the active one to
+    /// another, or the daemon refused with why.
     AccountWritten {
         asked: For<crate::accounts::Writing>,
-        refused: Option<String>,
+        written: Result<u64, String>,
     },
     /// The daemon's answer to a start check asked again.
     ProviderChecked {
@@ -3606,11 +3607,11 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     json!({"provider": "claude", "name": name}),
                 ),
             };
-            let refused = match ask_alone(connect, method, params, bounds.quick) {
-                Ok(Ok(_)) => None,
-                Ok(Err(why)) | Err(why) => Some(why),
+            let written = match ask_alone(connect, method, params, bounds.quick) {
+                Ok(Ok(answer)) => Ok(answer["bots"].as_u64().unwrap_or(0)),
+                Ok(Err(why)) | Err(why) => Err(why),
             };
-            Outcome::AccountWritten { asked, refused }
+            Outcome::AccountWritten { asked, written }
         }
         Command::JudgeNoticed => {
             // Shown or not, the notice goes once it was seen: the providers say it.

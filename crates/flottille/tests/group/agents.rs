@@ -21,6 +21,8 @@ mod agent_runs_on;
 mod agents;
 #[path = "../approvals.rs"]
 mod approvals;
+#[path = "../bot_account.rs"]
+mod bot_account;
 #[path = "../bot_agents.rs"]
 mod bot_agents;
 #[path = "../bot_attached_sessions.rs"]

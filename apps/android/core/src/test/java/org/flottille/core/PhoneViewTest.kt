@@ -215,7 +215,7 @@ class PhoneViewTest {
                 machine = "server", agent = "a1", title = "Fix the login", mode = "full", state = "working", working = true,
                 child = false, ended = false, more = true,
                 entries = listOf(
-                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = listOf(org.flottille.core.ffi.Part("look", 0u, "", "", 0uL), org.flottille.core.ffi.Part("", 1u, "Merged", "a1", 2uL)), limit = null, waits = "Waits for the reset"),
+                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = listOf(org.flottille.core.ffi.Part("look", 0u, "", "", 0uL, "", ""), org.flottille.core.ffi.Part("", 1u, "Merged", "a1", 2uL, "", ""), org.flottille.core.ffi.Part("", 1u, "", "", 0uL, "shot-0.png", "shot.png")), limit = null, waits = "Waits for the reset"),
                     org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList(), limit = null, waits = ""),
                     org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass", files = emptyList(), task = 0uL, work = false, ledTo = 0uL, at = 9uL, given = emptyList(), parts = emptyList(), limit = null, waits = ""),
                 ),
@@ -255,7 +255,7 @@ class PhoneViewTest {
             ),
             page,
         )
-        assertEquals(Entry(3, "user", "look [Image 1: shot.png]", listOf("shot.png"), at = 9, parts = listOf(Part("look"), Part("", 1, "Merged", "a1", 2)), waits = "Waits for the reset"), page.entries.first())
+        assertEquals(Entry(3, "user", "look [Image 1: shot.png]", listOf("shot.png"), at = 9, parts = listOf(Part("look"), Part("", 1, "Merged", "a1", 2), Part("", 1, picture = "shot-0.png", name = "shot.png")), waits = "Waits for the reset"), page.entries.first())
         assertEquals(Entry(4, "link", "The app", emptyList(), "http://localhost:5173/", at = 9), page.entries[1])
         assertEquals(Entry(5, "delivery", "Done.", delivery = "report", summary = "Report from docs-pass", files = emptyList(), at = 9), page.entries.last())
         assertEquals(Child("c1", "Check", "running", "worker", 1, parent = "b1"), page.children.single())
@@ -316,9 +316,11 @@ class PhoneViewTest {
                             org.flottille.core.ffi.TaskSessionView(machine = "server", agent = "s1", title = "Export", state = "working", facts = "working"),
                         ),
                         line = "Sessions · 1 launched · 1 running", tickets = listOf("ABC-12"), pulls = listOf("#7"),
+                        pages = mapOf("#7" to "https://github.com/acme/app/pull/7"),
                         watches = listOf("ticket ABC-12 of api"), proof = "logo.svg", reason = "",
                         stuckDays = 4uL,
                         proofFile = org.flottille.core.ffi.FileLink(src = "logo.svg", shown = 12uL, name = "logo.svg", folder = false, program = false, refused = "", machine = ""),
+                        waitsFor = BlockedView(listOf("Maya"), "review of #12", 1_700uL),
                     ),
                 ),
                 tasksRead = true, tidying = "Tidying its memory…", waits = "Read right after",
@@ -350,6 +352,8 @@ class PhoneViewTest {
                 listOf(TaskSession("server", "s1", "Export", "working", "working")), "Sessions · 1 launched · 1 running",
                 tickets = listOf("ABC-12"), pulls = listOf("#7"), watches = listOf("ticket ABC-12 of api"),
                 proof = "logo.svg", stuckDays = 4, proofFile = FileLink("logo.svg", 12, "logo.svg", false),
+                waitsFor = Blocked(listOf("Maya"), "review of #12", 1_700L),
+                pages = mapOf("#7" to "https://github.com/acme/app/pull/7"),
             ),
             page.tasks.single(),
         )

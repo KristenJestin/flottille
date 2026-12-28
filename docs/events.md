@@ -1294,7 +1294,7 @@ An agent's wait for its account's usage limit began, changed or ended (`docs/des
 | `resume` | While it waits: the user's choice for this session, `null` to follow the setting. |
 | `limited_at` | While it waits: when the provider said it. |
 | `again_at` | While it waits: when it tries again, for one refused alone, by no limit of its account's; else `null`. |
-| `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` (it was let go, and waits again if it is refused) or `the quota reset`. |
+| `why` | Once it ended: `the user wrote`, `a turn ran`, `resumed` (it was let go, and waits again if it is refused), `the quota reset` or `its account changed`. |
 
 #### `agent.compaction_failed`
 
@@ -1927,6 +1927,7 @@ A new session takes the agent's work on (`docs/agents.md`, "Replacement").
 | `reason` | Why, a sentence. |
 | `counted` | Whether it counts against the limit of replacements. |
 | `questions_kept` | `true` for a bot's compaction: its open questions stay open, and its new session waits on them (`docs/bots.md`, "Its compaction"). Absent otherwise. |
+| `account` | The account it runs on from now on, when that is what changed (`docs/agents.md`, "A change of account"). Absent otherwise. |
 
 #### `delivery.queued`
 

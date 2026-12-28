@@ -304,40 +304,43 @@ impl AccountsSection {
 
     /// The daemon's answer to an add, a removal or a choice: a toast says it; a refusal of the
     /// dialog it was asked from stays under its fields, and another opened since is left as it is.
+    /// Taken, it says how many bots follow the active account to another one.
     pub fn written(
         &mut self,
         asked: For<Writing>,
-        refused: Option<String>,
+        written: Result<u64, String>,
         cx: &mut Context<Self>,
     ) {
-        let its = self.form.answered(&asked, refused.is_none());
+        let its = self.form.answered(&asked, written.is_ok());
         if !matches!(asked.what, Writing::Added(_)) {
             self.changing = false;
         }
-        match (refused, asked.what) {
-            (None, writing) => {
+        match (written, asked.what) {
+            (Ok(bots), writing) => {
                 let said = match writing {
                     Writing::Added(name) => Toast::success(format!("Account {name} added"))
                         .detail("Sign it in in a terminal: new sessions can then start on it."),
                     Writing::Removed(name) => Toast::success(format!("Account {name} removed"))
                         .detail("Its folder and its sign-in stay where they are."),
                     Writing::Chosen(name) => {
-                        Toast::success(format!("New sessions start on {name}"))
-                            .detail("Running sessions keep their own account.")
+                        Toast::success(format!("New sessions start on {name}")).detail(match bots {
+                            0 => "Running sessions keep their own account.",
+                            _ => "Running sessions keep theirs, bots on the active one follow.",
+                        })
                     }
                 };
                 toast(said, cx);
             }
-            (Some(why), _) if its => self.form_error = Some(why.into()),
-            (Some(why), Writing::Added(name)) => toast(
+            (Err(why), _) if its => self.form_error = Some(why.into()),
+            (Err(why), Writing::Added(name)) => toast(
                 Toast::failure(format!("The account {name} was not added")).detail(why),
                 cx,
             ),
-            (Some(why), Writing::Removed(name)) => toast(
+            (Err(why), Writing::Removed(name)) => toast(
                 Toast::failure(format!("The account {name} was not removed")).detail(why),
                 cx,
             ),
-            (Some(why), Writing::Chosen(_)) => toast(
+            (Err(why), Writing::Chosen(_)) => toast(
                 Toast::failure("The account new sessions start on did not change").detail(why),
                 cx,
             ),

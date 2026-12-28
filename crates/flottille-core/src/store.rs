@@ -59,18 +59,22 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 }
 
 mod bots;
+mod commands;
 mod listens;
 use bots::NOT_A_BOT;
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod memory_corrections;
 mod routines;
+mod served;
 pub use bots::WatchElsewhere;
+pub use commands::doing;
 pub use memory::{
     Global, HubCopy, NoteBatch, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain,
     written_plain,
 };
 pub use routines::{Listed, NewRun};
+pub use served::{Served, serving};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Travel {
@@ -2179,6 +2183,40 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "served_writes",
+        r#"
+    -- What the user wrote on another machine while this one was off, and this one served
+    -- (`docs/remote.md`): the number of each request, written with what it changed, so that one sent
+    -- again is not served again. `until`: when it can no longer come; `refused`: why, if it was.
+    CREATE TABLE served_writes (
+        nonce   TEXT PRIMARY KEY,
+        until   INTEGER NOT NULL,
+        refused TEXT
+    ) STRICT;
+"#,
+    ),
+    (
+        "bot_task_waits_for",
+        r#"
+    -- Whom a bot's task waits for, other than the user (#2614, `docs/bots.md`, "Its tasks"): JSON,
+    -- `by` the names, `why`, `since` and whether the bot was told that it lasts. Its state stays
+    -- `in_progress`, which a former build reads. NULL while it waits for nobody else.
+    ALTER TABLE bot_tasks ADD COLUMN waits_for TEXT;
+"#,
+    ),
+    (
+        "bot_account",
+        r#"
+    -- The account a bot runs on (#2574, `docs/bots.md`, "Its account"): empty for the active one,
+    -- else its name. NULL for a bot of before, which keeps the one it is on (`bots::settle`).
+    ALTER TABLE bots ADD COLUMN account TEXT;
+    -- The account an agent is about to run on, once its turn ended (`docs/agents.md`, "A change of
+    -- account"): NULL while none was asked.
+    ALTER TABLE agents ADD COLUMN next_account TEXT;
+    CREATE INDEX agents_to_change_account ON agents (id) WHERE next_account IS NOT NULL;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2279,6 +2317,24 @@ pub struct AgentChange {
     /// The user detached the session from the agent that started it: `launched_by` is cleared,
     /// `detached_from` keeps that agent (`docs/tools.md`, "Detach").
     pub detached_from: Option<String>,
+}
+
+/// A new session that replaces an agent's ([`Store::renew_agent`]).
+#[derive(Clone, Debug, Default)]
+pub struct Renewal<'a> {
+    pub agent: &'a str,
+    pub reason: &'a str,
+    /// It counts against the agent's limit of replacements.
+    pub counted: bool,
+    /// Its open questions stay open (a bot's compaction): the new session waits on them.
+    pub keeps_questions: bool,
+    /// The account it runs on from now on, when that is what changes: it then waits no more for the
+    /// limit of the one it had.
+    pub account: Option<&'a str>,
+    /// The starts of the ids of what its old sessions were still to be given.
+    pub superseded: &'a [&'a str],
+    /// What the new session starts from, in order.
+    pub given: &'a [Delivery],
 }
 
 /// An agent waiting for its account's usage limit to be over (`docs/design.md` §5.9).
@@ -3027,6 +3083,7 @@ impl Store {
             params![agent.id, agent.parent],
         )?;
         let event = append_agent_event(&transaction, &agent.id, event.0, event.1)?;
+        commands::done(&transaction)?;
         transaction.commit()?;
         Ok(event)
     }
@@ -4830,61 +4887,9 @@ impl Store {
     /// was stored already, or its agent ended (nothing would ever send it).
     pub fn deliver(&mut self, delivery: &Delivery) -> Result<Option<Event>> {
         let transaction = self.connection.transaction()?;
-        let stored = transaction.execute(
-            "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, urgency, state, created_at, \
-             images, typed, commands, quotes, seen) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, \
-             ?8, ?9, ?10, ?11 WHERE \
-             EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND state NOT IN ('ended', 'failed'))",
-            params![
-                delivery.id,
-                delivery.agent,
-                delivery.kind,
-                delivery.body,
-                delivery.urgency,
-                now_ms(),
-                serde_json::to_string(&delivery.images)?,
-                delivery.typed,
-                serde_json::to_string(&delivery.commands)?,
-                serde_json::to_string(&delivery.quotes)?,
-                match &delivery.seen {
-                    Seen::Before => None,
-                    Seen::Unknown => Some("null".to_owned()),
-                    Seen::Asks(asks) => Some(serde_json::to_string(asks)?),
-                }
-            ],
-        )?;
-        if stored == 0 {
-            return Ok(None);
-        }
-        let event = append_agent_event(
-            &transaction,
-            &delivery.agent,
-            "delivery.queued",
-            json!({"agent": delivery.agent, "delivery": delivery.id, "kind": delivery.kind,
-                "urgency": delivery.urgency}),
-        )?;
+        let event = deliver_in(&transaction, delivery)?;
         transaction.commit()?;
-        Ok(Some(event))
-    }
-
-    /// Takes `id` for `command`, typed as a message and run by an extension: a delivery that no
-    /// agent reads. `false` when one of its id was stored already.
-    pub fn take_command(&self, agent: &str, id: &str, command: &str) -> Result<bool> {
-        let taken = self.connection.execute(
-            "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, state, created_at) \
-             VALUES (?1, ?2, 'command', ?3, 'sent', ?4)",
-            params![id, agent, command, now_ms()],
-        )?;
-        Ok(taken > 0)
-    }
-
-    /// Gives `id` back: its command was refused, and nothing was done.
-    pub fn give_command_back(&self, agent: &str, id: &str) -> Result<()> {
-        self.connection.execute(
-            "DELETE FROM deliveries WHERE id = ?1 AND agent = ?2 AND kind = 'command'",
-            params![id, agent],
-        )?;
-        Ok(())
+        Ok(event)
     }
 
     /// Gives the delivery `id` another body while the agent has not taken it; whether it still
@@ -7845,25 +7850,7 @@ impl Store {
     /// `delivery.given_back` event, when there were some.
     pub fn give_back(&mut self, agent: &str) -> Result<Option<Event>> {
         let transaction = self.connection.transaction()?;
-        let ids: Vec<String> = {
-            let mut statement = transaction.prepare_cached(
-                "UPDATE deliveries SET state = 'queued', sent_at = NULL \
-                 WHERE agent = ?1 AND state = 'sending' RETURNING id",
-            )?;
-            statement
-                .query_map(params![agent], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        let event = if ids.is_empty() {
-            None
-        } else {
-            Some(append_agent_event(
-                &transaction,
-                agent,
-                "delivery.given_back",
-                json!({"agent": agent, "deliveries": ids}),
-            )?)
-        };
+        let event = give_back_in(&transaction, agent)?;
         transaction.commit()?;
         Ok(event)
     }
@@ -7900,28 +7887,7 @@ impl Store {
     /// were some.
     pub fn supersede_like(&mut self, agent: &str, prefixes: &[&str]) -> Result<Option<Event>> {
         let transaction = self.connection.transaction()?;
-        let mut ids: Vec<String> = Vec::new();
-        for prefix in prefixes {
-            let mut statement = transaction.prepare_cached(
-                "UPDATE deliveries SET state = 'superseded' \
-                 WHERE agent = ?1 AND state IN ('queued', 'sending') \
-                 AND substr(id, 1, length(?2)) = ?2 RETURNING id",
-            )?;
-            let found = statement
-                .query_map(params![agent, prefix], |row| row.get(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?;
-            ids.extend(found);
-        }
-        let event = if ids.is_empty() {
-            None
-        } else {
-            Some(append_agent_event(
-                &transaction,
-                agent,
-                "delivery.superseded",
-                json!({"agent": agent, "deliveries": ids}),
-            )?)
-        };
+        let event = supersede_like_in(&transaction, agent, prefixes)?;
         transaction.commit()?;
         Ok(event)
     }
@@ -8031,30 +7997,43 @@ impl Store {
 
     /// A new session of the agent replaces the one it had, with its `agent.replaced` event: its
     /// epoch grows, its ACP session is forgotten (the next process opens a new one), and it
-    /// starts again. `counted` says the replacement counts against its limit. Its open questions
-    /// close, unless `keeps_questions` (a bot's compaction): the new session waits on them. Its
-    /// count of quiet turns starts again, unless it said it waits for its lead's own act
-    /// ([`WAITS_FOR_ITS_LEAD`]).
-    pub fn replace_agent(
-        &mut self,
-        id: &str,
-        reason: &str,
-        counted: bool,
-        keeps_questions: bool,
-    ) -> Result<(Agent, Option<Event>)> {
+    /// starts again. What its last turn did not take is given back, what its old sessions were
+    /// still to be given goes, and what the new one starts from is queued: all in this one write,
+    /// so that a daemon killed leaves the old session or the new one whole.
+    pub fn renew_agent(&mut self, renewal: &Renewal) -> Result<(Agent, Vec<Event>)> {
+        let id = renewal.agent;
         let transaction = self.connection.transaction()?;
         let now = now_ms();
+        // The user chose another account since, or the one it had: this one is not taken. What was
+        // taken for the session it had waits again.
+        if let Some(account) = renewal.account
+            && next_account_in(&transaction, id)?.as_deref() != Some(account)
+        {
+            let events = give_back_in(&transaction, id)?.into_iter().collect();
+            transaction.commit()?;
+            let agent = self
+                .agent(id)?
+                .ok_or_else(|| Error::Refused(format!("there is no agent {id}")))?;
+            return Ok((agent, events));
+        }
+        let mut events = Vec::new();
+        events.extend(give_back_in(&transaction, id)?);
+        events.extend(supersede_like_in(&transaction, id, renewal.superseded)?);
         let changed = transaction.execute(
             "UPDATE agents SET epoch = epoch + 1, native_id = NULL, state = 'starting', \
              state_reason = ?2, reported_at = NULL, \
              quiet_turns = CASE WHEN quiet_turns = ?5 THEN ?5 ELSE 0 END, \
              waiting_on_answer = CASE WHEN ?4 THEN waiting_on_answer ELSE 0 END, \
              updated_at = ?3 WHERE id = ?1 AND state NOT IN ('ended', 'failed')",
-            params![id, reason, now, keeps_questions, WAITS_FOR_ITS_LEAD],
+            params![
+                id,
+                renewal.reason,
+                now,
+                renewal.keeps_questions,
+                WAITS_FOR_ITS_LEAD
+            ],
         )?;
-        let event = if changed == 0 {
-            None
-        } else {
+        if changed > 0 {
             let epoch: u64 = transaction.query_row(
                 "SELECT epoch FROM agents WHERE id = ?1",
                 params![id],
@@ -8063,25 +8042,76 @@ impl Store {
             transaction.execute(
                 "INSERT INTO agent_replacements (agent, at, epoch, reason, counted) \
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, now, epoch, reason, counted],
+                params![id, now, epoch, renewal.reason, renewal.counted],
             )?;
-            let mut data =
-                json!({"agent": id, "epoch": epoch, "reason": reason, "counted": counted});
-            if keeps_questions {
+            let mut data = json!({"agent": id, "epoch": epoch, "reason": renewal.reason,
+                "counted": renewal.counted});
+            if renewal.keeps_questions {
                 data["questions_kept"] = true.into();
             }
-            Some(append_agent_event(
+            if let Some(account) = renewal.account {
+                data["account"] = account.into();
+            }
+            events.push(append_agent_event(
                 &transaction,
                 id,
                 "agent.replaced",
                 data,
-            )?)
-        };
+            )?);
+            if let Some(account) = renewal.account {
+                events.extend(take_account_in(&transaction, id, account)?);
+            }
+            for delivery in renewal.given {
+                events.extend(deliver_in(&transaction, delivery)?);
+            }
+        }
         transaction.commit()?;
         let agent = self
             .agent(id)?
             .ok_or_else(|| Error::Refused(format!("there is no agent {id}")))?;
-        Ok((agent, event))
+        Ok((agent, events))
+    }
+
+    /// Asks that the agent run on `account` once its turn ended, or no other than its own any more
+    /// when it is on that one: whether it is to change.
+    pub fn ask_account(&mut self, id: &str, account: &str) -> Result<bool> {
+        self.connection.execute(
+            "UPDATE agents SET next_account = CASE WHEN coalesce(account, ?3) = ?2 THEN NULL \
+             ELSE ?2 END WHERE id = ?1",
+            params![id, account, crate::provider::DEFAULT_ACCOUNT],
+        )?;
+        Ok(self.next_account(id)?.is_some())
+    }
+
+    /// The account the agent is about to run on, once its turn ended.
+    pub fn next_account(&self, id: &str) -> Result<Option<String>> {
+        next_account_in(&self.connection, id)
+    }
+
+    /// The agents about to run on another account.
+    pub fn to_change_account(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id FROM agents WHERE next_account IS NOT NULL")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The agent, which said nothing yet, runs on `account` from now on: no session of its is to
+    /// be replaced. What a process that never took it was given waits again.
+    pub fn take_account(&mut self, id: &str, account: &str) -> Result<Vec<Event>> {
+        let transaction = self.connection.transaction()?;
+        let mut events = Vec::new();
+        events.extend(give_back_in(&transaction, id)?);
+        if next_account_in(&transaction, id)?.as_deref() == Some(account) {
+            transaction.execute(
+                "UPDATE agents SET state_reason = NULL WHERE id = ?1 AND state = 'idle'",
+                params![id],
+            )?;
+            events.extend(take_account_in(&transaction, id, account)?);
+        }
+        transaction.commit()?;
+        Ok(events)
     }
 
     /// An ended or failed root starts again on its own session, with its `agent.resumed` event:
@@ -8905,6 +8935,13 @@ impl Space<'_> {
         })
     }
 
+    /// The composer command being run, if one is, did its work with this change: it is not run
+    /// again (`Store::take_command`).
+    pub fn command_done(&self) -> Result<()> {
+        self.confinement
+            .lifted(&self.transaction, || commands::done(&self.transaction))
+    }
+
     pub fn commit(self) -> Result<()> {
         let Space {
             confinement,
@@ -8990,6 +9027,7 @@ fn append_event(connection: &Connection, name: &str, data: Value) -> Result<Even
         params![at, name, text],
         |row| row.get(0),
     )?;
+    served::mark(connection)?;
     Ok(Event {
         seq,
         at,
@@ -9468,6 +9506,122 @@ fn path_text(path: &Path) -> Result<&str> {
             path.display()
         ))
     })
+}
+
+/// [`Store::give_back`], in a transaction.
+fn give_back_in(connection: &Connection, agent: &str) -> Result<Option<Event>> {
+    let ids: Vec<String> = {
+        let mut statement = connection.prepare_cached(
+            "UPDATE deliveries SET state = 'queued', sent_at = NULL \
+             WHERE agent = ?1 AND state = 'sending' RETURNING id",
+        )?;
+        statement
+            .query_map(params![agent], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(append_agent_event(
+        connection,
+        agent,
+        "delivery.given_back",
+        json!({"agent": agent, "deliveries": ids}),
+    )?))
+}
+
+/// [`Store::supersede_like`], in a transaction.
+fn supersede_like_in(
+    connection: &Connection,
+    agent: &str,
+    prefixes: &[&str],
+) -> Result<Option<Event>> {
+    let mut ids: Vec<String> = Vec::new();
+    for prefix in prefixes {
+        let mut statement = connection.prepare_cached(
+            "UPDATE deliveries SET state = 'superseded' \
+             WHERE agent = ?1 AND state IN ('queued', 'sending') \
+             AND substr(id, 1, length(?2)) = ?2 RETURNING id",
+        )?;
+        let found = statement
+            .query_map(params![agent, prefix], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        ids.extend(found);
+    }
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(append_agent_event(
+        connection,
+        agent,
+        "delivery.superseded",
+        json!({"agent": agent, "deliveries": ids}),
+    )?))
+}
+
+/// [`Store::deliver`], in a transaction.
+fn deliver_in(connection: &Connection, delivery: &Delivery) -> Result<Option<Event>> {
+    let stored = connection.execute(
+        "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, urgency, state, created_at, \
+         images, typed, commands, quotes, seen) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, \
+         ?8, ?9, ?10, ?11 WHERE \
+         EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND state NOT IN ('ended', 'failed'))",
+        params![
+            delivery.id,
+            delivery.agent,
+            delivery.kind,
+            delivery.body,
+            delivery.urgency,
+            now_ms(),
+            serde_json::to_string(&delivery.images)?,
+            delivery.typed,
+            serde_json::to_string(&delivery.commands)?,
+            serde_json::to_string(&delivery.quotes)?,
+            match &delivery.seen {
+                Seen::Before => None,
+                Seen::Unknown => Some("null".to_owned()),
+                Seen::Asks(asks) => Some(serde_json::to_string(asks)?),
+            }
+        ],
+    )?;
+    if stored == 0 {
+        return Ok(None);
+    }
+    Ok(Some(append_agent_event(
+        connection,
+        &delivery.agent,
+        "delivery.queued",
+        json!({"agent": delivery.agent, "delivery": delivery.id, "kind": delivery.kind,
+            "urgency": delivery.urgency}),
+    )?))
+}
+
+fn next_account_in(connection: &Connection, id: &str) -> Result<Option<String>> {
+    let next = connection
+        .prepare_cached("SELECT next_account FROM agents WHERE id = ?1")?
+        .query_row(params![id], |row| row.get(0))
+        .optional()?;
+    Ok(next.flatten())
+}
+
+/// The agent runs on `account` from now on: it no longer waits for the limit of the one it had. The
+/// `agent.quota` event of that wait's end, when it waited.
+fn take_account_in(connection: &Connection, id: &str, account: &str) -> Result<Option<Event>> {
+    connection.execute(
+        "UPDATE agents SET account = ?2, next_account = NULL WHERE id = ?1",
+        params![id, account],
+    )?;
+    let waited = quota_wait_in(connection, id)?.is_some_and(|wait| wait.waits());
+    connection.execute("DELETE FROM quota_waits WHERE agent = ?1", params![id])?;
+    if !waited {
+        return Ok(None);
+    }
+    Ok(Some(append_agent_event(
+        connection,
+        id,
+        "agent.quota",
+        json!({"agent": id, "limited": false, "why": "its account changed"}),
+    )?))
 }
 
 fn quota_wait_in(connection: &Connection, agent: &str) -> Result<Option<QuotaWait>> {
@@ -12722,6 +12876,102 @@ mod tests {
         assert!(store.delivery("late").unwrap().is_none());
     }
 
+    fn renewal<'a>(agent: &'a str, reason: &'a str) -> Renewal<'a> {
+        Renewal {
+            agent,
+            reason,
+            ..Renewal::default()
+        }
+    }
+
+    /// A daemon killed at any point leaves the old account that waits, or the new one with what
+    /// waited (#2574).
+    #[test]
+    fn a_change_of_account_is_one_write() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut agent = an_agent();
+        agent.native_id = Some("session-1".into());
+        store
+            .create_agent(&agent, ("agent.created", json!({})))
+            .unwrap();
+        store
+            .change_quota_wait(&agent.id, "", |_| {
+                Some(QuotaWait {
+                    agent: agent.id.clone(),
+                    reset_at: None,
+                    resume: None,
+                    limited_at: 1,
+                    stopped: true,
+                    going: false,
+                    tries: 0,
+                    again_at: None,
+                    held: None,
+                })
+            })
+            .unwrap();
+        store
+            .deliver(&a_delivery("child-1", "child-report"))
+            .unwrap();
+        assert!(store.ask_account(&agent.id, "work").unwrap());
+        let given = [a_delivery("resume-1", "resume")];
+        let change = Renewal {
+            account: Some("work"),
+            given: &given,
+            ..renewal(&agent.id, "its account was changed")
+        };
+
+        // Stopped before the end of the write: nothing of it is there.
+        store
+            .connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER killed BEFORE INSERT ON deliveries \
+                 BEGIN SELECT RAISE(ABORT, 'killed'); END",
+            )
+            .unwrap();
+        store.renew_agent(&change).unwrap_err();
+        let left = store.agent(&agent.id).unwrap().unwrap();
+        assert_eq!((left.epoch, left.account), (0, agent.account.clone()));
+        assert_eq!(left.native_id, agent.native_id);
+        assert!(store.quota_wait(&agent.id).unwrap().unwrap().waits());
+        assert_eq!(
+            store.next_account(&agent.id).unwrap().as_deref(),
+            Some("work")
+        );
+
+        store
+            .connection
+            .execute_batch("DROP TRIGGER killed")
+            .unwrap();
+        let (moved, _) = store.renew_agent(&change).unwrap();
+        assert_eq!((moved.epoch, moved.account.as_deref()), (1, Some("work")));
+        assert_eq!(store.quota_wait(&agent.id).unwrap(), None);
+        assert_eq!(store.next_account(&agent.id).unwrap(), None);
+        let queued = store.deliveries(&agent.id, "queued").unwrap();
+        let ids: Vec<&str> = queued.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["child-1", "resume-1"]);
+        // Asked for the account it is on, nothing is to change; nor is one no longer asked taken.
+        assert!(!store.ask_account(&agent.id, "work").unwrap());
+        let late = Renewal {
+            account: Some("home"),
+            ..change
+        };
+        store
+            .move_deliveries(
+                &agent.id,
+                &["child-1".into()],
+                "queued",
+                "sending",
+                "prompt",
+            )
+            .unwrap();
+        let (kept, events) = store.renew_agent(&late).unwrap();
+        assert_eq!((kept.epoch, kept.account.as_deref()), (1, Some("work")));
+        // What was taken for the session not made waits again.
+        let names: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
+        assert_eq!(names, ["delivery.given_back"]);
+        assert_eq!(store.delivery("child-1").unwrap().unwrap().state, "queued");
+    }
+
     #[test]
     fn a_replacement_bumps_the_epoch_forgets_the_session_and_is_counted() {
         let mut store = Store::open_in_memory().unwrap();
@@ -12731,17 +12981,21 @@ mod tests {
             .create_agent(&agent, ("agent.created", json!({})))
             .unwrap();
 
-        let (replaced, event) = store
-            .replace_agent(&agent.id, "its agent stopped", true, false)
+        let counted = renewal(&agent.id, "its agent stopped");
+        let (replaced, events) = store
+            .renew_agent(&Renewal {
+                counted: true,
+                ..counted
+            })
             .unwrap();
         store
-            .replace_agent(&agent.id, "Flottille restarted", false, false)
+            .renew_agent(&renewal(&agent.id, "Flottille restarted"))
             .unwrap();
 
         assert_eq!(replaced.epoch, 1);
         assert_eq!(replaced.native_id, None);
         assert_eq!(replaced.state, AgentState::Starting);
-        assert_eq!(event.unwrap().data["epoch"], 1);
+        assert_eq!(events[0].data["epoch"], 1);
         assert_eq!(store.replacements_since(&agent.id, 0).unwrap(), 1);
         assert_eq!(
             store.replacements_since(&agent.id, now_ms() + 1).unwrap(),
@@ -12757,7 +13011,7 @@ mod tests {
             .create_agent(&agent, ("agent.created", json!({})))
             .unwrap();
         let (_, closing) = store
-            .replace_agent(&agent.id, "its agent stopped", true, false)
+            .renew_agent(&renewal(&agent.id, "its agent stopped"))
             .unwrap();
         store
             .change_agent(
@@ -12770,15 +13024,18 @@ mod tests {
             )
             .unwrap();
 
-        let (kept, event) = store
-            .replace_agent(&agent.id, "its conversation was compacted", false, true)
+        let (kept, events) = store
+            .renew_agent(&Renewal {
+                keeps_questions: true,
+                ..renewal(&agent.id, "its conversation was compacted")
+            })
             .unwrap();
 
         assert!(kept.waiting_on_answer);
-        assert_eq!(event.unwrap().data["questions_kept"], true);
+        assert_eq!(events[0].data["questions_kept"], true);
         assert_eq!(
             store.questions_closed_at(&agent.id).unwrap(),
-            closing.unwrap().seq
+            closing[0].seq
         );
     }
 

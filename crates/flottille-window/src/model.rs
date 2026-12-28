@@ -114,6 +114,10 @@ pub struct Bot {
     pub apart: bool,
     /// It waits for its account's usage limit to be over.
     pub quota: Option<Wait>,
+    /// The account its settings name; `None` for the active one.
+    pub account: Option<String>,
+    /// What its settings offer for it, read with `bot.show`: empty while there is nothing to choose.
+    pub accounts: Vec<flottille_protocol::accounts::Offered>,
 }
 
 /// What a bot's avatar is.
@@ -217,6 +221,8 @@ impl Bot {
                 .unwrap_or(flottille_core::bot::CEILING),
             apart: value["apart"] == true,
             quota: Wait::of(&value["quota"]),
+            account: text("account"),
+            accounts: flottille_protocol::accounts::Offered::list(value),
         })
     }
 
@@ -867,7 +873,7 @@ fn is_held_launch(request: &Value) -> bool {
     request["tool"] == "agent_launch" && request["call"]["kind"] == "led"
 }
 
-/// Whom a session blocked by someone else waits on, what for and since when.
+/// Whom a session blocked by someone else, or a bot's task, waits on, what for and since when.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Blocked {
     /// The people, by the names the forge or the tracker gives them.
@@ -894,7 +900,7 @@ pub enum WaitOn {
 }
 
 impl Blocked {
-    fn of(value: &Value) -> Option<Blocked> {
+    pub(crate) fn of(value: &Value) -> Option<Blocked> {
         let by: Vec<String> = value["by"]
             .as_array()?
             .iter()
@@ -924,16 +930,12 @@ impl Blocked {
 
     /// Who, as a row's line says them: `Maya`, `Maya and Noor`, `Maya, Noor and Sam`.
     pub fn who(&self) -> String {
-        match self.by.as_slice() {
-            [] => String::new(),
-            [one] => one.clone(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-        }
+        flottille_protocol::words::waited_for(&self.by)
     }
 
     /// The row's second line: `waits for Maya · review of #123`.
     pub fn line(&self) -> String {
-        format!("waits for {} · {}", self.who(), self.why)
+        flottille_protocol::words::waits_said(&self.by, &self.why)
     }
 }
 

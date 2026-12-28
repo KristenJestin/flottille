@@ -128,6 +128,8 @@ pub struct Wait {
     /// waits, knows none.
     #[serde(default)]
     pub tries: bool,
+    /// It is a bot's, whose settings have another account to offer.
+    pub other_accounts: bool,
 }
 
 fn text_of(value: &Value) -> Option<String> {
@@ -148,6 +150,7 @@ impl Wait {
             again_at: quota["again_at"].as_u64(),
             waiting: quota["waiting"].as_u64().unwrap_or(0),
             tries: quota["waiting"].is_u64(),
+            other_accounts: quota["other_accounts"] == true,
         })
     }
 

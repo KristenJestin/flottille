@@ -85,9 +85,12 @@ impl ToEnd {
         if let Some(owner) = &self.owner {
             owner.update(cx, |view, cx| view.scrolled(cx)).ok();
         }
-        let offset = -self.list.scroll_px_offset_for_scrollbar().y;
-        let end = self.list.max_offset_for_scrollbar().y;
-        let away = !self.list.is_following_tail() && offset < end - px(1.);
+        let away = !self.list.is_following_tail() && !self.is_at_end();
+        // The list takes its follow back only when its last item is drawn, which a bot's work
+        // folded away after its last message, of no height, never is.
+        if !away && !self.list.is_following_tail() && self.is_measured_to_end() {
+            self.list.set_follow_mode(FollowMode::Tail);
+        }
         if away != self.away {
             self.away = away;
             if !away {
@@ -95,6 +98,18 @@ impl ToEnd {
             }
             cx.notify();
         }
+    }
+
+    fn is_at_end(&self) -> bool {
+        let offset = -self.list.scroll_px_offset_for_scrollbar().y;
+        offset >= self.list.max_offset_for_scrollbar().y - px(1.)
+    }
+
+    /// Whether every item from the top of the view down has its height: one that has none yet
+    /// counts for nothing, and the end would be a guess.
+    fn is_measured_to_end(&self) -> bool {
+        let top = self.list.logical_scroll_top().item_ix;
+        (top..self.list.item_count()).all(|ix| self.list.bounds_for_item(ix).is_some())
     }
 
     /// The agent wrote something: marked while the end is out of sight.
@@ -114,8 +129,13 @@ impl ToEnd {
         self.going.is_some()
     }
 
-    fn go(&mut self, cx: &mut Context<Self>) {
-        let from = f32::from(-self.list.scroll_px_offset_for_scrollbar().y);
+    /// Scrolls smoothly to the end, which the list follows from then on.
+    pub(crate) fn go(&mut self, cx: &mut Context<Self>) {
+        // Where it is now is where the scroll starts, even at the end: what came under it is
+        // scrolled to.
+        self.list.pause_following_tail();
+        let at = -self.list.scroll_px_offset_for_scrollbar().y;
+        let from = f32::from(at.min(self.list.max_offset_for_scrollbar().y));
         let mut motion = Motion::settled(0.0);
         let now = cx.background_executor().now();
         motion.animate(1.0, PANEL, now, cx.reduce_motion());
@@ -145,17 +165,22 @@ impl ToEnd {
         self.list.scroll_by(px(aim - at));
         let more = motion.is_running(now);
         if !more {
-            self.going = None;
-            self.steps = None;
-            self.away = false;
-            self.fresh = false;
-            self.list.set_follow_mode(FollowMode::Tail);
-            cx.notify();
+            self.arrive(cx);
         }
         if let Some(owner) = &self.owner {
             owner.update(cx, |_, cx| cx.notify()).ok();
         }
         more
+    }
+
+    /// At the end at once, which the list follows from then on.
+    pub(crate) fn arrive(&mut self, cx: &mut Context<Self>) {
+        self.going = None;
+        self.steps = None;
+        self.away = false;
+        self.fresh = false;
+        self.list.set_follow_mode(FollowMode::Tail);
+        cx.notify();
     }
 }
 

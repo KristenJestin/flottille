@@ -30,8 +30,9 @@ fn limit(message: &str) -> Value {
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
+        {"when": "<cut_message", "do": [{"say": "I go on."}]},
         {"when": "hello", "do": [
-            limit("You've hit your weekly limit · resets 1pm (Europe/Paris)")]},
+            limit(&common::weekly_limit_ahead())]},
         {"when": "funds", "do": [limit("Your org is out of usage · add funds to continue")]},
         {"when": "unreadable", "do": [limit("You've hit your limit · resets whenever")]},
     ]}));
@@ -460,6 +461,78 @@ fn a_bot_s_page_has_its_bar_and_takes_its_choice(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("limit-dont-resume", cx));
     until(&shell, cx, "the daemon takes it", |_| {
         quota(&user, &id)["resume"] == false
+    });
+}
+
+#[gpui_kit::test]
+fn the_bar_of_a_limited_bot_leads_to_its_account(cx: &mut TestAppContext) {
+    let user = user();
+    let id = limited_bot(&user);
+    let (shell, cx) = window(&user, cx);
+    // So low that its settings do not show whole.
+    cx.simulate_resize(size(px(1280.), px(700.)));
+    until(&shell, cx, "the bot is listed", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().bot(&id).is_some())
+    });
+    shell.update_in(cx, |s, window, cx| s.open_bot(&id, window, cx));
+    until(&shell, cx, "its bar", |cx| present(cx, "limit-dont-resume"));
+    settle(cx);
+    // One account: there is no other to lead to.
+    cx.update(|window, cx| window.click("limit-more", cx));
+    settle(cx);
+    assert!(present(cx, "limit-settings"));
+    assert!(!present(cx, "limit-account"));
+    cx.update(|window, cx| window.click("limit-more", cx));
+    settle(cx);
+
+    let folder = user.path("claude-work");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".credentials.json"), "{}").unwrap();
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": "work", "folder": folder}),
+    )
+    .unwrap();
+    until(&shell, cx, "the window hears of the other account", |cx| {
+        shell.read_with(cx, |s, _| {
+            let quota = s.snapshot().bot(&id).and_then(|bot| bot.quota.clone());
+            quota.is_some_and(|wait| wait.other_accounts)
+        })
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("limit-more", cx));
+    until(&shell, cx, "the other account is offered", |cx| {
+        present(cx, "limit-account")
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("limit-account", cx));
+    until(&shell, cx, "its settings", |cx| {
+        present(cx, "bot-settings-account")
+    });
+    settle(cx);
+    let (title, field, save) = cx.update(|window, _| {
+        let bounds = |id: &'static str| window.find(id).bounds();
+        (
+            bounds("bot-settings-models-section-title"),
+            bounds("bot-settings-account"),
+            bounds("bot-settings-save"),
+        )
+    });
+    assert!(title.top() > px(0.), "in sight: {title:?}");
+    assert!(field.bottom() < save.top(), "in sight: {field:?}, {save:?}");
+    cx.update(|window, cx| window.click("bot-settings-account", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("bot-settings-account-work", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("bot-settings-save", cx));
+
+    until(&shell, cx, "it goes on there", |_| {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["account"] == "work" && shown["agent"]["quota"].is_null()
+    });
+    until(&shell, cx, "its bar folds away", |cx| {
+        settle(cx);
+        !present(cx, "limit-bar")
     });
 }
 

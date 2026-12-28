@@ -441,11 +441,30 @@ task, but a note, a memory or a routine.
 
 - **Kept in the store with the bot** (`bot_tasks`): its title, its state (`to do`, `in progress`,
   `waiting for you`, `done`, `dropped`), the sessions attached, its pull requests, its tickets, its
-  proof, its reason when dropped, its times. Removing the bot removes them.
+  proof, its reason when dropped, whom it waits for, its times. Removing the bot removes them.
+- **Whom it waits for** (#2614), other than the user: a review, a colleague's answer. The bot says it
+  with `waits_for`, one or more names, and `why`, what for in a few words, and Flottille keeps since
+  when; the same said again lasts since it was first said, and anything else is a new wait. The card,
+  the rail, the phone and `flottille bot tasks` say it in the words and with the mark of a session
+  that waits for someone (`docs/design.md` §10, "Blocked by others"): `Waits for Maya · review of
+  #123`, the person's silhouette, the `away` ink, and never `In progress` meanwhile; the names are
+  whole, what for is what is cut. It is taken off as the bot says the task's state again
+  (`in_progress`, `done`, `dropped`…), or gives no name. **`waiting for you` is the user's alone**: a
+  task that waits for both keeps both, the user first. The bot's word alone counts: a session of the
+  task that waits for someone says it on its own row, and changes nothing of the task. On the wire and
+  in the store the state stays `in_progress`, `waits_for` beside it, so that a client or a machine of
+  before reads `In progress`. A session waits by itself, from what it follows; a task, as its bot says.
 - **Few tasks, one per subject the user would name** (#2126): a task holds one or more tickets and
   pull requests (`bot_task` `pull` and `ticket` add one, `remove` takes one off), and its watches.
   **A ticket or a pull request is in one open task at most**: adding it to a second is refused,
-  naming the task that has it (`refused: ABC-12 is in "Admin dashboards": add to it`). The bot's
+  naming the task that has it (`refused: ABC-12 is in "Admin dashboards": add to it`).
+  **The address, the number and the key of one are one** (#2622), in a task and between two: a
+  number alone is of the repository its session's pull request says, else of the only repository of
+  the task's project (its tracker's for a ticket); when nothing says it, two tasks may hold it, once
+  by its number and once by its address. Two tasks that held one under two names before keep it;
+  only the next one is refused. **Every client says it short**, whatever the bot gave: `#12`,
+  `ABC-12`, or `api #12` when its project has several repositories (or the task holds the same number of
+  another one), its address for the click (`refs`, `bot.tasks`). What the bot gave is kept as it gave it. The bot's
   instructions say it: reuse the task of a subject before creating one.
 - **A bot's watch belongs to a task**: its `forge` or `tickets` `subscribe` names `task`, one of its
   open tasks; without one it is refused (`refused: a watch of yours belongs to a task: name it, or
@@ -580,6 +599,11 @@ said was running counts from that session's last known turn, as an ended one doe
   task's line in the rail says `Stuck 6 days`: the days it had not moved at the last wake
   (`stuck_days`, `bot.tasks`), told to the window with the wake. Any movement starts the count
   again and clears the words.
+- **A task that waits for someone else** (`waits_for`, "Its tasks") is not stuck: what it watches
+  (its pull request, its ticket) wakes the bot. After the same N days of that wait the bot is told
+  once (`task-stale`): `"Add the export" has waited for Maya · review of #12 for 3 days: ask again, or
+  go on otherwise`, and not at each period after. Once it goes on it is watched as any other, from
+  then.
 - **A task waiting for you** waits on the bot's `ask`, which the reminders of what is unanswered
   follow (`docs/design.md` §5.2): this watch leaves it alone.
 - **Flottille never drops a task**, and never puts one to the user as a decision: nothing of it
@@ -964,6 +988,7 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Models**: its own (the model it runs on; a new one is taken by its next process), of the
   sessions it launches, of its agents (its helpers' model); each its provider's default when left
   unsaid.
+- **Account**: the account of its provider it runs on, the active one by default ("Its account").
 - **Scope**: All projects, or a list of one or more of them, none forced ("Its scope").
 - **Tasks that do not move**: after how many days a task counts as not moving, 3 by default
   ("Tasks that do not move").
@@ -972,6 +997,37 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Other bots**: whether it talks with the user's other bots, which it does until it is set apart
   ("Bots between them").
 - **Default**: the bot the window opens at start; one at most.
+
+## Its account
+
+The user chooses the account of its provider a bot runs on (#2574; Claude has several,
+`docs/agents.md`, "Accounts"): in its settings, beside its model, in the window, on the phone and with
+`flottille bot set --account <name>`. Each is offered with how much of it is used, once a session on
+it said it. With one account there is nothing to choose, and nothing is shown.
+
+- **The active one**, by default, whichever it is: a bot that names none follows it when the user
+  makes another one active, where a running session keeps its own. A bot made before this setting
+  keeps the account it was on, which its settings then name when it is not the active one.
+- **It stays the same bot**: its id, its conversation, its memory and its tasks; its agent goes on
+  in a new session there, from its last checkpoint, the user's messages and its latest ones, as after
+  a session that was lost (`docs/agents.md`, "A change of account").
+- **A change wakes no bot**: one with nothing to do takes the account chosen with its next turn. Its
+  settings, `bot show` and its page name it from now on, and the account it leaves can be removed.
+  At its usage limit, or with something waiting, it goes on there at once; in a turn, once it ended.
+- **No bot is moved to an account that cannot run now**: made active before it is signed in, say. The
+  bot stays on the one it has, its settings say `Work 1 · not signed in`, and it moves by itself with
+  the next thing it has to do once the user signed in.
+- **At its usage limit, the change ends its wait**: it goes on at once with the message that limit
+  refused and all that waited, once. The bar over its composer leads there: its "⋯" has the bot's
+  settings, which open on its account, while there is another.
+- **An account signed out or removed**: the bot does not start; it says so, as for a login that
+  expired, what is written to it waits, and it goes once the user writes to it again or chooses
+  another. Its settings show the account `not signed in` or `removed`: it never goes back to the
+  active one by itself. An account a bot runs on is not removed: the refusal names the bot.
+- **Only the user chooses it**: no tool of a bot names an account, its own nor that of a bot it
+  creates. Its helpers and the sessions it launches start on the account it is on then.
+- **On another machine**, the accounts are that machine's, asked of it. One too old to say them
+  shows no choice.
 
 ## Its face
 
@@ -1385,12 +1441,18 @@ what waits for it waits there; it comes back by itself with its machine.
   that needs the user, or on the line of a request in the conversation, brings the card in sight: a
   closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The
   sections:
-  - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
-    progress, what is to do (the oldest first among equals): its line says its state's mark (the
-    spinner while it is in progress, the pulsing dot while it waits for the user, a filled dot when
-    it does not move, a hollow one to do), its title, its tickets and pull requests (`ABC-12,
-    #409`) and its state in the prototype's small tinted pill, uppercase (`WAITING FOR YOU`, `STUCK 3
-    DAYS`, `IN PROGRESS` in blue, `TO DO`), a chevron; every mark in one box, so that every title
+  - **Tasks**: the open tasks in four groups (#2622), each a heading with its count that a click
+    folds, the oldest first in each: **Waiting for you**, **Waiting for someone**, **In progress**,
+    **To do**. A group with nothing is not there. To do is folded at first; what the user folds or
+    unfolds is kept for the bot as a section is (`rail-section:<bot>:tasks-waiting-for-you`,
+    `tasks-waiting-for-someone`, `tasks-in-progress`, `tasks-to-do`). A task's line says its state's mark (the
+    spinner while it is in progress, the pulsing dot while it waits for the user, a person's
+    silhouette while it waits for someone else, a filled dot when it does not move, a hollow one to
+    do), its title, whole, on as many lines as it takes, without the key of a ticket it holds at its
+    head (`SHOP-12 – `), how long ago it changed (`3h`), and a chevron. Under the title, on one line
+    that wraps when it must: whom it waits for (`Maya · review of #12`, what for cut in the rail's width,
+    since when in a tooltip), `Stuck 3 days`, its tickets and pull requests (`ABC-12, #409`). Its
+    state is its group's to say. Every mark is in one box, so that every title
     starts on one line. A ticket or a pull request is a link: its page when
     known, else its detail in its project's lists, whatever their filters and search hide (a
     colleague's merged pull request); one not read yet opens once its list is, unless the user
@@ -1423,9 +1485,11 @@ what waits for it waits there; it comes back by itself with its machine.
     says that it hears no program itself. Of a bot of another machine, the same, done there.
 
   A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
-  fold and unfold under it, its order slides, a task done folds away.
+  fold and unfold under it, it slides to its group as its state changes, a
+  group folds, unfolds, comes and goes with its tasks, a task done folds away.
 - **Its tasks' cards**: the task's card in the
-  conversation says its title (wrapped on words at the card's width), its state,
+  conversation says its title (wrapped on words at the card's width), its state, or under the title,
+  with the person's silhouette, whom it waits for,
   `Sessions · 2 launched · 1 running` (running counts the sessions that work now; none running is
   not said, and a card with no session has no such line) and `launched by Ada`, each session as a
   row that opens its
@@ -1437,7 +1501,7 @@ what waits for it waits there; it comes back by itself with its machine.
   watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
   leaves, its proof or its reason; it updates in place; until the task is read, its state and its
   count are skeletons. The card's changed lines cross-fade. While its task is open its header says
-  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks unfold and
+  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks and the task's group unfold and
   scroll to the task, which unfolds and rings its line. A task done or dropped is no longer in
   the rail: a click on its card opens its last session.
 - **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:

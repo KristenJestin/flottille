@@ -133,6 +133,13 @@ pub enum BotAction {
         /// takes no message of theirs
         #[arg(long, value_parser = ["on", "off"])]
         apart: Option<String>,
+        /// The account of its provider it runs on, by its name (`flottille bot show` lists them):
+        /// it goes on there with its next turn, at once when something waits
+        #[arg(long, conflicts_with = "active_account")]
+        account: Option<String>,
+        /// Run on the active account, whichever it is
+        #[arg(long)]
+        active_account: bool,
         /// The bot the window opens at start
         #[arg(long, conflicts_with = "not_default")]
         default: bool,
@@ -172,6 +179,13 @@ pub enum BotAction {
         scale: u32,
         /// What to play of the sheet, as JSON
         #[arg(long, requires = "sheet")]
+        json: bool,
+    },
+    /// A bot's open tasks, in the order of its rail: where each stands, whom it waits for
+    Tasks {
+        /// Its name or its id
+        bot: String,
+        #[arg(long)]
         json: bool,
     },
     /// What the bots listen to of what your programs announce: each subscription, with its last
@@ -382,6 +396,8 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             stale_days,
             ceiling,
             apart,
+            account,
+            active_account,
             default,
             not_default,
             json,
@@ -441,6 +457,9 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             if let Some(apart) = apart {
                 params.insert("apart".into(), json!(apart == "on"));
+            }
+            if account.is_some() || active_account {
+                params.insert("account".into(), json!(account));
             }
             if default || not_default {
                 params.insert("default".into(), json!(default));
@@ -523,6 +542,10 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                 std::io::Write::write_all(&mut out, still.svg().as_bytes())?;
             }
             std::io::Write::flush(&mut out)?;
+        }
+        BotAction::Tasks { bot, json } => {
+            let listed = client()?.request("bot.tasks", json!({"bot": bot}))?;
+            say(json, &listed, || tasks_text(&listed));
         }
         BotAction::Listens { bot, json } => {
             let mut client = client()?;
@@ -735,6 +758,48 @@ fn say(json: bool, answer: &Value, text: impl FnOnce() -> String) {
     }
 }
 
+/// The open tasks of `bot.tasks`, a line each, as the bot's rail orders and says them.
+fn tasks_text(listed: &Value) -> String {
+    use flottille_protocol::words;
+    let texts = |list: &Value| -> Vec<String> {
+        let list = list.as_array().into_iter().flatten();
+        list.filter_map(|text| text.as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    for task in listed["open"].as_array().into_iter().flatten() {
+        let state = task["state"].as_str().unwrap_or_default();
+        let stuck = task["stuck_days"].as_u64();
+        let wait = &task["waits_for"];
+        let by = texts(&wait["by"]);
+        let rank = words::task_rail_group(state, !by.is_empty());
+        let mut said = words::task_rail_state(state, stuck);
+        if !by.is_empty() {
+            let whom = words::task_waits_said(&by, wait["why"].as_str().unwrap_or_default());
+            let since = crate::session_read::shown_date(wait["since"].as_u64().unwrap_or_default());
+            // The user comes first when it waits for them too.
+            said = match state {
+                "waiting_for_you" => format!("{said}. {whom}, since {since}"),
+                _ => format!("{whom}, since {since}"),
+            };
+        }
+        let refs = flottille_protocol::refs::Ref::of_task(task);
+        let held: Vec<String> = refs.into_iter().map(|one| one.said).collect();
+        let held = match held.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", held.join(", ")),
+        };
+        let title = task["title"].as_str().unwrap_or_default();
+        lines.push((rank, format!("{}  {title}{held}: {said}", task["id"])));
+    }
+    if lines.is_empty() {
+        return words::NO_OPEN_TASK.to_owned();
+    }
+    lines.sort_by_key(|(rank, _)| *rank);
+    let lines: Vec<String> = lines.into_iter().map(|(_, line)| line).collect();
+    lines.join("\n")
+}
+
 /// The subscriptions `bot.listens` answered, each with its last events, under the name of its bot.
 fn listens_text(listed: &Value, bots: &Value) -> String {
     let listens = listed["listens"].as_array().map_or(&[][..], Vec::as_slice);
@@ -866,8 +931,20 @@ fn shown_text(bot: &Value) -> String {
         Some(effort) => format!("{} ({effort})", model("bot")),
         None => model("bot"),
     };
+    let accounts = flottille_protocol::accounts::Offered::list(bot);
+    let accounts: String = accounts
+        .iter()
+        .map(|account| {
+            let chosen = if account.chosen { "* " } else { "  " };
+            format!("\n{chosen}{} ({})", account.title, account.detail)
+        })
+        .collect();
+    let accounts = match accounts.is_empty() {
+        true => String::new(),
+        false => format!("\nAccount:{accounts}"),
+    };
     format!(
-        "{}\nMode: {}\nScope: {scope}\nOther bots: {}\nRuns on: {runs_on}\nSessions on: {}\nHelpers on: {}\nRole: {}",
+        "{}\nMode: {}\nScope: {scope}\nOther bots: {}\nRuns on: {runs_on}{accounts}\nSessions on: {}\nHelpers on: {}\nRole: {}",
         line(bot),
         bot["mode"].as_str().unwrap_or_default(),
         match bot["apart"] == true {

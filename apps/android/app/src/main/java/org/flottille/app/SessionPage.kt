@@ -67,7 +67,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -143,6 +142,7 @@ import org.flottille.app.ui.SwitchRow
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
 import org.flottille.app.ui.Unfold
+import org.flottille.app.ui.toastOver
 import org.flottille.core.Ask
 import org.flottille.core.Blocked
 import org.flottille.core.Child
@@ -327,6 +327,8 @@ fun SessionPage(
     // never as queued, and the bot's face listens meanwhile (#2118).
     val sending = remember(key) { mutableStateListOf<Sending>() }
     var sent by remember(key) { mutableStateOf(0) }
+    // How many messages the user wrote here: each brings the end of the conversation in sight.
+    var wrote by remember(key) { mutableStateOf(0) }
     // Each message of the user's the conversation shows is one of them, read: the others stay where
     // they are, in their order (#2439).
     val said = page?.entries.orEmpty().filter { it.kind == "user" }
@@ -412,12 +414,11 @@ fun SessionPage(
         }
     }
 
-    // Said once it is done on its machine, whose event moves the switch and the row's pin.
+    // Its machine's event moves the switch, which says it alone: only a refusal is a toast.
     fun pin(pinned: Boolean) {
         scope.launch {
             try {
                 phone.pin(key.machine, key.agent, pinned)
-                onDone(if (pinned) PINNED else UNPINNED)
             } catch (refused: PhoneException) {
                 onToast(refused.why)
             }
@@ -444,6 +445,7 @@ fun SessionPage(
             }
         }
     }
+    val messagePictures = rememberMessagePictures(phone, key, online, onToast)
     val busy = remember(key) { mutableStateListOf<String>() }
     val opening = Opening(
         readOnly = readOnly,
@@ -596,7 +598,7 @@ fun SessionPage(
             // Whom it waits on, since when; it needs nothing of the user (`docs/design.md` §10).
             WaitLine(row?.blocked, zone, now())
             if (page != null) RunsSection(page.runs, view.tunnels.filter { it.machine == key.machine }, opening)
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth().toastOver(shown = follows)) {
                 if (page == null) {
                     Label(
                         if (online) "Loading the conversation…" else "This machine is not reachable.",
@@ -608,7 +610,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, bot?.showWork == true, zone, at, opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, wrote, messagePictures, bot?.showWork == true, zone, at, opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -688,7 +690,10 @@ fun SessionPage(
                         val drawn = docked.layoutInfo.visibleItemsInfo.map { it.key }
                         asks.map { it.asked }.filter { "ask:$it" in drawn }
                     },
-                    onSent = { parts -> sending += Sending(sent++, parts, page.entries.maxOfOrNull { it.seq } ?: 0L) },
+                    onSent = { parts ->
+                        wrote += 1
+                        if (bot != null) sending += Sending(sent++, parts, page.entries.maxOfOrNull { it.seq } ?: 0L)
+                    },
                 )
             }
         }
@@ -821,11 +826,8 @@ private fun WaitLine(blocked: Blocked?, zone: ZoneId, now: Long) {
 /** The switch of a session's menu that pins it (`agent.pin`), in the window's words. */
 const val PIN_ENTRY = "Stays open: never closed for inactivity"
 
-/** What a pinned row's pin says, and the toast once a session is pinned. */
+/** What a pinned row's pin says. */
 const val PINNED = "Stays open: never closed for inactivity"
-
-/** The toast once a session is unpinned. */
-const val UNPINNED = "May close for inactivity again"
 
 /** Why nothing can be sent to a machine that is not linked, and since when. */
 internal fun offlineSentence(name: String, machine: org.flottille.core.Machine?, zone: ZoneId): String =
@@ -1018,6 +1020,9 @@ private fun ConversationList(
     phone: Phone,
     key: SessionKey,
     page: Conversation,
+    /** How many messages the user wrote here, each of which brings its end in sight. */
+    wrote: Int,
+    pictures: MessagePictures,
     /** A bot's "Show its work": its work ([Entry.work]) is drawn only when it is on. */
     showWork: Boolean,
     zone: ZoneId,
@@ -1096,6 +1101,16 @@ private fun ConversationList(
         }.collect { (count, more, last) ->
             if (following && more && !dragged && count > 0) state.scrollToItem(count - 1, last?.second ?: 0)
         }
+    }
+    // A message sent is asking to see it, and what answers it (#2613): the page goes to its end from
+    // wherever it was, and follows it until the user drags it away.
+    LaunchedEffect(wrote) {
+        if (wrote == 0) return@LaunchedEffect
+        val end = { (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0) }
+        state.animateScrollToItem(end())
+        // A last line taller than the page: its end, not its start.
+        if (state.canScrollForward) state.animateScrollToItem(end(), state.layoutInfo.visibleItemsInfo.lastOrNull()?.size ?: 0)
+        following = true
     }
     // See its work, or Hide its work, on the message [told]: what led to it unfolds above it, or folds
     // away. Its end is not followed meanwhile: what the user reads is where the work starts.
@@ -1299,7 +1314,7 @@ private fun ConversationList(
                                             MenuEntry(if (told in opened) HIDE_ITS_WORK else SEE_ITS_WORK) { toggleWork(told) }
                                         }
                                         val message: @Composable () -> Unit = {
-                                            MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote, onPassage, offered)
+                                            MessageView(pictures, line.entry, line.id, opening, onCopied, onQuote, onPassage, offered)
                                         }
                                         if (over == null) message() else Column {
                                             TimeTold(over, line.id)
@@ -1394,8 +1409,7 @@ private fun TimeLine(said: String) {
  */
 @Composable
 private fun MessageView(
-    phone: Phone,
-    key: SessionKey,
+    pictures: MessagePictures,
     entry: Entry,
     id: String,
     opening: Opening,
@@ -1424,7 +1438,7 @@ private fun MessageView(
         return
     }
     Column(Modifier.fillMaxWidth()) {
-        Bubble(phone, key, entry, id, onCopied, onLink, quote, onPassage)
+        Bubble(pictures, entry, id, onCopied, onLink, quote, onPassage)
         MessageWaits(entry.waits, id)
     }
 }
@@ -1445,11 +1459,10 @@ private fun MessageWaits(said: String, id: String) {
     }
 }
 
-/** The user's message in its bubble. */
+/** The user's message in its bubble, the pictures sent with it above. */
 @Composable
 private fun Bubble(
-    phone: Phone,
-    key: SessionKey,
+    pictures: MessagePictures,
     entry: Entry,
     id: String,
     onCopied: () -> Unit,
@@ -1458,55 +1471,25 @@ private fun Bubble(
     onPassage: (Part) -> Unit,
 ) {
     val palette = LocalPalette.current
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+        // The pictures sent stand above the bubble of their message (#2462), which one sent alone has not.
+        if (entry.images.isNotEmpty()) Thumbnails(pictures, entry, id)
+        if (entry.text.isEmpty() && entry.images.isNotEmpty()) return@Column
         Box(Modifier.fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
             Column(
                 Modifier
                     .background(palette.card2, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 4.dp, bottomStart = 16.dp))
                     .testTag("entry:$id")
                     .padding(horizontal = Space.Md, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Each picture sent sits inside the bubble of its message, above its words.
-                entry.images.forEach { name -> PictureView(phone, key, name) }
                 if (entry.parts.isNotEmpty()) {
-                    Selectable(onCopied = onCopied, onQuote = quote) { QuotedText(entry.parts, onPassage) }
+                    Selectable(onCopied = onCopied, onQuote = quote) {
+                        QuotedText(entry.parts, onPassage) { part -> PictureChip(pictures, entry, id, part) }
+                    }
                 } else if (entry.text.isNotEmpty()) {
                     Markdown(entry.text, onCopied = onCopied, onLink = onLink, onQuote = quote)
                 }
             }
-        }
-    }
-}
-
-/** A picture of the conversation: a placeholder that fades into the picture once it is in. */
-@Composable
-private fun PictureView(phone: Phone, key: SessionKey, name: String) {
-    val palette = LocalPalette.current
-    val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, key, name) {
-        value = try {
-            val bytes = phone.picture(key.machine, key.agent, name)
-            decode(bytes, 900)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (refused: PhoneException) {
-            null
-        }
-    }
-    val alpha by animateFloatAsState(if (picture != null) 1f else 0f, Motion.spec(Motion.ENTER), label = "picture")
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp, max = 320.dp)
-            .background(palette.field, RoundedCornerShape(8.dp))
-            .testTag("picture:$name"),
-        contentAlignment = Alignment.Center,
-    ) {
-        val shown = picture
-        if (shown != null) {
-            Image(shown, name, Modifier.fillMaxWidth().alpha(alpha), contentScale = ContentScale.Fit)
-        } else {
-            Label(name, style = Type.Small, color = palette.faint)
         }
     }
 }
@@ -1522,7 +1505,7 @@ internal fun reduction(wide: Int, high: Int, width: Int): Int {
 }
 
 /** A picture's bytes as an image about [width] px wide, or none when they are no picture. */
-private fun decode(bytes: ByteArray, width: Int): androidx.compose.ui.graphics.ImageBitmap? {
+internal fun decode(bytes: ByteArray, width: Int): androidx.compose.ui.graphics.ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     val sample = reduction(bounds.outWidth, bounds.outHeight, width)
@@ -1921,10 +1904,10 @@ private fun Composer(
                     drafts[draft] = ""
                     if (toBot) {
                         phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
-                        onSent(parts(text, kept))
                     } else {
                         phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
                     }
+                    onSent(parts(text, kept))
                 }
                 text = ""
                 attached.removeAll(going)

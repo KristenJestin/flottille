@@ -2,6 +2,8 @@ package org.flottille.app
 
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getBoundsInRoot
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneOffset
+import org.flottille.core.Blocked
 import org.flottille.core.Bot
 import org.flottille.core.Child
 import org.flottille.core.Conversation
@@ -119,6 +122,31 @@ class BotRailTest {
     }
 
     @Test
+    fun a_task_that_waits_for_someone_says_whom_and_not_in_progress() {
+        val waits = Task(
+            8, "Draw the logo", "in_progress", "Waits for Maya · review of #12", open = true,
+            waitsFor = Blocked(listOf("Maya"), "review of #12", now),
+        )
+        // The user comes first when it waits for them too.
+        val both = Task(
+            9, "Pick the font", "waiting_for_you", "Waiting for you", open = true,
+            waitsFor = Blocked(listOf("Noor"), "an answer", now),
+        )
+        start(phone(page(listOf(login, waits, export, both)).copy(entries = listOf(Entry(5, "task", "Draw the logo", task = 8)))))
+        rule.onNodeWithTag("task-card-waits:8", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("task-card-state:8", useUnmergedTree = true).assertDoesNotExist()
+
+        tap("open-rail")
+        rule.onNodeWithTag("task-waits:8", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("task-person:8", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("task-state:8", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("task-waits:9", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("task-state:9", useUnmergedTree = true).assertTextContains("Waiting for you")
+        val tops = listOf(9, 8, 3, 6).map { rule.onNodeWithTag("task:$it").getBoundsInRoot().top }
+        assertEquals(tops.sorted(), tops)
+    }
+
+    @Test
     fun a_task_s_proof_opens_from_its_card_and_from_the_rail() {
         val logo = Task(8, "Draw the logo", "waiting_for_you", "Waiting for you", open = true, proof = "logo.svg", proofFile = FileLink("logo.svg", 12, "logo.svg", false))
         val report = Task(9, "Check the login", "done", "Done", open = false, proof = "Report of «Login»", proofFile = FileLink("Report of «Login»", 13, "report.txt", false))
@@ -138,6 +166,14 @@ class BotRailTest {
         rule.onNodeWithTag("task-proof:8", useUnmergedTree = true).assertTextContains("logo.svg").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Not opened: no file shown as 12", substring = true, useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun a_task_s_pull_request_whose_page_is_known_is_a_link() {
+        start(phone(page(listOf(export.copy(pages = mapOf("#409" to "https://github.com/acme/app/pull/409"))))))
+        tap("open-rail")
+        rule.onNodeWithTag("task-ref:3:#409", useUnmergedTree = true).assertHasClickAction()
+        rule.onNodeWithTag("task-ref:3:ABC-12", useUnmergedTree = true).assertHasNoClickAction()
     }
 
     @Test
@@ -164,14 +200,14 @@ class BotRailTest {
     }
 
     @Test
-    fun the_tasks_are_ordered_waiting_stuck_in_progress_then_to_do_and_done_ones_are_absent() {
+    fun the_tasks_are_ordered_waiting_in_progress_then_to_do_and_done_ones_are_absent() {
         start(phone(page(listOf(login, export, docs, done, colours))))
         tap("open-rail")
         rule.onNodeWithTag("task-state:4", useUnmergedTree = true).assertTextContains("Waiting for you")
         rule.onNodeWithTag("task-state:5", useUnmergedTree = true).assertTextContains("Stuck 3 days")
         rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("In progress")
         rule.onNodeWithTag("task-state:6", useUnmergedTree = true).assertTextContains("To do")
-        val tops = listOf(4L, 5L, 3L, 6L).map { rule.onNodeWithTag("task:$it").getBoundsInRoot().top }
+        val tops = listOf(4L, 3L, 6L, 5L).map { rule.onNodeWithTag("task:$it").getBoundsInRoot().top }
         assertEquals(tops.sortedBy { it.value }, tops)
         rule.onNodeWithTag("task:7").assertDoesNotExist()
     }

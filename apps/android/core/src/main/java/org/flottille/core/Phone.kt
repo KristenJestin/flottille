@@ -38,7 +38,7 @@ data class SessionRow(
 )
 
 /**
- * Whom a session blocked by someone else waits on ([by], the names the forge gives them), what for
+ * Whom a session blocked by someone else, or a bot's task, waits on ([by], the names the forge gives them), what for
  * ([why], `review of #12`) and [since] when (milliseconds since the epoch).
  */
 data class Blocked(val by: List<String>, val why: String, val since: Long)
@@ -74,7 +74,7 @@ data class Entry(
     val at: Long = 0,
     /** The memory an agent was given, as the list a `memory` delivery unfolds to in place of [text]. */
     val given: List<GivenLine> = emptyList(),
-    /** A message of the user that quotes: what they wrote, cut at its quotes, drawn in place of [text]. */
+    /** A message of the user that quotes or places its pictures: what they wrote, cut there, drawn in place of [text]. */
     val parts: List<Part> = emptyList(),
     /** For a `limit` entry, the wait at a usage limit it says ([Phone.limitSaid]). */
     val limit: LimitKept? = null,
@@ -124,10 +124,19 @@ data class LimitRow(val id: String, val said: String, val whole: String)
 data class LimitsSaid(val lines: List<LimitLine> = emptyList(), val rows: List<LimitRow> = emptyList())
 
 /**
- * A part of a message that quotes: its [words], or with a [number] the [quote] that stands there and
- * where it was written, the conversation of [agent] (empty when it is not said) and its entry's [seq].
+ * A part of a message that is cut: its [words], or with a [number] what stands there. That is a [quote]
+ * and where it was written, the conversation of [agent] (empty when it is not said) and its entry's
+ * [seq]; or one of the entry's images, [picture], and the [name] its sender gave it.
  */
-data class Part(val words: String, val number: Int = 0, val quote: String = "", val agent: String = "", val seq: Long = 0)
+data class Part(
+    val words: String,
+    val number: Int = 0,
+    val quote: String = "",
+    val agent: String = "",
+    val seq: Long = 0,
+    val picture: String = "",
+    val name: String = "",
+)
 
 /** One line of the memory given: [kind] is `part` (a heading), `memory` ([about]: its kind and its date) or `more`. */
 data class GivenLine(val kind: String, val text: String, val about: String = "")
@@ -203,7 +212,7 @@ data class Task(
     val open: Boolean,
     val sessions: List<TaskSession> = emptyList(),
     val line: String = "",
-    /** Its tickets and its pull requests, as the bot gave them; what it watches, each as the daemon names it. */
+    /** Its tickets and its pull requests, ready to be shown (`ABC-12`, `#12`); what it watches, each as the daemon names it. */
     val tickets: List<String> = emptyList(),
     val pulls: List<String> = emptyList(),
     val watches: List<String> = emptyList(),
@@ -213,6 +222,10 @@ data class Task(
     val stuckDays: Long? = null,
     /** The file kept of a [proof] that is no link, opened as a path of a message is. */
     val proofFile: FileLink? = null,
+    /** Whom it waits for, other than the user, [said] then unless it waits for the user too. */
+    val waitsFor: Blocked? = null,
+    /** The page of each of [tickets] and [pulls] that is known, by its words. */
+    val pages: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -240,7 +253,12 @@ data class BotSettings(
     val face: FaceLook? = null,
     /** Its machine takes a part of a face, and keeps the rest; one of before takes its head, its colour and its mouth together. */
     val takesParts: Boolean = true,
+    /** The accounts it may run on, the active one first: empty while there is nothing to choose. */
+    val accounts: List<BotAccount> = emptyList(),
 )
+
+/** An account a bot may run on: its [name] empty for the active one, whichever it is; [detail] how much of it is used, or why it cannot run a bot. */
+data class BotAccount(val name: String, val title: String, val detail: String, val chosen: Boolean = false)
 
 /** A face given to a bot in the place of the one it [had]: what changed alone is sent, when its machine takes [parts]. */
 data class FaceChange(val had: FaceLook, val look: FaceLook, val parts: Boolean = true)
@@ -258,6 +276,8 @@ data class BotChanges(
     val showWork: Boolean? = null,
     val default: Boolean? = null,
     val face: FaceChange? = null,
+    /** The account it runs on, by its name; empty for the active one. */
+    val account: String? = null,
 )
 
 /** An entry of a bot's own memory: its [kind] (`decision`, `fact`…), [at] when what it records happened. */
