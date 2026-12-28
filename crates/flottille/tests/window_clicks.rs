@@ -71,7 +71,7 @@ fn mcp_session(user: &User, which: impl Fn(&str) -> bool) -> Mcp {
 }
 
 /// Two projects: `app` (a GitHub tracker with milestones, so a Progress tab; a
-/// lead session with a child) and `web` (a bare repository, one session of its own).
+/// lead session with a child, and another session) and `web` (a bare repository, one session of its own).
 fn fixture() -> User {
     let user = User::with_fake_agent()
         .with_fake_gh()
@@ -148,11 +148,10 @@ fn fixture() -> User {
         json!({"kind": "child", "title": "Child", "brief": "REPORT and Child", "workspace": "w"}),
     );
     assert!(!child.error, "{}", child.text);
-    user.call(
-        "agent.run",
-        json!({"project": "web", "message": "REPORT in web"}),
-    )
-    .unwrap();
+    for (project, message) in [("web", "REPORT in web"), ("app", "REPORT in app")] {
+        user.call("agent.run", json!({"project": project, "message": message}))
+            .unwrap();
+    }
     user
 }
 
@@ -411,7 +410,7 @@ fn every_navigable_element_of_every_page_can_be_clicked(cx: &mut TestAppContext)
             .iter()
             .filter(|(id, ..)| is_session_row(id))
             .count()
-            >= 2
+            >= 3
     });
     settle(cx);
 
