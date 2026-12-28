@@ -194,6 +194,10 @@ pub fn compose(project: &str, now: u64, parts: &[Part], size: u64) -> Option<Str
     Some(format!("{opening}{}{closing}", lines.concat()))
 }
 
+fn more_of_the_user(left: usize, _: u64) -> String {
+    format!("… and {left} more: `memory recall` with `type` preference")
+}
+
 fn more_of_this_place(left: usize, _: u64) -> String {
     format!("… and {left} more: `memory recall` with `ticket` or `pull`")
 }
@@ -269,6 +273,14 @@ pub async fn of(daemon: &Daemon, agent: &Agent) -> Option<String> {
         scope: Some("project".into()),
         ..filter
     };
+    // How the user wants the work done holds whatever its age.
+    let user = read_all(
+        daemon,
+        of_project(Filter {
+            kind: Some("preference".into()),
+            ..Filter::default()
+        }),
+    );
     let place = place_of(daemon, agent);
     let mut here: Vec<Entry> = Vec::new();
     if let Some((ticket, branch)) = &place {
@@ -320,8 +332,13 @@ pub async fn of(daemon: &Daemon, agent: &Agent) -> Option<String> {
             .filter(|(entry, rewritten)| solid(entry, *rewritten))
             .collect()
     };
-    let (here, recent) = (solid_of(&here), solid_of(&recent));
-    let all: Vec<&Entry> = here.iter().chain(&recent).map(|(entry, _)| entry).collect();
+    let (user, here, recent) = (solid_of(&user), solid_of(&here), solid_of(&recent));
+    let all: Vec<&Entry> = user
+        .iter()
+        .chain(&here)
+        .chain(&recent)
+        .map(|(entry, _)| entry)
+        .collect();
     let stale = stale(daemon, &all).await;
     let lines = |entries: &[(Entry, bool)], also: &HashSet<String>| -> Vec<Said> {
         entries
@@ -335,7 +352,12 @@ pub async fn of(daemon: &Daemon, agent: &Agent) -> Option<String> {
             .collect()
     };
     let none = HashSet::new();
-    let earlier: HashSet<String> = here.iter().map(|(entry, _)| entry.id.clone()).collect();
+    let preferences: HashSet<String> = user.iter().map(|(entry, _)| entry.id.clone()).collect();
+    let earlier: HashSet<String> = user
+        .iter()
+        .chain(&here)
+        .map(|(entry, _)| entry.id.clone())
+        .collect();
     let place_heading = match &place {
         Some((Some(ticket), branch)) => format!("This place (ticket {ticket}, branch {branch})"),
         Some((None, branch)) => format!("This place (branch {branch})"),
@@ -343,8 +365,13 @@ pub async fn of(daemon: &Daemon, agent: &Agent) -> Option<String> {
     };
     let parts = [
         Part {
+            heading: "The user".into(),
+            lines: lines(&user, &none),
+            more: more_of_the_user,
+        },
+        Part {
             heading: escaped(&place_heading),
-            lines: lines(&here, &none),
+            lines: lines(&here, &preferences),
             more: more_of_this_place,
         },
         Part {
@@ -598,6 +625,10 @@ mod tests {
         assert_eq!(
             printed(&quoted, false),
             "\"never squash my commits by hand\""
+        );
+        assert!(
+            durable(&quoted, false),
+            "a bot is given it, of its projects"
         );
         // Written after reading outside text, unless the user rewrote what is said.
         let mut outside = quoted.clone();
