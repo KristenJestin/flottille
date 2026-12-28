@@ -125,5 +125,3 @@ mod window_stream_markdown;
 mod window_sub_agents;
 #[path = "../window_tools.rs"]
 mod window_tools;
-#[path = "../window_write_spec.rs"]
-mod window_write_spec;

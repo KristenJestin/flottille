@@ -716,7 +716,7 @@ shows of it is what it read while it was on.
 machine the window shows a page of has its own connections, made at the first need with the device
 key (read once for the window), then kept open while the window runs and made again with a backoff
 when they break; this machine's own connection is never cut to show another one, and the list,
-its folds stay this machine's whatever page is shown, and the bell holds every machine's (#1280). What the window holds of a
+its folds stay this machine's whatever page is shown, and what waits is every machine's (#1280). What the window holds of a
 machine is kept apart, by machine: its Settings and each of their sections, the parts of Flottille
 it runs, its providers, the forms and pages of its projects (another machine may have a project of
 the same name). A page of machine A never shows a value of machine B: what B answers fills B's
@@ -749,7 +749,7 @@ of another machine's session gets its pictures there while it is hidden, and eve
 machine (a message sent, a mode or a model changed, an interruption, its draft) reaches its
 composer; a Rename, from a row or from the page's header, goes to its session's machine. Each
 section, dialog and page of a machine (its Settings and their checks and findings, a project's page,
-its settings, its forms and its spec) holds its machine from the moment it is made: whatever it asks
+its settings and its forms) holds its machine from the moment it is made: whatever it asks
 later (a dialog's button, a list read again after an answer, a toast's action, a read after a quiet
 while) goes to that machine even once another is in front, or while another is still being reached.
 A project page's details and its pull requests are its machine's: one of another machine never
@@ -758,7 +758,7 @@ own, in every machine's Settings. An agent's request to write a connection is th
 machine whose page opened it, closed if that machine is removed.
 Add project's choice of machine is the form's own: the project is added there, held only while that
 machine takes no change, and the page behind stays shown, its machine in front. Back and Forward
-return to the page of the machine it was a page of (Settings, a project's settings and a spec are
+return to the page of the machine it was a page of (Settings and a project's settings are
 each machine's own); one of a machine that cannot be shown now is said so, and the history stays
 where it was. What a machine answers acts on its own pages only: a project it removed leaves its
 copy, never this machine's list, and a session started from its project's page opens, its row in
@@ -793,10 +793,9 @@ is in the signed entry, and changes on the hub's host only (`flottille-hub role`
   `viewer` runs no agent: a launch aimed at one is refused, naming it.
 - **Every method is `read` or `drive`**: a `controller` may call every `drive` method on a runner,
   a `viewer` only `read`.
-- **`workspace.show`, `workspace.forge` and `spec.list` are `read`, though they write**: the branch a
-  worktree moved to, the forge's state, a spec settled as developed are the daemon catching up on
-  facts, not a decision of the user, so a `viewer` sees the workspaces, their pull requests and the
-  specs. A `viewer` that asks `workspace.forge {watch: true}` keeps that forge polled while its
+- **`workspace.show` and `workspace.forge` are `read`, though they write**: the branch a
+  worktree moved to and the forge's state are the daemon catching up on
+  facts, not a decision of the user, so a `viewer` sees the workspaces and their pull requests. A `viewer` that asks `workspace.forge {watch: true}` keeps that forge polled while its
   connection stays.
 - **No member adds a member; a `controller` or a `runner` may remove any member, the root of a list
   made before pair mode included**: the root is where the member list starts, not a member above
@@ -2868,10 +2867,13 @@ by each setting's own loader under the machine's own file:
 | Review's guidance, and each check's | `review.guidance`, `review.guidance.<check>` | `review.md`, `review-<check>.md` |
 | Long tool results | `tool_results.limit`, `tool_results.unchanged`, `tool_results.outline`, `tool_results.filters` | the key of `tool-results.toml` |
 | The shade | `appearance.shade` | `shade` of `appearance.toml` |
-| Specs | `specs.language`, `specs.mode` | the key under `[specs]` of `extensions.toml`, and a project's |
 | Automatic subscriptions | `autosubscriptions.created_pull`, `.branch_pull`, `.ticket` | the key under `[autosubscriptions]`, and a project's |
 | What Review checks | `review.passes` | `passes` under `[review]`, and a project's |
 
+- **The hub keeps the values of the specs too** (`specs.language`, `specs.mode`,
+  `review.spec_model`, `review.guidance.spec`), removed since (#2624), for the machines of a
+  release that has them; this one neither shares nor reads them, and leaves the check `spec` out of
+  a `review.passes` it receives.
 - **A guidance is free text, and no secret**: one that holds a vault entry's value, a token or a
   key (what masking would change) is refused where it is shared, before it is sealed, and dropped
   by a machine that receives it. Each text keeps its own limit (8,000 characters for the rules,
@@ -2909,8 +2911,8 @@ machines** first, then each machine. All machines shows the sections every machi
 General: About you, New sessions, Models (the judge's, the compactor's and Review's), Sessions,
 Workspaces folder, Updates and Connections (a switch for each of this machine's `https://`
 connections that names no vault entry), then Rules, Guidance (the judge's and the compaction's),
-Review (what it checks, its guidance and each check's), Long tool results, Appearance (the shade),
-Specs and Automatic subscriptions. Where no machine shared a value, All machines shows
+Review (what it checks, its guidance and each check's), Long tool results, Appearance (the shade)
+and Automatic subscriptions. Where no machine shared a value, All machines shows
 Flottille's default, never this machine's own, and says under it `Flottille's default: nothing is
 shared yet.`, a line that folds away once a value is shared. A change there is signed with the device key and saved for
 all machines, each section by its own Save, drawn once something differs; a model is chosen from
@@ -2919,7 +2921,7 @@ where its value comes from, with the kit's tag: `All machines` while it shows th
 use, `This machine` once this machine changed it (the machine's name on another machine's page, where
 `This machine` would read as the window's own), with **Use all machines' value** beside it (on a machine's page: New sessions, Session titles, Sessions,
 the judge, the compaction, Review, Connections, the workspaces folder, the rules, the judge's
-guidance, Long tool results, Appearance, Specs, Automatic subscriptions, and on this machine's
+guidance, Long tool results, Appearance, Automatic subscriptions, and on this machine's
 Version), a value it ignores is said under the section's heading, and Appearance and Version say
 what stays the machine's there, with the section's sentence. A block of several settings has one
 mark, at the right of its heading as a field's is at the right of its label (the kit's
@@ -3075,7 +3077,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   the mark not following the row's fill.
 
 - **The window reads the device key at its start once the user has another runner** (#1280): the
-  bell follows every machine, so its links need the key before any page of another machine is
+  window follows what waits on every machine, so its links need the key before any page of another machine is
   shown, where it was read only then. A locked keyring holds those links until it is unlocked; the
   rest of the window does not wait. A key that cannot be read is said once (a toast) and read again
   at the next news of the machines.
@@ -3084,7 +3086,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   whose list does not say it; the group is asked again each time it opens. A machine
   that is off has its rows taken out rather than shown as last read, so the group never lists what
   it cannot open.
-- **A machine whose role is not known yet has no bell link** (#1280): the bell follows runners only,
+- **A machine whose role is not known yet has no bell link** (#1280): the window follows runners only,
   and one whose role the list has not said yet joins once it says runner.
 - **Another machine can run a shared project's session when it is an online runner that offers the
   project** (#1266): what agents it has signed in is not looked at, so that a machine is not left
@@ -3307,8 +3309,8 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
 - **A page of another machine is that machine's, and nothing else switches** (#1271, replacing
   #1182's "the whole window goes to that machine"): Settings' and Add project's choosers, and
   opening a session or a project there, show that machine's page on its own connections, kept
-  open; the sidebar and its folds are this machine's one list, whatever page is shown, and the
-  bell and "Ended" hold every machine's (#1280).
+  open; the sidebar and its folds are this machine's one list, whatever page is shown, and
+  what waits and "Ended" are every machine's (#1280).
   Going to that machine's whole read for one page was slow (seconds behind a link of 150 ms a
   round trip) and showed the previous machine's values meanwhile.
 - **`project.folders` lists one folder's folders at a time** (#1182), from the machine's home: the
@@ -3350,18 +3352,19 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   asked for a vault entry; `running` while a turn runs in its tree, `idle` otherwise.
 - Opening a session of another machine shows its page only (#1271): the list stays this
   machine's.
-- **The bell and "Ended" hold every machine's** (#1280). The window follows each other runner that
-  is online: its notification centre by a light link of its own (made once the device key is read, signed as every
+- **What waits, and "Ended", are every machine's** (#1280). The window follows each other runner that
+  is online: its notification centre by a light link of its own, the bell link (named for the list
+  the window had, #2625; made once the device key is read, signed as every
   request to that machine, and reading `notifications.list` at each connection and on each
-  `notifications.*` event of that machine, and `provider.list` on each `provider.*` event, so while the bell's list is open too): the bell lists that machine's notifications beside this
-  one's, each session's heading saying `on server`, and its badge and counts add them. Choosing one
-  opens that machine's page of its session, and opening that page, or **Mark all read**, marks them
+  `notifications.*` event of that machine, and `provider.list` on each `provider.*` event): that machine's
+  notifications light its bots' rows, count with this one's, and are said by the same toasts, which
+  name it (`docs/design.md` §10). Opening that machine's page of a session marks its notifications
   read on that machine (`notifications.read`); the request or question is answered on that page,
   so on its machine. "Ended" asks each other machine for its ended roots (`agent.list`, and each
   one's brief for its title, the latest 50) when the window first reaches it and each time the
   group is opened, one read at a time (a session gone between the list and its brief is left out);
   a row of it opens that machine's page of the session. A machine that goes off has its link ended
-  and asked no more until it is back: its notifications leave the bell and its counts, its rows
+  and asked no more until it is back: its notifications are no longer counted, its rows
   leave "Ended", and the group says it once, by one line (`server is offline since 22:14: its ended
   sessions are not listed`). A link the other machine does not answer is dialled again with a
   growing wait (up to five seconds), which starts over only once it was read; a notification not
@@ -3807,8 +3810,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   it in the table of `protocol.md`, "The classes", which a test holds to the catalogue.
 - A launch is a method that may start an agent's process, marked in the catalogue
   (`flottille_protocol::LAUNCHES`): `agent.start` (and its old name `agent.run`), `agent.resume`,
-  `agent.quota_resume`, `agent.quota_try`, `agent.account`, `spec.new` (which starts a writer when given an idea), `spec.from_ticket`,
-  `spec.develop` and `review.start`. Aimed at a machine whose member is a `controller` or a
+  `agent.quota_resume`, `agent.quota_try`, `agent.account`, `review.start` and `routine.run`. Aimed at a machine whose member is a `controller` or a
   `viewer`, it is refused by the machine that would carry it and by that machine itself
   (`refused: tablet is a controller: it runs no agent, a runner does`), in one check of
   `flottille-link` (`runs_agents`). A launch by an agent on another machine (`agent_launch
@@ -4103,7 +4105,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
 
 - **A thing to notify is decided once, at its 30 seconds** (#827): told then, or dropped when a
   client had an input in the last 2 minutes; it does not ring later if the user then goes away. A
-  row the user has not read is still in the window's bell and the phone's list. What is decided is
+  row the user has not read is still in the phone's list and in `flottille notifications`. What is decided is
   kept in memory: after a restart of the daemon, what came before is never told.
 - **Only an input counts as the user being there** (#827): a window that is focused and untouched
   for 2 minutes is away, as the issue says it ("had an input"); the focus is told to the hub

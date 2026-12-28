@@ -337,7 +337,7 @@ project: `extension.list` says what it is now.
 
 | Field | |
 |---|---|
-| `name` | The extension's (`specs`). |
+| `name` | The extension's (`review`). |
 | `project` | The project whose file changed; `null` for `extensions.toml`. |
 
 ### `connection.changed`
@@ -485,38 +485,6 @@ The user marked a finding (`review.finding`).
 ### `review.changed`
 
 Review's guidance was saved or reset (`review.set`, `review.reset`).
-
-### `spec.created`
-
-A spec was started (`spec.new`, `spec.from_ticket`).
-
-| Field | |
-|---|---|
-| `spec` | Its number, never given again. |
-| `project` | |
-| `title` | |
-| `mode` | `alone`, `internal` or `ticket`. |
-| `tickets` | The tickets it covers, as the tracker writes them. |
-
-### `spec.changed`
-
-A Draft was written: a section, its tickets, its questions, or the session that writes it; or a
-Ready spec was written to its ticket, or its departures posted; or its development session proposed
-an amendment, or the user answered one.
-
-| Field | |
-|---|---|
-| `spec`, `project` | |
-| `what` | The section written (`problem`, `behaviour`, `decisions`, `out_of_scope`, `notes`, `verification`, `questions`), `tickets`, `asked` (the writing session asked a wave of questions), `answered` (the user answered one: a `D` was added), `writer` (the session started to write it), `ticket` (a write to its ticket, in the mode `ticket`, with `ticket_write`: `written`, `changed` or `failed`, and `unknown`, `true` when the write was cut off and may have been done), `departures` (the user posted them), `amendments` (an amendment proposed, or refused), or, for an amendment accepted, the section it wrote (`behaviour` or `decisions`). |
-
-### `spec.status_changed`
-
-| Field | |
-|---|---|
-| `spec`, `project` | |
-| `status` | What it is now: `draft`, `ready` (the user's gestures, or a development that ended with no pull request open), `in_progress` (a development launched, `spec.develop`), `review` (its pull request open), `done` (its pull requests merged). |
-| `was` | What it was. |
-| `agent` | The development session, when `spec.develop` launched it. |
 
 ### `vault.changed`
 

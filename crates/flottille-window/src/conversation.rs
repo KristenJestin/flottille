@@ -152,6 +152,13 @@ pub enum Block {
         task: u64,
         title: String,
     },
+    /// A task its bot dropped (`bot.task_dropped`, #2642): one quiet line, drawn from the task as it
+    /// is now. `title` and `reason` are what the event said, for a task no longer known.
+    TaskDropped {
+        task: u64,
+        title: String,
+        reason: String,
+    },
     /// Its account's usage limit was reached, or its provider refused it alone (`refused`): the
     /// moment, once per wait, and how it was over: when, and whether it went on by itself.
     Limit {
@@ -824,6 +831,7 @@ pub fn in_sight(block: &Block) -> bool {
         | Block::SubAgents
         | Block::Links { .. }
         | Block::TaskCard { .. }
+        | Block::TaskDropped { .. }
         | Block::Limit { .. }
         | Block::Changed { .. }
         | Block::MessageWaits { .. }
@@ -1452,6 +1460,7 @@ impl Conversation {
             let own = matches!(
                 page.blocks[at],
                 Block::Notice { .. }
+                    | Block::TaskDropped { .. }
                     | Block::Limit { .. }
                     | Block::Changed { .. }
                     | Block::MessageWaits { .. }
@@ -1973,9 +1982,18 @@ impl Conversation {
                 }
                 None => Vec::new(),
             },
-            // A task dropped; a bot that leads this session now, attached to its task, or gave
-            // it back (#2127).
-            "bot.task_dropped" | "bot.took" | "bot.gave_back" => {
+            // A task its bot dropped: one quiet line (#2642).
+            "bot.task_dropped" => {
+                let mut changes = self.close(Some(event.at));
+                changes.extend(self.push(Block::TaskDropped {
+                    task: data["task"].as_u64().unwrap_or_default(),
+                    title: text("title"),
+                    reason: text("reason"),
+                }));
+                changes
+            }
+            // A bot that leads this session now, attached to its task, or gave it back (#2127).
+            "bot.took" | "bot.gave_back" => {
                 let mut changes = self.close(Some(event.at));
                 changes.extend(self.push(Block::Notice {
                     kind: TASK_KIND.into(),

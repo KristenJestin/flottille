@@ -6407,9 +6407,7 @@ mod tests {
             .chain(extensions.iter().copied())
             .map(|definition| serde_json::to_value(tool_of(definition, true)).unwrap())
             .collect();
-        for name in ["spec", "review"] {
-            assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
-        }
+        assert!(tools.iter().any(|tool| tool["name"] == "review"));
         let dropped = crate::claude_drops::dropped(&tools);
         assert!(dropped.is_empty(), "{dropped:#?}");
     }

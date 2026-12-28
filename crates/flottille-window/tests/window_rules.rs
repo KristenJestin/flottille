@@ -258,9 +258,9 @@ fn every_dialog_of_the_window_says_it_is_open() {
     );
 }
 
-/// What the shell draws itself: the top bar, the sidebar (and its drawer), the page, the bell's
-/// list, the host of the dialogs and the toasts.
-const SHELL_DRAWS: [&str; 7] = ["top", "sidebar", "main", "left", "bell", "modals", "toasts"];
+/// What the shell draws itself: the top bar, the sidebar (and its drawer), the page, the host of
+/// the dialogs and the toasts.
+const SHELL_DRAWS: [&str; 6] = ["top", "sidebar", "main", "left", "modals", "toasts"];
 
 /// The views the shell draws that are none of [`SHELL_DRAWS`]: a dialog beside the host.
 fn drawn_beside_the_host(source: &str) -> Vec<(usize, String)> {
@@ -445,7 +445,7 @@ fn says_extension(source: &str) -> Vec<(usize, String)> {
 
 #[test]
 fn a_text_that_says_extension_is_found() {
-    let sample = "Section::new(\"specs\", \"Specs\").sentence(\"An extension of Flottille.\")";
+    let sample = "Section::new(\"review\", \"Review\").sentence(\"An extension of Flottille.\")";
     assert_eq!(says_extension(sample).len(), 1);
     assert_eq!(
         says_extension("toast(Toast::failure(\"Extensions not read\"), cx)").len(),
@@ -1336,7 +1336,7 @@ const CLICKED: &str = "the user's own click";
 
 /// The functions that close by hand and may: the file, the function, the code, and why. Another
 /// line of the same function is refused.
-const CLOSED_BY_HAND: [(&str, &str, &str, &str); 42] = [
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
     (
         "extensions/connection_request.rs",
         "answered",
@@ -1476,24 +1476,6 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 42] = [
         "extensions/connections.rs",
         "review_left",
         "self.review_open = false;",
-        CLICKED,
-    ),
-    (
-        "extensions/specs.rs",
-        "start_new",
-        "self.new_open = false;",
-        CLICKED,
-    ),
-    (
-        "extensions/specs.rs",
-        "start",
-        "self.open = false;",
-        CLICKED,
-    ),
-    (
-        "extensions/specs.rs",
-        "link",
-        "self.link_open = false;",
         CLICKED,
     ),
     (

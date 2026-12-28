@@ -441,7 +441,7 @@ fn a_row_folded_by_the_user_stays_folded_after_the_tree_changes(cx: &mut TestApp
     let reported = pilot.call(
         "review",
         json!({"action": "report", "findings": [{"severity": "low", "confidence": "confirmed",
-            "concerns": "code", "file": "login.rs", "lines": "1", "text": "no doc comment",
+            "file": "login.rs", "lines": "1", "text": "no doc comment",
             "case": "read it"}]}),
     );
     assert!(!reported.error, "{}", reported.text);
@@ -547,7 +547,7 @@ fn the_review_s_fold_is_on_the_right_and_holds_its_passes_and_findings(cx: &mut 
     let reported = pilot.call(
         "review",
         json!({"action": "report", "findings": [{"severity": "low", "confidence": "confirmed",
-            "concerns": "code", "file": "login.rs", "lines": "1", "text": "no doc comment",
+            "file": "login.rs", "lines": "1", "text": "no doc comment",
             "case": "read it"}]}),
     );
     assert!(!reported.error, "{}", reported.text);
@@ -624,7 +624,7 @@ fn a_done_review_is_folded_and_says_its_findings(cx: &mut TestAppContext) {
     let reported = pilot.call(
         "review",
         json!({"action": "report", "findings": [{"severity": "low", "confidence": "confirmed",
-            "concerns": "code", "file": "login.rs", "lines": "1", "text": "no doc comment",
+            "file": "login.rs", "lines": "1", "text": "no doc comment",
             "case": "read it"}]}),
     );
     assert!(!reported.error, "{}", reported.text);
@@ -1005,12 +1005,7 @@ fn bounds(cx: &mut VisualTestContext, id: &str) -> gpui_kit::Bounds<gpui_kit::Pi
 }
 
 /// The checks of the card, in their order: the key of each, its name and its line.
-const CHECKS: [(&str, &str, &str); 4] = [
-    (
-        "spec",
-        "The spec",
-        "Each expected behaviour met, nothing out of scope. Only for a session that builds a spec.",
-    ),
+const CHECKS: [(&str, &str, &str); 3] = [
     (
         "bugs",
         "Bugs",
@@ -1131,13 +1126,8 @@ fn review_s_page_shows_what_it_checks_as_one_card(cx: &mut TestAppContext) {
     );
     assert!(bounds(cx, "review-setting-verifier_model-label").top() >= above);
     assert!(!present(cx, "review-check-verifier-switch"));
-    // Spec, bugs and project rules by default; Security off.
-    for (key, on) in [
-        ("spec", true),
-        ("bugs", true),
-        ("standards", true),
-        ("security", false),
-    ] {
+    // Bugs and project rules by default; Security off.
+    for (key, on) in [("bugs", true), ("standards", true), ("security", false)] {
         let knob = bounds(cx, &format!("review-check-{key}-switch-knob"));
         let track = bounds(cx, &format!("review-check-{key}-switch-track"));
         let right = knob.left() - track.left() > track.size.width / 3.;
@@ -1147,8 +1137,7 @@ fn review_s_page_shows_what_it_checks_as_one_card(cx: &mut TestAppContext) {
     // A check switched on is the daemon's, the keys as they were; its switch slides.
     cx.update(|window, cx| window.click("review-check-security-switch", cx));
     until(&shell, cx, "the checks are kept", |_| {
-        review_listed(&user)["settings"][0]["value"]
-            == json!(["spec", "bugs", "standards", "security"])
+        review_listed(&user)["settings"][0]["value"] == json!(["bugs", "standards", "security"])
     });
     assert!(step(cx) > 0, "the switch moves");
     settle(cx);
@@ -1193,13 +1182,13 @@ fn review_s_page_shows_what_it_checks_as_one_card(cx: &mut TestAppContext) {
     .unwrap();
     user.call(
         "extension.set",
-        json!({"name": "review", "settings": {"passes": ["spec", "bugs", "standards"]}}),
+        json!({"name": "review", "settings": {"passes": ["bugs", "standards"]}}),
     )
     .unwrap();
     user.call(
         "extension.set",
         json!({"name": "review", "project": "acme-shop",
-            "settings": {"passes": ["spec", "bugs", "standards", "security"]}}),
+            "settings": {"passes": ["bugs", "standards", "security"]}}),
     )
     .unwrap();
     until(&shell, cx, "the project is named", |cx| {
@@ -1258,7 +1247,7 @@ fn review_s_page_has_the_pull_request_switch_off_and_agents_on_by_default(cx: &m
     // They come before what a review checks.
     assert!(
         bounds(cx, "review-door-agents_start-switch").bottom()
-            <= bounds(cx, "review-check-spec-switch").top()
+            <= bounds(cx, "review-check-bugs-switch").top()
     );
     let usage = label(cx, "review-usage").unwrap();
     assert!(
@@ -1471,7 +1460,7 @@ fn a_review_check_chooses_its_effort(cx: &mut TestAppContext) {
     });
     settle(cx);
     // The other checks are untouched.
-    assert_eq!(slot(&user, "spec_model"), Value::Null);
+    assert_eq!(slot(&user, "standards_model"), Value::Null);
     at_rest(cx);
 }
 
@@ -1717,7 +1706,7 @@ fn a_project_s_review_page_has_the_same_card(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("project-review-check-security-switch", cx));
     until(&shell, cx, "the project runs Security", |_| {
         review_listed(&user)["projects"][0]["settings"]["passes"]
-            == json!(["spec", "bugs", "standards", "security"])
+            == json!(["bugs", "standards", "security"])
     });
     until(&shell, cx, "the dot is shown", |cx| {
         settle(cx);
@@ -1746,100 +1735,6 @@ fn a_project_s_review_page_has_the_same_card(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_findings_are_on_the_spec_s_page(cx: &mut TestAppContext) {
-    let user = User::with_fake_agent();
-    // `session` makes the project, its workspace and a change; the spec's development is another
-    // session, in a workspace of its own, which changes the code too.
-    session(&user);
-    user.call("extension.set", json!({"name": "specs", "enabled": true}))
-        .unwrap();
-    let spec = user
-        .call("spec.new", json!({"project": "app", "title": "Magic link"}))
-        .unwrap()["spec"]
-        .as_u64()
-        .unwrap();
-    for (section, content) in [
-        ("problem", json!("Users forget their passwords.")),
-        (
-            "behaviour",
-            json!([{"text": "A link sent by mail signs the user in once."}]),
-        ),
-        (
-            "verification",
-            json!([{"id": "C1", "text": "Open the link twice: the second is refused."}]),
-        ),
-    ] {
-        user.call(
-            "spec.write",
-            json!({"spec": spec, "section": section, "content": content}),
-        )
-        .unwrap();
-    }
-    user.call("spec.ready", json!({"spec": spec})).unwrap();
-    let developed = user.call("spec.develop", json!({"spec": spec})).unwrap();
-    let developer = developed["agent"].as_str().unwrap().to_owned();
-    let workspace = user
-        .call("agent.show", json!({"agent": developer}))
-        .unwrap()["agent"]["workspace"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    eventually("the development's workspace", || {
-        user.call(
-            "workspace.show",
-            json!({"project": "app", "name": workspace}),
-        )
-        .unwrap()["state"]
-            == "ready"
-    });
-    let folder = std::path::PathBuf::from(
-        user.call(
-            "workspace.show",
-            json!({"project": "app", "name": workspace}),
-        )
-        .unwrap()["folder"]
-            .as_str()
-            .unwrap(),
-    );
-    std::fs::write(folder.join("link.rs"), "pub fn link() {}\n").unwrap();
-    user.git(&folder, &["add", "."]);
-    user.git(&folder, &["commit", "--quiet", "-m", "link"]);
-    let started = user
-        .call("review.start", json!({"agent": developer}))
-        .unwrap();
-    let pilot = pilot(&user);
-    let reported = pilot.call(
-        "review",
-        json!({"action": "report", "findings": [{"severity": "high", "confidence": "confirmed",
-            "concerns": "C1", "quote": "signs the user in once", "file": "link.rs",
-            "lines": "1", "text": "the link signs in twice", "case": "open it twice"}]}),
-    );
-    assert!(!reported.error, "{}", reported.text);
-
-    let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1280.), px(2400.)));
-    let review = started["review"].as_u64().unwrap();
-    let row = format!("spec-finding-row-{review}-F1");
-    until(&shell, cx, "the spec's page shows the finding", |cx| {
-        shell.update_in(cx, |s, window, cx| {
-            s.open(
-                Selection::Spec {
-                    project: "app".into(),
-                    spec,
-                },
-                window,
-                cx,
-            )
-        });
-        label(cx, &row).is_some()
-    });
-    let said = label(cx, &row).unwrap();
-    assert!(said.contains("C1"), "{said}");
-    assert!(said.contains("the link signs in twice"), "{said}");
-    assert!(said.contains("· open:"), "{said}");
-}
-
-#[gpui_kit::test]
 fn an_off_check_s_model_select_is_disabled_and_fades(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     let (shell, cx) = review_page(&user, true, cx);
@@ -1853,7 +1748,7 @@ fn an_off_check_s_model_select_is_disabled_and_fades(cx: &mut TestAppContext) {
     // Turning a check off fades its select, it does not jump.
     cx.update(|window, cx| window.click("review-check-bugs-switch", cx));
     until(&shell, cx, "bugs is off", |_| {
-        review_listed(&user)["settings"][0]["value"] == json!(["spec", "standards"])
+        review_listed(&user)["settings"][0]["value"] == json!(["standards"])
     });
     // The window reads the list again a moment after the event; the select then starts to fade.
     until(&shell, cx, "the select starts to fade", |cx| {
@@ -1873,7 +1768,7 @@ fn an_off_check_s_model_select_is_disabled_and_fades(cx: &mut TestAppContext) {
     // And it comes back with its switch.
     cx.update(|window, cx| window.click("review-check-bugs-switch", cx));
     until(&shell, cx, "bugs is on", |_| {
-        review_listed(&user)["settings"][0]["value"] == json!(["spec", "bugs", "standards"])
+        review_listed(&user)["settings"][0]["value"] == json!(["bugs", "standards"])
     });
     until(&shell, cx, "the select is enabled again", |cx| {
         settle(cx);
@@ -1937,7 +1832,7 @@ fn the_projects_line_unfolds_and_fades_in_when_a_project_does_otherwise(cx: &mut
     user.call(
         "extension.set",
         json!({"name": "review", "project": "acme-shop",
-            "settings": {"passes": ["spec", "bugs", "standards", "security"]}}),
+            "settings": {"passes": ["bugs", "standards", "security"]}}),
     )
     .unwrap();
     until(&shell, cx, "the line starts to unfold", |cx| {
@@ -2029,7 +1924,7 @@ fn the_dot_and_the_way_back_of_a_model_still_work_while_its_check_is_off(cx: &mu
     // The project turns Bugs off: its select fades, its dot and way back stay.
     cx.update(|window, cx| window.click("project-review-check-bugs-switch", cx));
     until(&shell, cx, "the project skips Bugs", |_| {
-        review_listed(&user)["projects"][0]["settings"]["passes"] == json!(["spec", "standards"])
+        review_listed(&user)["projects"][0]["settings"]["passes"] == json!(["standards"])
     });
     until(&shell, cx, "the select fades", |cx| {
         settle(cx);

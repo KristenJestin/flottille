@@ -97,7 +97,7 @@ pub fn face_expression(said: &str) -> Expression {
 
 /// What a bot's face shows: the expression its daemon says (`expression` of a bot), the one
 /// answer of every client. A bot of a machine of before is said none: its state gives it, asking
-/// while the bell counts something of it waiting for the user (`waiting`).
+/// while something of it waits for the user (`waiting`).
 pub fn face_of(bot: &Bot, waiting: bool) -> Expression {
     match &bot.expression {
         Some(said) => face_expression(said),
@@ -177,8 +177,8 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
 
 /// The bot's face, when its look is one: `id` its element (`docs/bots.md`, "Its face"); a view of
 /// its own, so that what it moves redraws it alone where GPUI can ([`Face::view`]). Its expression
-/// is the one its daemon says, wherever it is ([`face_of`], `waiting` the bell's count for a bot of
-/// a machine of before), or busy while it listens at rest ([`say_listening`]).
+/// is the one its daemon says, wherever it is ([`face_of`], `waiting` whether something of a bot of
+/// a machine of before waits), or busy while it listens at rest ([`say_listening`]).
 pub fn face(
     bot: &Bot,
     id: ElementId,
@@ -219,7 +219,7 @@ pub fn face(
     Some(face)
 }
 
-/// The face of the bot `id` where its avatar is drawn (a bell's group, a session's row).
+/// The face of the bot `id` where its avatar is drawn (a session's row).
 pub fn avatar_face_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-face-{id}").into())
 }
@@ -413,7 +413,7 @@ pub fn same_pictures(
 }
 
 /// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, at the
-/// avatar's size, in the expression its daemon says ([`face_of`], `waiting` the bell's count).
+/// avatar's size, in the expression its daemon says ([`face_of`], `waiting` whether something of it waits).
 pub fn avatar(
     bot: &Bot,
     size: f32,
@@ -710,14 +710,17 @@ impl BotsSection {
         home_of(&self.homes, bot)
     }
 
+    /// Whether the bot `id` has its row: this machine does not hide it, or something of it waits for
+    /// the user, which nothing else would say.
+    fn shows(&self, id: &str) -> bool {
+        let needs_you = |shown: &Shown| matches!(shown.status, crate::model::BotStatus::NeedsYou);
+        !self.hidden.iter().any(|hidden| hidden == id) || self.shown.get(id).is_some_and(needs_you)
+    }
+
     /// The rows in their order: the bots this machine shows, each machine's under its heading
     /// while they are grouped by machine (this one first, as the projects' sections are).
     fn entries(&self) -> Vec<(String, Entry)> {
-        let shown: Vec<&Bot> = self
-            .bots
-            .iter()
-            .filter(|bot| !self.hidden.contains(&bot.id))
-            .collect();
+        let shown: Vec<&Bot> = self.bots.iter().filter(|bot| self.shows(&bot.id)).collect();
         let row = |bot: &Bot| (bot.id.clone(), Entry::Bot(Box::new(bot.clone())));
         if !self.grouped {
             return shown.into_iter().map(row).collect();
@@ -1060,9 +1063,8 @@ impl Render for BotsSection {
         // A bot hidden on this machine is no reason to say there is none.
         let empty = self.read && self.bots.is_empty() && self.list.rows().next().is_none();
         // Every bot hidden: one faint line, and nothing else.
-        let all_hidden = self.read
-            && !self.bots.is_empty()
-            && self.bots.iter().all(|bot| self.hidden.contains(&bot.id));
+        let all_hidden =
+            self.read && !self.bots.is_empty() && !self.bots.iter().any(|bot| self.shows(&bot.id));
         let hidden_line = div()
             .id(all_hidden_id())
             .px(space::XS)

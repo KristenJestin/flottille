@@ -322,9 +322,9 @@ template = """                        # the description of one opened without bo
 ## How to verify
 """
 
-[extensions.specs]                    # an extension's switch and values here (docs/extensions.md)
+[extensions.review]                   # an extension's switch and values here (docs/extensions.md)
 enabled = false                       # off in this project; on when left out, once on for all
-language = "fr"                       # its own value of a setting a project may set
+passes = ["bugs", "security"]         # its own value of a setting a project may set
 ```
 
 **Delete the branch after merging** is a switch of each repository, in the project's Settings page and in
@@ -383,7 +383,7 @@ Nothing is converted on its own.
 
 `[extensions.<name>]` holds an extension's switch and its own values for the project
 (`docs/extensions.md`, "Activation"): `enabled`, and the settings the extension lets a project
-set (Specs: `language`, the language its specs are written in). Once an extension is on for all
+set (Review: `passes`, what its reviews check). Once an extension is on for all
 projects (`extensions.toml`), it is on in every project whose `enabled` is not `false`; off for
 all, it is off everywhere and this switch stays. The extension checks the table against its
 declaration: an unknown key or a value of the wrong kind makes it unusable in the project, said

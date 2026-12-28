@@ -1,7 +1,6 @@
 //! What rings, and when, chosen in the window (`docs/design.md` §10 and §11, #1003): the
-//! Notifications tab of Settings (what each kind does, its sound, the volume, the quiet hours),
-//! the Notifications tab of a project (its own level for each kind) and the Do not disturb switch
-//! of the bell's panel. The window writes nothing itself: a choice is the daemon's
+//! Notifications tab of Settings (Do not disturb, what each kind does, its sound, the volume, the
+//! quiet hours) and the Notifications tab of a project (its own level for each kind). The window writes nothing itself: a choice is the daemon's
 //! (`notifications.set_settings`), and what is drawn is what the daemon says next
 //! (`notifications.settings`), so that a change made anywhere, the command line included, is seen
 //! at once (`notifications.settings_changed`).
@@ -31,8 +30,8 @@ use crate::commands::{ShellOf, perform_later};
 
 /// What the Kinds section says of the three things a kind can do.
 pub const KINDS_SENTENCE: &str = "Ring: a notification of the desktop, or a toast when the \
-    window is focused, with a sound. Centre only: kept in the bell, nothing more. Off: not even \
-    there. A request, a question or a vault ask cannot be off.";
+    window is focused, with a sound. No ring: it is seen where it waits in the \
+    window. Off: not kept at all. A request, a question or a vault ask cannot be off.";
 
 /// What the Sound section says it does.
 pub const SOUND_HINT: &str =
@@ -66,8 +65,8 @@ const SOUND_COLUMN: gpui_kit::Pixels = px(220.);
 const SWITCH_LINE: gpui_kit::Pixels = px(32.);
 
 /// What the Quiet hours say they do.
-pub const QUIET_HINT: &str = "Inside the range nothing rings: everything goes to the bell, and \
-    the first ring after it says how many waited.";
+pub const QUIET_HINT: &str = "Inside the range nothing rings: what comes is kept, and the \
+    first ring after it says how many waited.";
 
 /// The volumes the select offers; the daemon's own, when it is another, is added.
 pub const VOLUMES: [u64; 4] = [25, 50, 75, 100];
@@ -76,7 +75,7 @@ pub const VOLUMES: [u64; 4] = [25, 50, 75, 100];
 pub const PROJECT_SENTENCE: &str = "What each kind does in this project. A kind follows the \
     levels of Settings unless it is set here.";
 
-/// How long Do not disturb lasts when it is turned on from the bell: the choices of its select.
+/// How long Do not disturb lasts once it is turned on: the choices of its select.
 pub const HOW_LONG: [(&str, &str); 3] = [
     ("until-off", "Until I turn it off"),
     ("one-hour", "For 1 hour"),
@@ -206,7 +205,7 @@ impl Shown {
         sounds
     }
 
-    /// What the bell's panel says under Do not disturb.
+    /// What is said under Do not disturb.
     pub fn dnd_line(&self, at: impl Fn(u64) -> (u32, u32)) -> String {
         match (self.dnd_on, self.dnd_until) {
             (true, Some(until)) => {
@@ -223,14 +222,14 @@ impl Shown {
 pub fn words_of(level: &str) -> &'static str {
     match level {
         "ring" => "Ring",
-        "centre" => "Centre only",
+        "centre" => "No ring",
         _ => "Off",
     }
 }
 
 /// The options of a kind's level: Off is not one of what waits for the user.
 fn levels_of(kind: &str) -> Vec<(&'static str, &'static str)> {
-    let mut levels = vec![("ring", "Ring"), ("centre", "Centre only")];
+    let mut levels = vec![("ring", "Ring"), ("centre", "No ring")];
     if may_be_off(kind) {
         levels.push(("off", "Off"));
     }
@@ -259,7 +258,7 @@ pub fn volumes(current: u64) -> Vec<u64> {
     volumes
 }
 
-/// What Do not disturb is asked to be when the bell turns it on, for the choice `how` of
+/// What Do not disturb is asked to be when it is turned on or off, for the choice `how` of
 /// [`HOW_LONG`], at `now`.
 pub fn dnd_patch(on: bool, how: usize, now: u64) -> Value {
     match (on, how) {
@@ -279,6 +278,8 @@ pub struct NotificationSettings {
     shown: Option<Shown>,
     /// Why the daemon could not say them.
     problem: Option<SharedString>,
+    /// How long Do not disturb lasts when it is turned on: the choice of [`HOW_LONG`].
+    how_long: usize,
 }
 
 impl NotificationSettings {
@@ -288,6 +289,7 @@ impl NotificationSettings {
             project,
             shown: None,
             problem: None,
+            how_long: 0,
         }
     }
 
@@ -363,6 +365,11 @@ impl NotificationSettings {
             json!({"sound": {"own": {kind: sound}, "preview": true}}),
             cx,
         );
+    }
+
+    /// Do not disturb, turned on for the length chosen, or off.
+    pub fn set_do_not_disturb(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.write(dnd_patch(on, self.how_long, crate::shell::now_ms()), cx);
     }
 
     pub fn set_quiet_on(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -775,6 +782,71 @@ pub fn quiet_section(
     Section::new("notifications-quiet", "Quiet hours").child(waiting("quiet", view, body, cx))
 }
 
+/// Do not disturb: its switch, what it says under it, and, while it is off, how long it lasts once
+/// it is turned on.
+pub fn dnd_section(
+    view: &NotificationSettings,
+    this: WeakEntity<NotificationSettings>,
+    cx: &App,
+) -> Section {
+    let p = palette(cx);
+    let mut body = div().flex().flex_col();
+    if let Some(shown) = &view.shown {
+        let on = shown.dnd_on;
+        let line = shown.dnd_line(|until| {
+            let time = flottille_core::notification_settings::local_time(until);
+            (time.minute / 60, time.minute % 60)
+        });
+        let on_switch = this.clone();
+        let options = HOW_LONG
+            .iter()
+            .map(|(key, words)| SelectOption::new(*key, *words));
+        let how =
+            Select::new(id("dnd-how"), options, view.how_long).on_choose(move |index, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.how_long = index;
+                    cx.notify();
+                })
+                .ok();
+            });
+        body = body
+            .child(
+                Switch::new(id("dnd-switch"), on, "Do not disturb").on_click(move |_, _, cx| {
+                    on_switch
+                        .update(cx, |this, cx| this.set_do_not_disturb(!on, cx))
+                        .ok();
+                }),
+            )
+            // What it says under the switch fades when it changes (a time, then none).
+            .child(changing(id("dnd-line-change"), line, move |line| {
+                div()
+                    .id(id("dnd-line"))
+                    .reads(line.clone())
+                    // Under the switch's label: past its track and the gap, on the scale.
+                    .pl(space::XL + space::LG)
+                    .text_size(px(12.))
+                    .text_color(p.mute)
+                    .child(line)
+                    .test_support()
+                    .into_any_element()
+            }))
+            .child(
+                presence(
+                    id("dnd-how-block"),
+                    !on,
+                    Field::new(id("dnd-how-field"), "For", how),
+                )
+                .space(space::MD),
+            );
+    }
+    Section::new("notifications-dnd", "Do not disturb").child(waiting(
+        "dnd",
+        view,
+        card("dnd", cx).child(body),
+        cx,
+    ))
+}
+
 /// A project's own level for each kind: a select a kind, "As Settings" first.
 pub fn project_section(
     view: &NotificationSettings,
@@ -837,64 +909,5 @@ pub fn day_label(day: &str) -> &'static str {
         "fri" => "Fri",
         "sat" => "Sat",
         _ => "Sun",
-    }
-}
-
-/// The Do not disturb of the bell's panel: its switch, what it says under it, and, while it is
-/// off, how long it lasts when it is turned on.
-pub struct DoNotDisturb;
-
-impl DoNotDisturb {
-    /// `how` is the choice of [`HOW_LONG`]; `at` says the hour and minute of a moment on the
-    /// user's clock. `on_switch` is called with the state a click asks for, `on_how` with the
-    /// choice picked.
-    pub fn block(
-        cx: &App,
-        shown: Option<&Shown>,
-        how: usize,
-        at: impl Fn(u64) -> (u32, u32),
-        on_switch: impl Fn(bool, &mut App) + 'static,
-        on_how: impl Fn(usize, &mut App) + 'static,
-    ) -> impl IntoElement {
-        let on = shown.is_some_and(|shown| shown.dnd_on);
-        let line = shown.map_or_else(String::new, |shown| shown.dnd_line(at));
-        let p = palette(cx);
-        let switch = Switch::new("bell-dnd-switch", on, "Do not disturb")
-            .disabled(shown.is_none())
-            .on_click(move |_, _, cx| on_switch(!on, cx));
-        let options = HOW_LONG
-            .iter()
-            .map(|(key, words)| SelectOption::new(*key, *words));
-        let how = Select::new("bell-dnd-how", options, how)
-            .compact()
-            .on_choose(move |index, _, cx| on_how(index, cx));
-        div()
-            .flex_none()
-            .px(space::SM)
-            .pt(space::SM)
-            .flex()
-            .flex_col()
-            .child(switch)
-            // What it says under the switch fades when it changes (a time, then none).
-            .child(changing("bell-dnd-line-change", line, move |line| {
-                div()
-                    .id("bell-dnd-line")
-                    .reads(line.clone())
-                    // Under the switch's label: past its track and the gap, on the scale.
-                    .pl(space::XL + space::LG)
-                    .text_size(px(12.))
-                    .text_color(p.mute)
-                    .child(line)
-                    .test_support()
-                    .into_any_element()
-            }))
-            .child(
-                presence(
-                    "bell-dnd-how-block",
-                    !on && shown.is_some(),
-                    Field::new("bell-dnd-how-field", "For", how),
-                )
-                .space(space::SM),
-            )
     }
 }

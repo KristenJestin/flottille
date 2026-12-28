@@ -490,7 +490,6 @@ pub(super) async fn post_comment(
     on: (&str, &str, &str, &str),
     jira: &Site<'_>,
     (document, parent): (&Value, Option<u64>),
-    by_id_only: bool,
 ) -> Result<(), Outcome> {
     let mut body = json!({"body": document});
     if let Some(parent) = parent {
@@ -501,9 +500,7 @@ pub(super) async fn post_comment(
         .await
         .map_err(Outcome::from)?;
     let id = answer["id"].as_str().map(|id| jira.clean(id));
-    if id.is_some() || !by_id_only {
-        crate::posts::record_comment(daemon, on, id, &crate::adf::to_markdown(document));
-    }
+    crate::posts::record_comment(daemon, on, id, &crate::adf::to_markdown(document));
     Ok(())
 }
 
@@ -514,7 +511,7 @@ pub(super) async fn comment_with_mentions(
     project: &Project,
     on: (&str, &str, &str, &str),
     site: &str,
-    (mut document, by_id_only): (Value, bool),
+    mut document: Value,
 ) -> Outcome {
     let jira = match signed_in(
         daemon,
@@ -530,7 +527,7 @@ pub(super) async fn comment_with_mentions(
     if let Err(outcome) = verified(&jira, &mut document).await {
         return outcome;
     }
-    match post_comment(daemon, on, &jira, (&document, None), by_id_only).await {
+    match post_comment(daemon, on, &jira, (&document, None)).await {
         Ok(()) => Outcome::Done(format!("The comment was posted on {}.", on.3)),
         Err(outcome) => outcome,
     }
@@ -609,15 +606,7 @@ pub(super) async fn reply(
                 repository.as_str(),
                 item.as_str(),
             );
-            match post_comment(
-                daemon,
-                on,
-                &jira,
-                (&document, root.parse().ok()),
-                asked.by_id_only,
-            )
-            .await
-            {
+            match post_comment(daemon, on, &jira, (&document, root.parse().ok())).await {
                 Ok(()) => Outcome::Done(done),
                 Err(outcome) => outcome,
             }

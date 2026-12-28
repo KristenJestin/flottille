@@ -182,8 +182,8 @@ pub enum Update {
     /// Where workspaces go was chosen (a project's own when it names one, the default of every
     /// project when `None`), from any client: the sections read it again.
     WorkspacesFolderChanged { project: Option<String> },
-    /// What rings, or when, was changed, from any client: the tab, the project's section and the
-    /// bell's Do not disturb read it again.
+    /// What rings, or when, was changed, from any client: the tab and the project's section read it
+    /// again.
     NotificationSettingsChanged,
     /// An agent created or changed a ticket or a pull request.
     Forged(model::Forged),
@@ -212,7 +212,7 @@ pub enum Update {
         data: Value,
     },
     /// A part of Flottille the window draws in its places was switched or changed what it keeps
-    /// (`extension.changed`, `spec.*`), or a project changed: what it shows is read again.
+    /// (`extension.changed`), or a project changed: what it shows is read again.
     Extensions,
     /// A connection's sign-in ended, or its tokens were lost or not kept (`connection.signed_in`,
     /// `.sign_in_failed`, `.signed_out`, `.tokens_unsaved`): the event's last word, the
@@ -1035,12 +1035,11 @@ fn items_of(event: &Event) -> Option<(String, Option<crate::items::ItemKey>)> {
 }
 
 /// Whether an event may change what the window draws in the places of a part of Flottille: one
-/// switched, a spec made or changed, a review's guidance or findings changed, a project's file
+/// switched, a review's guidance or findings changed, a project's file
 /// changed (its own switch is there) or a project added or removed.
 fn extensions_of(event: &Event) -> bool {
     let name = event.name.as_str();
     name == "extension.changed"
-        || name.starts_with("spec.")
         || name.starts_with("review.")
         || name.starts_with("connection.")
         || matches!(

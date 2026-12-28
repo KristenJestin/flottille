@@ -795,7 +795,7 @@ is the old one or the new one, never half of one.
   and nothing starts it again); no review starting or running, between its passes included; no setup
   step or workspace being made; no download; and no window in the middle of a dialog: a window holds
   the update back while any of its dialogs is open, whichever page draws it (a new task, a
-  workspace, a spec, a service, an edit of Settings, a confirmation: `update.hold`, on a connection
+  workspace, a service, an edit of Settings, a confirmation: `update.hold`, on a connection
   of its own to its machine's daemon, taken again when that connection is lost, let go when the last
   dialog closes or the window is gone), as the window starts again with that machine's new build,
   whichever machine it shows. Settings and a project's settings, open as modals, do not hold it

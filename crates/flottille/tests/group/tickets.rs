@@ -1,4 +1,4 @@
-//! The test binary `group_tickets`: tickets, specs and the projects they belong to.
+//! The test binary `group_tickets`: tickets and the projects they belong to.
 //!
 //! Each test file stays in `tests/` and is a module of this binary, so a test is named
 //! `<file>::<test>` and `cargo test -p flottille --test group_tickets <file>::` runs one file
@@ -9,6 +9,8 @@ mod common;
 
 #[path = "../done.rs"]
 mod done;
+#[path = "../extensions.rs"]
+mod extensions;
 #[path = "../feature_keys.rs"]
 mod feature_keys;
 #[path = "../outside_incidents.rs"]
@@ -19,16 +21,6 @@ mod project_command;
 mod projects;
 #[path = "../skills.rs"]
 mod skills;
-#[path = "../spec_amendments.rs"]
-mod spec_amendments;
-#[path = "../spec_development.rs"]
-mod spec_development;
-#[path = "../spec_tickets.rs"]
-mod spec_tickets;
-#[path = "../spec_writing.rs"]
-mod spec_writing;
-#[path = "../specs.rs"]
-mod specs;
 #[path = "../ticket_description_parts.rs"]
 mod ticket_description_parts;
 #[path = "../ticket_edit_rest.rs"]

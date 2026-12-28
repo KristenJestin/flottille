@@ -167,7 +167,6 @@ fn no_word_of_the_window_wraps_letter_by_letter_in_a_narrow_window(cx: &mut Test
         "features",
         "machines",
         "repositories",
-        "specs",
         "tasks",
         "vault",
         "workspaces",

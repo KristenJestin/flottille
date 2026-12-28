@@ -206,12 +206,9 @@ fn more_of_the_project(left: usize, now: u64) -> String {
 }
 
 /// Whether `agent` is a root given a digest: one the user started, a `led` or `handed` session,
-/// a routine's run. A child, here or of another machine, gets none, nor an extension's session.
+/// a routine's run. A child, here or of another machine, gets none.
 pub fn is_given(daemon: &Daemon, agent: &Agent) -> bool {
-    agent.parent.is_none()
-        && agent.depth == 0
-        && !crate::extensions::started(daemon, &agent.id)
-        && super::on_in(daemon, &agent.project)
+    agent.parent.is_none() && agent.depth == 0 && super::on_in(daemon, &agent.project)
 }
 
 /// The ticket and the branch of `agent`'s place, when it works in a workspace.

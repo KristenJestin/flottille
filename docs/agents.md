@@ -465,8 +465,7 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   `failed`), and the agent is idle with a `state_reason` that says what to do (`Claude's login
   expired: sign in again (run claude and /login)`), which the session's state line says. Then
   nothing starts it but the user: what is queued for it waits, however it was rung, until the
-  user writes to it or to its tree's root, answers its question from the card (`agent.answer`) or
-  its spec's (`spec.answer`), accepts or refuses its amendment (`spec.amendment`), allows or
+  user writes to it or to its tree's root, answers its question from the card (`agent.answer`), allows or
   denies a request it made (`approval.approve`, `approval.deny`, here or on the machine that
   holds it), or sends now a message that waits (`agent.send_now`), which clears that line on it and on every agent below it waiting on a login, and rings them. Their next
   prompt starts a process that resumes or loads the session, with what waited. A child's parent
@@ -1344,7 +1343,7 @@ held, no child of its own that still runs), is reminded once (`reminder`); after
 A question waits for its answer from the call (`ask`) until the one asked writes to the agent: a
 child then waits on its parent, a led session on its pilot (`session_send`), any other root on the
 user, who sees it in
-`flottille status` and under the window's bell (`waiting_on_answer`, `docs/protocol.md`).
+`flottille status` and on its row of the window (`waiting_on_answer`, `docs/protocol.md`).
 
 ### A death
 

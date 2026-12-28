@@ -783,41 +783,6 @@ fn a_routine_of_a_page_made_again_shows_what_was_saved(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn a_spec_section_of_a_page_made_again_shows_what_was_saved(cx: &mut TestAppContext) {
-    let user = user();
-    ask(
-        &user,
-        "extension.set",
-        json!({"name": "specs", "enabled": true}),
-    );
-    let params = json!({"project": "atlas", "title": "Sign in with a link"});
-    let spec = ask(&user, "spec.new", params)["spec"].as_u64().unwrap();
-    assert_eq!(spec, 1, "the page below is of it");
-    let params = json!({"spec": spec, "section": "problem", "content": "No link."});
-    ask(&user, "spec.write", params);
-    let form = Form {
-        method: "spec.write",
-        page: |project| match project {
-            "atlas" => Selection::Spec {
-                project: project.to_owned(),
-                spec: 1,
-            },
-            _ => Selection::Project(project.to_owned()),
-        },
-        tabs: &[],
-        edit: vec!["spec-problem-edit".to_owned()],
-        typed: Box::new(|_, cx| copied("spec-edit-modal", "spec-edit-text", cx)),
-        fill: Box::new(|_, cx| {
-            click("spec-edit-text", cx);
-            cx.simulate_keystrokes("ctrl-a");
-            cx.simulate_input("A link sent by mail.");
-        }),
-        save: Box::new(|_, cx| click("spec-edit-save", cx)),
-    };
-    shows_what_was_saved(&user, form, false, cx);
-}
-
-#[gpui_kit::test]
 fn the_sections_of_settings_are_the_same_once_settings_are_opened_again(cx: &mut TestAppContext) {
     // Their forms need no page made again: what waits for an answer is still in the section.
     let user = user();

@@ -30,7 +30,7 @@ mod pull_request;
 pub(super) use pull_request::filters_off_after;
 
 /// The passes a review may run, in their order; the verifier comes after them.
-const PASSES: &[&str] = &["spec", "bugs", "standards", "security"];
+const PASSES: &[&str] = &["bugs", "standards", "security"];
 
 /// The switches of the other doors: a review on a pull request opened is off unless the user turns
 /// it on; an agent's `start` is on unless they turn it off, its description saying it is for when
@@ -93,20 +93,10 @@ pub const EXTENSION: Extension = Extension {
         Setting {
             key: "passes",
             label: "What it checks",
-            hint: "The spec only for a session that builds a spec",
+            hint: "Each check is an agent of its own",
             kind: Kind::Subset {
                 of: PASSES,
-                default: &["spec", "bugs", "standards"],
-            },
-            per_project: true,
-        },
-        Setting {
-            key: "spec_model",
-            label: "The spec",
-            hint: "Each expected behaviour met, nothing out of scope. Only for a session that builds a spec.",
-            kind: Kind::Model {
-                rule: STRONGEST_RULE,
-                gives: strongest,
+                default: &["bugs", "standards"],
             },
             per_project: true,
         },
@@ -224,7 +214,6 @@ pub const EXTENSION: Extension = Extension {
     },
     actions: &["start"],
     tools: &[TOOL],
-    started: starts_no_session,
     heard: &[
         ("item.opened", pull_opened),
         ("agent.ended", agent_ended),
@@ -243,10 +232,6 @@ pub const EXTENSION: Extension = Extension {
     dynamic: None,
     needs_you: &[],
 };
-
-fn starts_no_session(_: &Daemon, _: &str) -> bool {
-    false
-}
 
 /// Whether the project's switch `key` is on: a project's own value, else Settings', else its
 /// default. A file that cannot be read leaves it off.
@@ -291,10 +276,10 @@ const TOOL: Tool = Tool {
             posted on the forge: post what you choose with forge review. stop ends every review you \
             asked for, a pull request's too, with their commands, and gives what they had found: \
             {\"action\": \"stop\"}; with agent or pull_request, that one alone. run_pass, for the pilot of a review: \
-            run one pass as your child (pass spec, bugs, standards, security or verifier; brief, \
+            run one pass as your child (pass bugs, standards, security or verifier; brief, \
             what it should look at), each once. report, for the pilot: the findings, once \
             (summary; findings [{severity high|medium|low|info, confidence confirmed|plausible|\
-            rejected, file, lines, concerns code or a C or D of the spec, quote, text, case}]; \
+            rejected, file, lines, text, case}]; \
             previous [{id, status fixed|open}] in a second round).",
         read_only: false,
         idempotent: false,
@@ -321,7 +306,7 @@ fn tool_schema() -> Value {
         "repository": {"type": "string"},
         "project": {"type": "string", "description": "With pull_request, a bot's: the project of its scope it is of."},
         "from": {"type": "string"},
-        "pass": {"type": "string", "enum": ["spec", "bugs", "standards", "security", "verifier"]},
+        "pass": {"type": "string", "enum": ["bugs", "standards", "security", "verifier"]},
         "brief": {"type": "string"},
         "summary": {"type": "string"},
         "findings": {"type": "array", "items": {"type": "object", "properties": {
@@ -329,11 +314,9 @@ fn tool_schema() -> Value {
             "confidence": {"type": "string", "enum": ["confirmed", "plausible", "rejected"]},
             "file": {"type": "string"},
             "lines": {"type": "string"},
-            "concerns": {"type": "string"},
-            "quote": {"type": "string"},
             "text": {"type": "string"},
             "case": {"type": "string"}
-        }, "required": ["severity", "confidence", "concerns", "text"]}},
+        }, "required": ["severity", "confidence", "text"]}},
         "previous": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string"},
             "status": {"type": "string", "enum": ["fixed", "open"]}
@@ -352,7 +335,6 @@ struct Review {
     workspace: String,
     pilot: Option<String>,
     round: u64,
-    spec: Option<u64>,
     state: String,
     passes: Vec<String>,
     files: Vec<String>,
@@ -398,7 +380,7 @@ struct Snapshot {
     status: String,
 }
 
-const COLUMNS: &str = "id, project, session, workspace, pilot, round, spec, state, passes, files, \
+const COLUMNS: &str = "id, project, session, workspace, pilot, round, state, passes, files, \
     diffs, before, changed, summary, why, started_at, ended_at, pull_request";
 
 fn row(row: &rusqlite::Row) -> rusqlite::Result<Review> {
@@ -410,19 +392,23 @@ fn row(row: &rusqlite::Row) -> rusqlite::Result<Review> {
         workspace: row.get(3)?,
         pilot: row.get(4)?,
         round: row.get(5)?,
-        spec: row.get(6)?,
-        state: row.get(7)?,
-        passes: serde_json::from_str(&json(8)?).unwrap_or_default(),
-        files: serde_json::from_str(&json(9)?).unwrap_or_default(),
-        diffs: serde_json::from_str(&json(10)?).unwrap_or_default(),
-        before: serde_json::from_str(&json(11)?).unwrap_or_default(),
-        changed: row.get(12)?,
-        summary: row.get(13)?,
-        why: row.get(14)?,
-        started_at: row.get(15)?,
-        ended_at: row.get(16)?,
+        state: row.get(6)?,
+        // A review of a release that had the specs may name its check of them.
+        passes: serde_json::from_str::<Vec<String>>(&json(7)?)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|pass| pass != super::GONE_PASS)
+            .collect(),
+        files: serde_json::from_str(&json(8)?).unwrap_or_default(),
+        diffs: serde_json::from_str(&json(9)?).unwrap_or_default(),
+        before: serde_json::from_str(&json(10)?).unwrap_or_default(),
+        changed: row.get(11)?,
+        summary: row.get(12)?,
+        why: row.get(13)?,
+        started_at: row.get(14)?,
+        ended_at: row.get(15)?,
         pull: row
-            .get::<_, Option<String>>(17)?
+            .get::<_, Option<String>>(16)?
             .and_then(|json| serde_json::from_str(&json).ok()),
     })
 }
@@ -450,8 +436,6 @@ struct Finding {
     confidence: String,
     file: Option<String>,
     lines: Option<String>,
-    concerns: String,
-    quote: Option<String>,
     text: String,
     case: Option<String>,
     status: String,
@@ -460,8 +444,8 @@ struct Finding {
 
 fn findings_of(tables: &Connection, session: &str) -> Result<Vec<Finding>> {
     let mut statement = tables.prepare(
-        "SELECT key, review, severity, confidence, file, lines, concerns, quote, text, failing, \
-         status, settled_in FROM ext_review_findings WHERE session = ?1 ORDER BY id",
+        "SELECT key, review, severity, confidence, file, lines, text, failing, status, \
+         settled_in FROM ext_review_findings WHERE session = ?1 ORDER BY id",
     )?;
     let found = statement
         .query_map([session], |row| {
@@ -472,12 +456,10 @@ fn findings_of(tables: &Connection, session: &str) -> Result<Vec<Finding>> {
                 confidence: row.get(3)?,
                 file: row.get(4)?,
                 lines: row.get(5)?,
-                concerns: row.get(6)?,
-                quote: row.get(7)?,
-                text: row.get(8)?,
-                case: row.get(9)?,
-                status: row.get(10)?,
-                settled_in: row.get(11)?,
+                text: row.get(6)?,
+                case: row.get(7)?,
+                status: row.get(8)?,
+                settled_in: row.get(9)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -594,7 +576,7 @@ fn progress(daemon: &Daemon, review: &Review) -> (usize, usize) {
     let passes: Vec<String> = read(daemon, |tables| {
         let mut statement = tables.prepare(
             "SELECT agent FROM ext_review_agents WHERE review = ?1 AND kind = 'pass' \
-             AND pass != 'verifier'",
+             AND pass NOT IN ('verifier', 'spec')",
         )?;
         let agents = statement
             .query_map([review.id], |row| row.get(0))?
@@ -859,25 +841,15 @@ async fn start(daemon: &Arc<Daemon>, session: &Agent) -> std::result::Result<Val
             ),
         }));
     }
-    let spec = super::specs::developed_by(daemon, &session.id);
     let enabled = super::value(daemon, &EXTENSION, &project, "passes")?;
     let passes: Vec<String> = enabled
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|pass| *pass != "spec" || spec.is_some())
         .map(str::to_owned)
         .collect();
-    let brief = pilot_brief(
-        &workspace_name,
-        round,
-        &diffs,
-        &files,
-        &passes,
-        spec.as_ref(),
-        &open,
-    );
+    let brief = pilot_brief(&workspace_name, round, &diffs, &files, &passes, &open);
     launch_pilot(
         daemon,
         &project,
@@ -886,7 +858,6 @@ async fn start(daemon: &Arc<Daemon>, session: &Agent) -> std::result::Result<Val
         Launch {
             workspace: workspace_name,
             round,
-            spec: spec.as_ref().map(|spec| spec.id),
             passes,
             files,
             diffs,
@@ -902,7 +873,6 @@ async fn start(daemon: &Arc<Daemon>, session: &Agent) -> std::result::Result<Val
 struct Launch {
     workspace: String,
     round: u64,
-    spec: Option<u64>,
     passes: Vec<String>,
     files: Vec<String>,
     diffs: Vec<Diff>,
@@ -933,7 +903,6 @@ async fn launch_pilot(
     let Launch {
         workspace,
         round,
-        spec,
         passes,
         files,
         diffs,
@@ -965,15 +934,14 @@ async fn launch_pilot(
             id = in_space(daemon, |space| {
                 space.tables().execute(
                     "INSERT INTO ext_review_reviews (project, session, workspace, pilot, round, \
-                     spec, state, passes, files, diffs, before, started_at, pull_request) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12)",
+                     state, passes, files, diffs, before, started_at, pull_request) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         project.name,
                         session.id,
                         workspace,
                         pilot.id,
                         round,
-                        spec,
                         json!(passes).to_string(),
                         json!(files).to_string(),
                         json!(diffs).to_string(),
@@ -1100,7 +1068,6 @@ async fn start_pull(
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .filter(|pass| *pass != "spec")
                 .map(str::to_owned)
                 .collect();
             let brief = pull_brief(&prepared, &passes);
@@ -1112,7 +1079,6 @@ async fn start_pull(
                 Launch {
                     workspace: String::new(),
                     round: 1,
-                    spec: None,
                     passes,
                     files: prepared.files.clone(),
                     diffs: vec![prepared.diff.clone()],
@@ -1261,7 +1227,6 @@ fn instructions_of(
     let guidance = super::guidance::text(daemon, &EXTENSION).map_err(Failure::refused)?;
     let fixed = match what {
         "pilot" => include_str!("pilot.md"),
-        "spec" => include_str!("spec.md"),
         "bugs" => include_str!("bugs.md"),
         "standards" => include_str!("standards.md"),
         "security" => include_str!("security.md"),
@@ -1320,34 +1285,18 @@ fn diff_said(diffs: &[Diff], files: &[String]) -> String {
     text
 }
 
-fn spec_said(spec: &super::specs::Developed) -> String {
-    let mut text = format!("The spec it builds, \"{}\" (spec {}):", spec.title, spec.id);
-    for (id, said) in spec.behaviour.iter().chain(&spec.decisions) {
-        text.push_str(&format!("\n- {id}: {said}"));
-    }
-    for outside in &spec.out_of_scope {
-        text.push_str(&format!("\n- out of scope: {outside}"));
-    }
-    text
-}
-
 fn pilot_brief(
     workspace: &str,
     round: u64,
     diffs: &[Diff],
     files: &[String],
     passes: &[String],
-    spec: Option<&super::specs::Developed>,
     open: &[Finding],
 ) -> String {
     let mut text = format!(
         "Review, round {round} of {ROUNDS}, of the change of workspace {workspace}.\n\n{}",
         diff_said(diffs, files)
     );
-    match spec {
-        Some(spec) => text.push_str(&format!("\n\n{}", spec_said(spec))),
-        None => text.push_str("\n\nThe session develops no spec: the spec pass is skipped."),
-    }
     text.push_str(&format!(
         "\n\nThe passes you may run, each once: {}; then {VERIFIER} on the candidates.",
         passes.join(", ")
@@ -1376,9 +1325,8 @@ fn pull_brief(prepared: &pull_request::Prepared, passes: &[String]) -> String {
         diff_said(std::slice::from_ref(&prepared.diff), &prepared.files)
     );
     text.push_str(
-        "\n\nThe pull request develops no spec: the spec pass is skipped. Nothing is posted on \
-         the forge: your findings are delivered to the session that asked for the review, which \
-         posts what it chooses.",
+        "\n\nNothing is posted on the forge: your findings are delivered to the session that \
+         asked for the review, which posts what it chooses.",
     );
     text.push_str(
         "\n\nRun none of the pull request's code: no test, no build, no script of it. Read it, \
@@ -1398,12 +1346,8 @@ fn finding_line(finding: &Finding) -> String {
         (Some(file), None) => format!(" in {file}"),
         _ => String::new(),
     };
-    let concerns = match &finding.quote {
-        Some(quote) => format!("{} (\"{quote}\")", finding.concerns),
-        None => finding.concerns.clone(),
-    };
     let mut line = format!(
-        "{} [{}, {}] {concerns}{place}: {}",
+        "{} [{}, {}]{place}: {}",
         finding.id, finding.severity, finding.confidence, finding.text
     );
     if let Some(case) = &finding.case {
@@ -1436,8 +1380,6 @@ struct Listed {
     #[serde(default)]
     session: Option<String>,
     #[serde(default)]
-    spec: Option<u64>,
-    #[serde(default)]
     project: Option<String>,
 }
 
@@ -1449,7 +1391,7 @@ struct Settle {
     status: String,
 }
 
-/// `review.start {agent}`, `review.stop {agent}`, `review.list {session | spec | project}`, `review.finding {session,
+/// `review.start {agent}`, `review.stop {agent}`, `review.list {session | project}`, `review.finding {session,
 /// finding, status}`: the user's door.
 fn call(daemon: Arc<Daemon>, method: String, params: Value) -> super::Answered {
     Box::pin(async move {
@@ -1511,7 +1453,6 @@ fn review_json(daemon: &Daemon, review: &Review, findings: &[Finding]) -> Value 
             "head": pull.head})),
         "pilot": review.pilot,
         "round": review.round,
-        "spec": review.spec,
         "state": review.state,
         "passes": review.passes,
         "passes_done": done,
@@ -1529,11 +1470,10 @@ fn review_json(daemon: &Daemon, review: &Review, findings: &[Finding]) -> Value 
 
 fn list(daemon: &Daemon, asked: Listed) -> std::result::Result<Value, Failure> {
     let reviews = read(daemon, |tables| {
-        let reviews = match (&asked.session, asked.spec, &asked.project) {
-            (Some(session), _, _) => reviews_where(tables, "session = ?1", session)?,
-            (None, Some(spec), _) => reviews_where(tables, "spec = ?1", &spec)?,
-            (None, None, Some(project)) => reviews_where(tables, "project = ?1", project)?,
-            (None, None, None) => reviews_where(tables, "1 = ?1", &1)?,
+        let reviews = match (&asked.session, &asked.project) {
+            (Some(session), _) => reviews_where(tables, "session = ?1", session)?,
+            (None, Some(project)) => reviews_where(tables, "project = ?1", project)?,
+            (None, None) => reviews_where(tables, "1 = ?1", &1)?,
         };
         let mut all = Vec::new();
         for review in reviews {
@@ -2124,9 +2064,6 @@ struct Reported {
     file: Option<String>,
     #[serde(default)]
     lines: Option<String>,
-    concerns: String,
-    #[serde(default)]
-    quote: Option<String>,
     text: String,
     #[serde(default)]
     case: Option<String>,
@@ -2363,9 +2300,6 @@ async fn run_pass(
              at in fewer words"
         ));
     }
-    if pass == "spec" && review.spec.is_none() {
-        return Err("the session develops no spec: the spec pass is skipped".into());
-    }
     if pass != VERIFIER && !review.passes.contains(&pass) {
         return Err(format!(
             "this review may run the passes {} and the {VERIFIER}, not {pass}",
@@ -2399,12 +2333,6 @@ async fn run_pass(
     let instructions = instructions_of(daemon, &pass, &rules)
         .map_err(|failure| format!("the {pass} pass did not run: {}", failure.message))?;
     let mut text = diff_said(&review.diffs, &review.files);
-    if let Some(spec) = review
-        .spec
-        .and_then(|_| super::specs::developed_by(daemon, &review.session))
-    {
-        text.push_str(&format!("\n\n{}", spec_said(&spec)));
-    }
     if let Some(brief) = brief.filter(|brief| !brief.trim().is_empty()) {
         text.push_str(&format!("\n\nFrom the pilot of the review:\n\n{brief}"));
     }
@@ -2524,8 +2452,6 @@ async fn report(
             .map(|finding| {
                 [
                     Some(&finding.text),
-                    Some(&finding.concerns),
-                    finding.quote.as_ref(),
                     finding.case.as_ref(),
                     finding.file.as_ref(),
                     finding.lines.as_ref(),
@@ -2542,12 +2468,8 @@ async fn report(
              words"
         ));
     }
-    let spec = review
-        .spec
-        .and_then(|_| super::specs::developed_by(daemon, &review.session));
     for (at, finding) in asked.findings.iter().enumerate() {
-        checked(finding, &review, spec.as_ref())
-            .map_err(|why| format!("finding {}: {why}", at + 1))?;
+        checked(finding, &review).map_err(|why| format!("finding {}: {why}", at + 1))?;
     }
     let earlier = read(daemon, |tables| findings_of(tables, &review.session))
         .map_err(|error| error.to_string())?;
@@ -2611,12 +2533,6 @@ async fn report(
                 confidence: finding.confidence.clone(),
                 file: finding.file.clone().filter(|f| !f.trim().is_empty()),
                 lines: finding.lines.clone().filter(|l| !l.trim().is_empty()),
-                concerns: finding.concerns.trim().to_owned(),
-                quote: finding
-                    .quote
-                    .as_deref()
-                    .map(masked)
-                    .filter(|q| !q.trim().is_empty()),
                 text: masked(&finding.text),
                 case: finding
                     .case
@@ -2628,8 +2544,8 @@ async fn report(
             };
             space.tables().execute(
                 "INSERT INTO ext_review_findings (session, key, review, severity, confidence, \
-                 file, lines, concerns, quote, text, failing, status) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'open')",
+                 file, lines, concerns, text, failing, status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'code', ?8, ?9, 'open')",
                 params![
                     review.session,
                     kept_one.id,
@@ -2638,8 +2554,6 @@ async fn report(
                     kept_one.confidence,
                     kept_one.file,
                     kept_one.lines,
-                    kept_one.concerns,
-                    kept_one.quote,
                     kept_one.text,
                     kept_one.case,
                 ],
@@ -2760,11 +2674,7 @@ fn tell_lead(
 }
 
 /// What is wrong with a finding as the pilot gave it.
-fn checked(
-    finding: &Reported,
-    review: &Review,
-    spec: Option<&super::specs::Developed>,
-) -> std::result::Result<(), String> {
+fn checked(finding: &Reported, review: &Review) -> std::result::Result<(), String> {
     if !SEVERITIES.contains(&finding.severity.as_str()) {
         return Err(format!(
             "severity is high, medium, low or info, not {}",
@@ -2797,29 +2707,6 @@ fn checked(
             "{file} is not a file of the diff: its files are {}",
             review.files.join(", ")
         ));
-    }
-    let concerns = finding.concerns.trim();
-    if concerns != "code" {
-        let items: Vec<&str> = spec
-            .map(|spec| {
-                spec.behaviour
-                    .iter()
-                    .chain(&spec.decisions)
-                    .map(|(id, _)| id.as_str())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !items.contains(&concerns) {
-            return Err(match spec {
-                Some(_) => format!(
-                    "concerns is code, or a C or D of the spec ({}), not {concerns}",
-                    items.join(", ")
-                ),
-                None => {
-                    format!("concerns is code: the session develops no spec, so not {concerns}")
-                }
-            });
-        }
     }
     Ok(())
 }

@@ -1298,22 +1298,27 @@ fn a_resume_after_the_quota_aimed_at_a_controller_is_refused() {
     refused_on_a_controller("agent.quota_resume", json!({"agent": "a1", "resume": true}));
 }
 
+/// A machine or a client of a release that had the specs still asks for them (#2624): the answer is
+/// a refusal that says there are none any more, never one of a broken request, and what else it
+/// asks goes on.
 #[test]
-fn a_spec_written_by_a_session_aimed_at_a_controller_is_refused() {
-    refused_on_a_controller("spec.new", json!({"project": "app", "idea": "a page"}));
-}
-
-#[test]
-fn a_spec_of_a_ticket_aimed_at_a_controller_is_refused() {
-    refused_on_a_controller(
-        "spec.from_ticket",
-        json!({"project": "app", "ticket": "APP-1"}),
-    );
-}
-
-#[test]
-fn a_spec_developed_aimed_at_a_controller_is_refused() {
-    refused_on_a_controller("spec.develop", json!({"spec": 1}));
+fn an_older_machine_that_asks_for_a_spec_is_told_there_are_none_any_more() {
+    const GONE: &str = "Flottille has no specs any more on this machine: those it held stay in \
+                        its store, unread";
+    let (_hub, pc, server) = pc_and("server", "runner");
+    for (id, method, params) in [
+        ("1", "spec.list", json!({"project": "app"})),
+        ("2", "spec.show", json!({"spec": 1})),
+        ("3", "spec.new", json!({"project": "app", "idea": "a page"})),
+    ] {
+        let asked = signed(&server.device(), id, "server", method, params.clone());
+        assert_eq!(error_of(&server.raw(&asked)), format!("refused: {GONE}"));
+        let (code, why) = server.user.call(method, params).unwrap_err();
+        assert_eq!((code.as_str(), why.as_str()), ("refused", GONE));
+    }
+    let asked = signed(&pc.device(), "4", "server", "project.list", json!({}));
+    let listed = pc.raw(&asked);
+    assert!(listed["result"]["projects"].is_array(), "{listed}");
 }
 
 #[test]

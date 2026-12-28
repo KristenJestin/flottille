@@ -233,6 +233,23 @@ impl Ref {
     }
 }
 
+/// A task's title without the key of a ticket it holds at its head (`SHOP-179 – Alert when the API
+/// is down` reads `Alert when the API is down`), which its line says under it. The window's rail
+/// and the dropped task's line say it so, and the phone's.
+pub fn short_title<'a>(title: &'a str, refs: &[Ref]) -> &'a str {
+    let title = title.trim();
+    let after = |key: &str| {
+        let head = title.get(..key.len())?;
+        let rest = &title[key.len()..];
+        let rest = [" – ", " - ", ": "]
+            .iter()
+            .find_map(|separator| rest.strip_prefix(separator))?;
+        (head.eq_ignore_ascii_case(key) && !rest.trim().is_empty()).then(|| rest.trim())
+    };
+    let mut tickets = refs.iter().filter(|one| one.ticket);
+    tickets.find_map(|one| after(&one.key)).unwrap_or(title)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

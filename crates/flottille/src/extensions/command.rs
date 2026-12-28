@@ -35,7 +35,6 @@ pub enum ExtensionAction {
 pub fn run(paths: &Paths, command: Command) -> Result<ExitCode> {
     match command {
         Command::Extension { action } => extension(paths, action),
-        Command::Spec { action } => super::specs::command::run(paths, action),
         Command::Review {
             session,
             stop: true,

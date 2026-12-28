@@ -3670,7 +3670,6 @@ impl SettingsPage {
             Part::Feature(key) if key == COMPACTION => "compaction",
             Part::Feature(key) if key == connections::NAME => "connections",
             Part::Feature(key) if key == "review" => "review",
-            Part::Feature(key) if key == "specs" => "specs",
             Part::Feature(key) if key == "autosubscriptions" => "autosubscriptions",
             _ => return drawn,
         };
@@ -3852,14 +3851,19 @@ impl Render for SettingsPage {
             // The memory of the work (#1906): its sections enter one after the other inside it.
             "memory" => vec![("memory", self.memory.clone().into_any_element())],
             "vault" => vec![("vault", self.vault.clone().into_any_element())],
-            // What rings and when (#1003): the desktop's line, then the kinds, the sound and the
-            // quiet hours, each entering after the other.
+            // What rings and when (#1003): the desktop's line, then Do not disturb, the kinds, the
+            // sound and the quiet hours, each entering after the other.
             "notifications" => {
                 let desktop = self.notifications_section(cx).into_any_element();
                 let this = self.notifications.downgrade();
                 let view = self.notifications.read(cx);
                 vec![
                     ("notifications", desktop),
+                    (
+                        "notifications-dnd",
+                        crate::notification_settings::dnd_section(view, this.clone(), cx)
+                            .into_any_element(),
+                    ),
                     (
                         "notifications-kinds",
                         crate::notification_settings::kinds_section(view, this.clone(), cx)

@@ -1,6 +1,6 @@
 //! A session an agent started for the user (#141) in the window, on GPUI's test platform in front
-//! of a real daemon whose agents are the fake ACP agent: its row in the tree and its item in the
-//! bell keep the title of its brief and say, small, which agent started it. No window opens on a
+//! of a real daemon whose agents are the fake ACP agent: its row in the tree
+//! keeps the title of its brief and says, small, which agent started it. No window opens on a
 //! screen.
 
 use crate::common;
@@ -180,42 +180,6 @@ fn a_session_an_agent_started_keeps_its_title_and_its_row_names_nobody(cx: &mut 
     assert!(
         !said.iter().any(|said| said.starts_with("started by")),
         "{said:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn the_bell_item_of_a_session_an_agent_started_says_who_started_it(cx: &mut TestAppContext) {
-    let user = user();
-    let (_, launched) = lead_and_launched(&user);
-    let (shell, cx) = window(&user, cx);
-
-    until(&shell, cx, "the bell counts the request", |cx| {
-        shell.read_with(cx, |s, cx| s.top().read(cx).count()) == 1
-    });
-
-    // The launch the user allowed is answered before the session's own request counts alone.
-    until(&shell, cx, "the bell is the launched session's", |cx| {
-        shell.read_with(cx, |s, _| {
-            s.snapshot()
-                .bell
-                .iter()
-                .filter(|item| !item.read)
-                .all(|item| item.session.as_deref() == Some(launched.as_str()))
-        })
-    });
-    let session = shell.read_with(cx, |s, _| {
-        s.snapshot()
-            .bell
-            .iter()
-            .find(|item| !item.read)
-            .and_then(|item| item.session.clone())
-    });
-    assert_eq!(session.as_deref(), Some(launched.as_str()));
-    // The answered launch stays in the centre, read; the session's own request says who started it.
-    assert!(
-        shell
-            .read_with(cx, |s, cx| s.bell_sessions(cx))
-            .contains(&"Write the docs · started by begin the docs session".to_owned())
     );
 }
 

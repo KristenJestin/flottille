@@ -29,7 +29,6 @@ use serde_json::Value;
 
 use crate::actions::Command;
 use crate::commands::{perform_later, spaced, stack};
-use crate::extensions::specs::{self, SpecsTab, WriteSpec};
 use crate::model::ago;
 use crate::project::repository_label;
 use crate::project_settings::{Reveal, field_frame, styled_input};
@@ -499,8 +498,8 @@ impl Detail {
     }
 }
 
-/// The project page's Pull requests, Tickets and Specs tabs: the page draws the tabs, this the
-/// one chosen.
+/// The project page's Pull requests and Tickets tabs: the page draws the tabs, this the one
+/// chosen.
 pub struct ProjectItems {
     shell: crate::commands::ShellOf,
     project: String,
@@ -531,12 +530,6 @@ pub struct ProjectItems {
     scroll: ScrollHandle,
     detail: Option<Detail>,
     detail_open: bool,
-    /// The Specs tab is the one chosen, while Specs is on in the project.
-    specs_chosen: bool,
-    /// The Specs tab, made the first time it is drawn.
-    specs: Option<Entity<SpecsTab>>,
-    /// "Write the spec" of a ticket.
-    write_spec: Entity<WriteSpec>,
     /// The last read asked (`items.list` or `items.show`), and the `items.list` last applied.
     asked: u64,
     listed_at: u64,
@@ -558,11 +551,7 @@ struct CiMark {
 }
 
 impl ProjectItems {
-    pub fn new(shell: crate::commands::ShellOf, project: String, cx: &mut Context<Self>) -> Self {
-        let write_spec = {
-            let (shell, project) = (shell.clone(), project.clone());
-            cx.new(|_| WriteSpec::new(shell, project))
-        };
+    pub fn new(shell: crate::commands::ShellOf, project: String) -> Self {
         Self {
             shell,
             project,
@@ -581,9 +570,6 @@ impl ProjectItems {
             scroll: ScrollHandle::new(),
             detail: None,
             detail_open: false,
-            specs_chosen: false,
-            specs: None,
-            write_spec,
             asked: 0,
             listed_at: 0,
             wanted: None,
@@ -778,7 +764,6 @@ impl ProjectItems {
     pub fn choose(&mut self, tab: Kind, cx: &mut Context<Self>) {
         self.wanted = None;
         self.tab = tab;
-        self.specs_chosen = false;
         self.to_the_top();
         cx.notify();
     }
@@ -786,24 +771,6 @@ impl ProjectItems {
     /// How many rows each list keeps: the pull requests', the tickets'.
     pub fn counts(&self) -> [usize; 2] {
         [self.kept(Kind::Pulls).len(), self.kept(Kind::Tickets).len()]
-    }
-
-    /// How many specs the project has, while Specs is on in it: its tab shows then.
-    pub fn specs_count(&self, cx: &App) -> Option<usize> {
-        self.specs_on(cx).then(|| {
-            self.shell
-                .upgrade()
-                .map(|shell| {
-                    let registry = shell.read(cx).extensions().clone();
-                    registry.read(cx).specs().of(&self.project).len()
-                })
-                .unwrap_or_default()
-        })
-    }
-
-    /// The list chosen; none while it is Specs.
-    pub fn chosen(&self, cx: &App) -> Option<Kind> {
-        (!self.specs_shown(cx)).then_some(self.tab)
     }
 
     /// Which workspace each pull request is of: its row says it.
@@ -816,37 +783,6 @@ impl ProjectItems {
             self.workspaces = workspaces;
             cx.notify();
         }
-    }
-
-    /// Chooses the Specs tab.
-    pub fn choose_specs(&mut self, cx: &mut Context<Self>) {
-        self.wanted = None;
-        self.specs_chosen = true;
-        cx.notify();
-    }
-
-    /// Whether the Specs tab is the one shown.
-    pub fn specs_shown(&self, cx: &App) -> bool {
-        self.specs_chosen && self.specs_on(cx)
-    }
-
-    /// Whether Specs is on in the project: its tab and the tickets' action show.
-    fn specs_on(&self, cx: &App) -> bool {
-        self.shell.upgrade().is_some_and(|shell| {
-            shell
-                .read(cx)
-                .extensions()
-                .read(cx)
-                .active(specs::NAME, &self.project)
-        })
-    }
-
-    /// What Specs lists changed: drawn again.
-    pub fn extensions_moved(&mut self, cx: &mut Context<Self>) {
-        if let Some(specs) = &self.specs {
-            specs.update(cx, |_, cx| cx.notify());
-        }
-        cx.notify();
     }
 
     pub fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
@@ -1194,36 +1130,10 @@ impl ProjectItems {
             .test_support();
         let this = cx.weak_entity();
         let clicked = row.clone();
-        let writes = row.kind == "ticket" && self.specs_on(cx);
-        let action = writes.then(|| {
-            specs::ticket_action(
-                &self.shell,
-                &self.write_spec,
-                &self.project,
-                id.clone(),
-                row.label(),
-                cx,
-            )
-        });
-        let menu = writes
-            .then(|| {
-                specs::ticket_menu(
-                    &self.shell,
-                    &self.write_spec,
-                    &self.project,
-                    &id,
-                    &row.label(),
-                    &row.title,
-                    cx,
-                )
-            })
-            .flatten();
         let found = self.found(row).filter(|_| !self.query.trim().is_empty());
         ListRow::new(ElementId::Name(id.into()), row.title.clone())
             .leading(leading)
             .below(below)
-            .when_some(action, |r, action| r.trailing(action))
-            .when_some(menu, |r, menu| r.more(menu))
             .when_some(found, |r, found| r.pieces(found.pieces(&row.title)))
             .on_click(move |_, _, cx| {
                 this.update(cx, |this, cx| this.open_detail(clicked.clone(), cx))
@@ -1788,7 +1698,6 @@ impl Render for ProjectItems {
             "{tab:?}-{:?}-{}-{:?}-{:?}-{}",
             self.shown, self.mine, self.repository, self.author, self.merged
         );
-        self.write_spec.update(cx, |write, _| write.begin_draw());
         let card = listed.into_iter().fold(
             ListCard::new("project-items-list").scrolling(&self.scroll, LIST_HEIGHT),
             |card, (key, row, placement)| {
@@ -1800,9 +1709,6 @@ impl Render for ProjectItems {
                 )
             },
         );
-        self.write_spec.update(cx, |write, _| write.end_draw());
-        // Specs' tab, while Specs is on in the project.
-        let specs_shown = self.specs_shown(cx);
         let not_set = {
             let (shell, project) = (self.shell.clone(), self.project.clone());
             let first = read
@@ -1935,25 +1841,13 @@ impl Render for ProjectItems {
                     card.into_any_element()
                 }),
             ));
-        let body = match specs_shown {
-            true => {
-                let (shell, project) = (self.shell.clone(), self.project.clone());
-                self.specs
-                    .get_or_insert_with(|| cx.new(|cx| SpecsTab::new(shell, project, window, cx)))
-                    .clone()
-                    .into_any_element()
-            }
-            false => body.into_any_element(),
-        };
         let modal = self.detail_modal(cx);
-        let specs_on = self.specs_on(cx);
         div()
             .id("project-items")
             .flex()
             .flex_col()
             .child(body)
             .children(modal)
-            .when(specs_on, |d| d.child(self.write_spec.clone()))
             .test_support()
     }
 }

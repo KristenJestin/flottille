@@ -261,13 +261,13 @@ fn developer_on(user: &User) -> bool {
     user.call("developer.show", json!({})).unwrap()["log"] == true
 }
 
-fn specs_language(user: &User) -> Value {
+fn watched_ticket(user: &User) -> Value {
     user.call("extension.list", json!({})).unwrap()["extensions"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|e| e["name"] == "specs")
-        .map(|specs| specs["projects"][0]["settings"]["language"].clone())
+        .find(|e| e["name"] == "autosubscriptions")
+        .map(|part| part["projects"][0]["settings"]["ticket"].clone())
         .unwrap_or(Value::Null)
 }
 
@@ -456,65 +456,42 @@ fn set_do_not_disturb(user: &User, on: bool) {
     .unwrap();
 }
 
-/// #1003: the bell's Do not disturb is the one of the machine shown, said and turned there.
+/// #1003, #2625: the Do not disturb of Settings is the one of the machine shown there, said and
+/// turned there.
 #[gpui_kit::test]
-fn the_bell_s_do_not_disturb_is_the_machine_shown_s(cx: &mut TestAppContext) {
+fn do_not_disturb_in_settings_is_the_machine_shown_s(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     set_do_not_disturb(&server.user, true);
     let (shell, cx) = window(&pc, cx);
-    let bell = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| s.bell_list().read(cx).do_not_disturb())
+    let on = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let page = s.main().read(cx).settings_page()?.read(cx);
+            page.notifications().read(cx).shown().map(|s| s.dnd_on)
+        })
     };
-    until(&shell, cx, "the bell says this machine's", |cx| {
-        bell(&shell, cx) == Some(false)
+    settings(&shell, "notifications", cx);
+    until(&shell, cx, "this machine's", |cx| {
+        on(&shell, cx) == Some(false) && present(cx, "notify-dnd-switch")
     });
 
-    // The server's page of the project: the machine shown, Settings closed (it is a modal whose
-    // machine is its own).
-    shell.update_in(cx, |shell, window, cx| {
-        shell.choose_machine_for(Some("server".to_owned()), "app", window, cx)
+    settings_of(&shell, "server", cx);
+    click(&shell, "settings-tabs-notifications", cx);
+    until(&shell, cx, "the server's", |cx| {
+        on(&shell, cx) == Some(true) && present(cx, "notify-dnd-switch")
     });
-    until(&shell, cx, "the server's page of app is shown", |cx| {
-        shell.read_with(cx, |s, _| s.machine_shown()).as_deref() == Some("server")
-    });
-    until(&shell, cx, "the bell says the server's", |cx| {
-        bell(&shell, cx) == Some(true)
-    });
-
-    // Turned off from the bell: on the server, this machine's untouched.
-    click(&shell, "bell", cx);
-    assert!(
-        present(cx, "bell-dnd-switch"),
-        "the panel shows Do not disturb"
-    );
-    click(&shell, "bell-dnd-switch", cx);
+    settle(&shell, cx);
+    click(&shell, "notify-dnd-switch", cx);
     eventually("the server lets it go", || !do_not_disturb(&server.user));
-    until(&shell, cx, "the bell says it is off", |cx| {
-        bell(&shell, cx) == Some(false)
+    until(&shell, cx, "it says it is off", |cx| {
+        on(&shell, cx) == Some(false)
     });
-    assert!(!do_not_disturb(&pc.user), "this machine's is untouched");
-
-    // On again from the bell, then back on this machine: its own again, still off.
-    assert!(present(cx, "bell-dnd-switch"), "the panel is still open");
-    click(&shell, "bell-dnd-switch", cx);
+    settle(&shell, cx);
+    click(&shell, "notify-dnd-switch", cx);
     eventually("the server holds it again", || do_not_disturb(&server.user));
-    until(&shell, cx, "the bell says it is on", |cx| {
-        bell(&shell, cx) == Some(true)
-    });
-    // The panel closed, the chooser is reached.
-    if shell.read_with(cx, |s, _| s.bell_open()) {
-        shell.update(cx, |s, cx| s.toggle_bell(cx));
-        settle(&shell, cx);
-    }
-    assert!(
-        !shell.read_with(cx, |s, _| s.bell_open()),
-        "the panel is closed"
-    );
-    shell.update_in(cx, |shell, window, cx| {
-        shell.choose_machine_for(None, "app", window, cx)
-    });
-    until(&shell, cx, "the bell says this machine's again", |cx| {
-        bell(&shell, cx) == Some(false)
+
+    settings_of(&shell, "here", cx);
+    until(&shell, cx, "this machine's again", |cx| {
+        on(&shell, cx) == Some(false)
     });
     assert!(!do_not_disturb(&pc.user), "this machine's is untouched");
 }
@@ -759,8 +736,11 @@ fn id_text(id: gpui_kit::ElementId) -> String {
 fn a_project_setting_of_another_machine_is_changed_there(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     for user in [&pc.user, &server.user] {
-        user.call("extension.set", json!({"name": "specs", "enabled": true}))
-            .unwrap();
+        user.call(
+            "extension.set",
+            json!({"name": "autosubscriptions", "enabled": true}),
+        )
+        .unwrap();
     }
     let (shell, cx) = window(&pc, cx);
     shell.update_in(cx, |s, window, cx| {
@@ -788,21 +768,24 @@ fn a_project_setting_of_another_machine_is_changed_there(cx: &mut TestAppContext
         "no path line (#1271)"
     );
     click(&shell, "project-settings-tabs-features", cx);
-    until(&shell, cx, "Specs is a row", |cx| {
-        present(cx, "project-features-specs")
+    until(&shell, cx, "the subscriptions are a row", |cx| {
+        present(cx, "project-features-autosubscriptions")
     });
-    click(&shell, "project-features-specs", cx);
+    click(&shell, "project-features-autosubscriptions", cx);
     until(&shell, cx, "its page is in", |cx| {
-        present(cx, "project-specs-setting-language-select")
+        present(cx, "project-autosubscriptions-setting-ticket-closed")
     });
-    click(&shell, "project-specs-setting-language-select", cx);
-    click(&shell, "project-specs-setting-language-select-fr", cx);
-    eventually("the server's app writes in French", || {
-        specs_language(&server.user) == "fr"
+    click(
+        &shell,
+        "project-autosubscriptions-setting-ticket-closed",
+        cx,
+    );
+    eventually("the server's app hears its ticket closed", || {
+        watched_ticket(&server.user) == json!(["closed"])
     });
     assert_ne!(
-        specs_language(&pc.user),
-        "fr",
+        watched_ticket(&pc.user),
+        json!(["closed"]),
         "this machine's app is unchanged"
     );
 }

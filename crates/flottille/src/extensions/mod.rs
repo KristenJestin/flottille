@@ -8,7 +8,6 @@ mod command;
 mod connections;
 pub(crate) mod guidance;
 mod review;
-mod specs;
 
 pub use connections::command::ConnectionAction;
 
@@ -144,26 +143,28 @@ pub async fn family_call(
     connections::requests::tool(daemon, args, approved, place).await
 }
 
+/// The specs, removed (#2624), and what they left in the files of a released Flottille: their
+/// table, the model of Review's check of them, and that check among its passes. Each is read as
+/// if it were not there, and stays where the user has it.
+const GONE: &str = "specs";
+const GONE_SETTING: (&str, &str) = ("review", "spec_model");
+const GONE_PASS: &str = "spec";
+
 /// Every extension, in the order of their settings' tabs.
 pub const ALL: &[&Extension] = &[
-    &specs::EXTENSION,
     &review::EXTENSION,
     &automatic::EXTENSION,
     &connections::EXTENSION,
 ];
 
 /// The command lines of the extensions, beside the frame's own `extension`.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 pub enum Command {
-    /// Turn a part of Flottille on or off, for all projects or one: specs, review
+    /// Turn a part of Flottille on or off, for all projects or one: review, for instance
     Extension {
         #[command(subcommand)]
         action: command::ExtensionAction,
-    },
-    /// The specs of your projects: what an agent needs to build a task without guessing
-    Spec {
-        #[command(subcommand)]
-        action: specs::command::SpecAction,
     },
     /// Review a session's change with fresh eyes: what is wrong is delivered to it
     Review {
@@ -209,8 +210,6 @@ pub struct Extension {
     pub actions: &'static [&'static str],
     /// The tools it gives to agents while it is active.
     pub tools: &'static [Tool],
-    /// Whether the agent is a session it started (`start_session`).
-    pub started: fn(&Daemon, &str) -> bool,
     /// The Core event trigger: the events of the core it hears (`item.changed`, `agent.ended`,
     /// `agent.resumed`…), each with its handler, called once the event is stored, on the thread
     /// that stored it: the request that caused it (`agent.stop`, `agent.resume`) answers after the
@@ -330,11 +329,6 @@ pub struct Tool {
 /// What a call of an extension's tool answers, once its work is done.
 pub type Called = BoxFuture<'static, Outcome>;
 
-/// What a tool whose settings withhold nothing says of `Tool::offered`.
-pub fn always(_: &Daemon, _: &Project, _: To) -> bool {
-    true
-}
-
 /// Who a tool is given to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum To {
@@ -374,25 +368,9 @@ pub struct Setting {
     pub per_project: bool,
 }
 
-/// A value of a [`Kind::Choice`], and the words that say it: its title and the line that says what
-/// it means, so that no client holds a table of them.
-#[derive(Clone, Copy, Debug)]
-pub struct Pick {
-    pub value: &'static str,
-    pub label: &'static str,
-    pub line: &'static str,
-}
-
 /// The kinds of a setting's value: each comes with its first need.
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
-    /// A language tag (`en`, `fr-FR`); by default the user's, the locale of the daemon.
-    Language,
-    /// One of the values `of`, said in the words a client shows; `default` when none is set.
-    Choice {
-        of: &'static [Pick],
-        default: &'static str,
-    },
     /// Some of the values `of`, in their order; `default` when none is set.
     Subset {
         of: &'static [&'static str],
@@ -491,25 +469,12 @@ fn find(name: &str) -> Result<&'static Extension, String> {
 /// A setting's value checked against its kind; the error names what is wrong, not the key.
 fn checked(kind: Kind, value: &Value) -> Result<Value, String> {
     match kind {
-        Kind::Language => match value.as_str() {
-            Some(tag) if language_tag(tag) => Ok(json!(tag)),
-            _ => Err(format!(
-                "must be a language tag such as en or fr-FR, not {value}"
-            )),
-        },
-        Kind::Choice { of, .. } => {
-            let values: Vec<&str> = of.iter().map(|choice| choice.value).collect();
-            match value.as_str() {
-                Some(word) if values.contains(&word) => Ok(json!(word)),
-                Some(word) => Err(format!("{word} is not one of {}", values.join(", "))),
-                None => Err(format!("must be one of {}, not {value}", values.join(", "))),
-            }
-        }
         Kind::Subset { of, .. } => {
-            let given: Vec<&str> = value
+            let mut given: Vec<&str> = value
                 .as_array()
                 .and_then(|values| values.iter().map(Value::as_str).collect())
                 .ok_or_else(|| format!("must be a list among {}, not {value}", of.join(", ")))?;
+            given.retain(|word| *word != GONE_PASS);
             if let Some(unknown) = given.iter().find(|word| !of.contains(word)) {
                 return Err(format!("{unknown} is not one of {}", of.join(", ")));
             }
@@ -545,35 +510,8 @@ fn checked(kind: Kind, value: &Value) -> Result<Value, String> {
     }
 }
 
-fn language_tag(tag: &str) -> bool {
-    let mut parts = tag.split('-');
-    let first = parts.next().unwrap_or_default();
-    (2..=3).contains(&first.len())
-        && first.chars().all(|c| c.is_ascii_lowercase())
-        && parts.all(|part| {
-            (2..=8).contains(&part.len()) && part.chars().all(|c| c.is_ascii_alphanumeric())
-        })
-}
-
-/// The user's language, from the locale of the daemon's environment (`fr_FR.UTF-8` is `fr-FR`);
-/// English when it says none.
-fn user_language() -> String {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|value| !value.is_empty())
-        .map(|locale| {
-            let base = locale.split(['.', '@']).next().unwrap_or_default();
-            base.replace('_', "-")
-        })
-        .filter(|tag| language_tag(tag))
-        .unwrap_or_else(|| "en".into())
-}
-
 fn default_of(kind: Kind) -> Value {
     match kind {
-        Kind::Language => json!(user_language()),
-        Kind::Choice { default, .. } => json!(default),
         Kind::Subset { default, .. } => json!(default),
         Kind::Switch { default } => json!(default),
         Kind::Model { .. } => Value::Null,
@@ -595,12 +533,6 @@ fn default_says(daemon: &Daemon, ready: &[&'static Provider], kind: Kind) -> Val
 
 fn kind_word(kind: Kind) -> Value {
     match kind {
-        Kind::Language => json!("language"),
-        Kind::Choice { of, .. } => json!({"choice": of.iter().map(|choice| json!({
-            "value": choice.value,
-            "label": choice.label,
-            "line": choice.line,
-        })).collect::<Vec<_>>()}),
         Kind::Subset { of, .. } => json!({"subset": of}),
         Kind::Switch { .. } => json!("switch"),
         Kind::Model { .. } => json!("model"),
@@ -608,7 +540,7 @@ fn kind_word(kind: Kind) -> Value {
 }
 
 /// One extension's table checked key by key against its declaration: `enabled` and its settings.
-/// `at` is how the table is named in an error (`specs`, `extensions.specs`).
+/// `at` is how the table is named in an error (`review`, `extensions.review`).
 fn values(extension: &Extension, table: &Map<String, Value>, at: &str) -> Result<Values, String> {
     let mut values = Values::default();
     for (key, value) in table {
@@ -629,6 +561,9 @@ fn values(extension: &Extension, table: &Map<String, Value>, at: &str) -> Result
                 })?;
             (declared.check)(tables, &format!("{at}.{key}"))?;
             values.declared = tables.clone();
+            continue;
+        }
+        if (extension.name, key.as_str()) == GONE_SETTING {
             continue;
         }
         let setting = extension
@@ -717,7 +652,7 @@ fn parse(text: &str) -> Result<BTreeMap<&'static str, Values>, String> {
         .parse()
         .map_err(|error: toml_edit::TomlError| refuse(error.message().to_owned()))?;
     let mut all = BTreeMap::new();
-    for (name, item) in document.iter() {
+    for (name, item) in document.iter().filter(|(name, _)| *name != GONE) {
         let extension = find(name).map_err(refuse)?;
         let Value::Object(table) = json_of(item, name).map_err(refuse)? else {
             return Err(refuse(format!("{name}: must be a table")));
@@ -1043,18 +978,13 @@ pub fn launched(daemon: &Daemon, agent: &str) -> Option<(&'static Extension, &'s
 
 /// What an extension launched the agent, or one of its parents, for, as the usage counts it
 /// (`docs/usage.md`, "What a turn was for"): a review, with its pilot, which one review's agents
-/// share; a spec, for a session Specs started to write a spec and its agents (developing one is
-/// the task's work: `None`). `None` for any other agent. The walk stops at a parent on another
-/// machine.
+/// share. `None` for any other agent. The walk stops at a parent on another machine.
 pub fn purpose(daemon: &Daemon, agent: &Agent) -> Option<(Purpose, Option<String>)> {
     let mut id = agent.id.clone();
     let mut parent = agent.parent_here().map(str::to_owned);
     for _ in 0..=crate::agents::DEPTH_LIMIT + 8 {
         if review::kind_of(daemon, &id) == Some("pilot") {
             return Some((Purpose::Review, Some(id)));
-        }
-        if specs::writes_a_spec(daemon, &id) {
-            return Some((Purpose::Spec, None));
         }
         id = parent?;
         parent = daemon
@@ -1288,59 +1218,6 @@ pub async fn perform(
     }
 }
 
-/// Starts a `lead` session for the user, as `agent_launch` starts a root, in the project's main
-/// checkout or in `workspace`, a workspace just made: its first message, `message`, said to be
-/// Flottille's, waits until the workspace is prepared. `before` runs once the agent is made and
-/// before it is written: its refusal leaves no agent behind. The extension then knows the
-/// session as its own (`Extension::started`), so a daemon stopped before its first message
-/// delivers it at the next start (`tree::brief_at_start`). The project's rules are read first, off
-/// the runtime's thread: `before` checks again what its caller decided.
-pub async fn start_session(
-    daemon: &Arc<Daemon>,
-    project: &str,
-    workspace: Option<&str>,
-    title: &str,
-    message: &str,
-    before: impl FnOnce(&Agent) -> Result<(), Failure>,
-) -> Result<Agent, Failure> {
-    let role = crate::roles::role(crate::roles::LEAD).expect("the lead role");
-    let new = crate::agents::New {
-        id: None,
-        workspace: workspace.map(str::to_owned),
-        preparing: workspace.is_some(),
-        role,
-        parent: None,
-        title: Some(title.to_owned()),
-        brief: message.to_owned(),
-        provider: None,
-        model: None,
-        effort: None,
-        gate_mode: None,
-        launched_by: None,
-        led: false,
-        launched: None,
-        account: None,
-    };
-    let ready = crate::agents::ready(daemon, project, workspace, workspace.is_some()).await?;
-    let agent = crate::agents::made_of(daemon, ready, new)?;
-    before(&agent)?;
-    crate::agents::write_new(daemon, &agent)?;
-    match workspace {
-        Some(_) => {
-            tokio::spawn(crate::tree::brief_once_ready(daemon.clone(), agent.clone()));
-        }
-        None => crate::tree::brief(daemon, &agent),
-    }
-    Ok(agent)
-}
-
-/// Whether an extension started the agent's session (`start_session`): its first message is
-/// Flottille's, not the user's.
-pub fn started(daemon: &Daemon, agent: &str) -> bool {
-    ALL.iter()
-        .any(|extension| (extension.started)(daemon, agent))
-}
-
 /// Hands events of the core, just stored, to the extensions that hear them (the Core event
 /// trigger). Each handler says for itself whether its extension is active where the event is.
 pub fn heard(daemon: &Arc<Daemon>, events: &[(&'static str, Value)]) {
@@ -1408,19 +1285,6 @@ pub fn active(daemon: &Daemon, extension: &Extension, project: &str) -> Result<P
     Ok(project)
 }
 
-/// Whether the extension is on globally; the refusal names the switch.
-pub fn on(daemon: &Daemon, extension: &Extension) -> Result<(), Failure> {
-    let global = global(&daemon.paths).map_err(|why| Failure::new("invalid-config", why))?;
-    if globally_on(extension, &global) {
-        return Ok(());
-    }
-    let Extension { name, title, .. } = extension;
-    Err(Failure::refused(format!(
-        "{title} is off: turn it on with `flottille extension on {name}` (`enabled` under \
-         [{name}] of extensions.toml)"
-    )))
-}
-
 pub use connections::{
     SHARED as SHARED_CONNECTIONS, drop_own as drop_own_connection,
     overrides as overridden_connections, shared_changed as shared_connections_changed,
@@ -1446,8 +1310,7 @@ pub fn shared_model(value: &str) -> Result<Value, String> {
     }
 }
 
-/// All machines' value of the setting `key` of the extension `name` (`specs.language`,
-/// `review.passes`…) as its value says it: the JSON text of what `extension.set` takes.
+/// All machines' value of the setting `key` of the extension `name` (`review.passes`…) as its value says it: the JSON text of what `extension.set` takes.
 pub fn shared_value(name: &str, key: &str, value: &str) -> Result<Value, String> {
     let extension = find(name)?;
     let setting = extension
@@ -1653,7 +1516,7 @@ fn list(daemon: &Daemon) -> Value {
     let all = projects::all(daemon);
     let mut errors: Vec<String> = Vec::new();
     for project in &all {
-        for name in project.extensions.keys() {
+        for name in project.extensions.keys().filter(|name| *name != GONE) {
             if let Err(why) = find(name) {
                 errors.push(format!("projects/{}.toml: extensions.{why}", project.name));
             }
@@ -1899,39 +1762,51 @@ mod tests {
     fn an_unknown_extension_key_or_kind_in_extensions_toml_is_refused_naming_it() {
         assert_eq!(
             parse("[spexs]\nenabled = true\n").unwrap_err(),
-            "extensions.toml: spexs: unknown extension: the extensions are specs, review, \
+            "extensions.toml: spexs: unknown extension: the extensions are review, \
              autosubscriptions, connections"
         );
-        assert_eq!(
-            parse("[specs]\nenable = true\n").unwrap_err(),
-            "extensions.toml: specs.enable: unknown key: the keys are enabled, mode, language"
+        assert!(
+            parse("[review]\nenable = true\n")
+                .unwrap_err()
+                .starts_with("extensions.toml: review.enable: unknown key: the keys are enabled, "),
         );
         assert_eq!(
-            parse("[specs]\nenabled = \"yes\"\n").unwrap_err(),
-            "extensions.toml: specs.enabled: must be true or false, not \"yes\""
+            parse("[review]\nenabled = \"yes\"\n").unwrap_err(),
+            "extensions.toml: review.enabled: must be true or false, not \"yes\""
         );
         assert!(
-            parse("[specs]\nlanguage = 3\n")
+            parse("[review]\npasses = 3\n")
                 .unwrap_err()
-                .starts_with("extensions.toml: specs.language: must be a language tag"),
+                .starts_with("extensions.toml: review.passes: must be a list among"),
         );
         assert_eq!(
-            parse("specs = 1\n").unwrap_err(),
-            "extensions.toml: specs: must be a table"
+            parse("review = 1\n").unwrap_err(),
+            "extensions.toml: review: must be a table"
         );
-        let read = parse("# mine\n[specs]\nenabled = true\nlanguage = \"fr-FR\"\n").unwrap();
-        assert_eq!(read["specs"].enabled, Some(true));
-        assert_eq!(read["specs"].settings["language"], "fr-FR");
+        let read = parse("# mine\n[review]\nenabled = true\npasses = [\"bugs\"]\n").unwrap();
+        assert_eq!(read["review"].enabled, Some(true));
+        assert_eq!(read["review"].settings["passes"], json!(["bugs"]));
     }
 
     #[test]
-    fn a_language_is_a_tag_and_the_user_s_comes_from_the_locale() {
-        for tag in ["en", "fr-FR", "pt-BR", "zh-Hant"] {
-            assert!(language_tag(tag), "{tag}");
-        }
-        for tag in ["", "e", "FR", "fr_FR", "fr-", "english language"] {
-            assert!(!language_tag(tag), "{tag}");
-        }
+    fn what_the_specs_left_in_extensions_toml_is_read_as_if_it_was_not_there() {
+        let read = parse(
+            "[specs]\nenabled = true\nmode = \"ticket\"\nlanguage = \"fr-FR\"\n\n\
+             [review]\nenabled = true\npasses = [\"spec\", \"bugs\", \"security\"]\n\
+             spec_model = {provider = \"claude\"}\nbugs_model = {provider = \"claude\"}\n",
+        )
+        .unwrap();
+        assert_eq!(read.keys().collect::<Vec<_>>(), [&"review"]);
+        assert_eq!(read["review"].enabled, Some(true));
+        assert_eq!(
+            read["review"].settings["passes"],
+            json!(["bugs", "security"])
+        );
+        assert_eq!(
+            read["review"].settings["bugs_model"],
+            json!({"provider": "claude"})
+        );
+        assert!(!read["review"].settings.contains_key("spec_model"));
     }
 
     #[test]
@@ -1996,7 +1871,7 @@ mod tests {
             .collect()
     }
 
-    /// The words of an identifier, lower case: `spec_list` and `SpecList` are `spec` and `list`.
+    /// The words of an identifier, lower case: `notes_list` and `NotesList` are `notes` and `list`.
     fn split(identifier: &str) -> Vec<String> {
         let mut words = Vec::new();
         for part in identifier.split('_').filter(|part| !part.is_empty()) {
@@ -2086,7 +1961,7 @@ mod tests {
                 schema: no_schema,
             },
             given: &[(To::Roots, &["read", "send"])],
-            offered: always,
+            offered: |_, _, _| true,
             harmless: &["read"],
             gate: never_refused,
             call: not_called,
@@ -2132,7 +2007,7 @@ mod tests {
         static RUN: [Tool; 1] = [tool_named("run")];
         let shadowing = Extension {
             tools: &RUN,
-            ..specs::EXTENSION
+            ..review::EXTENSION
         };
         let refused = check_tools(&[&shadowing]).unwrap_err();
         assert!(refused.contains("run"), "{refused}");
@@ -2140,7 +2015,7 @@ mod tests {
         static NOTES: [Tool; 1] = [tool_named("notes")];
         let one = Extension {
             tools: &NOTES,
-            ..specs::EXTENSION
+            ..review::EXTENSION
         };
         let refused = check_tools(&[&one, &one]).unwrap_err();
         assert!(refused.contains("notes"), "{refused}");
@@ -2148,13 +2023,13 @@ mod tests {
 
     #[test]
     fn code_that_names_an_extension_is_found() {
-        let words = words_of(&specs::EXTENSION);
-        let sample = "use crate::extensions::specs;\n\
-                      let ready = SpecStatus::Ready;\n\
-                      fn spec_ready() {}\n\
-                      // the spec, in a comment\n\
-                      let method = \"spec.ready\";\n\
-                      let inspect = respects();";
+        let words = words_of(&automatic::EXTENSION);
+        let sample = "use crate::extensions::autosubscriptions;\n\
+                      let ready = AutosubscriptionsStatus::Ready;\n\
+                      fn autosubscriptions_ready() {}\n\
+                      // the autosubscriptions, in a comment\n\
+                      let method = \"autosubscriptions.ready\";\n\
+                      let subscriptions = respects();";
         let found: Vec<usize> = naming(sample, &words)
             .into_iter()
             .map(|(at, _)| at)
@@ -2215,9 +2090,6 @@ mod tests {
                 naming(&text, &words)
                     .into_iter()
                     .chain(pathing(&text, CORE_WORDS))
-                    // `sample_spec` is a field of the sound server's protocol (`sounds.rs`), not
-                    // the specs extension.
-                    .filter(|(_, line)| !line.starts_with("sample_spec:"))
                     .map(|(at, line)| format!("{}:{at}: {line}", file.display()))
                     .collect::<Vec<_>>()
             })

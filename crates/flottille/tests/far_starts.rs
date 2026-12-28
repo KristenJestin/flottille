@@ -1,5 +1,5 @@
 //! The scenarios of #2259 for what starts by itself or by an agent, with nobody there to see it
-//! frozen: a routine's run, a session Specs starts, what a tool reads once its call has arrived,
+//! frozen: a routine's run, what a tool reads once its call has arrived,
 //! the end of a led session's turn. A folder of the user's that never answers holds that alone.
 //! What never answers is a FIFO no one writes, in the place of a file it reads.
 
@@ -205,28 +205,6 @@ fn a_routine_removed_while_its_run_starts_starts_no_session() {
 
     assert!(started.is_err(), "{started:?}");
     assert!(sessions(&user).is_empty(), "a session was started");
-}
-
-#[test]
-fn a_spec_whose_session_reads_rules_that_never_answer_holds_no_other_request() {
-    let user = user("3000");
-    let rules = app(&user).join("CLAUDE.md");
-    let on = json!({"name": "specs", "enabled": true, "project": null});
-    user.call("extension.set", on).unwrap();
-    never_answers(&rules);
-
-    let asked = json!({"project": "app", "idea": "Log in with a link"});
-    let new = || user.call("spec.new", asked.clone());
-    let (_, why) = held(&user, new, || ()).unwrap_err();
-
-    assert!(
-        why.contains("is made, and its session could not start"),
-        "{why}"
-    );
-    assert!(why.contains("does not answer"), "{why}");
-    assert!(sessions(&user).is_empty(), "a session was left");
-    answers_again(&rules);
-    user.call("spec.new", asked).unwrap();
 }
 
 #[test]

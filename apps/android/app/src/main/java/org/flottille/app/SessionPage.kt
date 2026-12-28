@@ -637,6 +637,14 @@ fun SessionPage(
                         } catch (refused: PhoneException) {
                             onToast(refused.why)
                         }
+                    }, onPutBack = { said ->
+                        try {
+                            phone.sendBot(key.machine, key.agent, said, emptyList())
+                            true
+                        } catch (refused: PhoneException) {
+                            onToast(refused.why)
+                            false
+                        }
                     })
                 }
             }
@@ -1069,6 +1077,8 @@ private fun ConversationList(
     onQuotedGone: () -> Unit,
     onOpenSession: (String, String) -> Unit,
     onOlder: suspend () -> Unit,
+    /** Put it back of a dropped task's line: says whether the message reached its bot. */
+    onPutBack: suspend (String) -> Boolean,
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -1339,7 +1349,12 @@ private fun ConversationList(
                                 is Block.Message -> when (line.entry.kind) {
                                     "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening, line.entry.files.firstOrNull())
                                     "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession, { url -> opening.open("task:$url", null, url, true) }, opening.file)
-                                    "dropped" -> DroppedLine(line.entry)
+                                    "dropped" -> DroppedLine(
+                                        line.entry,
+                                        page.tasks.firstOrNull { it.id == line.entry.task },
+                                        { url -> opening.open("task:$url", null, url, true) },
+                                        onPutBack,
+                                    )
                                     "limit" -> line.entry.limit?.let { LimitLine(phone.limitSaid(it, now, zone, twelve), line.entry.seq) }
                                     "changed" -> LimitLine(line.entry.text, line.entry.seq)
                                     else -> {

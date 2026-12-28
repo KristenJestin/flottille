@@ -1749,10 +1749,9 @@ fn in_the_rail(cx: &mut VisualTestContext, id: &str) {
 
 /// Another page than the bot's, once its row says that it needs the user.
 fn away_once_it_waits(shell: &Entity<Shell>, cx: &mut VisualTestContext, said: &str) {
-    until(shell, cx, "the bell says it", |cx| {
-        shell.read_with(cx, |shell, cx| {
-            let said_there = shell.bell_list().read(cx).said();
-            said_there.iter().any(|(label, _, _)| label.contains(said))
+    until(shell, cx, "its notification is read", |cx| {
+        shell.read_with(cx, |shell, _| {
+            (shell.bell_items().iter()).any(|(_, item)| item.label.contains(said))
         })
     });
     shell.update_in(cx, |shell, window, cx| {
@@ -1896,7 +1895,7 @@ fn the_row_s_click_brings_the_card_in_sight_in_the_rail(cx: &mut TestAppContext)
     let user = user();
     let (id, mcp) = bot(&user);
     add(&mcp, "Fix the login");
-    // Kept before the window reads its bell: written beside the daemon, it tells no one.
+    // Kept before the window reads its notifications: written beside the daemon, it tells no one.
     holds(&user, &id, 1, ".env");
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);

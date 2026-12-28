@@ -3,9 +3,8 @@
 //! models, Sessions, the workspaces folder when it is a `~/…` template, the check for updates and
 //! the `https://` connections), then the guidance and the rest of "Shared, personal" (the rules
 //! for every project, the judge's, the compaction's and Review's guidance, long tool results,
-//! Specs' language and mode, the automatic subscriptions, Review's passes and the shade). Each is a
-//! value of all machines as About you is (`crate::shared`),
-//! text under its name, changed by `settings.share`, which the user's device signs, and read by
+//! the automatic subscriptions, Review's passes and the shade). Each is a value of all machines as
+//! About you is (`crate::shared`), text under its name, changed by `settings.share`, which the user's device signs, and read by
 //! the setting's own loader while this machine chose none. `settings.shared` says what all
 //! machines hold, what this machine overrides and what it lacks; `settings.use_all` drops its own.
 //!
@@ -31,17 +30,16 @@ use crate::{appearance, compaction, inactive, judge, providers, results, rules, 
 pub const SHARE: &str = "settings.share";
 
 /// The passes of a review whose model is one of the values, as `review.<pass>_model`.
-const PASSES: [&str; 5] = ["spec", "bugs", "standards", "security", "verifier"];
+const PASSES: [&str; 4] = ["bugs", "standards", "security", "verifier"];
 
 const CONNECTIONS: &str = extensions::SHARED_CONNECTIONS;
 
 /// The guidance texts among these values, free text each: none may hold a secret.
-const TEXTS: [&str; 8] = [
+const TEXTS: [&str; 7] = [
     rules::SHARED,
     judge::SHARED,
     compaction::SHARED_GUIDANCE,
     "review.guidance",
-    "review.guidance.spec",
     "review.guidance.bugs",
     "review.guidance.standards",
     "review.guidance.security",
@@ -49,9 +47,7 @@ const TEXTS: [&str; 8] = [
 
 /// The settings of an extension among these values, `<extension>.<key>`, each the JSON text of
 /// what `extension.set` takes.
-const EXTENSION_SETTINGS: [&str; 6] = [
-    "specs.language",
-    "specs.mode",
+const EXTENSION_SETTINGS: [&str; 4] = [
     "autosubscriptions.created_pull",
     "autosubscriptions.branch_pull",
     "autosubscriptions.ticket",
@@ -60,12 +56,11 @@ const EXTENSION_SETTINGS: [&str; 6] = [
 
 /// The names of these values: each is also in `flottille_link::SHARED_NAMES`, which the hub keeps
 /// to.
-pub const NAMES: [&str; 34] = [
+pub const NAMES: [&str; 30] = [
     provider::NEW_SESSION,
     provider::TITLE_RULE,
     provider::JUDGE,
     compaction::SHARED,
-    "review.spec_model",
     "review.bugs_model",
     "review.standards_model",
     "review.security_model",
@@ -80,7 +75,6 @@ pub const NAMES: [&str; 34] = [
     judge::SHARED,
     compaction::SHARED_GUIDANCE,
     "review.guidance",
-    "review.guidance.spec",
     "review.guidance.bugs",
     "review.guidance.standards",
     "review.guidance.security",
@@ -89,8 +83,6 @@ pub const NAMES: [&str; 34] = [
     results::SHARED_OUTLINE,
     results::SHARED_FILTERS,
     appearance::SHARED_SHADE,
-    "specs.language",
-    "specs.mode",
     "autosubscriptions.created_pull",
     "autosubscriptions.branch_pull",
     "autosubscriptions.ticket",
@@ -723,7 +715,6 @@ pub fn applied(daemon: &Arc<Daemon>, names: &[String]) {
                     _ => "review.changed",
                 }
             }
-            "specs.language" | "specs.mode" => "specs",
             "autosubscriptions.created_pull"
             | "autosubscriptions.branch_pull"
             | "autosubscriptions.ticket" => "autosubscriptions",
@@ -782,9 +773,7 @@ fn say(daemon: &Arc<Daemon>, event: &str) -> Result<(), Failure> {
         }
         "extension.changed" => emit(event, json!({"name": "review", "project": null})),
         // An extension's setting: `extension.changed` with the extension's name.
-        "specs" | "autosubscriptions" => {
-            emit("extension.changed", json!({"name": event, "project": null}))
-        }
+        "autosubscriptions" => emit("extension.changed", json!({"name": event, "project": null})),
         "rules.changed" => emit(event, json!({"project": null})),
         event if event.starts_with(REVIEW_PART) => emit(
             "review.changed",

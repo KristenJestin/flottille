@@ -248,10 +248,6 @@ fn the_project_page_has_work_pull_requests_and_tickets_tabs(cx: &mut TestAppCont
     for tab in ["work", "pulls", "tickets"] {
         assert!(has(format!("project-tabs-{tab}"), cx), "the tab {tab}");
     }
-    assert!(
-        !has("project-tabs-specs", cx),
-        "Specs is off in the project"
-    );
     // Work is chosen: the places are drawn, the lists are not.
     assert!(has("project-work", cx));
     assert!(has("place-main", cx));

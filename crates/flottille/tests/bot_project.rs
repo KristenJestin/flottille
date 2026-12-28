@@ -635,10 +635,8 @@ fn least(schema: &Value, action: Option<&str>) -> Value {
 fn no_tool_of_a_bot_says_no_project_named() {
     for scope in [json!(["app"]), json!(["app", "kit"])] {
         let user = user();
-        for extension in ["review", "specs"] {
-            user.call("extension.set", json!({"name": extension, "enabled": true}))
-                .unwrap();
-        }
+        user.call("extension.set", json!({"name": "review", "enabled": true}))
+            .unwrap();
         entry(&user, "shared-login", None);
         let folder = workspace(&user, "app");
         let (_, mcp) = bot(&user, scope.clone());

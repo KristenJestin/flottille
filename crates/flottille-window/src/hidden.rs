@@ -16,7 +16,7 @@ use crate::glyphs;
 
 /// What the section is for, in one sentence.
 pub const SENTENCE: &str = "Left out of this machine's sidebar and lists, on this machine only. \
-    They keep running, and what needs you still rings.";
+    They keep running, and one that needs you is back in the sidebar until you answer.";
 
 /// The line of an empty list.
 pub const EMPTY: &str =

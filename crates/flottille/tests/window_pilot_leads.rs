@@ -298,7 +298,7 @@ fn the_sidebar_highlights_the_launcher_of_an_open_launch(cx: &mut TestAppContext
     };
     assert_eq!(highlighted(cx), Some(false), "nothing is open yet");
 
-    // The launch has no row of the sidebar: its page opens from a link or the bell.
+    // The launch has no row of the sidebar: its page opens from a link or a notification.
     shell.update_in(cx, |shell, window, cx| {
         shell.open(
             flottille_window::shell::Selection::Session(led.clone()),

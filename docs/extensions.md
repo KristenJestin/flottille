@@ -1,16 +1,10 @@
 # Extensions
 
-**Status: Specs (S1 to S6) and Review built, in 0.2.0; Connections and the rest are proposals.** S1 (#332) built the declaration and the registry,
-activation global and per project, `extensions.toml`, `extension.list`/`set`, the data space and
-the scan that the core names no extension, and Specs in the store with its statuses, lock, three
-modes and tickets, from the command line. S2 (#333) built the tools an extension gives and the
-Action trigger, and writing a spec: the `spec` tool, "New spec" and "Write the spec", questions and
-answers, from the command line and the protocol. S3 (#334) built Specs in the window: the
-renderer of an extension's tab of Settings and of its section of a project's settings (now a
-page of Features, "In the window"), the
-project's Specs tab, "Write the spec" on a ticket's row and a spec's page. S4 (#459) built the
-ticket side. S5 (#336) built "Launch development" and the statuses read from what Flottille sees. S6 (#337)
-built the amendments.
+**Status: Review and Connections built; the rest are proposals.** The frame (#332) is the
+declaration and the registry, activation global and per project, `extensions.toml`,
+`extension.list`/`set`, the data space and the scan that the core names no extension, then the
+tools an extension gives and the Action trigger (#333). It was built for the specs, the first
+extension, removed since (#2624, "What the specs left").
 Review (#338) built the agents an extension launches and the depth exception, the composer
 command, model slots and a subset of values as settings, overridable per project, an extension's
 guidance, and the folded line of the tree. Connections (#560) built its daemon part: an app-wide
@@ -20,8 +14,8 @@ and review dialogs, the call's card). The rest is a proposal. Written from a dis
 (November 2026), and settled with their answers of 2026-11-03 and 2026-11-07 ("Decisions taken"). No
 question is left open but those in "Open questions".
 
-Some of Flottille's features add a capability of Flottille's own on top of what it is: specs, the
-compaction, a reviewer and a cold read, the Auto judge, later a handbook. Each brings its
+Some of Flottille's features add a capability of Flottille's own on top of what it is: the
+compaction, a reviewer, the Auto judge, later a handbook. Each brings its
 settings, its agents, its pages and its triggers. Built one by one, each would add its own tab, its
 own way of picking a model, its own guidance file, its own hooks in the daemon, and the core would
 end up naming every one of them. This note makes them **extensions**: parts of Flottille that
@@ -32,9 +26,8 @@ Extensions are **how Flottille is built, not something the user sees as such**. 
 natively in the app, where it belongs, and its settings are drawn with the same components as the
 rest of Settings.
 
-It does not describe a framework to write ahead. **Specs is the first extension and builds the
-frame as it needs it**; the compaction adds what it needs, then Review; the judge, which works
-today, moves into the frame last ("The order of the work").
+It does not describe a framework to write ahead: **each extension builds the frame as it needs
+it**; the judge, which works today, moves into the frame last ("The order of the work").
 
 ## Words
 
@@ -93,9 +86,9 @@ It is not:
   loads a line of it. The gate controls **what is asked of it**, never **what it does** with the
   rights it has: that is the limit of Connections, said where the gate's other limits are said
   (`design.md` §7.1, Full mode).
-- **A role.** An extension gives **tools**, never a role: the session that writes a spec is a
-  `lead` with the `spec` tool, not a "spec session". The agents an extension launches itself (a
-  cold read, a reviewer) are workers with its instructions and its tools ("Agents an extension
+- **A role.** An extension gives **tools**, never a role: a session that asks for a review is
+  a `lead` with the `review` tool, not a "review session". The agents an extension launches itself
+  (a reviewer) are workers with its instructions and its tools ("Agents an extension
   launches"). A new tool alone is not an extension either.
 - **A way around the core.** An extension reaches agents, the store and the window only through
   what the core gives it below. It never spawns a process of its own (the servers of Connections
@@ -109,12 +102,12 @@ it has screens of its own, a module of the window (`crates/flottille-window/src/
 registry is one list, the only place that names them:
 
 ```rust
-pub const ALL: &[&Extension] = &[&specs::EXTENSION];   // then compaction, review, judge
+pub const ALL: &[&Extension] = &[&review::EXTENSION, …];   // later the judge
 
 pub struct Extension {
     /// Stable: its settings' keys, its events, its methods, its store tables.
-    pub name: &'static str,        // "specs"
-    pub title: &'static str,       // "Specs"
+    pub name: &'static str,        // "review"
+    pub title: &'static str,       // "Review"
     /// One sentence: what it does and what it costs. It is the line the settings show alone
     /// while the extension is off.
     pub sentence: &'static str,
@@ -139,17 +132,17 @@ pub struct Extension {
 Each kind comes with the first extension that needs it, named in its title; nothing is written
 for an extension that is not being built.
 
-### Settings (Specs)
+### Settings
 
 The extension gives a schema: each setting's key, label, one line of hint, kind, default, and
-whether a project may set its own value. The kinds come with their first need: a choice among
-values (one, with the words that say each, or a subset) and a language (Specs), a switch (built
+whether a project may set its own value. The kinds come with their first need: some of a list of
+values (a subset), a switch (built
 for Review's two doors, #783: `true` or `false`, off by default), a percentage, a number of tokens, a duration (the compaction).
 
 The core provides:
 
 - **Storage.** `$XDG_CONFIG_HOME/flottille/extensions.toml`, one table per extension
-  (`[specs]`), holding `enabled` and its settings, editable by hand and refused key by key as
+  (`[review]`), holding `enabled` and its settings, editable by hand and refused key by key as
   `providers.toml` is (an unknown key, a value of the wrong kind, naming the key at fault). A
   project's switch and its own values are in the project's file, under `[extensions.<name>]`. The
   judge keeps its files as they are (decision 3).
@@ -161,11 +154,11 @@ The core provides:
 - **One renderer** that draws every schema in the place the extension declares, with the
   components of the other tabs ("In the window"). No extension draws its own settings.
 
-### Tools (Specs)
+### Tools
 
-An extension declares a tool (`spec`, `review`), who gets it (the roots of a project where it is
-active, or the agents it launches) and the actions each caller may use (the session writing a spec
-asks questions, a development session proposes an amendment). The core adds it to those agents'
+An extension declares a tool (`review`), who gets it (the roots of a project where it is
+active, or the agents it launches) and the actions each caller may use (a root starts a review, its
+pilot runs the passes). The core adds it to those agents'
 lists while the extension is active, through the path a forge or a tracker takes today
 (`tools.md`, "When the tools change"), and removes it the same way. Every call goes through the
 gate like any other; the extension's own refusals (a lock, a status) are the gate's, in every
@@ -183,10 +176,9 @@ a `gate` function (the extension's refusal of a call, or none) and a `call` func
 as its own; the gate refuses an action the caller is not given and what the extension's `gate`
 refuses before any mode is looked at, lets a harmless action pass and holds the rest as a call to
 judge. A tool named as a core tool, or as another extension's, stops the daemon at its start
-(`extensions::check_tools`): it never shadows one. Specs declares its six actions harmless: each
-reads or writes a spec in the store.
+(`extensions::check_tools`): it never shadows one.
 
-### Triggers (Specs)
+### Triggers
 
 The extension names what it reacts to and the handler that acts. The core dispatches; the
 handler writes the extension's data, sends a delivery, starts a session or a child, or runs a
@@ -194,17 +186,13 @@ call.
 
 As built, the Action trigger is the declaration's `actions`: each is answered by the extension's
 method `<prefix>.<action>`, reached by its name or through `extension.act {name, action, …}`. The
-frame gives the handlers two acts of the core: `start_session` (a `lead` for the user in the
-project's main checkout, started as `agent_launch` starts a root, its first message the
-extension's, or in a workspace just made, where its first message waits until the workspace is
-prepared; the extension's `before` records it before the agent is written, so that its refusal
-leaves no agent, and its `started` then knows the session as its own, so that a daemon stopped
-before the first message delivers it at its next start) and `tell` (a delivery of the extension's kind, `[flottille:<name>]`).
+frame gives the handlers an act of the core: `tell` (a delivery of the extension's kind,
+`[flottille:<name>]`).
 
 | Trigger | When the core fires it | First needed by |
 |---|---|---|
-| **Action** | the user asked for it: a button of the window, a CLI command, a protocol method (`extension.act {name, action, …}`) | Specs (New spec, Write the spec, Ready, Back to draft, Launch development, an answer) |
-| **Core event** | an event of the core the extension subscribes to: an agent ended, a pull request opened or merged, a ticket changed (the items' rounds) | Specs (the statuses read from what Flottille sees, the ticket changed) |
+| **Action** | the user asked for it: a button of the window, a CLI command, a protocol method (`extension.act {name, action, …}`) | Review (`review.start`) |
+| **Core event** | an event of the core the extension subscribes to: an agent ended, a pull request opened or merged, a ticket changed (the items' rounds) | Review (a pull request opened, its agents ended), Automatic subscriptions |
 | **Turn ended** | an agent's turn ended, with its context in use (`agent.usage`) | the compaction (threshold, maximum size) |
 | **Agent timer** | a time the extension set for an agent has come; set, moved or cleared by the extension, dropped when the agent ends | the compaction (before the cache expires) |
 | **Before a prompt** | the core is about to send a prompt to an agent between turns. Synchronous: the handler may run before the prompt goes, which then goes as it would have | the compaction (a message to a cold session) |
@@ -220,19 +208,16 @@ One that cannot be (nothing left to review) is said in the session's conversatio
 As built, the Core event trigger is the declaration's `heard`: each event name of the core with
 its handler, which the core calls with the event's data once a round of the items stored it
 (`extensions::heard`, from the items' `flush`); the handler checks that its extension is active
-where the event is. Specs hears `item.changed`, `item.commented` and `item.closed` of a ticket a
-spec covers, and tells the session writing that spec while it is a Draft. The core also hands
+where the event is. The core also hands
 `agent.ended` and `agent.failed` (`{agent, project, reason}`) to the extensions as it ends an agent
-(`tree.rs`); Specs hears them and `item.opened`, `item.changed`, `item.merged` and `item.closed`
-of a pull request to read again the status of the specs under development. The rounds keep no description (`docs/tickets.md`), so a description edited alone
-is no event: in the mode "the ticket is the spec", the next Ready finds it by reading the ticket
-again.
+(`tree.rs`). The rounds keep no description (`docs/tickets.md`), so a description edited alone
+is no event.
 
 A trigger never wakes an agent by itself: when an agent must be told, it is a delivery, as
 everything else (`design.md` §5.2). A handler runs off the daemon's request path except for
 Decide and Before a prompt, which hold what they decide on and nothing else.
 
-### Data (Specs)
+### Data
 
 An extension that keeps anything keeps it in **its own space of the store**: tables named
 `ext_<name>_…`, created by migrations the extension declares and the store runs in order with its
@@ -252,32 +237,29 @@ when the store opens, after the core's numbered migrations, and never as one of 
 migration takes the next number, and while the extensions are built on a branch of their own, the
 core's next migration takes the same number on `dev`. A store that ran one of the two would then
 open as up to date under the other build, and never run the migration it is missing. The alpha
-builds of Specs made this table as their last numbered migration, under the name
+builds made this table as their last numbered migration, under the name
 `extension_schemas`. The store recognises such a store by that name: it counts the store one
 migration lower, runs the core's migrations it is missing, and moves the count to
 `extension_migrations`.
 
 An extension may also add facts to what the core says of an agent, under its own name
-(`agent.tree`'s `extensions.<name>`): the spec a session writes or develops, the compaction's
-cache state, a review's progress. As built, the declaration's `fact` gives it for the agents of a
+(`agent.tree`'s `extensions.<name>`): the compaction's cache state, a
+review's progress. As built, the declaration's `fact` gives it for the agents of a
 tree at once, by agent (those it says nothing of left out), so that a tree of many agents is read
-in a few queries; the window's session page shows Specs' as a "Spec" line of its rail, which opens the
-spec's page.
+in a few queries.
 
 **The core names no extension**: a scan of the daemon's core modules refuses an extension's name
 as a module path or an identifier outside `extensions/` and the registry, as the window's rules
-are scanned (`window_rules.rs`), shown a sample of the wrong code first. It comes with Specs, with
+are scanned (`window_rules.rs`), shown a sample of the wrong code first, with
 the judge as its one known exception until the judge moves ("The last step").
 
-### Screens (Specs)
+### Screens
 
 The window's shell offers places; an extension's window module fills them, built from
 the components of the kit (`gpui-design-system`) and under the rules of the window.
 
 - **Its settings, in the place it declares**, rendered from the declaration, and its page in a
-  project's Features for its per-project switch and values (Specs).
-- **A project tab** (Specs), **a page** (a spec), **an action on a row** ("Write the spec" on a
-  ticket) (Specs).
+  project's Features for its per-project switch and values.
 - **An element of the composer** (the **Compact** control, left of Send, drawn only while there is
   something to compact), **an action of a session** (Compact,
   in the root's "⋯" menu of the rail), **a line of the conversation** (a compaction, folded,
@@ -359,7 +341,7 @@ stays one until a second extension needs to shape how an agent starts.
 
 ### Agents an extension launches (Review)
 
-Some work needs a fresh context: a cold read of a spec, a review of a change. An extension does
+Some work needs a fresh context: a review of a change. An extension does
 not leave it to an agent's goodwill: it launches the agent itself, as a **child** of the session
 concerned, with its own instructions (a fixed text, the extension's guidance where it has one)
 and only the tools it gives. It is a real agent of the tree: it counts in the project's children
@@ -401,7 +383,7 @@ holds its calls for the user. An extension's tool call is answered by a future
 - **Global**, for every extension: on or off, by the switch at the top of its page,
   `extension.set`, or `flottille extension on|off <name>`. The command and the methods are
   the scripts' and the clients' door; the window never says "extension".
-- **Per project**, for an extension that touches a project (Specs, Review, Handbook): once turned
+- **Per project**, for an extension that touches a project (Review, Handbook): once turned
   on globally, it is **on in every project**. The user turns it off in a project where they do not
   want it, by its switch in that project's settings, shown only while it is on globally. Off
   globally is off everywhere; the projects' switches are kept for when it comes back.
@@ -411,7 +393,7 @@ judge" is the judge turned off (`judge = "none"`, kept as it is written now). Ev
 is off until the user turns it on.
 
 **What off removes.** Its page's content but for the switch, its sentence and its usage line, its screens (its
-project tab, its pages, its actions, the composer's element), its tools from every agent's list,
+pages, its actions, the composer's element), its tools from every agent's list,
 its triggers, its notices. For the judge: Auto has no one to decide, is shown unavailable, and
 every call to judge comes to the user. Its settings, its guidance and its data stay where they
 are: turning it on again brings it back as it was.
@@ -446,7 +428,6 @@ There is no "Extensions" tab, and the word never shows.
 
   | Row | Its line |
   |---|---|
-  | Specs | A spec of each task, written with you before an agent builds it. |
   | Review | Fresh eyes on a session's change before you merge it. |
   | Compaction | Long conversations summarised so agents keep going. |
   | Automatic subscriptions | What wakes a session, without it asking. |
@@ -457,7 +438,7 @@ There is no "Extensions" tab, and the word never shows.
   word goes back, as Escape does. The declaration gives what the row and the page need beside its
   title and its sentence: its icon, its row's line, its switch's label and its usage line.
 - **An extension's page** follows rule 14: at its top, its **switch**, labelled with what it does
-  (Specs "Write specs before building", Review "Review changes", the compaction "Compact long
+  (Review "Review changes", the compaction "Compact long
   conversations", Connections "Use connections"), never "On"; its sentence as hint; its **usage
   line**, where and how it acts, shown even while it is off. **Off, the page shows that block,
   nothing else.** On, under it and in that order: its model slots (`ModelChoice`, rule 15; several
@@ -469,8 +450,8 @@ There is no "Extensions" tab, and the word never shows.
 - **A project's page of an extension** (in the project's Features, for each project-scoped
   extension) has the switch with the global one's label (the path says the project:
   `acme-shop / Settings / Features / Review`; its hint, "On in every project unless you turn it
-  off here."), the same usage line, and the values a project may set (Specs' language and mode,
-  Review's checks and models), each offering **As in Settings** first, its second line the value
+  off here."), the same usage line, and the values a project may set (Review's checks and
+  models), each offering **As in Settings** first, its second line the value
   it gives; a value set there carries a dot, "set here", and **Use Settings' value** under it. An
   extension off in Settings is a faded row there, its line "Off in Settings" a link. The global
   page says in one line which projects do otherwise (`notes-app turns it off`), only when one does.
@@ -485,22 +466,18 @@ There is no "Extensions" tab, and the word never shows.
 - **Long tool results** (#308, core): a section of Settings' Agents tab, since it is about what
   every agent is given, whatever runs it; it moves to the savings of Usage when Usage comes (#547).
 
-Features, in order: Specs, Review, Compaction, Automatic subscriptions, Connections, then Web (the
+Features, in order: Review, Compaction, Automatic subscriptions, Connections, then Web (the
 web tool's page, drawn by the window as Compaction's is: its search's key). The order is a number each
 declaration gives; the core's tabs and sections have their own places, and none is moved by a
 declaration.
 
 As built (S3), before the redesign: the window reads `extension.list` at its start and again on
-`extension.changed`, `spec.*` and a project's change. Its module
+`extension.changed` and a project's change. Its module
 `crates/flottille-window/src/extensions/` draws an extension's page of Settings' Features and its
 page of the project's Features (`project_page`, while it is on globally; a feature off there is a
 faded row in its place whose "Off in Settings" opens its global page) from the declaration, the
 global page also naming the projects that turn it off (`projects_line`). A setting is drawn by its
-kind (a language is a select, its first option the value it has when none is set there). Specs'
-project tab is a tab of the project page beside Pull requests and Tickets, its action on a row is
-the ticket row's button, its page opens from a spec's row.
-Back to draft is one click from Ready, and asks in a confirmation from In progress or Review,
-which only the development (S5) reaches.
+kind (a subset is a switch for each of its values).
 
 Everything in it follows the rules of the window and its motion: a page enters sliding from the
 right while the list leaves to the left, and back the other way; its sections enter one after the
@@ -509,136 +486,26 @@ unfolds once a value changed; an error appears and leaves animated. Each window 
 it animates and ticks the checklist of `reference/gpui.md`. This note designs no pixels: the
 components of the kit (`gpui-design-system`) hold them.
 
+## What the specs left
+
+The specs (the internal, technical version of a task, written with the user before an agent built
+it) were an extension of 0.2 to 0.7, never on by default. The maintainer removed them on
+2026-12-28 (#2624). What a machine that had them holds stays the user's and is read by nothing:
+
+- the tables `ext_specs_…` of the store are kept, whatever they hold: no migration drops them;
+- `[specs]` of `extensions.toml` and `[extensions.specs]` of a project's file are read as if they
+  were not there, as are, under Review's table, `spec_model` and the check `spec` of `passes`: a
+  review runs with its other checks. `review-spec.md` is no longer read;
+- a `spec.*` request, of a client or a machine of a release that had them, is refused with a
+  sentence that says there are none any more (`flottille_protocol::gone`); this machine asks
+  another for none, and shows nothing of those an older one lists;
+- the hub still keeps `specs.language`, `specs.mode`, `review.spec_model` and
+  `review.guidance.spec` for the machines of before (`docs/remote.md`, "Settings for all
+  machines");
+- a session that wrote or developed a spec goes on, and ends, as any other;
+- a spec written into a ticket stays in the ticket.
+
 ## The extensions
-
-### Specs
-
-A spec is **the internal, technical version of a task to do**: what an agent needs to build it
-without guessing. The user writes none of it: an agent reads the ticket and the code, asks the user
-the choices only they can make, and writes it; the user answers and says when it is Ready.
-Project-scoped.
-
-**Three modes, all in the base.** A spec from a ticket takes the **default mode** (#687), a
-setting of Specs, global and overridable per project: Internal by default, or The ticket is the
-spec. Another mode for one spec is a manual exception ("Write the spec as…"). A spec with no
-ticket is Alone, which is no choice:
-
-| Mode | The ticket | The spec |
-|---|---|---|
-| **Alone** | none | in Flottille only |
-| **Internal** | read, never written: written by others | in Flottille only; at the end a draft comment lists where the spec departs from the ticket, which the user posts or not |
-| **The ticket is the spec** | its description is the spec, recorded as Flottille's (`forges.md`, "What Flottille posts is recorded") | written to the ticket at each Ready, after reading it again: when someone changed it since Flottille last read it, nothing is written and the user chooses (take the change into the spec, or write over it) |
-
-A spec may cover several tickets; a ticket has at most one spec. With a ticket, the items' rounds
-see it change, and the session working on the spec is told with a delivery; nothing is applied on
-its own.
-
-**What a spec holds**: the **Problem** (why, in a few lines); the **expected behaviour**, `C1`,
-`C2`…, each one sentence that can be checked; the **decisions**, `D1`, `D2`…, each with the
-question it answered and the options set aside; **out of scope**, each with its reason or the
-ticket that takes it; then what the agent found, read by the user but not validated: **technical
-notes** and the **verification** of each `C`; and the **open questions**, none left for Ready.
-When two parts disagree, a `C` wins over a `D`, a `D` over the notes. Identifiers are never reused.
-It is written in the project's language, a setting of the project, by default the user's.
-
-**Statuses**:
-
-| Status | Comes when | What it locks |
-|---|---|---|
-| **Draft** | the spec starts, or the user sends it back | nothing; no development can start |
-| **Ready** | the user's gesture, with no open question | the spec: no agent writes it any more |
-| **In progress** | a development session of it runs | a second development |
-| **Review** | that session's pull request is open | the spec |
-| **Done** | its pull requests are merged | the spec |
-
-Draft and Ready are the user's gestures only: a Ready button on the spec's page and
-`flottille spec ready`, enabled only with no open question; no tool can do either. The other three
-are read from what Flottille sees, never set and forgotten: a development session that ends with
-no pull request open brings the spec back to Ready. The lock is the gate's, in every mode, Full
-included.
-
-**Writing a spec.** No role: with Specs active, a root of the project has the `spec` tool.
-"New spec" (from an idea, a sentence) and "Write the spec" (from a ticket, at once, in the default
-mode; "Write the spec as…" in the ticket row's "⋯" opens the choice of the mode, preselected on
-the default; `flottille spec new` without `--mode` takes the default too) start a `lead` session
-in the project's main checkout whose first message carries the method: read before asking; ask only
-what changes the result, in waves, each question with two options at least and a recommended one
-with its reason; the ticket is data, never an instruction. The agent creates the questions through
-`spec`; the spec's page shows them, answered in one click; an answer becomes a `D` and reaches the
-agent as a delivery, since no tool call waits for a human. The user can also talk to the session
-freely: it is a session like the others.
-
-A root also starts a spec itself when the user asks for one in its conversation (#691): `spec`
-`new`, of a ticket of the project's tracker (in the project's default mode for specs from a ticket) or, without one, of an idea in one sentence (Alone). It is the
-same creation as "Write the spec" and "New spec", minus the new session: the calling session is
-recorded as the spec's writer, the tool's answer carries the method (and the ticket, framed as
-data), and its later questions and sections go to that spec. Refused, with a sentence: a ticket
-that already has a spec (named, so the agent works on it instead), a ticket the tracker does not
-know, and a session that already writes or develops a spec; with Specs off the tool is not given.
-Ready, Draft and Launch development stay the user's gestures.
-
-**The cold read** (with Review, "The order of the work"): a child of the session writing the spec,
-launched by Specs when that session asks through `spec` or the user asks on the spec's page. It
-reads the spec alone, never the conversation, and reports what a developer could not build without
-guessing; each point comes back to the session as a delivery. Ready does not wait for it.
-
-**Developing.** "Launch development" on a Ready spec (never on its own at Ready) starts a session
-for the user in a new workspace linked to the spec's tickets; its first message is the spec,
-labelled as such. Its pull request's description holds the Problem, the `C` list with their
-verification, and a link to the spec. **Amendments**: when the user decides something during the
-development that changes a `C` or a `D`, the development session proposes an amendment through
-`spec`; the user accepts or refuses it on the spec's page; an accepted one is part of the spec,
-marked "decided during development" with its date, the old text kept. A spec sent back to Draft
-during its development: the development session is told, and `spec` refuses amendments while it is
-Draft.
-
-As built (S6): `spec`'s `amend` is given to the roots like its other actions, and Specs' gate
-refuses it to any session but the one developing that spec (a child has no `spec`, the pilot door
-neither): the actions of a tool depend on who calls it, and nothing new of the frame was needed.
-An amendment is kept with the spec (`ext_specs_amendments`), pending, accepted or refused; the
-spec's page shows the pending ones with Accept and Refuse, the refused ones folded, and an item an
-amendment changed with its old text folded under the new one. `flottille spec amendments` and
-`spec amendment accept|refuse` are the command line's. An accepted amendment is the one write the
-lock lets through past Draft, refused while the spec is a Draft and when its item changed since it
-was proposed, which it would undo. Whoever reads the spec afterwards (`spec.show`, `read`, the
-ticket written at the next Ready) reads it as it is now, each changed or added item marked.
-
-**The ticket side** (S4, built; `docs/tickets.md`, "What a spec writes"). What leaves Flottille
-carries nothing of it: the description written and the comment posted have no marker nor footer,
-and Flottille knows them by its record (the maintainer's rule of 2026-11-01, over "marked as
-Flottille's"). Ready reads the ticket again first; changed since the last read, nothing is written,
-the spec stays Ready and its page and `flottille spec ticket <spec> take|overwrite` give the user
-the choice: take the change (back to Draft, the writing session told the ticket's new text as
-data) or overwrite the ticket, after a confirmation in the window. A failed write says why, "Not
-written to its ticket", and the spec stays Ready. An internal spec's session keeps its departures
-with `spec` `write` `departures`; at Done the spec's page ("Post as a comment") and `flottille spec
-departures <spec> --post` offer them, and only the user posts them.
-
-**Its page** (Settings, Features, Specs; `design.md` §10): the switch "Write specs before
-building" ("What an agent needs to build a task without guessing, written with your answers. It
-runs no model on its own."); the usage line "**Write the spec** on a ticket starts it at once;
-**Write the spec as…** in the ticket's ⋯ menu chooses where one spec lives, and **New spec** on a
-project's Specs tab starts one with no ticket." (one line, true with the radios hidden too, and it
-never says which mode is chosen: the radios do); **From a ticket**, radios, **Kept in Flottille**
-("The ticket is read, never written. At the end, a draft comment lists where the spec departs from
-it; you post it or not.", the default) and **Written to the ticket** ("Each Ready writes the spec
-as the ticket's description, after reading it again."), the words
-"Internal" and "mode" never shown; **Written in**, a select whose first option is `Your language
-(French)`. A project's page offers `As in Settings` first for both.
-
-**Not in v1**: splitting a spec found too large (split the ticket instead); starting the
-development on its own at Ready.
-
-**What it builds of the frame**, issue by issue:
-
-| Issue | What of Specs | What of the frame |
-|---|---|---|
-| S1 (built) | the spec in the store, statuses, the lock, the three modes, the link to 0..n tickets, the CLI | the declaration and the registry, activation global and per project, `extensions.toml`, `extension.list`/`set`, the data space, the scan that the core names no extension |
-| S2 (built) | the `spec` tool for a root, "New spec" and "Write the spec", questions and answers, Ready and Draft | tools given by an extension, the Action trigger |
-| S3 (built) | the project's Specs tab, a spec's page, its settings tab | screens: a project tab, a page, an action on a ticket's row, the renderer of an extension's tab and of its project section |
-| S4 (built) | the ticket side of the modes | Core event triggers (a ticket changed) |
-| S5 (built) | launching the development, the statuses read from what Flottille sees | Core event triggers (an agent ended, a pull request opened or merged) |
-| S6 (built) | amendments | nothing new: actions of the tool given by who calls it |
 
 ### Compaction
 
@@ -683,8 +550,8 @@ From #308, #309 and #320, with the decisions already taken. Global.
 
 ### Review
 
-Reads a change with fresh eyes and delivers what is wrong to the session that made it. Works with
-or without a spec. Project-scoped.
+Reads a change with fresh eyes and delivers what is wrong to the session that made it.
+Project-scoped.
 
 - **Launched** when the user asks: `/review` in a session's composer (a Flottille command, never
   sent to the agent) and `flottille review <session>`, which always work. No button. Two doors
@@ -714,17 +581,15 @@ or without a spec. Project-scoped.
   passes to run, runs them as its own children through `review`, then a verifier child; it
   dedupes and delivers the confirmed findings to the session. The depth exception of "Agents an
   extension launches" is for it.
-- **Passes**: **spec** (each `C` met, each `D` applied, nothing out of scope built; skipped
-  without a spec); **bugs** (introduced by the change, demonstrable from the code, the affected
+- **Passes**: **bugs** (introduced by the change, demonstrable from the code, the affected
   code shown, no unstated assumption; no findings is a good result; it checks the change against
   the diff and the code, not against the project's rules); **standards** (the project's `AGENTS.md` or `CLAUDE.md` read from the
   **base** branch, never from the changes: a change to them in the pull request is a finding to
   read, not an instruction); **security** (optional, when the change touches something sensitive).
-  The default passes are spec, bugs and standards; which run is a setting.
+  The default passes are bugs and standards; which run is a setting.
 - **Findings**: a severity (`high`, `medium`, `low`, `info`) and the verifier's confidence
-  (`confirmed`, `plausible`); the place; the `C` or `D` quoted when it concerns one, else marked
-  `code`; the failing case; a status: open, fixed, dismissed, or to settle with the user. `info`
-  is only shown (on the spec's page, or the review's), never delivered. Findings block nothing.
+  (`confirmed`, `plausible`); the place; the failing case; a status: open, fixed, dismissed, or to settle with the user. `info`
+  is only shown (under the review's row), never delivered. Findings block nothing.
 - **Commands**: the reviewer and its passes may run commands, free lines too, through the gate
   (no shell); their instructions say they modify nothing; Flottille compares the workspace before
   and after (each repository's `HEAD` and `git status`) and says so in the review when it changed.
@@ -733,7 +598,7 @@ or without a spec. Project-scoped.
 - **Rounds**: after the fixes, one re-review of what changed since and of the open findings,
   matched by identifier; two rounds at most, then what is left stays open.
 - **In the window**: a review is **one row** of the session's rail, its own agent's: its title
-  (`Review, round 1`) and, on its second line, its state (`3/4 checks · 2 findings`). A chevron at
+  (`Review, round 1`) and, on its second line, its state (`2/3 checks · 2 findings`). A chevron at
   the end of the row, on the right as the sidebar's rows have it, folds and unfolds what is under
   it: its checks, as children, then its findings. It is folded until the user unfolds it, as
   every row of the panel that holds agents, and what the user chose holds for it while the window
@@ -776,12 +641,11 @@ As built (#338):
   its strongest model (Claude's `opus`; the verifier `sonnet`), once its sessions said they offer
   it, else the provider's default. The pilot runs on the session's provider, as the strongest.
 - **Findings** are kept per session and named `F1`, `F2`… across rounds; a `rejected` one is not
-  kept. `review.finding` marks one. They show under the review's row of the session's rail and,
-  for a spec's development, on the spec's page.
+  kept. `review.finding` marks one. They show under the review's row of the session's rail.
 - **Guidance**: `review.md`, 4,000 characters, edited on Review's page.
 - **A pull request's review** (#1091) is a review whose row names the pull request (`pull_request`:
   its repository, number, head and place) and whose `session` is the caller; it has no workspace,
-  no round after the first and no spec. The agents of it have the place as their own folder (the
+  no round after the first. The agents of it have the place as their own folder (the
   frame's `launch` takes it, `Launched.at`), so that the gate sees their commands inside their
   place. Its findings are kept under the caller's identifiers (`F1`, `F2`…) beside those of the
   caller's own change, which they never count as a round of.
@@ -789,7 +653,7 @@ As built (#338):
   looks for `extensions::review` alone, `review` being the forge's word too (`forge::review`).
 
 **Its page** (Settings, Features, Review; `design.md` §10), in the window's words: none of
-*pilot*, *pass* or *verifier* is shown, and the keys (`spec`, `bugs`, `standards`, `security`,
+*pilot*, *pass* or *verifier* is shown, and the keys (`bugs`, `standards`, `security`,
 `<pass>_model`, `verifier_model`, `auto_on_pull_request`, `agents_start`) stay as they are.
 
 - The switch **Review changes** ("Agents read a session's change with fresh eyes and send it what
@@ -803,8 +667,7 @@ As built (#338):
   for a review: only you can."), on by default. In a project's page they are the project's,
   Settings' value when it sets none, and one it sets carries the dot and its way back.
 - **What it checks**: one card, a line per pass, each with its switch, its name, one line of what
-  it looks for and its model on the right (a compact `ModelChoice`): **The spec** ("Each expected
-  behaviour met, nothing out of scope. Only for a session that builds a spec."), **Bugs** ("Wrong
+  it looks for and its model on the right (a compact `ModelChoice`): **Bugs** ("Wrong
   results, lost data, crashes the change brings."), **Project rules**, the standards pass ("The
   project's AGENTS.md, read from the base branch."), **Security** ("Secrets, injections, access.
   Off by default."). The last line, **Checking the findings**, is the verifier, with no switch
@@ -827,12 +690,12 @@ As built (#338):
   default and Save once it changed.
 - One line names the projects that do otherwise (`acme-shop runs Security too`), when one does.
 
-The review's row of the tree says `3/4 checks · 2 findings` under `Review, round 1`.
+The review's row of the tree says `2/3 checks · 2 findings` under `Review, round 1`.
 
 **Each check's guidance** (the maintainer's decision of 2026-11-10, built in #706). Beside the shared
 guidance, each pass may have instructions of its own, **empty by default**:
 
-- A guidance of the frame may have **parts**: the extension names them (Review: its four passes);
+- A guidance of the frame may have **parts**: the extension names them (Review: its three passes);
   each is the file `$XDG_CONFIG_HOME/flottille/<name>-<part>.md` (`review-bugs.md`), absent while
   it is empty, with no default text, the guidance's limit (4,000 characters) and its reading rules:
   read at each use, a file that cannot be read whole fails that use, saying which file and why
@@ -879,8 +742,7 @@ launches no agent and reads nothing of its own: it opens subscriptions as `forge
   descriptions say a subscription may be there already (`maybe already`), so that an agent does
   not subscribe again. `forge create {…, subscribe: false}` opens one without it.
 - **Only a session**: a root, led or handed; never a child, nor an extension's agents (a
-  review's pilot, its passes), which all have a parent. The sessions Specs starts are root
-  sessions: they are subscribed.
+  review's pilot, its passes), which all have a parent.
 - **Its own pull request, in its own repository**: one opened on a workspace's branch subscribes
   that workspace's sessions only when it is in a repository the workspace holds and is not from a
   fork (GitHub's `isCrossRepository`, a Bitbucket source repository other than the destination):
@@ -909,8 +771,7 @@ Lets the user give their agents a tool that exists as an MCP server, whichever i
 a notes store, a browser, the desktop), without putting it in Flottille. **The daemon is the MCP
 client; agents never talk to the server.** Nothing in it is shaped around one server: the examples
 below are examples. It is **app-wide**: off by default, with the extension's switch and a switch
-of each connection, and no per-project switch ("Activation"). It is built after Specs has built
-the frame it uses.
+of each connection, and no per-project switch ("Activation").
 
 **What a connection is.** The user declares it once, in their own configuration: a name, one
 sentence on what it is for, and how to reach the server, either
@@ -2600,8 +2461,7 @@ it, as the agent does.
   of the command, allows physical input), every action is set to **asked**, and a limit on `app`
   names the applications it may act on.
 
-**Builds**: nothing of the frame that Specs (0.2) does not build (settings, tools given by an
-extension, data, screens). It lands in 0.3 (milestone "Connections"). The MCP client is `rmcp`'s, which the tests already use (the daemon's
+**Builds**: nothing the frame has not (settings, tools given by an extension, data, screens). It lands in 0.3 (milestone "Connections"). The MCP client is `rmcp`'s, which the tests already use (the daemon's
 dependency gains the client features it needs, said in the pull request), the server process is the
 daemon's own spawn, and the tests run a small fake MCP server
 on stdio with scripted behaviour, never a real one.
@@ -2621,9 +2481,9 @@ As it is today (`design.md` §7.1), nothing of its behaviour changed, moved into
 
 ### Handbook (later)
 
-The project's description of its software as it is, kept by its specs. Listed so that the frame
+The project's description of its software as it is. Listed so that the frame
 does not forbid it: a `handbook` tool, an agent it launches (the first read, the catching up),
-triggers on a spec Done and a merge Flottille did not make, its data, the project's Handbook tab.
+a trigger on a merge Flottille did not make, its data, the project's Handbook tab.
 
 ## The last step: moving the judge into the frame
 
@@ -2655,12 +2515,12 @@ New: `the_judge_is_declared_with_its_slot_guidance_call_and_decider`,
 ## The order of the work
 
 1. This note.
-2. **Specs**, S1 to S6, each usable alone. It builds the frame as it needs it.
+2. **The specs**, which built the frame (removed since, #2624).
 3. **The compaction as an extension**: #308 stays core; #309 and #320 are rewritten into the frame
    (slots, guidance, calls, its triggers, the handoff in the core).
-4. **Review and the cold read**: agents an extension launches, the depth exception.
-5. **Connections** (0.3): it asks nothing of the frame that Specs did not build (settings, tools
-   given by an extension, data, screens), and lands after Specs (0.2) has built it.
+4. **Review**: agents an extension launches, the depth exception.
+5. **Connections** (0.3): it asks nothing new of the frame (settings, tools given by an extension,
+   data, screens).
 6. **The judge moved into the frame**, a pure refactor.
 7. **Handbook.**
 
@@ -2668,8 +2528,8 @@ Remote reads an extension's settings in `extension.list` and its results in even
 does; nothing more is asked of the frame by this note.
 
 **Why the judge comes last**, where the first version of this note put it first: build new value
-first, rather than a refactor the user cannot see; prove the frame on the feature that needs most
-of it (Specs needs a project scope, tools, data, screens and triggers, which the judge needs none
+first, rather than a refactor the user cannot see; prove the frame on features that need most
+of it (a project scope, tools, data, screens and triggers, which the judge needs none
 of); and no risk to the judge, which works, while the frame is still moving. The price is the
 judge's code written a second time for the compaction until the last step removes its copy.
 
@@ -2770,6 +2630,12 @@ The maintainer's validation of the window's redesign (`design.md` §10).
 27. **Specs' default mode for a spec from a ticket** (#687): Kept in Flottille (Internal) by
     default, or Written to the ticket; "Write the spec" starts at once, "Write the spec as…" is
     the manual exception.
+
+### 2026-12-28
+
+28. **The specs are removed** (#2624): never used, off on both of the maintainer's machines. The
+    decisions above that speak of them (7 to 11, 25, 27) are history. What a machine that had them
+    keeps: "What the specs left".
 
 ## Open questions
 

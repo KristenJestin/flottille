@@ -1261,7 +1261,6 @@ pub enum Reading {
     Ids(Vec<u64>),
     /// Those of a session, by its root.
     Session(String),
-    All,
 }
 
 impl Reading {
@@ -1269,7 +1268,6 @@ impl Reading {
         match self {
             Reading::Ids(ids) => json!({"ids": ids}),
             Reading::Session(session) => json!({"session": session}),
-            Reading::All => json!({"all": true}),
         }
     }
 }

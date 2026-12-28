@@ -1,7 +1,7 @@
 //! The scenarios of #185, the shell, the rail and the notifications: a command to allow is shown
 //! whole, the context's share sits on its gauge's line, a session an agent started is said as a
 //! session, the sidebar no longer says who started a session, a pull request a session opened
-//! marks its row and rings the bell, and each notification says why, cut cleanly. On GPUI's test
+//! marks its row, and each notification says why, cut cleanly. On GPUI's test
 //! platform in front of a real daemon whose agents are the fake ACP agent and whose `gh` is the
 //! fake one, with a throwaway user. No window opens on a screen.
 
@@ -16,7 +16,6 @@ use flottille_window::Shell;
 use flottille_window::conversation::{Block, STARTED_SESSION_KIND};
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
-use flottille_window::shell::{bell_group_title_id, bell_line_id};
 use flottille_window::state::AgentState;
 use flottille_window::tree::{Trailing, session_id, session_mark_id, session_unread_id};
 use gpui_design_system::omarchy::Environment;
@@ -28,7 +27,7 @@ use serde_json::{Value, json};
 const LONG: &str = "./deploy.sh --target staging-eu-west --tag release-2026-10-31 \
     --notify ops@example.invalid --confirm-every-step --keep-the-old-version-for-a-week";
 
-/// The title of the lead's session, longer than the bell is wide.
+/// The title of the lead's session, longer than its row is wide.
 pub(crate) const BRIEF: &str =
     "lead the work on the login page and the logout button, then the docs of both";
 
@@ -281,15 +280,45 @@ fn blocks(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<Block> 
     })
 }
 
-pub(crate) fn bell_count(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> usize {
-    shell.read_with(cx, |s, cx| s.top().read(cx).count())
+/// How many notifications the window holds unread, of every machine.
+pub(crate) fn unread_count(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> usize {
+    shell.read_with(cx, |s, _| {
+        let items = s.bell_items();
+        items.iter().filter(|(_, item)| !item.read).count()
+    })
 }
 
-pub(crate) fn bell_said(
+/// The words of each notification the window holds, of every machine: why it is there, its excerpt
+/// and its session's title.
+pub(crate) fn notices_said(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
 ) -> Vec<(String, String, String)> {
-    shell.read_with(cx, |s, cx| s.bell_list().read(cx).said())
+    shell.read_with(cx, |s, _| {
+        let title = |id: &str| {
+            s.snapshot()
+                .session(id)
+                .map(|session| session.title.clone())
+        };
+        (s.bell_items().into_iter())
+            .map(|(_, item)| {
+                let session = item.session.as_deref().and_then(title);
+                (item.label, item.detail, session.unwrap_or_default())
+            })
+            .collect()
+    })
+}
+
+/// The lines of the toasts on screen: the title and what is under it.
+pub(crate) fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    shell.read_with(cx, |s, cx| {
+        (s.toasts().read(cx).toasts())
+            .map(|toast| {
+                let detail = toast.second_line().unwrap_or_default().to_owned();
+                (toast.title().to_owned(), detail)
+            })
+            .collect()
+    })
 }
 
 #[gpui_kit::test]
@@ -477,10 +506,13 @@ fn a_pull_request_opened_by_a_session_marks_its_row_and_notifies(cx: &mut TestAp
     );
     // The request the user just allowed is answered, and so no longer unread: what is left is
     // the pull request.
-    until(&shell, cx, "the bell counts the pull request alone", |cx| {
-        bell_count(&shell, cx) == 1
-    });
-    let said = bell_said(&shell, cx);
+    until(
+        &shell,
+        cx,
+        "the window counts the pull request alone",
+        |cx| unread_count(&shell, cx) == 1,
+    );
+    let said = notices_said(&shell, cx);
     let said: Vec<_> = said
         .into_iter()
         .filter(|said| said.0 == "Opened a pull request")
@@ -488,7 +520,6 @@ fn a_pull_request_opened_by_a_session_marks_its_row_and_notifies(cx: &mut TestAp
     assert_eq!(said.len(), 1);
     assert_eq!(said[0].1, "Add the login page");
     assert_eq!(said[0].2, BRIEF);
-    // The bell's count may have changed in the last look: its badge moves, then rests.
     settle(cx);
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),
@@ -496,10 +527,10 @@ fn a_pull_request_opened_by_a_session_marks_its_row_and_notifies(cx: &mut TestAp
         "the mark is still once it came"
     );
 
-    // Opened, the session's change is seen: the mark folds away and the bell has nothing.
+    // Opened, the session's change is seen: the mark folds away and nothing is unread.
     cx.update(|window, cx| window.click(session_id(&lead), cx));
-    until(&shell, cx, "the bell is empty", |cx| {
-        bell_count(&shell, cx) == 0
+    until(&shell, cx, "nothing is unread", |cx| {
+        unread_count(&shell, cx) == 0
     });
     cx.update(|window, cx| window.simulate_next_frame(cx));
     assert!(
@@ -511,15 +542,15 @@ fn a_pull_request_opened_by_a_session_marks_its_row_and_notifies(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn a_notification_says_why_and_is_cut_cleanly(cx: &mut TestAppContext) {
+fn a_notification_says_why(cx: &mut TestAppContext) {
     let user = user();
-    let (lead, mcp) = lead(&user);
+    let (_, mcp) = lead(&user);
     let (shell, cx) = window(&user, cx);
     let number = held_number(mcp.call("fs_read", json!({"path": ".env"})));
-    until(&shell, cx, "the bell counts the request", |cx| {
-        bell_count(&shell, cx) == 1
+    until(&shell, cx, "the window counts the request", |cx| {
+        unread_count(&shell, cx) == 1
     });
-    let said = bell_said(&shell, cx);
+    let said = notices_said(&shell, cx);
     assert_eq!(
         said,
         [(
@@ -527,22 +558,6 @@ fn a_notification_says_why_and_is_cut_cleanly(cx: &mut TestAppContext) {
             "Read .env".to_owned(),
             BRIEF.to_owned()
         )]
-    );
-
-    cx.update(|window, cx| window.click("bell", cx));
-    settle(cx);
-    let key = shell.read_with(cx, |s, _| s.snapshot().bell[0].key.clone());
-    let list = rect("bell-list", cx);
-    for id in [bell_line_id(&key), bell_group_title_id(&lead)] {
-        let line = rect(id.clone(), cx);
-        assert!(
-            line.right() <= list.right() && line.size.height < px(24.),
-            "{id:?} is one line inside the bell's list: {line:?} in {list:?}"
-        );
-    }
-    assert_eq!(
-        label(bell_group_title_id(&lead), cx).as_deref(),
-        Some(BRIEF)
     );
 }
 

@@ -567,6 +567,25 @@ pub fn task_state_said(state: &str) -> &'static str {
     }
 }
 
+/// What the line of a task its bot dropped says before the task's title, by what the task is now
+/// (`None`: it is not known): `Removed from the tasks: Alert when the API is down`.
+pub fn task_dropped_said(state: Option<&str>) -> &'static str {
+    match state {
+        Some("done") => "Done since:",
+        Some("dropped") | None => "Removed from the tasks:",
+        Some(_) => "Back in the tasks:",
+    }
+}
+
+/// The button of that line that gives the task back to its bot.
+pub const TASK_PUT_BACK: &str = "Put it back";
+
+/// What that button says to the bot, as a message of the user's: the bot reopens the task and
+/// takes up its watches again.
+pub fn task_put_back_message(title: &str) -> String {
+    format!("Put the task \"{title}\" back in your tasks.")
+}
+
 /// What the Tasks section of a bot's rail says when it has no open task, and under a task that
 /// has no session yet.
 pub const NO_OPEN_TASK: &str = "No open task.";

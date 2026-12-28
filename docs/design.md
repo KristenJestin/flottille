@@ -1023,9 +1023,7 @@ the first message, each time it is shown and after each start: a choice for one 
 carries over to the next. The default is the user's alone, for the sessions the user starts: a
 session an agent starts, and a child, keep the rules below (a child follows its tree's mode, a
 session an agent starts in another project is in Auto, never above its launcher's tree's; the
-pilot door's `agent_start`, which an outside agent drives, starts in Auto; the session an
-extension starts for the user, a spec's writer or its developer, does not go through
-`agent.start` and stays in Auto; a launch from a tree on another machine takes that tree's mode,
+pilot door's `agent_start`, which an outside agent drives, starts in Auto; a launch from a tree on another machine takes that tree's mode,
 Full included, as on one machine: [Machines are one](remote.md#machines-are-one)), so that a default of Full lends nothing to a tree that
 is not in Full. Choosing Full as the default
 says once, under the choice, what Full lends: a session's commands run as the user's, as in their
@@ -1442,7 +1440,7 @@ becomes the child's record, the report is a tool, waiting is deliveries, closing
 
 GPUI Fast with gpui-kit, English only (no translation layer). Screens of the milestone "The window":
 
-- a top bar with the **update's button**, a search field and a bell. The button (an arrow up in a
+- a top bar with the **update's button**, a search field, Services and Settings. The button (an arrow up in a
   circle, an icon button of the kit) is left of Search and **there only while there is something to
   say**: a build to download, downloading, ready to restart, waiting for no agent to run, a check
   that failed, or what is new and unread. Up to date with nothing unread there is no button at all
@@ -1468,55 +1466,52 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   never by a toast. The button unfolds and fades in when something comes and folds away when
   nothing is left, the bar's other controls sliding over it; the dot scales and fades in and out
   and cross-fades between kinds; the popover rises and fades in, its state line cross-fades. The
-  top bar also holds a search field and a bell, which opens the **notification centre**: one list of
-  what the user is told, **kept by the daemon** (`docs/protocol.md`, `notifications.list`), so that
+  **What the user is told is kept by the daemon** (`docs/protocol.md`, `notifications.list`), so that
   a notification seen on one client is seen on every client and closing the window forgets nothing.
   A notification is a request that waits (`Request #3 waits for you`), a question (`Asks you a
   question`), a vault entry asked for, what a session did to a ticket or a pull request (opened,
   merged, edited or commented a pull request; created, edited, commented, closed or reopened a
   ticket, as `agent.tool_served` says a write of `forge` or `tickets` was done), a report, a
-  failure, a pause, an outside service's incident (its click opens its status page) and what the
-  daemon says of a run's agent folders or a dropped message. Each
-  says why it is there, a short excerpt (what is asked, the question, the title or the start of the
-  text posted) and when, each on one line cut with an ellipsis. The bell opens a panel of the kit
-  (not a page), which rises and fades in and out: the notifications **grouped by session**, the
-  session's title and project once and its notifications under it, the sessions with something that
-  waits for the user's answer first, read or not (#2217), then those with something unread, and
-  under each its notifications in the same order; a click opens the session and marks
-  its notifications read; **Mark all read** marks every one; an empty state says "No
-  notifications." A bot's messages are **one line** under its heading, `3 messages` (those unread, or all once
-  read), its newest's words and time: a click opens the bot's page at the oldest message unread.
-  A message a bot tells while its page is in front in a focused window, the user at it (§11), on
-  whichever machine the bot runs, is read as it arrives, and rings nothing. The panel draws what
-  waits first, then the three read groups that heard last, and **Show earlier** for the rest, a page of lines at a time: what fits and a little more, never the
-  whole centre at once, so that it opens at once however many it keeps. An excerpt that is an
+  failure, a pause, an outside service's incident and what the
+  daemon says of a run's agent folders or a dropped message. **The window has no list of them**
+  (#2625; `flottille notifications` and the phone list them): each is seen where it is.
+  What waits for the user is on the row of its session (`NEEDS YOU`), of the session that leads it
+  or of its bot, on its page, and rings (§11). Two places would hide it, and do not: a project or a bot
+  hidden on this machine is back in the sidebar while something of it waits, and in a narrow window,
+  whose sidebar is a drawer, the button that opens it has the count of what waits, on every machine
+  (`Projects · 2 need you`). A bot's message lights its row, a routine's result is counted on its
+  tab and its project's row, a usage limit is in the sidebar's lines and on the rows that wait for
+  it, a connection's state on its row in Settings. A pull request, a ticket and a pause are said by
+  their session's row alone. **What no row and no page says is a toast that stays** until the user
+  dismisses it or it is over: an outside service's incident (its button opens the status page), a
+  forge's limit, a message dropped or a mode kept on another machine, what the daemon says of a run's
+  agent folders (its click opens the session), a failure that is no session's (a workspace not
+  removed, a folder kept). It is said once, silently, when the user is in the window and neither the
+  quiet hours nor Do not disturb hold, and is then read; one more than a day old is not said.
+  With several machines, the window follows each machine's notifications, a toast naming the machine
+  (`docs/remote.md`, "What waits, and Ended, are every machine's"). An excerpt that is an
   agent's text (a bot's message, a report, a question, a routine's summary, what was posted to a
-  pull request or a ticket) is plain text, its Markdown reduced to its words, in the bell and in a
-  toast alike: never the raw `**` or backticks; a request's call is said as it is. A bot's
-  message's toast is titled by the bot, and its click opens the bot's page. With several machines, the bell holds each machine's centre, a session of
-  another machine headed `· on server`, its click opening that machine's page and marking it read
-  there (`docs/remote.md`, "The bell and Ended hold every machine's"). The bell's badge counts
-  what is unread, and the panel says it apart, what needs
-  the user (a request, a question, a vault entry) and the rest: `2 need you · 5 new`. Opening a
+  pull request or a ticket) is plain text, its Markdown reduced to its words: never the raw `**` or
+  backticks; a request's call is said as it is. A bot's
+  message's toast is titled by the bot, and its click opens the bot's page; a routine's opens its
+  result. A message a bot tells while its page is in front in a focused window, the user at it (§11), on
+  whichever machine the bot runs, is read as it arrives, and rings nothing. Opening a
   session marks its notifications read; what arrives in the session that is open stays unread
-  until the user opens it again, comes back to it (§11), clicks the row or marks all read, the
-  window being perhaps open with nobody looking. A row answered says so (`Request #3 answered`), its glyph cross-fading to a
-  check; a request or a question answered anywhere (the window, the command line,
-  an agent that holds it) is resolved, and so read. A row read or unread fades between its two
-  looks, a row arriving unfolds and one forgotten folds away. The centre keeps 30 days, or 1,000,
+  until the user opens it again or comes back to it (§11), the
+  window being perhaps open with nobody looking. A request or a question answered anywhere (the
+  window, the command line,
+  an agent that holds it) is resolved, and so read. The daemon keeps 30 days, or 1,000,
   whichever is less, and what was read leaves once it is a day old, unless it still waits for an
-  answer; a second window shows the
-  same list and the same marks, following
-  `notifications.changed`. What a session changes while its page is open is in sight, and rings
-  nothing. **Do not disturb** is at the foot of the panel: a switch with "Until you turn it off",
-  "For 1 hour" and "Until tomorrow" beside it, and a line that says until when (`Until 14:30`); the
-  line cross-fades when it changes, and the panel keeps what arrived meanwhile. Settings has a
-  **Notifications** tab (the desktop's status, then **What rings** with each kind's Ring / Centre
-  only / Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
+  answer. What a session changes while its page is open is in sight, and rings
+  nothing. Settings has a
+  **Notifications** tab (the desktop's status, **Do not disturb**, a switch with "Until I turn it off",
+  "For 1 hour" and "Until tomorrow" under it while it is off, and a line that says until when
+  (`Until 14:30`), which cross-fades when it changes, then **What rings** with each kind's Ring / No ring /
+  Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
   default sound (a family, or one sound; the list is grouped and what is typed filters it) and its
   volume, **Quiet hours** with the range and the days), and a project's
   Settings a **Notifications** tab with each kind's level ("As Settings: …", the general level, or
-  Ring, Centre only, Off) for that project only;
+  Ring, No ring, Off) for that project only;
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
   click on the field opens it over the page (the modal layer, near the top), its own text field
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
@@ -1526,7 +1521,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   every machine alike; each with its look and, on another machine, `bot on server` and that
   machine's mark; it opens the bot's page, and a bot is never listed as a session), **Projects** (a
   project and each of its workspaces, which open the project's page) and **Actions** (New
-  session, Add a project, New bot, Notifications, Settings and each tab of it, each project's
+  session, Add a project, New bot, Settings and each tab of it, each project's
   settings, each bot's: one list in code, `actions()` of the switcher, where a new screen adds
   its entry). It
   matches each word typed, ignoring case, accents and ligatures, in the title (its letters in
@@ -1609,8 +1604,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   shown project's page opens (none when none is shown), as after a removal; a machine whose
   projects are all hidden leaves the sections of Group by machine. A hidden project is no longer offered where
   a project is chosen (the quick switcher's Projects, a vault entry's project, a task's copy),
-  but its sessions are still found by the switcher, and **a session of it that needs the user is
-  still in the notification centre and rings as it would**: hiding hides the project from view,
+  but its sessions are still found by the switcher, and **while a session of it needs the user, it is
+  back in the sidebar, and rings as it would**: hiding hides the project from view,
   never a question waiting for the user. A bot is hidden the same way, from its row's menu or its
   page's "⋯" (`docs/bots.md`, #2101). Settings, General, has **Hidden** (this machine
   only): one list of the one pattern for the projects and the bots, each row with a **Show** that
@@ -1816,8 +1811,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   message. A start refused says why there (and in a toast), the message kept in the composer,
   with Try again and Edit message. No page change shows "No project yet." while projects are
   listed: a page not known yet is a skeleton (#1579); then its tabs, **Work**, **Pull
-  requests** and **Tickets**, **Specs** while Specs is on in the project, and **Progress** while
-  the project declares a tracker (the fifth), and **Routines** in every project, after Progress,
+  requests** and **Tickets**, **Progress** while
+  the project declares a tracker (the fourth), and **Routines** in every project, after Progress,
   then **Memory** while it is on and **Done**, the last, what was done in the project between two
   days ([`done.md`](done.md), "In the window"),
   the chosen one alone below them (`reference/gpui.md`, rule 13). **Progress** is a project's
@@ -1917,12 +1912,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   "No forge set for this project. **Choose one in Settings**", which opens Repositories, one with
   no tracker the same for its tickets, and a source that fails says why; a click opens the item's
   detail in a dialog: its description in Markdown, its branches, its checks with their links, its
-  reviews and comments, an agent's marked "posted by an agent", and Open in browser. A ticket's
-  row offers "Write the spec", which starts it at once in the default mode, and "Write the spec
-  as…" in its "⋯", or "Open the spec" once it has one. **Specs** lists each spec with its status,
-  its tickets and its open questions, with "New spec"; a spec's page shows the spec, its
-  questions each answered in one click, Ready and Back to draft, and the sessions that worked on
-  it (`docs/extensions.md`, "Specs");
+  reviews and comments, an agent's marked "posted by an agent", and Open in browser;
   the project's Settings, a modal over the window as Settings is (#1145), titled with the
   project's name, its folder under it, opened from the page's Settings, from **Settings…** first in
   the menu of the project's row in the sidebar (a project of this machine or another's, the same
@@ -1967,7 +1957,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   edited, removed); its **Skills** (a count; a path picked in the project folder, or a text; New
   skill, edited, removed); its **Commit and pull request checks** and its **Pull request template**
   (`projects.md`). **Features** holds the same list as Settings', of the features that touch a
-  project (Specs, Review, later the handbook): each row opens its page, with the project's switch
+  project (Review, later the handbook): each row opens its page, with the project's switch
   and the values a project may set, each offering As in Settings first (`reference/gpui.md`, rule
   14); a feature off in Settings is a faded row whose line, Off in Settings, is a link. **Vault**
   (the last of the six, Usage later) lists the entries the project sees, its own first, then every
@@ -2056,7 +2046,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   which always ask before anything destructive."): its editor, Reset to default and Save once it
   changed; a link to the guidance opens this tab with the guidance in view.
   **Features** is the list of the parts of Flottille the user turns on or off (`Subpage`, rule
-  13): Specs, Review, Compaction, then Connections, Web (the web tool: its search's Brave Search
+  13): Review, Compaction, then Connections, Web (the web tool: its search's Brave Search
   key, `vault.md`, "Feature keys") and later the handbook, one row each with its icon, its state
   as a tag (`On`, `Off`, `2 on`, the web's provider asked first) and one line saying what it is
   for; a click opens
@@ -2205,7 +2195,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   at once, whether the agent works or not, for the place of a message of the user: the card folded to the answers (each question on one line, what was
   chosen and written under it). While the agent has not taken them, it stands where a message waits, under the conversation, with that message's line ("Queued · after
   this step") and its Send now, Edit and Cancel; Edit and Cancel bring the card back to the dock with its choices and its words, Edit
-  giving it the focus. The state is said there alone: the row and the bell stop saying that a question waits. Once the agent took them, the line goes and the answers are a
+  giving it the focus. The state is said there alone: the row stops saying that a question waits. Once the agent took them, the line goes and the answers are a
   message of the conversation, where they were; a session that ended before it read them leaves them there, tagged "not read". Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")
   gives the card, when it is not folded, the focus unless the user has begun to write in the composer meanwhile, one asked
@@ -2354,7 +2344,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   of the same section (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
   the place of Deny and Allow), counted in the section's number, marking its session's row and
-  ringing the bell as a held request does; a card arriving unfolds and one leaving folds away;
+  ringing as its settings say; a card arriving unfolds and one leaving folds away;
   a base card stands apart by its "Always asks" tag and its still dot, in the attention tone like the others: a request that waits is never drawn as an error, and a denied one is recorded in the error ink;
   a held launch that needs files the receiving machine lacks lists them on its card, `From pc →
   to server · app · 2 files` (the caller's project), a sentence saying what Allow does with them, one step each (the file, its
@@ -2574,11 +2564,11 @@ daemon sends them, with a D-Bus library (`zbus`, never `notify-send`), so that t
 window is closed.
 
 - **What rings.** Each new notification of the centre (§10) whose settings say it rings. The user
-  chooses, by kind, **Ring** (the desktop and the sound), **Centre only** (kept in the bell, never
-  rings) or **Off** (not even kept), kinds being request, question, vault entry, report, failure,
+  chooses, by kind, **Ring** (the desktop and the sound), **No ring** (seen where it waits; `centre` in
+  the settings, `centre only` on the command line) or **Off** (not even kept), kinds being request, question, vault entry, report, failure,
   pull request, ticket, paused, routine and incident; a project may have its own level for a kind, which wins
   over the general one. A request, a question and a vault entry need the user, so they cannot be
-  Off, only lowered to Centre only. Without a choice, the requests, the questions, the failures and
+  Off, only lowered to No ring. Without a choice, the requests, the questions, the failures and
   the reports of a root session ring and the rest stays in the centre. **Quiet hours** (a range
   that may cross midnight, and the days it holds on) and **Do not disturb** (until turned off, for
   an hour, or until tomorrow morning) silence every ring, never the centre: what came meanwhile is
@@ -2774,7 +2764,7 @@ The plan is cut into GitHub milestones; each ends on something the user can use.
 5. **Remote**: network transport, phone, other machines.
 
 Flottille's own features beyond its core (the Auto judge, the compaction, the agent's own handoff
-included, built in today (§7.1, §5.8), later specs, review and a handbook) are proposed to become extensions, declared and turned on by the user: a proposal,
+included, built in today (§7.1, §5.8), later review and a handbook) are proposed to become extensions, declared and turned on by the user: a proposal,
 nothing built, in [`extensions.md`](extensions.md).
 The memory of the work (what was done in a project, when and why), part of the core and not an
 extension, is proposed in [`memory.md`](memory.md).

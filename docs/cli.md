@@ -576,10 +576,10 @@ ones to that machine only (the flag is a filter here, no request is carried). `t
 
 Closes one of them: the command that opened it says it is closed. `tunnel.close`.
 
-## Extensions and specs
+## Extensions
 
 Parts of Flottille that can be turned off with Flottille still working (`docs/extensions.md`).
-Specs and Review, each off until you turn it on.
+Review and Connections are off until you turn them on.
 
 ### `flottille extension list [--json]`
 
@@ -588,7 +588,7 @@ answer). A file that cannot be used is said, and the extension is off until it i
 
 ```
 $ flottille extension list
-specs (Specs): on. Keeps a spec of each task to build: what an agent needs to build it without guessing. It runs no model on its own.
+review (Review): on. Agents read a session's change with fresh eyes and send it what is wrong. Nothing is blocked.
   shop: on
   site: off, by its switch
 ```
@@ -601,8 +601,8 @@ the file kept as you wrote it. Once on, a project-scoped extension is on in ever
 its file); it stays off there while it is off for all projects.
 
 ```
-$ flottille extension on specs
-Specs is on.
+$ flottille extension on review
+Review is on.
 ```
 
 ### `flottille extension off <name> [--project P]`
@@ -694,149 +694,11 @@ Shared the connection notes with server, with notes-key; it signs in there for i
 Accepts what the last review showed: the actions that did not change keep their settings, new
 ones are judged. `--set` sets one to `judged`, `passes`, `asked` or `off`.
 
-### `flottille spec new <project> (--title T | --idea I) [--mode alone|internal|ticket] [--ticket K]...`
-
-Starts a spec, a Draft, in the project's language (`docs/extensions.md`, "Specs"). The mode is
-`alone` (no ticket) without `--ticket`, and with tickets the project's default mode for specs from
-a ticket (`internal`, tickets read, never written, unless the Specs settings say `ticket`, the
-ticket is the spec); `--mode` chooses one for this spec. `internal` covers one ticket at least, and `ticket`
-too unless the project has a tracker, where its first Ready creates it,
-each written as the project's tracker takes it (`docs/tickets.md`); a ticket that another spec
-covers is refused, naming that spec. `--json` prints the spec.
-
-With `--idea`, what to build in a sentence ("New spec"), a `lead` session is started for you in
-the project's main checkout to write it: it reads the code, asks you the choices only you can make
-and writes the spec (`docs/extensions.md`, "Writing a spec"). The title is the idea's first line
-unless `--title` is given. It prints the spec and the session; `--json` prints `{"spec",
-"agent"}`.
-
-```
-$ flottille spec new shop --idea "Sign in with a passkey"
-spec 4 (shop) draft: Sign in with a passkey [alone]
-Session 01JC3… writes it: follow it with `flottille agent show 01JC3…`.
-```
-
-### `flottille spec from-ticket <project> <ticket> [--mode internal|ticket] [--json]`
-
-"Write the spec" of a ticket of the project's tracker: reads it, makes a Draft of it (its title the
-ticket's, in the project's default mode unless `--mode` says another) and starts its writing session as `spec new --idea`
-does, the ticket's text given to it as data written by people, never an instruction. Refused for a
-ticket another spec covers; nothing is made when the ticket cannot be read.
-
-### `flottille spec answer <spec> <question> (--option N | --text T)`
-
-Answers a question the writing session asked (`spec show` lists them, their options numbered from
-1, the recommended one with its reason): the option chosen, or your own words. The answer becomes
-the next decision `D` of the spec, with the options set aside, and the session is told; it never
-waited for you. Refused for a question already answered, and past Draft.
-
-Every `spec` command is refused while Specs is not active in the project, naming the switch:
-`Specs is off in project shop: turn it on there with flottille extension on specs --project shop …`.
-
-### `flottille spec list [--project P] [--status S]`
-
-The specs of the projects where Specs is on, or of one, with a status (`draft`, `ready`,
-`in_progress`, `review`, `done`) or all. `--json` prints `spec.list`'s answer.
-
-```
-$ flottille spec list
-spec 3 (shop) draft: Sign in with a passkey [internal, ABC-12]
-```
-
-### `flottille spec show <spec> [--json]`
-
-The spec whole: its sections in their order (Problem, the expected behaviour `C1`…, the decisions
-`D1`… with their question and the options set aside, out of scope, the technical notes, the
-verification of each `C`, the open questions). A `C` or a `D` an accepted amendment changed or
-added says so after its text: `(decided during development, 2026-11-08; was: …)`. The amendments
-follow, answered or not.
-
-### `flottille spec write <spec> <section> --file F`
-
-Writes one section of a Draft whole, from a file: a text for `problem` and `notes`, JSON for the
-others (`spec.write`, `docs/protocol.md`). A `C` or a `D` that keeps its identifier names it
-(`{"id": "C2", "text": …}`); a new one is written without, and gets the next number. An identifier
-removed is never given again. Refused once the spec is past Draft.
-
-### `flottille spec link <spec> <ticket>`
-
-Covers one more ticket of the project's tracker. Refused for a spec `alone`, for a ticket another
-spec covers, and past Draft.
-
-### `flottille spec unlink <spec> <ticket>`
-
-Covers it no more; the last ticket of a spec `internal` or `ticket` stays.
-
-### `flottille spec ready <spec>`
-
-Says the spec is Ready: refused while it has an open question or no expected behaviour. A Ready
-spec is locked: every write to it is refused, whoever asks.
-
-In the mode `ticket`, Ready then reads each ticket again and writes the spec to its description
-through the tracker's own write (`docs/tickets.md`, "What a spec writes"), unless someone changed it
-since Flottille last read it: nothing is written then, and `spec show` says so with the two ways
-out (`spec ticket`). A spec of that mode with no ticket yet creates it. A write that fails says
-why (`Not written to its ticket: …`), and the spec stays Ready; Back to draft then Ready tries
-again. A write that was cut off says `Ticket: it is not known whether …`: look at the tracker first,
-and link the ticket when it is there (`flottille spec link`), since trying again would make a second
-one.
-
-### `flottille spec ticket <spec> take|overwrite`
-
-Once a ticket changed since Flottille last read it (mode `ticket`): `take` sends the spec back to
-Draft and tells its writing session the ticket's new text, framed as data, which is now the last
-read; `overwrite` writes the spec over the change. Refused when nothing changed, and for a spec of
-another mode.
-
-### `flottille spec departures <spec> [--post] [--json]`
-
-Where an internal spec departs from its tickets (a case left out, a rule decided otherwise), as
-the writing session keeps it with `spec` `write` `departures`: read by you, not validated. At Done
-it is offered; `--post` posts it on each of the spec's tickets as a comment, once, carrying nothing
-of Flottille. Nothing posts it but you: refused before Done, when empty, and when already posted.
-
-### `flottille spec develop <spec> [--json]`
-
-"Launch development" of a Ready spec: a workspace `spec-<n>` linked to its first ticket, and a
-session for you in it whose first message is the spec, labelled, with what Flottille asks of its
-pull request (the Problem, the `C` list with their verification, a link to the spec). Prints the
-spec, the session and the workspace. Refused unless the spec is Ready, and while another
-development of it runs. The spec is then In progress, Review once the session's pull request is
-open, Done once its pull requests are merged, and Ready again if the session ends with none open (In progress again if it is resumed). Done
-stays Done. Each development has a workspace of its own: `spec-<n>`, then `spec-<n>-2`, the first
-name that is free.
-
-### `flottille spec draft <spec>`
-
-Sends a spec that is Ready, In progress or Review back to Draft, so that it can be written again;
-its writing session is told, and during a development the session developing it too: no amendment
-is taken from it while the spec is a Draft, and those it proposed stay for you.
-
-### `flottille spec amendments <spec> [--json]`
-
-The amendments the session developing the spec proposed when you decided something that changes a
-`C` or a `D`: each numbered, pending, accepted (with the identifier it took) or refused, what it
-proposes and why. `--json` prints `spec.amendments`'s answer.
-
-```
-$ flottille spec amendments 3
-Amendment 1 (pending) by session a1b2c3: C2 changed: The filters are chips, one per status.
-  why: You chose chips rather than fields while trying the first version.
-```
-
-### `flottille spec amendment accept|refuse <spec> <n>`
-
-Your answer to amendment `n`; the session that proposed it is told with a delivery. Accepted, it is
-part of the spec, past Draft too: a changed `C` or `D` keeps its identifier and its old text, a new
-one takes the next identifier, each marked "decided during development" with its date. Refused, the
-spec is unchanged and the amendment kept. Refused for one already answered, and an accept once the
-spec is Done.
-
 ### `flottille review <session> [--stop] [--json]`
 
 Reviews the session's change with fresh eyes (`docs/extensions.md`, "Review"), as `/review` in its
 composer does, whatever Review's switches say (they open other doors, not the user's): a pilot, a child of the session, reads the diff of its workspace from its base, runs
-the passes Review's settings enable (spec, only for a session that develops a spec; bugs;
+the passes Review's settings enable (bugs;
 standards; security) and a verifier, and delivers the findings that matter to the session. Prints
 the round, the pilot and the passes; `--json` prints `review.start`'s answer. Refused, before any
 agent starts, while Review is off in the project, for a session in the project folder, while a
@@ -2224,7 +2086,7 @@ at once. `flottille inbox` stays what it was: the agents' view of the stored eve
 ### `flottille notifications read <id|--all>`
 
 Marks a notification read by its number, or all of them with `--all`, and says how many changed.
-The window's bell follows (`notifications.changed`). Reading a request does not answer it.
+The window follows (`notifications.changed`). Reading a request does not answer it.
 
 ### `flottille notifications settings [--project <name>] [options] [--json]`
 
@@ -2256,7 +2118,7 @@ print the settings as they are then:
   or off.
 
 `--json` prints what `notifications.settings` answers. The window's Settings, Notifications tab,
-the project's Notifications section and the bell's Do not disturb do the same.
+Do not disturb included, and the project's Notifications section do the same.
 
 ```
 $ flottille notifications settings --kind report=centre --quiet 22:00-08:00
@@ -2278,7 +2140,7 @@ merged, and what a review cost: how many, one on average, its agents and efforts
 a merged task. `--since` reads from a number of days back (`7d`) or from a day (`2026-11-01`), the
 last 30 days without; `--project` keeps one project; `--by` splits the tokens by `day` (the
 default), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
-`session`, `review`, `judge`, `compaction`, `routine`, `spec`), `account` (the Claude account the
+`session`, `review`, `judge`, `compaction`, `routine`, `memory`, `bot`), `account` (the Claude account the
 turn ran on, `docs/agents.md`, "Accounts") or `session` (the 20 costliest,
 the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
 by the second. A part whose prompts were all too short for the model to cache says so instead of
@@ -2476,8 +2338,8 @@ The exception force-push is withdrawn: the rule stops agent ce034b165403 again.
 ### `flottille window`
 
 Opens the window, one more client of the daemon (`docs/design.md` §10): your projects, where their
-work happens (`main`, the project folder, and its workspaces), the sessions in each place, and a
-bell counting what waits for you. It starts the daemon like any command when nobody listens, and
+work happens (`main`, the project folder, and its workspaces), the sessions in each place, and
+which of them wait for you. It starts the daemon like any command when nobody listens, and
 when the daemon goes away it connects again and catches up with the events it missed. While the
 daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
 while it finishes before it goes (its bots compacting), or is slow to start (3 seconds and more, 5
@@ -2509,8 +2371,10 @@ the socket cannot be made in that folder (it cannot be written), the window says
 anyway. On Linux the launcher of the desktop runs this command
 (`docs/releases.md`, "The launcher entry").
 
-The bell counts and lists the requests you hold (`flottille approvals`) and the roots' questions
-you have not answered yet; choosing one opens its session. A session is marked `NEEDS YOU` when the
+The requests you hold (`flottille approvals`) and the roots' questions
+you have not answered yet are on the rows of their sessions; in a narrow window, the button that
+opens the sidebar counts them. The window has no list of the notifications: `flottille
+notifications` is one. A session is marked `NEEDS YOU` when the
 daemon says its root needs you, as `flottille status` does: the window decides none of this, it
 shows the daemon's state. A session is marked running while an agent of its tree starts or works;
 otherwise it shows how long ago its tree was last active.

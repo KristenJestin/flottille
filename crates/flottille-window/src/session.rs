@@ -733,8 +733,6 @@ pub struct SessionPage {
     bot: Option<BotHead>,
     /// The message a quote clicked was written in, until it is shown (#1933).
     quoted_wanted: Option<QuoteSource>,
-    /// The message sought is no quote's: not finding it says nothing.
-    quietly_sought: bool,
     /// Where in the conversation's text a selection ended, and what it selected in which row (its
     /// event): Quote stands there until it is used or the selection goes. The passage is kept
     /// here, as a press on Quote clears the selection before its click arrives.
@@ -1018,7 +1016,6 @@ impl SessionPage {
             asking_reply: false,
             bot: None,
             quoted_wanted: None,
-            quietly_sought: false,
             quote_at: None,
             quote_passage: None,
             quote_held: false,
@@ -2440,25 +2437,10 @@ impl SessionPage {
                 return toast(Toast::failure(QUOTED_GONE), cx);
             }
             self.quoted_wanted = Some(from.clone());
-            self.quietly_sought = false;
             self.select(&from.agent, cx);
             return;
         }
         self.quoted_wanted = Some(from.clone());
-        self.quietly_sought = false;
-        self.seek_quoted(cx);
-    }
-
-    /// Shows the message of event `seq` of the conversation shown, as a quote's source is shown:
-    /// the list goes to it and lights it, the pages before read until it is in them. One that is
-    /// no longer there leaves the list where it is, without a word (a bot's message the bell
-    /// opened, #2109).
-    pub fn show_event(&mut self, seq: u64, cx: &mut Context<Self>) {
-        self.quoted_wanted = Some(QuoteSource {
-            agent: self.shown.clone(),
-            seq,
-        });
-        self.quietly_sought = true;
         self.seek_quoted(cx);
     }
 
@@ -2477,7 +2459,6 @@ impl SessionPage {
         let view = self.conversation.clone();
         if let Some(at) = view.read(cx).row_of(from.seq) {
             self.quoted_wanted = None;
-            self.quietly_sought = false;
             view.update(cx, |view, cx| view.show_row(at, cx));
             return;
         }
@@ -2491,9 +2472,7 @@ impl SessionPage {
             Some(oldest) if from.seq < oldest && earlier => self.show_earlier(cx),
             Some(_) => {
                 self.quoted_wanted = None;
-                if !std::mem::take(&mut self.quietly_sought) {
-                    toast(Toast::failure(QUOTED_GONE), cx);
-                }
+                toast(Toast::failure(QUOTED_GONE), cx);
             }
         }
     }
@@ -7669,7 +7648,9 @@ impl ConversationView {
         );
         let opens = self.model.opens(at).cloned();
         let task = match self.model.blocks()[at] {
-            Block::TaskCard { task, .. } => page.bot_task(task, cx),
+            Block::TaskCard { task, .. } | Block::TaskDropped { task, .. } => {
+                page.bot_task(task, cx)
+            }
             _ => None,
         };
         let bot = page.of_bot();
@@ -7905,13 +7886,17 @@ impl ConversationView {
     /// A bot's tasks were read again: the card of each that changed is drawn anew from it.
     fn tasks_changed(&mut self, list: &Entity<crate::bot_tasks::TaskList>, cx: &mut Context<Self>) {
         for at in 0..self.rows.len() {
-            let Some(Block::TaskCard { task, .. }) = self.model.blocks().get(at) else {
+            let Some(Block::TaskCard { task, .. } | Block::TaskDropped { task, .. }) =
+                self.model.blocks().get(at)
+            else {
                 continue;
             };
             let task = list.read(cx).tasks().find(*task).cloned();
             if self.rows[at].read(cx).task != task {
                 self.rows[at].update(cx, |row, cx| {
                     row.task = task;
+                    // Put back, or not: its button is dimmed no more.
+                    row.putting = false;
                     cx.notify();
                 });
                 self.card_changed(at, cx);
@@ -9102,6 +9087,9 @@ pub struct Row {
     bot: Option<Rc<OfBot>>,
     task: Option<crate::bot_tasks::Task>,
     work: Option<bool>,
+    /// Put it back of a dropped task's line was pressed: its button is dimmed while the message
+    /// goes, until the task is read again.
+    putting: bool,
     /// It is a message a bot told: its time stands over it, and is not said again under it.
     timed: bool,
     /// The steps of `memory` unfolded to what they read, by their call's id.
@@ -9200,6 +9188,7 @@ impl Row {
                 bot: None,
                 task: None,
                 work: None,
+                putting: false,
                 timed: false,
                 card,
                 icons: HashMap::new(),
@@ -9274,7 +9263,7 @@ impl Row {
     fn set_bot(&mut self, bot: Option<Rc<OfBot>>, cx: &mut Context<Self>) {
         self.bot = bot;
         let says = match &*self.block {
-            Block::Report { .. } | Block::TaskCard { .. } => true,
+            Block::Report { .. } | Block::TaskCard { .. } | Block::TaskDropped { .. } => true,
             Block::Notice { kind, .. } => kind == MEMORY_KIND,
             _ => false,
         };
@@ -12442,6 +12431,128 @@ impl Row {
                     cx,
                 )
             }
+            // A task its bot dropped: one quiet line, its reason, its references and Put it back
+            // under a click (#2642).
+            Block::TaskDropped { title, reason, .. } => {
+                let shell = match &self.bot {
+                    Some(bot) => bot.shell.clone(),
+                    None => WeakEntity::new_invalid(),
+                };
+                let known = self.task.as_ref();
+                let (lead, short) = crate::bot_tasks::dropped_words(known, title);
+                let said = SharedString::from(format!("{lead} {short}"));
+                let offers = crate::bot_tasks::dropped_offers(known);
+                let reason = match (reason.is_empty(), known.and_then(|t| t.reason.clone())) {
+                    (true, Some(kept)) => kept,
+                    _ => reason.clone(),
+                };
+                let put_back = flottille_protocol::words::task_put_back_message(
+                    known.map_or(title.as_str(), |known| known.title.as_str()),
+                );
+                let turn = turning(id("dropped-toggle"), self.open, window, cx);
+                let why =
+                    crate::bot_tasks::dropped_why(id("dropped-why"), known, &reason, shell, p);
+                let head = div()
+                    .id(id("dropped-toggle"))
+                    .role(Role::Button)
+                    .aria_label(said.clone())
+                    .aria_expanded(self.open)
+                    .flex()
+                    .items_start()
+                    .gap(space::SM)
+                    .py(space::XS)
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .child(
+                        div().flex_none().pt(space::XS).child(
+                            icon(Icon::Chevron)
+                                .size(px(12.))
+                                .text_color(p.faint)
+                                .with_transformation(Transformation::rotate(radians(
+                                    -FRAC_PI_2 * turn,
+                                ))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id(id("dropped-said"))
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .gap_x(space::XS)
+                            .child(div().flex_none().child(changing(
+                                id("dropped-lead"),
+                                lead,
+                                |lead| div().child(lead).into_any_element(),
+                            )))
+                            // The title is the event's long one until the tasks are read.
+                            .child(changing(id("dropped-title"), short, move |short| {
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child(short)
+                                    .into_any_element()
+                            }))
+                            .test_support(),
+                    )
+                    .presses(cx.listener(|this, _, _, cx| {
+                        this.open = !this.open;
+                        cx.notify();
+                    }));
+                let button = Button::secondary(
+                    id("dropped-put-back"),
+                    flottille_protocol::words::TASK_PUT_BACK,
+                )
+                .disabled(self.putting || !offers)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.putting {
+                        return;
+                    }
+                    let said = put_back.clone();
+                    let sent = this
+                        .page
+                        .update(cx, |page, _| page.reply().cloned())
+                        .ok()
+                        .flatten()
+                        .is_some_and(|reply| reply.update(cx, |reply, cx| reply.say(said, cx)));
+                    if sent {
+                        this.putting = true;
+                        cx.notify();
+                    }
+                }));
+                div()
+                    .id(id("dropped"))
+                    .flex()
+                    .flex_col()
+                    .text_color(p.mute)
+                    .child(hoverable(head, move |d, t| {
+                        d.text_color(mix(p.mute, p.text, t))
+                    }))
+                    .child(presence(
+                        id("dropped-body"),
+                        self.open,
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .pl(space::LG)
+                            .pb(space::XS)
+                            .child(why)
+                            // It folds away and fades out, its gap with it, once the task is open.
+                            .child(
+                                presence(
+                                    id("dropped-put-back-fold"),
+                                    offers,
+                                    div().flex().child(button),
+                                )
+                                .space(space::SM),
+                            ),
+                    ))
+                    .test_support()
+                    .into_any_element()
+            }
             // One line; a click opens the output in the panel the rail opens.
             Block::Command(result) => {
                 let (page, run) = (self.page.clone(), result.run.clone());
@@ -13397,8 +13508,6 @@ pub struct SessionRail {
     ticket_error: Option<SharedString>,
     /// The last ticket the place had, drawn while its line folds away after an unlink.
     last_ticket: Option<TicketFacts>,
-    /// The last spec the session was said to write or develop, drawn while its line folds away.
-    last_spec: Option<crate::extensions::specs::OfSession>,
     _ticket_subscription: Option<Subscription>,
     /// Where the session may run, and whether it waits at its usage limit, for the agent's menu.
     places: Vec<Room>,
@@ -13491,7 +13600,6 @@ impl SessionRail {
             linking: false,
             ticket_error: None,
             last_ticket: None,
-            last_spec: None,
             _ticket_subscription: None,
             confirming: false,
             teardown_checked: Vec::new(),
@@ -16050,34 +16158,6 @@ impl Render for SessionRail {
                 ticket_content.unwrap_or_else(|| div().into_any_element()),
             ),
         );
-        // The spec the session writes or develops: its line opens the spec's page.
-        let of_spec = self
-            .agents
-            .iter()
-            .find(|agent| agent.parent.is_none())
-            .and_then(|root| crate::extensions::specs::OfSession::of(&root.extensions));
-        if of_spec.is_some() {
-            self.last_spec = of_spec.clone();
-        }
-        let shell = self.page.upgrade().map(|page| page.read(cx).shell.clone());
-        let spec_content = self.last_spec.clone().zip(shell).map(|(of, shell)| {
-            let said = of.said();
-            let row = crate::extensions::specs::session_value(shell, &self.project, &of, cx);
-            fact_line(
-                "rail-line-spec".to_owned(),
-                Some(Icon::File),
-                "Spec",
-                said,
-                row,
-                p,
-            )
-            .into_any_element()
-        });
-        let spec_line = presence(
-            "rail-spec-block",
-            of_spec.is_some(),
-            spec_content.unwrap_or_else(|| div().into_any_element()),
-        );
         // What the session noted for the memory: a link to the project's Memory tab, on what it
         // noted (`docs/memory.md`, "In the window").
         let noted = self.page.upgrade().map(|page| {
@@ -16236,7 +16316,6 @@ impl Render for SessionRail {
                         .child(about_line)
                         .child(held_line)
                         .child(wait_top)
-                        .child(spec_line)
                         .child(memory_line)
                         .child(account_line)
                         .children(lines)
@@ -18286,6 +18365,37 @@ impl Reply {
         // not bring the sent words back.
         self.keep_draft_now(cx);
         self.ask(key, cx);
+    }
+
+    /// Sends `text` as the user's message, as the composer sends one and without touching what is
+    /// written in it (#2642): it shows from the moment it is sent and a refusal is its own, with
+    /// Retry and Edit. Whether it was taken: one is not while another is being asked.
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        if self.sending {
+            return false;
+        }
+        let key = self.next_pending;
+        self.next_pending += 1;
+        self.pending.push(Pending {
+            key,
+            seen: None,
+            text,
+            quotes: Vec::new(),
+            images: Vec::new(),
+            texts: Vec::new(),
+            files: Vec::new(),
+            refused: None,
+            accepted: None,
+            queued: self.running || self.tidying || self.waits || self.sends_under(),
+            since: None,
+            delivery: format!(
+                "user-{}{}",
+                flottille_core::agent::new_id().unwrap_or_default(),
+                flottille_core::agent::new_id().unwrap_or_default()
+            ),
+        });
+        self.ask(key, cx);
+        true
     }
 
     /// Whether a message being sent goes over the composer: the next goes after it.

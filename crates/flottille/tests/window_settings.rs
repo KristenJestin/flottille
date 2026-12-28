@@ -357,16 +357,22 @@ fn a_feature_is_a_row_of_features_and_opens_its_page(cx: &mut TestAppContext) {
     open_settings(&shell, cx);
     tab(&shell, cx, "features");
     until(&shell, cx, "the features are listed", |cx| {
-        present(cx, "features-specs")
+        present(cx, "features-autosubscriptions")
     });
     // The rows replace the skeleton with a fade: they are present before they are all shown.
     settle(cx);
 
-    for key in ["specs", "review", "compaction"] {
+    for key in ["autosubscriptions", "review", "compaction"] {
         assert!(visible(cx, &format!("features-{key}")), "{key}");
     }
-    assert_eq!(label(cx, "features-specs").as_deref(), Some("Specs"));
-    assert!(!present(cx, "specs-switch"), "the list holds no page");
+    assert_eq!(
+        label(cx, "features-autosubscriptions").as_deref(),
+        Some("Automatic subscriptions")
+    );
+    assert!(
+        !present(cx, "autosubscriptions-switch"),
+        "the list holds no page"
+    );
 
     click(cx, "features-review");
     until(&shell, cx, "its page is in", |cx| {
@@ -396,120 +402,33 @@ fn a_feature_off_shows_its_switch_sentence_and_usage_line_only(cx: &mut TestAppC
     open_settings(&shell, cx);
     tab(&shell, cx, "features");
     until(&shell, cx, "the features are listed", |cx| {
-        present(cx, "features-specs")
+        present(cx, "features-review")
     });
-    click(cx, "features-specs");
+    click(cx, "features-review");
     until(&shell, cx, "its page is in", |cx| {
-        visible(cx, "specs-switch")
+        visible(cx, "review-switch")
     });
 
     assert_eq!(
-        label(cx, "specs-switch-label").as_deref(),
-        Some("Write specs before building")
+        label(cx, "review-switch-label").as_deref(),
+        Some("Review changes")
     );
-    assert!(label(cx, "specs-switch-hint").is_some_and(|hint| !hint.is_empty()));
+    assert!(label(cx, "review-switch-hint").is_some_and(|hint| !hint.is_empty()));
     // The usage line says where it acts, shown while it is off.
     assert!(
-        label(cx, "specs-usage").is_some_and(|usage| usage.contains("Write the spec")),
+        label(cx, "review-usage").is_some_and(|usage| usage.contains("/review")),
         "{:?}",
-        label(cx, "specs-usage")
+        label(cx, "review-usage")
     );
-    assert!(!present(cx, "specs-setting-language-label"));
+    assert!(!present(cx, "review-checks"));
 
-    // On, its setting unfolds under it, as "Written in".
-    click(cx, "specs-switch");
-    until(&shell, cx, "its setting unfolds", |cx| {
-        present(cx, "specs-setting-language-label")
+    // On, its settings unfold under it.
+    click(cx, "review-switch");
+    until(&shell, cx, "its settings unfold", |cx| {
+        present(cx, "review-checks")
     });
     settle(cx);
-    assert_eq!(
-        label(cx, "specs-setting-language-label").as_deref(),
-        Some("Written in")
-    );
-    assert!(visible(cx, "specs-usage"));
-}
-
-#[gpui_kit::test]
-fn the_usage_line_says_how_to_choose_another_mode(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, cx);
-    open_settings(&shell, cx);
-    tab(&shell, cx, "features");
-    until(&shell, cx, "the features are listed", |cx| {
-        present(cx, "features-specs")
-    });
-    click(cx, "features-specs");
-    until(&shell, cx, "its page is in", |cx| {
-        visible(cx, "specs-usage")
-    });
-
-    assert_eq!(
-        label(cx, "specs-usage").as_deref(),
-        Some(
-            "Write the spec on a ticket starts it at once; Write the spec as… in the ticket's ⋯ \
-             menu chooses where one spec lives, and New spec on a project's Specs tab starts one \
-             with no ticket."
-        )
-    );
-    // It holds with no radios under it: nothing points below, and it names no chosen mode.
-    assert!(!present(cx, "specs-setting-mode-label"));
-    let usage = label(cx, "specs-usage").unwrap();
-    assert!(!usage.contains("below"), "{usage}");
-    assert!(!usage.contains("Kept in Flottille"), "{usage}");
-}
-
-#[gpui_kit::test]
-fn from_a_ticket_offers_two_radios_and_keeps_the_spec_in_flottille_by_default(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    user.call("extension.set", json!({"name": "specs", "enabled": true}))
-        .unwrap();
-    let (shell, cx) = window(&user, cx);
-    open_settings(&shell, cx);
-    tab(&shell, cx, "features");
-    until(&shell, cx, "the features are listed", |cx| {
-        present(cx, "features-specs")
-    });
-    click(cx, "features-specs");
-    until(&shell, cx, "its setting is in", |cx| {
-        present(cx, "specs-setting-mode-label")
-    });
-    settle(cx);
-
-    assert_eq!(
-        label(cx, "specs-setting-mode-label").as_deref(),
-        Some("From a ticket")
-    );
-    assert_eq!(
-        label(cx, "specs-setting-mode-internal").as_deref(),
-        Some("Kept in Flottille")
-    );
-    assert_eq!(
-        label(cx, "specs-setting-mode-ticket").as_deref(),
-        Some("Written to the ticket")
-    );
-    // Alone is no choice, and the words of the store are not shown.
-    assert!(!present(cx, "specs-setting-mode-alone"));
-    let chosen = |cx: &mut VisualTestContext, id: &str| {
-        cx.update(|window, _| window.find(id.to_owned()).selected() == Some(true))
-    };
-    assert!(chosen(cx, "specs-setting-mode-internal"));
-
-    click(cx, "specs-setting-mode-ticket");
-    until(&shell, cx, "the daemon has the default", |_| {
-        let listed = user.call("extension.list", json!({})).unwrap();
-        listed["extensions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e["name"] == "specs")
-            .is_some_and(|specs| specs["settings"][0]["value"] == "ticket")
-    });
-    until(&shell, cx, "the choice moves", |cx| {
-        settle(cx);
-        chosen(cx, "specs-setting-mode-ticket")
-    });
+    assert!(visible(cx, "review-usage"));
 }
 
 #[gpui_kit::test]

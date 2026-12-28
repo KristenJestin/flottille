@@ -61,11 +61,6 @@ const NOT_CONTROLS: &[(&str, &str, &str)] = &[
         ".on_mouse_down( MouseButton::Navigate(NavigationDirection::Forward),",
         "the mouse's forward button: no pointer to show",
     ),
-    (
-        "src/shell.rs",
-        ".on_click(cx.listener(|this, _, _, cx| this.toggle_bell(cx))); d.when(self.bell_open, |d| {",
-        "the scrim behind the bell's list: a click outside closes it, it is no control",
-    ),
 ];
 
 /// A source line without its trailing comment.

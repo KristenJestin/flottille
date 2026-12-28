@@ -8,7 +8,7 @@
 
 use crate::common;
 use crate::remote::{Machine, pc_and_server_on};
-use crate::window_notifications::{self as notified, BRIEF};
+use crate::window_notifications as notified;
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -467,11 +467,11 @@ fn the_row_menu_opens_the_settings_of_another_machine_s_project(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn a_session_of_a_hidden_project_that_needs_the_user_is_still_in_needs_you(
+fn a_hidden_project_is_back_in_the_sidebar_while_a_session_of_it_needs_the_user(
     cx: &mut TestAppContext,
 ) {
     let user = notified::user();
-    let (_, mcp) = notified::lead(&user);
+    let (lead, mcp) = notified::lead(&user);
     user.call("project.hide", json!({"name": "app"})).unwrap();
     let (shell, cx) = notified::window(&user, cx);
     notified::until(&shell, cx, "the window has read", |cx| {
@@ -486,24 +486,23 @@ fn a_session_of_a_hidden_project_that_needs_the_user_is_still_in_needs_you(
     );
 
     let number = notified::held_number(mcp.call("fs_read", json!({"path": ".env"})));
-    notified::until(&shell, cx, "the bell counts the request", |cx| {
-        notified::bell_count(&shell, cx) == 1
+    notified::until(&shell, cx, "its row says that it waits", |cx| {
+        notified::has(project_id("app"), cx)
+            && shell.read_with(cx, |s, cx| s.session(&lead).and_then(|r| r.read(cx).mark()))
+                == Some(flottille_window::state::AgentState::NeedsYou)
     });
-
-    let said = notified::bell_said(&shell, cx);
-    assert_eq!(
-        said,
-        [(
-            format!("Request #{number} waits for you"),
-            "Read .env".to_owned(),
-            BRIEF.to_owned()
-        )],
-        "the question of a hidden project still waits for the user, and rings"
-    );
     assert!(
-        !notified::has(project_id("app"), cx),
-        "and its row stays hidden"
+        shell.read_with(cx, |s, _| s.is_hidden("app")),
+        "the choice is kept"
     );
+
+    // Answered, it is hidden again.
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    notified::until(&shell, cx, "its row folds away", |cx| {
+        notified::settle(cx);
+        !notified::has(project_id("app"), cx)
+    });
 }
 
 #[gpui_kit::test]
