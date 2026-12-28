@@ -423,6 +423,10 @@ pub struct LightFace {
     /// machine of before 0.7.4, which refuses a field it does not know, is sent none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_since: Option<u64>,
+    /// The bot's wait for its usage limit to be over (`quota` of `bot.list`), as a string of JSON,
+    /// while it waits. A machine of before 0.7.7 is sent none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<String>,
 }
 
 /// What the face of each of the sender's bots has beside its head, its colour and its mouth
@@ -525,6 +529,16 @@ impl FaceList {
             if !a_face_word(&face.expression) {
                 return Err(format!(
                     "an expression is 1 to {EXPRESSION_LIMIT} lowercase letters"
+                ));
+            }
+            if !face
+                .quota
+                .as_deref()
+                .is_none_or(|quota| showable(quota, WEARS_LIMIT))
+            {
+                return Err(format!(
+                    "a bot's wait is {WEARS_LIMIT} characters at most, none of them a control or \
+                     an invisible one"
                 ));
             }
             if !seen.insert(face.bot.as_str()) {
@@ -736,6 +750,7 @@ mod tests {
                 bot: "b1".into(),
                 expression: "busy".into(),
                 unread_since: None,
+                quota: None,
             }],
         };
         assert_eq!(faces.check(), Ok(()));
@@ -804,6 +819,7 @@ mod tests {
                 bot: bot.into(),
                 expression: expression.into(),
                 unread_since: None,
+                quota: None,
             }],
         };
         assert!(face("b1", "Busy").check().is_err());

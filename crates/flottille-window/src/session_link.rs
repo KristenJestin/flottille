@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flottille_protocol::Event;
+use flottille_protocol::usage_limits::{Near, Wait};
 use serde_json::{Value, json};
 
 use crate::actions::{Changes, RepositoryStatus};
@@ -87,7 +88,9 @@ pub struct TreeAgent {
     /// A bot tidies its memory, and whether a message written now waits for it.
     pub tidying: Option<bool>,
     /// The root waits for its quota's reset (`docs/design.md` §5.9).
-    pub quota: Option<Quota>,
+    pub quota: Option<Wait>,
+    /// The usage limit of its account it comes near.
+    pub limit_near: Option<Near>,
     /// What the parts of Flottille the user can turn off say of it, each under its name.
     pub extensions: Value,
     /// The agent that leads it, for a session an agent leads.
@@ -104,24 +107,6 @@ pub struct TreeAgent {
     pub workspace: Option<String>,
     /// Its project.
     pub project: String,
-}
-
-/// A root's wait for its quota's reset.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Quota {
-    /// When it resets; `None` when its provider's words could not be read.
-    pub reset_at: Option<u64>,
-    /// Whether the daemon resumes the session then.
-    pub resume: bool,
-}
-
-impl Quota {
-    pub fn of(value: &Value) -> Option<Quota> {
-        value.is_object().then(|| Quota {
-            reset_at: value["reset_at"].as_u64(),
-            resume: value["resume"] == true,
-        })
-    }
 }
 
 /// A change of model and effort waiting for the end of the turn.
@@ -223,7 +208,8 @@ impl TreeAgent {
             tidying: agent["tidying"]
                 .is_object()
                 .then(|| agent["tidying"]["holds"] == true),
-            quota: Quota::of(&agent["quota"]),
+            quota: Wait::of(&agent["quota"]),
+            limit_near: Near::of(&agent["limit_near"]),
             led_by: text(&agent["led_by"]),
             lasting: false,
             asks: text(&entry["asks"]),
@@ -1571,6 +1557,10 @@ impl Link {
                 && data["project"] == self.place.project.as_str()
             {
                 stale.mark(false, false, false, true);
+            }
+            // The usage of its account moves the line that says its limit is near.
+            if name == "provider.limits_read" {
+                stale.mark(true, false, false, false);
             }
             // A leave names two sessions, and goes with the end of either, the other one too.
             let root = self.root.as_str();

@@ -138,6 +138,7 @@ internal fun BotMenus(
     open: Boolean,
     onClose: () -> Unit,
     onToast: (String) -> Unit,
+    onDone: (String) -> Unit,
     onRemoved: () -> Unit,
     onPage: (Boolean) -> Unit = {},
 ) {
@@ -155,7 +156,7 @@ internal fun BotMenus(
         scope.launch {
             try {
                 phone.setBot(bot.machine, bot.bot, changes)
-                if (done != null) onToast(done)
+                if (done != null) onDone(done)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (refused: PhoneException) {
@@ -185,7 +186,7 @@ internal fun BotMenus(
             set(BotChanges(showWork = it), "Its work could not be shown", null)
         },
     )
-    BotSettingsSheet(phone, view, bot, visible = shown == Shown.Settings, opening, onClose = { if (it == opening) shown = null }, onToast = onToast, onPage = onPage)
+    BotSettingsSheet(phone, view, bot, visible = shown == Shown.Settings, opening, onClose = { if (it == opening) shown = null }, onToast = onToast, onDone = onDone, onPage = onPage)
     NotebookSheet(phone, bot, visible = shown == Shown.Notebook, onClose = { shown = null }, onToast = onToast)
     MemorySheet(phone, bot, visible = shown == Shown.Memory, onClose = { shown = null }, onToast = onToast)
     Confirm(
@@ -199,7 +200,7 @@ internal fun BotMenus(
                 try {
                     phone.removeBot(bot.machine, bot.bot)
                     forgetRail(context, bot.bot)
-                    onToast("Bot removed")
+                    onDone("Bot removed")
                     onRemoved()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -419,6 +420,7 @@ private fun BotSettingsSheet(
     opening: Int,
     onClose: (opening: Int) -> Unit,
     onToast: (String) -> Unit,
+    onDone: (String) -> Unit,
     onPage: (Boolean) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -465,7 +467,7 @@ private fun BotSettingsSheet(
             try {
                 val whole = phone.setBot(bot.machine, bot.bot, changes)
                 // A machine of before what a face wears keeps its head, its colour and its mouth.
-                onToast(if (whole) "Bot saved" else "${asked.name.trim()} has a part of its face only. Update Flottille on ${bot.machine} to keep the rest of it.")
+                if (whole) onDone("Bot saved") else onToast("${asked.name.trim()} has a part of its face only. Update Flottille on ${bot.machine} to keep the rest of it.")
                 close()
             } catch (cancelled: CancellationException) {
                 throw cancelled

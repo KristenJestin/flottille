@@ -3,6 +3,7 @@ package org.flottille.app
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
@@ -298,7 +299,9 @@ fun SessionPage(
     pictures: PictureSource,
     carried: List<Picture>,
     onCarried: () -> Unit,
+    /** Says what failed, in red; [onDone] what went well, quietly. */
     onToast: (String) -> Unit,
+    onDone: (String) -> Unit,
     onBack: () -> Unit,
     tunnels: TunnelHost = TunnelHost.None,
     now: () -> Long = { System.currentTimeMillis() },
@@ -412,7 +415,7 @@ fun SessionPage(
         scope.launch {
             try {
                 phone.pin(key.machine, key.agent, pinned)
-                onToast(if (pinned) PINNED else UNPINNED)
+                onDone(if (pinned) PINNED else UNPINNED)
             } catch (refused: PhoneException) {
                 onToast(refused.why)
             }
@@ -604,7 +607,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, wrote, messagePictures, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, wrote, messagePictures, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -695,7 +698,7 @@ fun SessionPage(
                 view.asks.filter { it.machine == key.machine }.map { it.agent }).toSet()
             TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting)
         }
-        val listening = rememberListening(phone, key, page, bot?.name.orEmpty(), readOnly, zone, now, onToast)
+        val listening = rememberListening(phone, key, page, bot?.name.orEmpty(), readOnly, zone, now, onToast, onDone)
         Sheet(visible = railOpen && bot != null, title = "Tasks and agents", tag = "bot-rail-sheet", onClose = { railOpen = false }) {
             BotRail(
                 page?.tasks.orEmpty(),
@@ -727,6 +730,7 @@ fun SessionPage(
                 open = botMenuOpen,
                 onClose = { botMenuOpen = false },
                 onToast = onToast,
+                onDone = onDone,
                 onPage = { underSettings = it },
                 // Its page gives way, as the window's does.
                 onRemoved = onBack,
@@ -1302,6 +1306,7 @@ private fun ConversationList(
                                     "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening, line.entry.files.firstOrNull())
                                     "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession, { url -> opening.open("task:$url", null, url, true) }, opening.file)
                                     "dropped" -> DroppedLine(line.entry)
+                                    "limit" -> line.entry.limit?.let { LimitLine(phone.limitSaid(it, now, zone, twelve), line.entry.seq) }
                                     else -> {
                                         val told = line.entry.seq
                                         val offered = if (showWork || told !in offers) null else {
@@ -1362,6 +1367,25 @@ private fun TimeTold(said: String, id: String) {
     // Today's becomes yesterday's.
     Crossfade(said, Modifier.padding(top = Space.Lg, bottom = Space.Xs), Motion.spec(Motion.HOVER), "time told") {
         Label(it, Modifier.testTag("told-at:$id"), style = Type.Small.copy(fontFamily = FontFamily.Monospace), color = LocalPalette.current.faint)
+    }
+}
+
+/** A wait at a usage limit, between two hairlines: once for the wait, and how it was over. */
+@Composable
+private fun LimitLine(said: String, seq: Long) {
+    val palette = LocalPalette.current
+    val rule: @Composable (Modifier) -> Unit = { Box(it.height(1.dp).background(palette.line)) }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = Space.Xs).animateContentSize(Motion.spec(Motion.PANEL)),
+        horizontalArrangement = Arrangement.spacedBy(Space.Md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        rule(Modifier.weight(1f))
+        // Its end comes after its words.
+        Crossfade(targetState = said, modifier = Modifier.weight(4f, fill = false), animationSpec = Motion.spec(Motion.HOVER), label = "limit") {
+            Label(it, Modifier.testTag("limit:$seq"), style = Type.Small, color = palette.faint)
+        }
+        rule(Modifier.weight(1f))
     }
 }
 

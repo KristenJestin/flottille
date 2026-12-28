@@ -31,6 +31,7 @@ use crate::session::end_sentence;
 use crate::session_link::PullRequest;
 use crate::shell::{Selection, Shell};
 use flottille_core::leads::{Kind, Part};
+use flottille_protocol::usage_limits::AccountLine;
 
 /// The levels of Flottille's left tree: what a row stands for, drawn with the parts of the tree
 /// the kit has: a project is a first-level row, a session a plain row.
@@ -286,7 +287,7 @@ pub fn session_place_id(id: &str) -> ElementId {
 }
 
 /// The element id of what a waiting session waits for, on its second line after the place:
-/// labelled `waits for checks of #12`, `out of quota until 13:00`.
+/// labelled `waits for checks of #12`, `resumes Sun 27 Dec, 13:00`.
 pub fn session_waits_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-waits-{id}").into())
 }
@@ -599,6 +600,9 @@ pub struct Sidebar {
     /// Whether the daemon has not told yet what the tree shows: a skeleton stands in until then,
     /// but only while there is no row to show.
     loading: bool,
+    /// The usage limits several wait on, each one line for them all.
+    limits: Vec<AccountLine>,
+    limit_list: Listing<AccountLine>,
 }
 
 impl Sidebar {
@@ -623,7 +627,82 @@ impl Sidebar {
             asked: HashSet::new(),
             refused: None,
             loading: true,
+            limits: Vec::new(),
+            limit_list: Listing::default(),
         }
+    }
+
+    pub fn limits(&self) -> &[AccountLine] {
+        &self.limits
+    }
+
+    pub fn set_limits(&mut self, limits: Vec<AccountLine>, cx: &mut Context<Self>) {
+        self.limits = limits;
+        cx.notify();
+    }
+
+    /// The lines of the usage limits several wait on, each unfolding as a second one waits and
+    /// folding away as they go.
+    fn limit_lines(&mut self, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
+        let now = cx.background_executor().now();
+        let lines = self.limits.iter();
+        let lines = lines.map(|line| (line.key.clone(), line.clone()));
+        self.limit_list
+            .sync(lines.collect::<Vec<_>>(), now, cx.reduce_motion());
+        let p = palette(cx);
+        let rows = self.limit_list.rows().map(|row| {
+            let line = &row.value;
+            let part =
+                |part: &str| ElementId::Name(format!("limit-line-{part}-{}", row.key).into());
+            let said = format!("{}: {}, {}", line.title, line.who, line.when);
+            let small = |id: ElementId, text: &str| {
+                changing(id, text.to_owned(), move |text| {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.mute)
+                        .child(text)
+                        .into_any_element()
+                })
+            };
+            let title = div()
+                .text_size(px(13.))
+                .text_color(p.text)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(SharedString::from(line.title.clone()));
+            let card = div()
+                .id(part("card"))
+                .px(space::MD)
+                .py(space::SM)
+                .flex()
+                .gap(space::SM)
+                .rounded(px(8.))
+                .border_1()
+                .border_color(mix(p.line, p.pend, 0.3))
+                .bg(mix(p.side, p.pend, 0.07))
+                .reads(said)
+                .child(
+                    div().flex_none().h(px(20.)).flex().items_center().child(
+                        gpui_design_system::icon(Icon::Clock)
+                            .size(px(14.))
+                            .text_color(p.pend),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(title)
+                        .child(small(part("who"), &line.who))
+                        .child(small(part("when"), &line.when)),
+                )
+                .test_support();
+            // The space under it folds away with it.
+            let card = div().pb(space::SM).child(card);
+            Item::new(part("item"), row.placement, card).into_any_element()
+        });
+        rows.collect()
     }
 
     /// The projects' rows as the user arranged them.
@@ -1089,6 +1168,7 @@ impl Render for Sidebar {
             false => &[],
         };
         let sections = framed(&mut self.section_list, sectioned, "tree-machine", cx);
+        let limits = self.limit_lines(cx);
         let arrange = self.arrange.clone();
         let shell = self.shell.clone();
         let adds = self.shell.clone();
@@ -1173,6 +1253,8 @@ impl Render for Sidebar {
                     .pb(space::LG)
                     .flex()
                     .flex_col()
+                    // A usage limit several wait on is said over them all.
+                    .children(limits)
                     // The Bots section heads the sidebar, above the projects.
                     .children(bots)
                     .child(section_heading(

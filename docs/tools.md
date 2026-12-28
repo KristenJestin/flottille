@@ -1135,7 +1135,7 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   session the agent started, named by its id or its title ("Following a session", under "The tree's tools").
 - **`create`, `merge`, `checks` `{workspace?, repository?, …}`** (`repository` is needed when the
   workspace has several, and the refusal lists them): opens the pull request of a
-  workspace's branch (`title`, `body`, `draft`, with the project's reviewers; without `body`, the
+  workspace's branch (`title`, `body`, `draft`, with the project's reviewers; a `branch` that names another is refused, saying the one it opens it for; without `body`, the
   project's pull request template, which its card shows whole and its description tells the agent
   to fill rather than replace, `docs/projects.md`), merges it by
   `method`, `squash` (the default), `merge` or `rebase` (refused when no check ran on it or all were skipped, while its

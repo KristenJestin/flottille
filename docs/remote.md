@@ -1242,6 +1242,7 @@ local child's work; nothing moves your branch.*
   are refused for it too, each in the same words as for a child here and naming its parent's
   machine: `agent.unqueue` and `agent.send_now` (a message its parent queued is its parent's to
   take back or send now), `agent.cancel`, `agent.rename`, `agent.quota_resume`,
+  `agent.quota_try`,
   `agent.reload_tools`, `agent.resume` (its session is not kept for the user), and `agent.mode`
   (its mode is its session's, set on the machine of its parent's session: no switch here sets it
   apart from its tree). `agent.pin` is refused for it in the same words as a child here (`only a
@@ -2219,6 +2220,9 @@ recreated.
   the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
   result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the
   pin after its words.
+- **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Paused`, `Bot saved`) is
+  said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
+  and everything the core says by itself (`said`), is a failure.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.
   That is the app's half: **the machine refuses a viewer's write too** (`Roles`, `read` and
@@ -3814,7 +3818,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   it in the table of `protocol.md`, "The classes", which a test holds to the catalogue.
 - A launch is a method that may start an agent's process, marked in the catalogue
   (`flottille_protocol::LAUNCHES`): `agent.start` (and its old name `agent.run`), `agent.resume`,
-  `agent.quota_resume`, `spec.new` (which starts a writer when given an idea), `spec.from_ticket`,
+  `agent.quota_resume`, `agent.quota_try`, `spec.new` (which starts a writer when given an idea), `spec.from_ticket`,
   `spec.develop` and `review.start`. Aimed at a machine whose member is a `controller` or a
   `viewer`, it is refused by the machine that would carry it and by that machine itself
   (`refused: tablet is a controller: it runs no agent, a runner does`), in one check of

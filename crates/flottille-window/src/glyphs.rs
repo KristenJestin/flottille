@@ -39,6 +39,8 @@ pub const LOOK: Icon = Icon::Lucide("palette");
 pub const BOT: Icon = Icon::Lucide("bot");
 /// A bot's routines, in its menu (#2042).
 pub const ROUTINES: Icon = Icon::Lucide("calendar-clock");
+/// A usage limit: how much of it is used.
+pub const GAUGE: Icon = Icon::Lucide("gauge");
 /// What a bot listens to: an ear, as the prototype draws it.
 pub const LISTENS: Icon = Icon::Asset(LISTENS_PATH);
 /// A device's icon, by its word in the member list (`desktop`, `laptop`, `server`, `phone`,
@@ -104,7 +106,8 @@ gpui_kit::assets::icon_assets!(
         CalendarClock,
         Eye,
         EyeOff,
-        ArrowRight
+        ArrowRight,
+        Gauge
     ]
 );
 
@@ -167,6 +170,7 @@ mod tests {
             PIN,
             BOT,
             ROUTINES,
+            GAUGE,
             LISTENS,
             STOP,
             Icon::Lucide("power"),

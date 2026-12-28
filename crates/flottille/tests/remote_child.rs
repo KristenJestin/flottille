@@ -492,6 +492,7 @@ fn agent_quota_resume_is_refused_on_a_child_of_another_machine() {
         "agent.quota_resume",
         json!({"agent": child, "resume": true}),
     );
+    refused_as_a_child(&server, &child, "agent.quota_try", json!({"agent": child}));
 }
 
 #[test]
