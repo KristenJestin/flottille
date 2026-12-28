@@ -29,6 +29,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import org.flottille.app.face.FaceLookKey
+import org.flottille.app.ui.Palette
 import org.flottille.core.Bot
 import org.flottille.core.BotChanges
 import org.flottille.core.BotSettings
@@ -221,6 +222,8 @@ class FaceMakerTest {
         back()
         save()
         rule.onNodeWithText("Ada has a part of its face only. Update Flottille on server to keep the rest of it.").assertIsDisplayed()
+        // Something was not kept: that is no success.
+        rule.assertToast("Ada has a part of its face only. Update Flottille on server to keep the rest of it.", Palette.Light, failed = true)
     }
 
     @Test

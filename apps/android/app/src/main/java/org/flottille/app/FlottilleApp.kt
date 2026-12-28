@@ -82,6 +82,9 @@ private enum class Tab(val label: String, val tag: String) {
     Machines("Machines", "machines"),
 }
 
+/** A result, said over the page: what [failed] in red, what went well as a quiet card. */
+private data class Toast(val words: String, val failed: Boolean = true)
+
 /**
  * The app (`docs/remote.md`, "The Android app"). A phone that joined no hub is asked to connect to
  * one; one that did opens on Needs you (what waits for the user on every machine), and has its
@@ -122,7 +125,7 @@ fun FlottilleApp(
         // The update's page, over the first page or Settings, whichever led to it.
         var updating by rememberSaveable { mutableStateOf(false) }
         var newSession by rememberSaveable { mutableStateOf(false) }
-        var toast by remember { mutableStateOf<String?>(null) }
+        var toast by remember { mutableStateOf<Toast?>(null) }
         // The session page on screen: one entry point, by machine and session id, for the list and
         // for a notification that opens it.
         var page by rememberSaveable(stateSaver = SessionKey.Saver) { mutableStateOf(open) }
@@ -171,13 +174,13 @@ fun FlottilleApp(
             }
         }
         // What of a share could not be taken is said once, as the other results are.
-        LaunchedEffect(sharedNote) { if (sharedNote != null) toast = sharedNote }
+        LaunchedEffect(sharedNote) { if (sharedNote != null) toast = Toast(sharedNote) }
         // What the core says is on the join screen until the phone is joined, then a toast, each
-        // sentence once.
+        // sentence once: each says something the phone could not do.
         var heard by rememberSaveable { mutableStateOf(emptyList<String>()) }
         LaunchedEffect(view.said, joining) {
             val fresh = view.said - heard.toSet()
-            if (!joining && fresh.isNotEmpty()) toast = fresh.joinToString("\n")
+            if (!joining && fresh.isNotEmpty()) toast = Toast(fresh.joinToString("\n"))
             heard = view.said
         }
         LaunchedEffect(toast) {
@@ -222,7 +225,7 @@ fun FlottilleApp(
                             carried = emptyList()
                             onSharedPlaced()
                         },
-                        onToast = { toast = it },
+                        onToast = { toast = Toast(it) },
                         updates = updates,
                         onUpdate = { updating = true },
                     )
@@ -271,7 +274,8 @@ fun FlottilleApp(
                                     carried = emptyList()
                                     onSharedPlaced()
                                 },
-                                onToast = { toast = it },
+                                onToast = { toast = Toast(it) },
+                                onDone = { toast = Toast(it, failed = false) },
                                 onBack = { page = null },
                                 tunnels = tunnels,
                                 now = now,
@@ -303,7 +307,7 @@ fun FlottilleApp(
                                     phone.leave()
                                     view = phone.view
                                 } catch (refused: PhoneException) {
-                                    toast = refused.why
+                                    toast = Toast(refused.why)
                                 }
                             }
                         },
@@ -320,9 +324,10 @@ fun FlottilleApp(
             }
             // A result, as a toast: it comes in and goes out, and goes by itself.
             Message(
-                toast,
+                toast?.words,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(Space.Lg),
                 tag = "toast",
+                failed = toast?.failed != false,
             )
         }
         // Over the whole window, the system's bars included, where the page keeps clear of them.

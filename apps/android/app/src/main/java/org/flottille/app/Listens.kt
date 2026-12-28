@@ -105,6 +105,7 @@ internal fun rememberListening(
     zone: ZoneId,
     now: () -> Long,
     onToast: (String) -> Unit,
+    onDone: (String) -> Unit,
 ): Listening {
     val scope = rememberCoroutineScope()
     val twelve = !android.text.format.DateFormat.is24HourFormat(LocalContext.current)
@@ -117,7 +118,7 @@ internal fun rememberListening(
         scope.launch {
             try {
                 deed()
-                onToast(done)
+                onDone(done)
             } catch (why: PhoneException) {
                 onToast("$refused: ${why.why}")
             } finally {
