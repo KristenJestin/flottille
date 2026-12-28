@@ -263,8 +263,6 @@ Flottille's own tools:
   most 60 characters, in its first turn and again while that turn lasts, until the user renames
   it; called in a later turn the user started it answers their request to rename the session and is
   the user's title (`docs/tools.md`, "The session's title").
-- `document {action, …}` (a root, a bot): hands its user a text to keep and correct, and its next
-  versions, merged with what the user wrote (`docs/documents.md`).
 - `agent_send {agent_id, message}`: a message to one of the caller's children.
 - `agent_status {agent_id?, action?, detail?, after?}`: for one child or all of them: state, what
   it is doing now (thinking, in a tool call, which command runs and for how long, waiting for
@@ -2181,7 +2179,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   `docs/bots.md`), each under the one sent before it. **Its place is chosen once, as it is sent**
   (#2439): there when a turn runs, the bot tidies its memory or something waits there already, else in
   the conversation, where it stays even if the daemon holds it after all. Read, it leaves the list in
-  the very frame the conversation draws it in, its room folding away empty: never drawn twice,
+  the very frame the conversation draws it in, its room folding away empty: never drawn twice.
+  Wherever the conversation was scrolled, sending scrolls it to its end, as the button back to the
+  end does, and what comes after is followed (#2613). It waits there,
   until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and
@@ -2575,7 +2575,8 @@ window is closed.
 - **Where it rings.** The window tells the daemon its presence (`presence.set`: focused or not,
   and the session its page shows), on a connection it keeps open, so that a window that closes or
   dies is no longer there; it is the presence the remote design uses (`remote.md`,
-  "Notifications"), seen from this machine. **Window focused**: no system notification; the window
+  "Notifications"), seen from this machine. It says that it is focused once it follows the events:
+  what rings while it opens is the desktop's, never a toast nobody draws. **Window focused**: no system notification; the window
   draws a toast of the kit at the corner, with the same title and text and the same buttons
   (below): **Deny** (quiet) and **Allow** (primary) of a request, each choice of a question; what
   is written, is in the page: a click opens the session; it folds away after a few seconds unless hovered, and at once when the notification is

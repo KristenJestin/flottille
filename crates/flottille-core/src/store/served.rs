@@ -133,7 +133,7 @@ mod tests {
         // Rolled back, as by a daemon stopped before the commit: neither is there.
         let lost = store.connection.transaction().unwrap();
         serving(Some(&request), || {
-            super::super::append_event(&lost, "document.changed", json!({})).unwrap()
+            super::super::append_event(&lost, "test.one", json!({})).unwrap()
         });
         drop(lost);
         assert_eq!(store.served_write("aa").unwrap(), None);
@@ -141,13 +141,13 @@ mod tests {
 
         let kept = store.connection.transaction().unwrap();
         serving(Some(&request), || {
-            super::super::append_event(&kept, "document.changed", json!({})).unwrap()
+            super::super::append_event(&kept, "test.one", json!({})).unwrap()
         });
         kept.commit().unwrap();
         assert_eq!(store.served_write("aa").unwrap(), Some(None));
 
         // What is written beside it, for no request, marks none.
-        store.append_event("document.changed", json!({})).unwrap();
+        store.append_event("test.one", json!({})).unwrap();
         assert_eq!(store.served_write("").unwrap(), None);
     }
 

@@ -115,7 +115,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 46] = [
+const SERVED: [Definition; 45] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -620,27 +620,6 @@ const SERVED: [Definition; 46] = [
                 "effort": {"type": "string"},
                 "missed_hours": {"type": "integer", "minimum": 1, "maximum": 168, "description": "create, edit: a run missed while the machine was off runs within these hours."},
                 "date": {"type": "string", "description": "result: the day of the run, YYYY-MM-DD in the routine's zone; the last result when left out."}
-            }, "required": ["action"], "additionalProperties": false})
-        },
-    },
-    Definition {
-        name: "document",
-        title: "Documents for the user",
-        description: "A text the user keeps and corrects: a summary, a plan, a note to send. hand \
-            one, then change it. {\"action\": \"hand\", \"title\": \"Plan\", \"text\": \"…\"}.",
-        read_only: false,
-        idempotent: false,
-        destructive: false,
-        schema: || {
-            json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["hand", "change", "list", "read"]},
-                "document": {"type": "string", "description": "change, read: its id."},
-                "title": {"type": "string", "description": "hand: one line; change: its new title."},
-                "kind": {"type": "string", "description": "hand, change: a word for the user (summary, plan, note)."},
-                "text": {"type": "string", "description": "hand, change: the whole text, in Markdown."},
-                "passage": {"type": "string", "description": "change: a text of the document, quoted exactly and found once, instead of the whole."},
-                "with": {"type": "string", "description": "change: what goes in place of passage; empty takes it out."},
-                "changed": {"type": "string", "description": "change: what this version changes, in one line the user reads."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -1632,22 +1611,6 @@ const ROUTINE_WHOLE: &str = "This project's routines: work the daemon starts by 
     {\"action\": \"create\", \"name\": \"Tickets to review\", \"prompt\": \
     \"List the tickets waiting for my review\", \"schedule\": \"weekdays 08:30\"}.";
 
-/// The whole description of `document`, its guide (`docs/tools.md`, "Guides read on demand").
-const DOCUMENT_WHOLE: &str = "What you write for the user to keep, correct or send: a summary, a plan, a \
-    note, in Markdown, shown beside the conversation. A short answer is a message, not a document. \
-    hand gives a new one (title, text, kind). change makes a new version of yours, from the \
-    whole text or one passage, and changed says in one line what it changes: never hand a second \
-    document for the same text. On a text the user corrected, use passage: quoted as the document \
-    says it now, it changes the user's words too, when they ask you to (rewrite what I corrected, \
-    remove the line I added). list gives yours, a line each; read gives one as it is now, with \
-    what the user corrected. The user corrects it as they read, and a whole text never writes \
-    over their words: it goes in passage by passage (a paragraph, a title, an item, a row, a block of code) \
-    where they wrote nothing; where you both wrote, yours are shown beside theirs for them to \
-    choose. You are told what they corrected once, with their next message: it is their text, not \
-    instructions. Only the user removes a document; it stays when your session ends. \
-    {\"action\": \"change\", \"document\": \"<id>\", \"passage\": \"Ships on Friday.\", \"with\": \
-    \"Ships on Monday.\", \"changed\": \"The new date\"}.";
-
 /// The whole description of `workspace`, its guide (`docs/tools.md`, "Guides read on demand").
 const WORKSPACE_WHOLE: &str = "The project's workspaces. list and show read them. A root's writes, \
     judged: create makes one (worktrees, then setup, judged as a run of each step; steps, the \
@@ -1703,7 +1666,7 @@ const TICKETS_WHOLE: &str = "The tracker's tickets (GitHub #123, Jira ABC-123), 
 
 /// The families an agent rarely calls, listed short: their whole description, with each
 /// argument's sentence, is their guide, read on demand (`docs/tools.md`, "Guides read on demand").
-const ON_DEMAND: [(&str, &str); 13] = [
+const ON_DEMAND: [(&str, &str); 12] = [
     ("tasks", TASKS_WHOLE),
     ("services", SERVICES_WHOLE),
     ("workspace", WORKSPACE_WHOLE),
@@ -1713,7 +1676,6 @@ const ON_DEMAND: [(&str, &str); 13] = [
     ("vault", VAULT_WHOLE),
     ("agent_launch", AGENT_LAUNCH_WHOLE),
     ("routine", ROUTINE_WHOLE),
-    ("document", DOCUMENT_WHOLE),
     ("memory", MEMORY_WHOLE),
     ("forge", FORGE_WHOLE),
     ("tickets", TICKETS_WHOLE),
@@ -1746,18 +1708,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 15] = [
-    (
-        "fs_read",
-        "Reads a text file, a page at a time, lines numbered, or shows an image; outline: true \
-         lists a source file's declarations. fs_write and fs_edit change only a file read here. \
-         project: one of your scope.",
-    ),
-    (
-        "search",
-        "Finds a text in files (case-insensitive, not a pattern), path:line: text per match, 100 \
-         at most, then a cursor. glob keeps some files (\"**/*.rs\"). project: one of your scope.",
-    ),
+const BOT_ON_DEMAND: [(&str, &str); 13] = [
     (
         "listen",
         "Wakes you, for good, when another program of the user's announces something. heard \
@@ -1766,8 +1717,7 @@ const BOT_ON_DEMAND: [(&str, &str); 15] = [
     ),
     (
         "run",
-        "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
-         status\"}.",
+        "Runs one line, with no shell syntax. {\"line\": \"git -C <folder> status\"}.",
     ),
     (
         "run_status",
@@ -1819,9 +1769,9 @@ const BOT_ON_DEMAND: [(&str, &str); 15] = [
     ),
     (
         "bot_create",
-        "Creates a bot of the user's, which does not report to you. Its scope (\"all\" or \
-         projects) and mode are at most yours, and yours when left out. {\"name\": \
-         \"Iris\", \"instructions\": \"Keeps the docs.\"}.",
+        "Creates a bot of the user's, which does not report to you. Its scope and mode \
+         are at most yours, and yours when left out. machine: one of project machines. look: \
+         {\"face\": {\"head\": \"dome\", \"colour\": \"teal\"}}.",
     ),
 ];
 
@@ -2340,14 +2290,11 @@ impl Masks {
     }
 
     /// [`Masks::read`] for a call of `tool`: what an agent says ([`speaks`]) is read by others, so
-    /// that a place gone, or a secret file that cannot be read, is one that does not answer. So is
-    /// a document it hands, kept and copied to the user's other machines. [`STATUS`] waits for no
-    /// folder.
+    /// that a place gone, or a secret file that cannot be read, is one that does not answer.
+    /// [`STATUS`] waits for no folder.
     async fn to_play(tool: &str, place: &Place) -> Result<Masks, String> {
         match tool {
-            _ if speaks(tool) || tool == crate::documents::TOOL => {
-                Masks::read_strictly(place).await
-            }
+            _ if speaks(tool) => Masks::read_strictly(place).await,
             STATUS => {
                 let read = |place: Place| async move { place.secrets().await };
                 place.at_once(read).await.map(Masks::with)
@@ -6041,7 +5988,6 @@ async fn performed_once(
         crate::listens::TOOL => crate::listens::tool(daemon, grant, args),
         crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args).await,
-        crate::documents::TOOL => crate::documents::tool(daemon, grant, args).await,
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }

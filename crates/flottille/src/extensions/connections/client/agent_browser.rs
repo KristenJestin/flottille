@@ -12,9 +12,9 @@ use super::super::agent_browser::{CLOSE as OWN_CLOSE, OPEN};
 use super::super::network::Session;
 use super::super::views::thumbnail;
 use super::{
-    Running, Server, agents_of, browser_closed, browser_display, ended, entries, existing, keep,
-    own_call, picture_of, said_by, server_of, shown_said, start, stop_running, switch_failed,
-    vault_of, watch_every,
+    Route, Running, Server, agents_of, browser_closed, browser_display, ended, entries, existing,
+    keep, own_call, picture_of, routed, said_by, server_of, shown_said, start, stop_running,
+    switch_failed, vault_of, watch_every,
 };
 use crate::daemon::Daemon;
 use crate::extensions::connections::{self, State};
@@ -419,34 +419,44 @@ pub(super) async fn refreshed(
     }
 }
 
+/// What a look at the tabs of a session of agent-browser's found.
+pub(super) enum Tabs {
+    Listed(Vec<super::Seen>),
+    /// Its Chrome runs, and its tabs could not be read.
+    Unread,
+    /// No Chrome of it runs: its tabs went with it.
+    Ended,
+    /// Whether it runs cannot be told: its socket did not accept, looked at again
+    /// (`session_told`). Neither an end nor a Chrome that runs (#2606).
+    Unanswered,
+}
+
 /// The tabs open in agent-browser's session `place` (the server's own for `None`) (#1846),
-/// through the daemon's own `agent_browser_tab_list`: asked only while that session's Chrome
-/// runs (a command would start one). None when it does not and `before` an action, which then
-/// starts it: the tabs of the Chrome that ended are forgotten, the next one giving its ids again.
-/// `None` when they cannot be read (`connections::agent_browser::tabs_listed`).
+/// asked only while that session's Chrome runs (a command would start one).
 pub(super) async fn tabs_now(
     daemon: &Daemon,
     name: &str,
     running: &Running,
     place: Option<&str>,
-    before: bool,
-) -> Option<Vec<super::Seen>> {
+) -> Tabs {
+    let Ok(vault) = vault_of(daemon, name) else {
+        return Tabs::Unanswered;
+    };
     let session = place.unwrap_or(SERVER_SESSION);
-    let vault = vault_of(daemon, name).ok()?;
-    let open = connections::agent_browser::session_states(vault.path())
-        .await
-        .iter()
-        .any(|(named, state)| named == session && *state == Session::Open);
-    if !open {
-        if before {
-            server_of(daemon, name)
-                .owners
-                .lock()
-                .unwrap()
-                .forget(session);
-        }
-        return before.then(Vec::new);
+    match connections::agent_browser::session_told(vault.path(), session).await {
+        Session::Open => tabs_read(running, place)
+            .await
+            .map_or(Tabs::Unread, Tabs::Listed),
+        Session::Closed | Session::Gone => Tabs::Ended,
+        Session::Unknown => Tabs::Unanswered,
     }
+}
+
+/// The tabs of agent-browser's session `place`, through the daemon's own
+/// `agent_browser_tab_list`, which starts its Chrome when none runs: asked by `tabs_now`, or
+/// after a command that session just answered. `None` when they cannot be read
+/// (`connections::agent_browser::tabs_listed`).
+pub(super) async fn tabs_read(running: &Running, place: Option<&str>) -> Option<Vec<super::Seen>> {
     let mut arguments = json!({});
     if let Some(place) = place {
         arguments["session"] = json!(place);
@@ -471,6 +481,65 @@ pub(super) async fn tabs_now(
     )
 }
 
+/// The tabs of agent-browser's session `place` before an action of `agent`, whose socket did not
+/// answer (`Tabs::Unanswered`) (#2606): what is known of them is kept, and the daemon goes first
+/// to the agent's own tab, or to a new one, its own, when it has none or that one is gone. That
+/// starts no Chrome the action would not, and once answered the tabs can be read. `None` when
+/// they cannot, or when no look ever told them apart; an error when no tab could be opened.
+pub(super) async fn tabs_reached(
+    server: &Server,
+    running: &Running,
+    place: Option<&str>,
+    agent: &str,
+) -> Result<Option<Vec<super::Seen>>, String> {
+    let session = place.unwrap_or(SERVER_SESSION);
+    let own = {
+        let owners = server.owners.lock().unwrap();
+        if !owners.known.contains(session) {
+            return Ok(None);
+        }
+        owners
+            .last
+            .get(agent)
+            .filter(|(at, _)| at == session)
+            .map(|(_, id)| id.clone())
+    };
+    let nothing = super::Before::default();
+    if let Some(id) = own
+        && routed(running, true, place, &nothing, Route::Select(id))
+            .await
+            .is_ok()
+    {
+        return Ok(tabs_read(running, place).await);
+    }
+    routed(running, true, place, &nothing, Route::New).await?;
+    let tabs = tabs_read(running, place).await;
+    if let Some(opened) = tabs.iter().flatten().find(|tab| tab.current) {
+        let opened = super::Before {
+            current: Some(opened.id.clone()),
+            ..nothing
+        };
+        let mut owners = server.owners.lock().unwrap();
+        owners.look_failed(session, agent, Some(&opened), false);
+    }
+    Ok(tabs)
+}
+
+/// Waits, before the tabs of an agent that ended are closed, for the sockets of the browser of
+/// `server` to answer (#2606): ten seconds at most, never under its turn.
+pub(super) async fn answering(server: &Server) {
+    let Some(vault) = server.vault.lock().unwrap().clone() else {
+        return;
+    };
+    for _ in 0..40 {
+        let states = connections::agent_browser::session_states(vault.path()).await;
+        if states.iter().all(|(_, state)| *state != Session::Unknown) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
 /// The tabs of agent-browser's session `place` as a look sees them now, recorded
 /// (`super::owned`): after the action of `acted`'s agent, the tabs it acted in are its own.
 pub(super) async fn tabs_owned(
@@ -481,17 +550,18 @@ pub(super) async fn tabs_owned(
     acted: Option<(&Grant, Option<&super::Before>)>,
 ) {
     let session = place.unwrap_or(SERVER_SESSION);
-    let Some(now) = tabs_now(daemon, name, running, place, false).await else {
-        // The look failed while its Chrome runs: what the agent acted in is kept for it all the
-        // same. A Chrome that does not run has nothing it acted in.
-        let runs = match vault_of(daemon, name) {
-            Ok(vault) => connections::agent_browser::session_states(vault.path())
-                .await
-                .iter()
-                .any(|(named, state)| named == session && *state == Session::Open),
-            Err(_) => false,
+    let looked = tabs_now(daemon, name, running, place).await;
+    let Tabs::Listed(now) = looked else {
+        // The look failed while its Chrome runs, or may run: what the agent acted in is kept for
+        // it all the same. A Chrome that does not run has nothing it acted in.
+        let ended = match (looked, vault_of(daemon, name)) {
+            (Tabs::Unread, Ok(vault)) => matches!(
+                connections::agent_browser::session_told(vault.path(), session).await,
+                Session::Closed | Session::Gone
+            ),
+            (looked, _) => matches!(looked, Tabs::Ended),
         };
-        if runs && let Some((grant, before)) = acted {
+        if !ended && let Some((grant, before)) = acted {
             let server = server_of(daemon, name);
             let mut owners = server.owners.lock().unwrap();
             owners.of = Some((
@@ -532,6 +602,12 @@ pub(super) async fn tabs_closed(
     places.sort_by_key(|place| *place == SERVER_SESSION);
     let mut closed_whole: Vec<&str> = Vec::new();
     let mut server = Some(Left::Some);
+    let unclosed = |session: &str| {
+        eprintln!(
+            "flottille daemon: connection {name}: the tabs of session {session} could not be \
+             closed: its server did not answer"
+        );
+    };
     for place in places {
         let ids: Vec<&String> = mine
             .iter()
@@ -539,8 +615,16 @@ pub(super) async fn tabs_closed(
             .map(|(_, id)| id)
             .collect();
         let named = (place != SERVER_SESSION).then_some(place);
-        let Some(listed) = tabs_now(daemon, name, running, named, false).await else {
-            continue;
+        let listed = match tabs_now(daemon, name, running, named).await {
+            Tabs::Listed(listed) => listed,
+            Tabs::Ended => continue,
+            Tabs::Unread | Tabs::Unanswered => {
+                match named {
+                    None => server = Some(Left::Unknown),
+                    Some(session) => unclosed(session),
+                }
+                continue;
+            }
         };
         let listed: Vec<String> = listed.into_iter().map(|tab| tab.id).collect();
         let whole = listed.iter().all(|id| ids.contains(&id));
@@ -619,10 +703,7 @@ pub(super) async fn tabs_closed(
         };
         match named {
             None => server = Some(left),
-            Some(session) if left == Left::Unknown => eprintln!(
-                "flottille daemon: connection {name}: the tabs of session {session} could not be \
-                 closed: its server did not answer"
-            ),
+            Some(session) if left == Left::Unknown => unclosed(session),
             Some(_) => {}
         }
     }

@@ -965,13 +965,6 @@ impl Remote {
             name.to_owned(),
             generation,
         ));
-        // The last copy of its documents, kept the same way.
-        tokio::spawn(crate::documents_away::follow(
-            self.clone(),
-            link.clone(),
-            name.to_owned(),
-            generation,
-        ));
         tokio::spawn(serve(self.clone(), link, name, generation));
     }
 
@@ -3049,15 +3042,6 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                     ask,
                 ));
             }
-            Message::Machine(MachineMessage::Documents(ask)) => {
-                let ask = ask.clone();
-                tokio::spawn(crate::documents_away::serve(
-                    remote.clone(),
-                    name.clone(),
-                    received,
-                    ask,
-                ));
-            }
             Message::Machine(MachineMessage::Call(call)) => {
                 let call = call.clone();
                 tokio::spawn(crate::across::serve_call(
@@ -3641,17 +3625,6 @@ impl Remote {
         })
         .await
         .map_err(|_| Refused::Now("the message could not be checked".to_owned()))??;
-        let mut params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();
-        let document = crate::documents_away::is_document_s(&request)
-            .then(|| params["document"].as_str().map(str::to_owned))
-            .flatten();
-        // Until which copy of the document its sender shows what it wrote as its own.
-        let taken = || {
-            let mark = document
-                .as_deref()
-                .and_then(|id| daemon.read(|store| store.document_revision(id)).ok()?);
-            Ok(mark.map_or_else(|| json!({}), |mark| json!({"mark": mark})))
-        };
         // One at a time, then once: served before this daemon started, it is in the store with
         // what it changed, and is answered what it was.
         let Some(_writing) = Writing::of(self, &request) else {
@@ -3671,7 +3644,7 @@ impl Remote {
         };
         match known()? {
             Some(Some(why)) => return Err(Refused::Never(why)),
-            Some(None) => return taken(),
+            Some(None) => return Ok(json!({})),
             None => {}
         }
         // Kept beside what it changed, which its own events marked: what changed nothing, and what
@@ -3686,16 +3659,12 @@ impl Remote {
                 eprintln!("flottille daemon: a message served cannot be kept as such: {error}");
             }
         };
-        // It waited: whatever its client asked, the words before it stay in a version.
-        if request.signed.method == "document.edit" {
-            params["apart"] = json!(true);
-        }
         let from = self.name_of(from).unwrap_or_default();
         let accepted = flottille_link::Accepted {
             device: member,
             id: request.id.clone(),
             method: request.signed.method.clone(),
-            params,
+            params: serde_json::from_str(&request.signed.params).unwrap_or_default(),
         };
         let signed = serde_json::to_string(&request).unwrap_or_default();
         let mut serving = match self
@@ -3721,7 +3690,7 @@ impl Remote {
             .unwrap_or_default();
         if answer["error"].is_null() && line.is_some() {
             answered(None);
-            return taken();
+            return Ok(json!({}));
         }
         let why = answer["error"]["message"]
             .as_str()
@@ -3733,7 +3702,7 @@ impl Remote {
             return Err(Refused::Never(why));
         }
         match known()? {
-            Some(_) => taken(),
+            Some(_) => Ok(json!({})),
             None => Err(Refused::Now(why)),
         }
     }
@@ -3761,42 +3730,20 @@ impl Drop for Writing<'_> {
 }
 
 impl Remote {
-    /// Forgets the last copies of the documents of each machine that is no runner among the members
-    /// any more; of every one once this machine `left` the hub.
-    pub(crate) fn cut_documents(self: &Arc<Self>, left: bool) {
-        let Some(daemon) = self.daemon() else {
+    /// Forgets the list of each machine that is no runner among the members any more (removed, or
+    /// added again as another role): what it told before is no one's to show. Left as it is when
+    /// the member list cannot be read now.
+    fn unlist(&self, daemon: &Arc<Daemon>) {
+        let Ok((members, _)) = self.listed() else {
             return;
         };
-        let remote = self.clone();
-        crate::timings::spawn_blocking(move || {
-            let runners = match (left, remote.runner_keys()) {
-                (true, _) => Vec::new(),
-                (false, Some(runners)) => runners,
-                (false, None) => return,
-            };
-            crate::documents_away::forget_but(&daemon, &runners);
-        });
-    }
-
-    /// The key of each runner of the member list; none while it cannot be read.
-    fn runner_keys(&self) -> Option<Vec<String>> {
-        let (members, _) = self.listed().ok()?;
-        let runners = members
+        let runners: Vec<String> = members
             .members()
             .iter()
             .filter(|member| member.role == Role::Runner)
             .filter_map(|member| member.machine.as_ref().map(hex_of))
             .collect();
-        Some(runners)
-    }
-
-    /// Forgets the list of each machine that is no runner among the members any more (removed, or
-    /// added again as another role): what it told before is no one's to show. Left as it is when
-    /// the member list cannot be read now.
-    fn unlist(&self, daemon: &Arc<Daemon>) {
-        if let Some(runners) = self.runner_keys() {
-            self.unlist_but(daemon, runners);
-        }
+        self.unlist_but(daemon, runners);
     }
 
     /// After a list or a ghost of the machine of key `key` was kept: when it is no runner by the
@@ -4836,13 +4783,9 @@ fn time_of_day(since: u64) -> String {
 fn kept_write(request: &Value) -> Option<flottille_link::Request> {
     let request: flottille_link::Request = serde_json::from_value(request.clone()).ok()?;
     let params: Value = serde_json::from_str(&request.signed.params).ok()?;
-    // A correction is merged with what its document says by then: only one that says what it was
-    // written from can wait.
-    let merges = request.signed.method != "document.edit" || params["from"].is_string();
     (flottille_link::KEPT_WRITES.contains(&request.signed.method.as_str())
-        && params["upload"].is_null()
-        && merges)
-        .then_some(request)
+        && params["upload"].is_null())
+    .then_some(request)
 }
 
 /// A request a client of this machine signed for the machine it names (`docs/remote.md`,
@@ -4934,21 +4877,13 @@ pub(crate) async fn forward(
         // (`docs/remote.md`, "Machines are one"). Its pictures travel before it, which they
         // cannot now: one that names an upload is refused, as before.
         if let Some(kept) = kept_write(&request) {
-            let (key, name) = (hex_of(&peer.key), peer.name.clone());
-            let keeping = daemon.clone();
-            let kept = crate::timings::spawn_blocking(move || {
-                crate::documents_away::may_wait(&keeping, &key, &name, &kept)
-                    .map_err(|why| (flottille_protocol::code::NOT_FOUND, why))?;
-                crate::across::keep_write(&keeping, &key, &name, kept)
-                    .map_err(|why| ("unavailable", why))
-            });
-            let waits = match kept.await {
-                Ok(Ok(())) => {
-                    Answer::result(id.clone().unwrap_or_default(), json!({"waits": offline}))
-                }
-                Ok(Err((code, why))) => error(code, format!("{offline}: {why}")),
-                Err(_) => error("unavailable", offline),
-            };
+            let waits =
+                match crate::across::keep_write(&daemon, &hex_of(&peer.key), &peer.name, kept) {
+                    Ok(()) => {
+                        Answer::result(id.clone().unwrap_or_default(), json!({"waits": offline}))
+                    }
+                    Err(why) => error("unavailable", format!("{offline}: {why}")),
+                };
             send(waits).await;
             return false;
         }

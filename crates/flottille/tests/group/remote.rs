@@ -71,8 +71,6 @@ mod remote_code;
 mod remote_commands;
 #[path = "../remote_deliveries.rs"]
 mod remote_deliveries;
-#[path = "../remote_documents.rs"]
-mod remote_documents;
 #[path = "../remote_done.rs"]
 mod remote_done;
 #[path = "../remote_files.rs"]
