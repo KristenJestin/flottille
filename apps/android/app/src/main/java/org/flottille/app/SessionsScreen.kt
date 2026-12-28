@@ -83,6 +83,7 @@ import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
+import org.flottille.core.LimitRow
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.Member
@@ -90,7 +91,7 @@ import org.flottille.core.PhoneView
 import org.flottille.core.SessionRow
 
 /** A session's mark: the state is the row's mark, so a row never moves when it changes. */
-private enum class Mark(val said: String) { Needs("Needs you"), Running("Running"), Blocked("Blocked"), Rest("Idle"), Ended("Ended") }
+private enum class Mark(val said: String) { Needs("Needs you"), Running("Running"), Limited("Waits for its usage limit"), Blocked("Blocked"), Rest("Idle"), Ended("Ended") }
 
 
 private fun SessionRow.mark(): Mark =
@@ -98,6 +99,7 @@ private fun SessionRow.mark(): Mark =
         ended() -> Mark.Ended
         waiting -> Mark.Needs
         state == "working" || state == "starting" -> Mark.Running
+        limit != null -> Mark.Limited
         blocked != null -> Mark.Blocked
         else -> Mark.Rest
     }
@@ -314,7 +316,7 @@ fun SessionsScreen(
     val context = LocalContext.current
     val folds = remember(context) { Folds(context) }
     val tree = tree(view, folds, zone)
-    val at = now()
+    val at = rememberNow(now, zone)
     Column(Modifier.fillMaxSize()) {
         if (onNew != null) {
             Entrance(0) {
@@ -343,6 +345,8 @@ private fun SessionList(
 ) {
     val palette = LocalPalette.current
     val botsOpen = folds.isOpen(Folds.BOTS, default = true)
+    val limits = rememberLimits(phone, view, at, zone)
+    val limited = limits.rows.associateBy { it.id }
     Entrance(1, modifier.fillMaxSize()) {
         if (tree.lines.isEmpty() && tree.endedCount == 0 && view.bots.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(Space.Xl), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
@@ -352,6 +356,10 @@ private fun SessionList(
         } else {
             Column(Modifier.fillMaxSize()) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = Space.Md)) {
+                    // A usage limit several wait on is said once, over them all.
+                    items(limits.lines, key = { "limit:${it.key}" }) { line ->
+                        LimitLineCard(line, Modifier.animateItem(fadeInSpec = Motion.spec(Motion.ENTER), placementSpec = Motion.spec(Motion.PANEL), fadeOutSpec = Motion.spec(Motion.HOVER)))
+                    }
                     // The Bots section heads the list (`docs/bots.md`, "In the window"), folded as the others.
                     if (view.bots.isNotEmpty()) {
                         item(key = "bots") {
@@ -369,6 +377,7 @@ private fun SessionList(
                                 view.machines.firstOrNull { it.name == bot.machine },
                                 zone,
                                 Modifier.animateItem(fadeInSpec = Motion.spec(Motion.ENTER), placementSpec = Motion.spec(Motion.PANEL), fadeOutSpec = Motion.spec(Motion.HOVER)),
+                                limited[limitId(bot.machine, bot.bot)],
                             ) { onOpen(bot.machine, bot.bot) }
                         }
                     }
@@ -391,6 +400,7 @@ private fun SessionList(
                                 onOpen,
                                 onFold = { folds.toggle(Folds.lead(line.session), default = false) },
                                 modifier = move,
+                                limited = limited,
                             )
                             is Line.Routines -> RoutinesGroup(line, move)
                             is Line.EndedProject, is Line.Unlisted -> {}
@@ -466,6 +476,8 @@ private fun BotRow(
     known: Machine?,
     zone: ZoneId,
     modifier: Modifier,
+    /** What it says of its wait at a usage limit, while it waits. */
+    limit: LimitRow?,
     onOpen: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -474,6 +486,7 @@ private fun BotRow(
     val said = buildString {
         append(botStateSaid(bot.state))
         if (bot.waiting > 0) append(" · ${bot.waiting} waiting")
+        if (limit != null) append(" · ${limit.whole}")
     }
     Row(
         modifier
@@ -487,12 +500,28 @@ private fun BotRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BotAvatar(phone, bot)
-        Label(bot.name, modifier = Modifier.weight(1f), style = Type.Body, color = ink)
+        Column(Modifier.weight(1f)) {
+            Label(bot.name, style = Type.Body, color = ink)
+            // Until when it waits, said here while it waits alone: the line unfolds and folds away.
+            val until = limit?.said.orEmpty()
+            var shownUntil by remember { mutableStateOf(until) }
+            if (until.isNotEmpty()) shownUntil = until
+            AnimatedVisibility(
+                until.isNotEmpty(),
+                enter = fadeIn(Motion.spec(Motion.PANEL)) + expandVertically(Motion.spec(Motion.PANEL)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) {
+                Crossfade(shownUntil, animationSpec = Motion.spec(Motion.HOVER), label = "bot wait") {
+                    Label(it, Modifier.testTag("bot-waits:${bot.bot}"), style = Type.Small, color = palette.faint)
+                }
+            }
+        }
         Crossfade(botMark(bot), animationSpec = Motion.spec(Motion.HOVER), label = "bot mark") {
             when (it) {
                 BotMark.Off -> OffRing(Modifier.testTag("bot-off:${bot.bot}"))
                 BotMark.Needs -> MarkView(Mark.Needs, said = Mark.Needs.said, tag = "bot-mark:${bot.bot}", ago = "")
                 BotMark.Running -> MarkView(Mark.Running, said = Mark.Running.said, tag = "bot-mark:${bot.bot}", ago = "")
+                BotMark.Limited -> MarkView(Mark.Limited, said = Mark.Limited.said, tag = "bot-mark:${bot.bot}", ago = "")
                 BotMark.None -> Unit
             }
         }
@@ -504,13 +533,14 @@ private fun BotRow(
 }
 
 /** The one mark a bot's row ends with, as the window's: a face says working and at rest itself. */
-private enum class BotMark { Off, Needs, Running, None }
+private enum class BotMark { Off, Needs, Running, Limited, None }
 
 private fun botMark(bot: org.flottille.core.Bot): BotMark =
     when {
         bot.state == "offline" -> BotMark.Off
         bot.waiting > 0 -> BotMark.Needs
         bot.state == "working" && bot.face == null -> BotMark.Running
+        bot.state != "working" && bot.limit != null && bot.face == null -> BotMark.Limited
         else -> BotMark.None
     }
 
@@ -666,6 +696,8 @@ private fun SessionLine(
     onOpen: (String, String) -> Unit,
     onFold: () -> Unit,
     modifier: Modifier,
+    /** What each row says of its wait at a usage limit, by [limitId]. */
+    limited: Map<String, LimitRow> = emptyMap(),
 ) {
     val palette = LocalPalette.current
     val session = line.session
@@ -761,15 +793,16 @@ private fun SessionLine(
                     }
                 }
                 Crossfade(mark, animationSpec = Motion.spec(Motion.HOVER), label = "row mark") { shown ->
-                    MarkView(shown, said = said(shown, view, session, line.leads), tag = "mark:${session.machine}:${session.agent}", ago = ago(session.last, now))
+                    MarkView(shown, said = said(shown, view, session, line.leads, limited), tag = "mark:${session.machine}:${session.agent}", ago = ago(session.last, now))
                 }
                 if (pilot) FoldButton(session, line.open, onFold)
             }
             // The second line: the key of what it is about, then the launcher's count, or, for
-            // any blocked row, pilot or not, whom it waits on, as the window's. It unfolds when a
-            // first of them comes.
-            val waits = session.blocked?.line()
-            var shownWaits by remember { mutableStateOf(waits.orEmpty()) }
+            // any blocked row, pilot or not, whom it waits on, as the window's, or until when at its
+            // usage limit, while no line says it for several. It unfolds when a first of them comes.
+            val until = limited[id]?.said?.takeIf { it.isNotEmpty() && session.mark() == Mark.Limited }
+            val waits = until?.let { Wait(it, limit = true) } ?: session.blocked?.takeIf { session.mark() != Mark.Limited }?.line()?.let { Wait(it, limit = false) }
+            var shownWaits by remember { mutableStateOf(waits ?: Wait("", limit = false)) }
             if (waits != null) shownWaits = waits
             AnimatedVisibility(
                 key.isNotEmpty() || pilot || waits != null,
@@ -795,10 +828,11 @@ private fun SessionLine(
                     ) {
                         Crossfade(shownWaits, animationSpec = Motion.spec(Motion.HOVER), label = "row wait") {
                             BasicText(
-                                it,
+                                it.words,
                                 Modifier.testTag("waits:$id"),
-                                style = Type.Small.copy(color = palette.away),
-                                maxLines = 1,
+                                style = Type.Small.copy(color = if (it.limit) palette.faint else palette.away),
+                                // When it goes on is what the row is read for: never cut.
+                                maxLines = if (it.limit) Int.MAX_VALUE else 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -808,6 +842,9 @@ private fun SessionLine(
         }
     }
 }
+
+/** What a row waits for, on its second line: whom, or a usage [limit]'s reset. */
+private data class Wait(val words: String, val limit: Boolean)
 
 /** A row's first words, [faint] when they say that the session holds nothing. */
 private data class FirstLine(val words: String, val faint: Boolean)
@@ -847,9 +884,10 @@ private fun leadsLine(leads: List<SessionRow>, faint: androidx.compose.ui.graphi
         }
     }
 
-private fun said(mark: Mark, view: PhoneView, session: SessionRow, leads: List<SessionRow>): String =
+private fun said(mark: Mark, view: PhoneView, session: SessionRow, leads: List<SessionRow>, limited: Map<String, LimitRow>): String =
     when (mark) {
-        // A folded pilot speaks for the led session that waits on someone else.
+        Mark.Limited -> (listOf(session) + leads).firstNotNullOfOrNull { limited[limitId(it.machine, it.agent)] }?.whole ?: mark.said
+        // A folded pilot speaks for the led session that waits.
         Mark.Blocked -> (session.blocked ?: leads.firstNotNullOfOrNull { it.blocked })
             ?.let { "Blocked by ${it.who()}: ${it.why}" } ?: mark.said
         Mark.Needs -> when {
@@ -893,6 +931,9 @@ private fun MarkView(mark: Mark, said: String, tag: String, ago: String) {
         // A person's silhouette (Lucide's `user-round`, as the window's mark), in the `away` ink.
         Mark.Blocked -> Box(described.size(18.dp), contentAlignment = Alignment.Center) {
             Person(palette.away, Modifier.size(14.dp))
+        }
+        Mark.Limited -> Box(described.size(18.dp), contentAlignment = Alignment.Center) {
+            Glyph(Icons.Clock, palette.pend, size = 14.dp)
         }
         Mark.Ended -> Box(described.size(18.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(9.dp)) { drawCircle(palette.faint, style = Stroke(1.5.dp.toPx())) }
