@@ -87,7 +87,6 @@ fn every_value() -> Value {
         "judge": r#"{"provider":"claude","model":"fake-small"}"#,
         "compactor": r#"{"provider":"claude","model":"fake-small"}"#,
         "review.bugs_model": r#"{"provider":"claude","model":"fake-large"}"#,
-        "review.bugs_model": r#"{"provider":"claude","model":"fake-large"}"#,
         "review.standards_model": r#"{"provider":"claude","model":"fake-small"}"#,
         "review.security_model": r#"{"provider":"claude","model":"fake-large"}"#,
         "review.verifier_model": r#"{"provider":"claude","model":"fake-small"}"#,
@@ -140,7 +139,6 @@ fn reads_every_value(machine: &Machine) -> bool {
         == json!({"provider": "claude", "model": "fake-large", "effort": "high"})
         && providers["judge"] == json!({"provider": "claude", "model": "fake-small"})
         && compaction["compactor"] == json!({"provider": "claude", "model": "fake-small"})
-        && setting(machine, "bugs_model")["model"] == "fake-large"
         && setting(machine, "bugs_model")["model"] == "fake-large"
         && setting(machine, "standards_model")["model"] == "fake-small"
         && setting(machine, "security_model")["model"] == "fake-large"
@@ -243,7 +241,7 @@ fn an_override_wins_on_its_machine_only() {
     call(
         &server,
         "extension.set",
-        json!({"name": "review", "settings": {"bugs_model": {"provider": "claude", "model": "fake-small"}}}),
+        json!({"name": "review", "settings": {"security_model": {"provider": "claude", "model": "fake-small"}}}),
     );
     // Off, said: a choice of its own, which all machines' "true" does not undo; and a reminder's
     // delay of its own.
@@ -262,7 +260,7 @@ fn an_override_wins_on_its_machine_only() {
         call(&server, "compaction.show", json!({}))["compactor"]["model"],
         "fake-large"
     );
-    assert_eq!(setting(&server, "bugs_model")["model"], "fake-small");
+    assert_eq!(setting(&server, "security_model")["model"], "fake-small");
     // The slot not changed there still follows all machines, as do the days not changed.
     assert_eq!(setting(&server, "bugs_model")["model"], "fake-large");
     assert_eq!(
@@ -282,7 +280,7 @@ fn an_override_wins_on_its_machine_only() {
         "new_session",
         "judge",
         "compactor",
-        "review.bugs_model",
+        "review.security_model",
         "sessions.resume_at_reset",
         "sessions.remind_unanswered_minutes",
         "workspaces_folder",
@@ -318,7 +316,7 @@ fn use_all_machines_value_restores_it() {
     call(
         &server,
         "extension.set",
-        json!({"name": "review", "settings": {"bugs_model": {"provider": "claude", "model": "fake-small"}}}),
+        json!({"name": "review", "settings": {"security_model": {"provider": "claude", "model": "fake-small"}}}),
     );
     call(
         &server,
@@ -393,12 +391,12 @@ fn a_model_a_machine_lacks_is_ignored_there_and_said() {
         "pc",
         json!({
             "new_session": r#"{"provider":"claude","model":"elsewhere-huge","effort":"high"}"#,
-            "review.bugs_model": r#"{"provider":"claude","model":"elsewhere-huge"}"#,
+            "review.security_model": r#"{"provider":"claude","model":"elsewhere-huge"}"#,
         }),
     );
 
     // The hub is given each value apart: either may reach the server first.
-    let names = ["new_session", "review.bugs_model"];
+    let names = ["new_session", "review.security_model"];
     eventually("the server says the model it lacks", || {
         let ignored = shared(&server)["ignored"].clone();
         names.iter().all(|name| ignored[name].is_string())
@@ -767,7 +765,7 @@ fn a_value_a_machine_could_not_set_is_refused_before_it_is_sealed() {
         json!({"new_session": "fake-large"}),
         json!({"judge": r#"{"provider":"claude","picked":true}"#}),
         json!({"compactor": r#"{"model":"fake-large"}"#}),
-        json!({"review.bugs_model": r#"{"model":"fake-large"}"#}),
+        json!({"review.security_model": r#"{"model":"fake-large"}"#}),
         json!({"sessions.end_inactive_days": "0"}),
         json!({"sessions.end_inactive_days": "91"}),
         json!({"sessions.resume_at_reset": "yes"}),
@@ -831,12 +829,12 @@ fn review_setting(machine: &Machine, key: &str) -> Value {
 fn a_review_model_from_all_machines_is_not_set_on_a_machine() {
     let (_hub, pc, server) = two();
     let large = r#"{"provider":"claude","model":"fake-large"}"#;
-    share(&pc, "pc", json!({"review.bugs_model": large}));
+    share(&pc, "pc", json!({"review.security_model": large}));
     eventually("the server follows", || {
-        setting(&server, "bugs_model")["model"] == "fake-large"
+        setting(&server, "security_model")["model"] == "fake-large"
     });
 
-    let followed = review_setting(&server, "bugs_model");
+    let followed = review_setting(&server, "security_model");
     assert_eq!(followed["set"], false, "{followed}");
     assert_eq!(followed["source"], "all", "{followed}");
     let unset = review_setting(&server, "bugs_model");
@@ -847,10 +845,10 @@ fn a_review_model_from_all_machines_is_not_set_on_a_machine() {
         &server,
         "extension.set",
         json!({"name": "review", "settings":
-            {"bugs_model": {"provider": "claude", "model": "fake-small"}}}),
+            {"security_model": {"provider": "claude", "model": "fake-small"}}}),
     );
 
-    let own = review_setting(&server, "bugs_model");
+    let own = review_setting(&server, "security_model");
     assert_eq!(own["set"], true, "{own}");
     assert_eq!(own["source"], "global", "{own}");
     assert_eq!(own["value"]["model"], "fake-small", "{own}");
