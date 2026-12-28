@@ -6935,6 +6935,168 @@ fn an_agent_s_own_session_closed_with_it_does_not_keep_the_server() {
     });
 }
 
+// ── A browser that does not answer at once (#2606) ──────────────────────────────────────────
+
+/// The socket of the browser of `user` answers, or cannot be told to: agent-browser's daemon goes
+/// on serving its commands, as one busy for a moment does.
+fn answers(user: &User, answers: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if answers { 0o755 } else { 0o000 };
+    std::fs::set_permissions(
+        server_session_socket(user),
+        std::fs::Permissions::from_mode(mode),
+    )
+    .unwrap();
+}
+
+/// A session with its page open in `t1`, and another with the help open in `t2`, each looked at.
+fn two_sessions_tabs(user: &User, script: &Value) -> ((String, Mcp), (String, Mcp)) {
+    let (a, mcp_a) = tabs_ready_on(user, script);
+    let (b, mcp_b) = other_session(user);
+    help_tab(&mcp_b);
+    help_seen(user, &b);
+    ((a, mcp_a), (b, mcp_b))
+}
+
+/// The look after the action of the session `id` that opened the help.
+fn help_seen(user: &User, id: &str) {
+    eventually("the look after its action", || {
+        browsers_of(user, id)
+            .iter()
+            .any(|card| card["url"] == "https://shop.example.com/help")
+    });
+}
+
+#[test]
+fn a_browser_that_does_not_answer_at_once_keeps_its_agents_tabs() {
+    let user = user();
+    let (a, mcp_a) = tabs_ready_on(&user, &agent_browser_tabbed());
+    // The user's own tab, `t9`, then b's, the active one.
+    a_tab_of_no_one_s(&user);
+    let (b, mcp_b) = other_session(&user);
+    help_tab(&mcp_b);
+    help_seen(&user, &b);
+    assert_eq!(open_tab_ids(&user), ["t1", "t9", "t10"]);
+
+    answers(&user, false);
+    open_page(&mcp_a, None);
+    answers(&user, true);
+    assert_eq!(open_tab_ids(&user), ["t1", "t9", "t10"]);
+    assert_eq!(active_tab(&user), 0, "a acted in its own tab");
+    // It goes on there, and b in its own.
+    open_page(&mcp_a, None);
+    assert_eq!(open_tab_ids(&user), ["t1", "t9", "t10"]);
+    assert_eq!(active_tab(&user), 0);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("a's tab closed", || open_tab_ids(&user) == ["t9", "t10"]);
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    eventually("b's tab closed", || open_tab_ids(&user) == ["t9"]);
+}
+
+#[test]
+fn an_action_whose_look_was_not_answered_keeps_its_tab() {
+    let user = user();
+    let mut script = agent_browser_tabbed();
+    script["answers"]["agent_browser_click"] = json!({"text": "clicked", "sleep_ms": 1500});
+    let (a, _mcp_a) = tabs_ready_on(&user, &script);
+    let (b, mcp_b) = other_session(&user);
+    std::thread::scope(|scope| {
+        let click = scope.spawn(|| click_buy(&mcp_b));
+        eventually("b's own tab opened", || open_tab_ids(&user) == ["t1", "t2"]);
+        // The click runs: the look before it was answered.
+        std::thread::sleep(Duration::from_millis(500));
+        answers(&user, false);
+        click.join().unwrap();
+    });
+    // The look after it gave up.
+    std::thread::sleep(Duration::from_millis(1500));
+    answers(&user, true);
+
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    eventually("b's tab closed", || open_tab_ids(&user) == ["t1"]);
+    assert_eq!(closed_tab_ids(&user), ["t2"], "b's own, and no other");
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("the browser closed", || browser_running(&user).is_none());
+}
+
+#[test]
+fn an_agent_with_no_tab_yet_acts_in_a_new_one_while_its_browser_does_not_answer() {
+    let user = user();
+    let (_a, _mcp_a) = tabs_ready_on(&user, &agent_browser_tabbed());
+    a_tab_of_no_one_s(&user);
+    let (b, mcp_b) = other_session(&user);
+    answers(&user, false);
+    click_buy(&mcp_b);
+    click_buy(&mcp_b);
+    answers(&user, true);
+    assert_eq!(open_tab_ids(&user), ["t1", "t9", "t10"]);
+
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    eventually("b's tab closed", || open_tab_ids(&user) == ["t1", "t9"]);
+    assert_eq!(closed_tab_ids(&user), ["t10"]);
+}
+
+#[test]
+fn an_agent_that_ends_while_its_browser_does_not_answer_has_its_tab_closed_once_it_does() {
+    let user = user();
+    let ((a, _mcp_a), _b) = two_sessions_tabs(&user, &agent_browser_tabbed());
+    answers(&user, false);
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(open_tab_ids(&user), ["t1", "t2"]);
+    answers(&user, true);
+    eventually("a's tab closed", || open_tab_ids(&user) == ["t2"]);
+}
+
+/// A user whose window's watch never looks: only an action tells that a browser ended.
+fn unwatched_user() -> User {
+    let user = User::with_fake_agent()
+        .with_fake_agent_browser(&fake_mcp())
+        .with_env("FLOTTILLE_BROWSER_SHOWN_MS", "60000");
+    user.fake_script(json!({"turns": [{"when": "", "do": [{"say": "ready"}]}]}));
+    user
+}
+
+#[test]
+fn a_browser_that_did_end_still_has_its_tabs_forgotten() {
+    let user = unwatched_user();
+    let ((a, _mcp_a), (b, mcp_b)) = two_sessions_tabs(&user, &agent_browser_tabbed());
+    window_closed_by_the_user(&user);
+    std::thread::sleep(Duration::from_millis(300));
+    // b's action starts Chrome again, whose first tab is `t1`, as a's was: it is b's now.
+    open_page(&mcp_b, None);
+    assert_eq!(open_tab_ids(&user), ["t1"]);
+    std::thread::sleep(Duration::from_millis(500));
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(closed_tab_ids(&user).is_empty(), "a closed b's tab");
+    assert!(browser_running(&user).is_some());
+    user.call("agent.stop", json!({"agent": b})).unwrap();
+    eventually("the browser closed", || browser_running(&user).is_none());
+}
+
+#[test]
+fn a_browser_that_ended_and_does_not_answer_gives_no_agent_another_s_tab() {
+    let user = unwatched_user();
+    let ((a, _mcp_a), (_b, mcp_b)) = two_sessions_tabs(&user, &agent_browser_tabbed());
+    window_closed_by_the_user(&user);
+    std::thread::sleep(Duration::from_millis(300));
+    answers(&user, false);
+    // Not refused: its tab went with its Chrome, and the next one gives it another, never the
+    // `t1` it starts with, which was a's.
+    open_page(&mcp_b, None);
+    answers(&user, true);
+    assert_eq!(open_tab_ids(&user), ["t1", "t2"]);
+    assert_eq!(active_tab(&user), 1);
+    std::thread::sleep(Duration::from_millis(500));
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(open_tab_ids(&user).contains(&"t2".to_owned()));
+}
+
 // ── An agent-browser browser stops when unused (#1865) ──────────────────────────────────────
 
 /// How long a minute of a browser's idle time lasts in these tests: its ten minutes are a second.

@@ -246,6 +246,8 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override fun timeSaid(at: Long, now: Long, zone: java.time.ZoneId, twelve: Boolean): String = "16:12"
 
+    override fun limitSaid(kept: org.flottille.core.LimitKept, now: Long, zone: java.time.ZoneId, twelve: Boolean): String = "Usage limit reached · 16:12"
+
     override suspend fun pauseListen(machine: String, listen: Long, paused: Boolean) = Unit
 
     override suspend fun removeListen(machine: String, listen: Long) = Unit

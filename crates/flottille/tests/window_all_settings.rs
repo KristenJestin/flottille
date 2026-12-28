@@ -690,7 +690,7 @@ fn codexs_usage_windows_are_shown_as_claudes(cx: &mut TestAppContext) {
         move |cx: &mut VisualTestContext| {
             label(cx, "provider-limits-codex").is_some_and(|said| {
                 said.starts_with(&format!("5-hour limit: {five_hour}% used, resets "))
-                    && said.contains(&format!(" · Weekly limit: {weekly}% used, resets on "))
+                    && said.contains(&format!(" · Weekly limit: {weekly}% used, resets "))
             })
         }
     };
@@ -753,7 +753,7 @@ fn claudes_usage_windows_are_shown_as_codexs(cx: &mut TestAppContext) {
         move |cx: &mut VisualTestContext| {
             label(cx, "provider-limits-claude").is_some_and(|said| {
                 said.starts_with(&format!("5-hour limit: {five_hour}% used, resets "))
-                    && said.contains(&format!(" · Weekly limit: {weekly}% used, resets on "))
+                    && said.contains(&format!(" · Weekly limit: {weekly}% used, resets "))
             })
         }
     };

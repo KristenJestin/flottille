@@ -1168,8 +1168,9 @@ names the runs the agent already follows there (`docs/tools.md`, "The forge").
 - **Assumed**, and the maintainer checks it on his Bitbucket: that `bkt pipeline run` prints the
   new run's uuid (`✓ Triggered pipeline {…} on …`) when it prints no number; that `bkt pipeline
   view --json` gives the run's `state` (`name`, `result.name`) and `created_on` and `completed_on`;
-  that a run waiting on a manual step says `state.stage.name` `PAUSED`, or else shows as no step
-  running, one done and the next `PENDING` (a run read between two steps then reads as waiting).
+  that a run waiting on a manual step says `state.stage.name` `PAUSED`; a run not paused with one
+  step done, none running and the next `PENDING` waits for a runner or sits between two steps, and
+  is not said to wait.
 
 ### Routines
 

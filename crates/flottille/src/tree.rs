@@ -1039,6 +1039,7 @@ pub fn launch_for_extension(
         Vec::new(),
     )?;
     before(&child).map_err(Failure::refused)?;
+    crate::across::held_here("FLOTTILLE_TEST_HELD_LAUNCH_FILE");
     agents::write_new(daemon, &child)?;
     self::brief(daemon, &child);
     Ok(child)
@@ -4805,6 +4806,11 @@ pub(crate) fn summary_known(
     // alone, a child's is its `title`.
     if let Some(title) = known.titles.get(&agent.id) {
         said["shown_title"] = title.as_str().into();
+    }
+    // The limit of its account it comes near, which its page says once: only then, as below.
+    let near = crate::quota::near(daemon, agent, known.quota.get(&agent.id));
+    if !near.is_null() {
+        said["limit_near"] = near;
     }
     // A bot that tidies its memory, which its composer says, and whether what the user writes
     // waits for it (`docs/bots.md`, "Its compaction"): only then, every other row goes without.

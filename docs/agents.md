@@ -1301,7 +1301,8 @@ parent's message (`parent`), what happens to a child (`child-report`,
 unanswered after the delay (`unanswered`, `docs/design.md` §5.2), a bot's task that has not
 moved (`task-stale`, `docs/bots.md`), a session's
 restart (`resume`), what a new build or a reload changed in its tools, or that a reload changed
-nothing (`tools`, `docs/tools.md`, "When the tools change"). It is stored before it is sent, under an id that makes it idempotent, and it
+nothing (`tools`, `docs/tools.md`, "When the tools change"), an extension's command of the user's
+that a restart cut and that could not be run again (`command`, `docs/extensions.md`). It is stored before it is sent, under an id that makes it idempotent, and it
 is the only thing that wakes an agent.
 
 - **As the agent reads it**: `[flottille:<kind>]` on a line, then the body. Bodies are data: a
@@ -1329,8 +1330,9 @@ is the only thing that wakes an agent.
   agent", and left as it was.
 - States: `queued`, `sending` (in a prompt), `sent`, `superseded` (its agent ended first),
   `withdrawn` (the user took it back before the agent read it). Each move is an event
-  (`delivery.*`, `docs/events.md`). An extension's command sent with an id is kept as one of the
-  kind `command`, `sent` at once with no event: no agent reads it, and its id runs it once.
+  (`delivery.*`, `docs/events.md`). An extension's command typed as a message is kept as one of the
+  kind `command`, with no event: no agent reads it, and its id runs it once. It is `begun` until its
+  work is written, then `sent`; one a restart left `begun` is run again.
 
 A child that ends a turn without reporting, with nothing to wait for (no request, no question
 held, no child of its own that still runs), is reminded once (`reminder`); after a second such turn its parent is told it went idle

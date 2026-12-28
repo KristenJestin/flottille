@@ -22,7 +22,7 @@ pub struct WatchElsewhere {
 }
 
 const TASK: &str = "id, bot, title, state, sessions, pull, ticket, proof, reason, carded, \
-    created_at, updated_at, woken_at, seen, handoff, proof_file";
+    created_at, updated_at, woken_at, seen, handoff, proof_file, waits_for";
 
 fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
     let state: String = row.get(3)?;
@@ -48,6 +48,9 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
         proof_file: row
             .get::<_, Option<String>>(15)?
             .and_then(|file| serde_json::from_str(&file).ok()),
+        waits_for: row
+            .get::<_, Option<String>>(16)?
+            .and_then(|wait| serde_json::from_str(&wait).ok()),
     })
 }
 
@@ -359,7 +362,8 @@ impl Store {
     pub fn put_bot_task(&mut self, task: &BotTask) -> Result<()> {
         self.connection.execute(
             "UPDATE bot_tasks SET title = ?2, state = ?3, sessions = ?4, pull = ?5, ticket = ?6, \
-             proof = ?7, reason = ?8, carded = ?9, updated_at = ?10, proof_file = ?11 WHERE id = ?1",
+             proof = ?7, reason = ?8, carded = ?9, updated_at = ?10, proof_file = ?11, \
+             waits_for = ?12 WHERE id = ?1",
             params![
                 task.id,
                 task.title,
@@ -372,6 +376,10 @@ impl Store {
                 task.carded,
                 task.updated_at,
                 task.proof_file
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                task.waits_for
                     .as_ref()
                     .map(serde_json::to_string)
                     .transpose()?,
@@ -396,6 +404,17 @@ impl Store {
         self.connection.execute(
             "UPDATE bot_tasks SET woken_at = ?2 WHERE id = ?1",
             params![id, at],
+        )?;
+        Ok(())
+    }
+
+    /// Notes that the bot was told how long its task `id` has waited for someone else: nothing else
+    /// of the task changes, its time of change included.
+    pub fn bot_task_wait_told(&mut self, id: u64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE bot_tasks SET waits_for = json_set(waits_for, '$.told', json('true')) \
+             WHERE id = ?1 AND waits_for IS NOT NULL",
+            params![id],
         )?;
         Ok(())
     }
@@ -686,7 +705,16 @@ mod tests {
             name: "logo.svg".into(),
         });
         task.carded = true;
+        task.waits_for = Some(crate::bot::TaskWait {
+            by: vec!["Maya".into(), "Noor".into()],
+            why: "review of #12".into(),
+            since: 7,
+            told: false,
+        });
         store.put_bot_task(&task).unwrap();
+        store.bot_task_wait_told(task.id).unwrap();
+        task.waits_for.as_mut().unwrap().told = true;
+        store.bot_task_wait_told(other.id).unwrap();
         assert_eq!(store.bot_task(task.id).unwrap().as_ref(), Some(&task));
         assert_eq!(store.bot_tasks("b1").unwrap(), vec![task.clone()]);
 

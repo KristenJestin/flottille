@@ -908,6 +908,28 @@ fn runs_says_which_runs_are_followed() {
 }
 
 #[test]
+fn a_run_that_waits_for_a_runner_is_not_said_to_wait_on_a_manual_step() {
+    let (user, id, mcp) = setup();
+    bkt_with_run(&user, running(), json!([]));
+    follow_run(&user, &id, &mcp, "api", 43);
+
+    // One step done, none running, the next pending, the run not paused.
+    let steps = json!([
+        step("{step-build}", "build", "COMPLETED", "SUCCESSFUL"),
+        step("{step-deploy}", "deploy", "PENDING", "")
+    ]);
+    bkt_with_run(&user, running(), steps);
+    a_round(&user);
+
+    assert!(
+        delivered(&user, &id).is_empty(),
+        "{:?}",
+        delivered(&user, &id)
+    );
+    assert_eq!(subscriptions(&user).len(), 1);
+}
+
+#[test]
 fn a_followed_run_waiting_on_a_manual_step_wakes_once() {
     let (user, id, mcp) = setup();
     bkt_with_run(&user, running(), json!([]));

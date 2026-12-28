@@ -288,6 +288,9 @@ pub enum Reveal {
     Providers,
     /// The Auto judge's guidance: Approvals, scrolled to what the judge is told.
     Guidance,
+    /// What sessions do at a usage limit's reset (the menu of a composer's bar): Agents, scrolled
+    /// to its sessions.
+    Sessions,
     /// The rules for every project (the link above a project's rules): Agents, scrolled to them.
     Rules,
     /// The compaction (the notice of the compactor picked): its page of Features.
@@ -315,7 +318,7 @@ impl Reveal {
     /// The index of its tab in [`SECTIONS`].
     fn tab(&self) -> usize {
         let key = match self {
-            Reveal::Providers | Reveal::Rules => "agents",
+            Reveal::Providers | Reveal::Rules | Reveal::Sessions => "agents",
             Reveal::Judge | Reveal::Guidance => "approvals",
             Reveal::Compaction | Reveal::Feature(_) => "features",
             Reveal::Vault => "vault",
@@ -377,8 +380,8 @@ pub const SESSIONS_HINT: &str =
     "Ends a session idle for the days below. One with work waiting is never ended.";
 
 /// What the switch that resumes sessions at their quota's reset does, under its label.
-pub const RESUME_HINT: &str = "A session stopped by its quota goes on at the reset. Each session \
-     can change it in its composer.";
+pub const RESUME_HINT: &str = "What waited goes then, in one turn. A session or a bot can choose \
+     otherwise in its bar.";
 
 /// What the Notifications section says of what rings.
 pub const NOTIFICATIONS_HINT: &str = "What rings is a notification of this desktop when the \
@@ -732,6 +735,7 @@ impl SettingsPage {
         match &at {
             Reveal::Guidance => self.scroll_to(&APPROVALS_BLOCKS, "guidance"),
             Reveal::Rules => self.scroll_to(&AGENTS_BLOCKS, "rules"),
+            Reveal::Sessions => self.scroll_to(&AGENTS_BLOCKS, "sessions"),
             Reveal::Compaction => {
                 self.feature = Some(COMPACTION.to_owned());
                 self.scroll.set_offset(Point::default());
@@ -2587,7 +2591,7 @@ impl SettingsPage {
                     cx,
                 ),
                 Some(SessionsSetting::Resume) => toast(
-                    Toast::failure("Resuming at the quota's reset was not changed").detail(why),
+                    Toast::failure("Resuming at the reset was not changed").detail(why),
                     cx,
                 ),
                 Some(SessionsSetting::Remind) => toast(
@@ -2772,7 +2776,7 @@ impl SettingsPage {
         let resume = Switch::new(
             "sessions-resume-switch",
             self.resume_pending.or(self.resume).unwrap_or(false),
-            "Resume when the quota resets",
+            "Resume when a usage limit resets",
         )
         .hint(RESUME_HINT)
         .disabled(self.resume.is_none() || self.resume_pending.is_some())

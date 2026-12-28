@@ -391,13 +391,13 @@ fn a_reply_and_a_thought_carry_the_id_of_the_api_message_they_come_from() {
 #[test]
 fn a_reply_the_api_message_of_which_is_unknown_has_no_message_id() {
     let user = User::with_fake_claude();
-    user.claude_script(json!({"turns": [{"when": "work", "do": [{"limit": "five_hour"}]}]}));
+    user.claude_script(json!({"turns": [{"when": "work", "do": [{"own": "Not now."}]}]}));
     let mut bridge = Bridge::start(&user);
     let session = bridge.open(&user, &[]);
 
     let (_, seen) = bridge.prompt(&session, "work");
 
-    // Claude Code's own message about the limit has no API message behind it: nothing is invented.
+    // Claude Code's own message has no API message behind it: nothing is invented.
     let ids = message_ids(&updates(&seen));
     assert_eq!(ids.len(), 1, "{ids:?}");
     assert_eq!(ids[0].1, None);
@@ -1040,6 +1040,12 @@ fn a_rejected_rate_limit_ends_the_turn_with_a_limit_failure() {
     let (severity, category, message) = &failures[0];
     assert_eq!((severity.as_str(), category.as_str()), ("error", "limit"));
     assert!(message.contains("hit your limit"), "{message}");
+    // Said once, never as the agent's own words.
+    let spoken = updates(&seen)
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+        .count();
+    assert_eq!(spoken, 0);
     // The session goes on: the next prompt is played.
     assert_eq!(
         bridge.prompt(&session, "again").0.unwrap()["stopReason"],

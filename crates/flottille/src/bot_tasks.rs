@@ -3,15 +3,17 @@
 //! it launches is attached to the task it serves; the user reads them (`bot.tasks`) and never
 //! manages one. Flottille draws each attached session's state and pull request from what it knows,
 //! posts the task's card in the bot's conversation when work on it starts, and says a drop there.
-//! The sweep watches every open task: one that has not moved for the bot's days wakes it.
+//! The sweep watches every open task: one that has not moved for the bot's days wakes it, and one
+//! that waits for someone else that long, once.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use flottille_core::agent::AgentState;
 use flottille_core::approval;
-use flottille_core::bot::{BotTask, TaskState};
+use flottille_core::bot::{BotTask, TaskState, TaskWait};
 use flottille_core::store::now_ms;
+use flottille_protocol::words;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
@@ -23,11 +25,16 @@ pub const TOOL: &str = "bot_task";
 /// The longest title a task takes, in characters.
 const TITLE_MAX: usize = 120;
 
+/// Whom a task waits for: the names at most, and the characters of each.
+const NAMES_MAX: usize = 5;
+const NAME_MAX: usize = 60;
+
 /// The event of the bot's conversation that holds a task's card, posted once, when work starts.
 pub const CARD: &str = "bot.task_card";
 /// The line of the bot's conversation that says a task was dropped, and why.
 pub const DROPPED: &str = "bot.task_dropped";
-/// The delivery that wakes a bot about one of its tasks that has not moved.
+/// The delivery that wakes a bot about one of its tasks that has not moved, or that has waited for
+/// someone else as long.
 pub const STALE: &str = "task-stale";
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -37,6 +44,8 @@ const NO_PROOF: &str = "refused: a task is done only with its proof: the link of
     a session that reported, or the id of a run that ended well: give it as proof, then say done";
 const NO_REASON: &str = "refused: a task is dropped only with its reason, one line the user reads \
     in your conversation: give it as reason";
+const NO_WHY: &str = "refused: a task waits for someone (waits_for, their names) for something \
+    (why, a few words: review of #12): give both";
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +70,11 @@ struct Call {
     /// A ticket or a pull request the task holds, which it is taken off.
     #[serde(default)]
     remove: Option<String>,
+    /// Whom it waits for, other than the user, and what for; no name, nobody any more.
+    #[serde(default)]
+    waits_for: Option<Vec<String>>,
+    #[serde(default)]
+    why: Option<String>,
 }
 
 #[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +95,55 @@ fn said(state: TaskState) -> &'static str {
         TaskState::WaitingForYou => "waiting for you",
         TaskState::Done => "done",
         TaskState::Dropped => "dropped",
+    }
+}
+
+/// Where a task stands, whom it waits for with it: `in progress, waits for Maya · review of #12`.
+fn stands(task: &BotTask) -> String {
+    match &task.waits_for {
+        Some(wait) => format!(
+            "{}, {}",
+            said(task.state),
+            words::waits_said(&wait.by, &wait.why)
+        ),
+        None => said(task.state).to_owned(),
+    }
+}
+
+/// Whom a call says the task waits for and what for, masked and bounded: `None` when it says
+/// nothing of it, no name when it waits for nobody any more.
+fn waited(
+    names: Option<Vec<String>>,
+    why: Option<String>,
+    mask: impl Fn(Option<String>) -> Option<String>,
+) -> Result<Option<(Vec<String>, String)>, String> {
+    let why = mask(why);
+    let Some(given) = names else {
+        return match why {
+            Some(_) => Err(NO_WHY.into()),
+            None => Ok(None),
+        };
+    };
+    let mut names: Vec<String> = Vec::new();
+    for name in given.into_iter().filter_map(|name| mask(Some(name))) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let long = |text: &str, most| text.chars().count() > most || text.contains(char::is_control);
+    if names.len() > NAMES_MAX || names.iter().any(|name| long(name, NAME_MAX)) {
+        return Err(format!(
+            "refused: waits_for is {NAMES_MAX} names at most, each one line of {NAME_MAX} \
+             characters at most"
+        ));
+    }
+    match (names.is_empty(), why) {
+        (true, None) => Ok(Some((names, String::new()))),
+        (false, Some(why)) if long(&why, TITLE_MAX) => Err(format!(
+            "refused: why is one line of {TITLE_MAX} characters at most"
+        )),
+        (false, Some(why)) => Ok(Some((names, why))),
+        _ => Err(NO_WHY.into()),
     }
 }
 
@@ -124,6 +187,20 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             "refused: a task's title is one line of {TITLE_MAX} characters at most"
         ));
     }
+    let waits = match waited(asked.waits_for.clone(), asked.why.clone(), mask) {
+        Ok(waits) => waits,
+        Err(why) => return Outcome::Invalid(why),
+    };
+    if waits.as_ref().is_some_and(|(by, _)| !by.is_empty())
+        && let Some(state) = state
+        && !matches!(state, TaskState::InProgress | TaskState::WaitingForYou)
+    {
+        return Outcome::Invalid(format!(
+            "refused: a task that waits for someone is in_progress, or waiting_for_you when it \
+             waits for the user too, never {}",
+            state.as_str()
+        ));
+    }
     let proof = match line(asked.proof.clone()) {
         None => None,
         // Looked at before the task is read: what follows is one step, with no wait in it.
@@ -162,6 +239,7 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                 carded: false,
                 woken_at: None,
                 handoff: None,
+                waits_for: None,
                 seen: Default::default(),
                 created_at: now_ms(),
                 updated_at: now_ms(),
@@ -224,6 +302,29 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                 task.state = state;
             }
         }
+    }
+    match waits {
+        Some((by, _)) if by.is_empty() => task.waits_for = None,
+        Some((by, why)) => {
+            if task.state == TaskState::ToDo {
+                task.state = TaskState::InProgress;
+            }
+            // The same wait said again lasts since it was first said.
+            let same = |wait: &TaskWait| wait.by == by && wait.why == why;
+            if !task.waits_for.as_ref().is_some_and(same) {
+                task.waits_for = Some(TaskWait {
+                    by,
+                    why,
+                    since: now_ms(),
+                    told: false,
+                });
+            }
+        }
+        // It goes on, or ends; waiting for the user too, it waits for both.
+        None if state.is_some_and(|state| state != TaskState::WaitingForYou) => {
+            task.waits_for = None;
+        }
+        None => {}
     }
     if let Some(title) = title {
         task.title = title;
@@ -337,7 +438,7 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             "Task {} \"{}\" added, {}. Give its id as task when you launch a session for it.",
             task.id,
             task.title,
-            said(task.state)
+            stands(&task)
         ),
         Action::Attach => format!(
             "Task {} \"{}\" has {} session(s) attached: {}. One you did not launch works for \
@@ -363,17 +464,24 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             "Task {} \"{}\" is back in your list, {}.",
             task.id,
             task.title,
-            said(task.state)
+            stands(&task)
         ),
         Action::Update if task.state == TaskState::Dropped => format!(
             "Task {} \"{}\" dropped: your conversation says why. reopen puts it back.",
             task.id, task.title
         ),
         Action::Update => format!(
-            "Task {} \"{}\" is {}.",
+            "Task {} \"{}\" is {}.{}",
             task.id,
             task.title,
-            said(task.state)
+            stands(&task),
+            match &was.waits_for {
+                Some(wait) if task.waits_for.is_none() && task.state.is_open() => format!(
+                    " It waits for {} no more: give waits_for again if it still does.",
+                    words::waited_for(&wait.by)
+                ),
+                _ => String::new(),
+            }
         ),
     })
 }
@@ -1061,6 +1169,9 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         "proof_file": task.proof_file,
         "reason": task.reason,
         "handoff": task.handoff,
+        "waits_for": task.waits_for.as_ref().map(|wait| {
+            json!({"by": wait.by, "why": wait.why, "since": wait.since})
+        }),
         "stuck_days": stuck_days(daemon, task, drawn),
         "created_at": task.created_at,
         "updated_at": task.updated_at,
@@ -1149,14 +1260,49 @@ fn stuck_days(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Option<u64>
 }
 
 /// A task waiting for the user waits on the bot's `ask`, which the reminders of what is
-/// unanswered follow: this watch leaves it alone.
+/// unanswered follow: this watch leaves it alone. One that waits for someone else is not stuck: its
+/// bot is told once that it lasts ([`still_waits`]).
 fn watched(task: &BotTask) -> bool {
-    task.state.is_open() && task.state != TaskState::WaitingForYou
+    task.state.is_open() && task.state != TaskState::WaitingForYou && task.waits_for.is_none()
+}
+
+/// Wakes the bot of `task`, which has waited for someone else for its bot's `days`, once for that
+/// wait: to ask again, or to go on otherwise.
+fn still_waits(daemon: &Arc<Daemon>, task: &BotTask, wait: &TaskWait, days: u32, now: u64) {
+    let waited = now.saturating_sub(wait.since);
+    if wait.told || waited < u64::from(days) * DAY_MS {
+        return;
+    }
+    if let Err(error) = daemon.write(|store| {
+        store.bot_task_wait_told(task.id)?;
+        Ok(((), None::<flottille_core::protocol::Event>))
+    }) {
+        eprintln!("flottille daemon: task {}: {error}", task.id);
+        return;
+    }
+    let days = waited / DAY_MS;
+    let body = format!(
+        "\"{}\" has waited for {} · {} for {days} day{}: ask again, or go on otherwise (task {}).",
+        task.title,
+        words::waited_for(&wait.by),
+        wait.why,
+        if days == 1 { "" } else { "s" },
+        task.id
+    );
+    crate::deliveries::deliver(
+        daemon,
+        &task.bot,
+        STALE,
+        Some(format!("{STALE}-{}-{now}", task.id)),
+        &body,
+        approval::BETWEEN_TURNS,
+    );
 }
 
 /// The watch of the sweep: each open task of each bot of this machine that has not moved for its
-/// bot's days since its last movement, or since its bot was last woken for it, wakes the bot. No
-/// task is ever dropped here, and nothing of it goes to the user.
+/// bot's days since its last movement, or since its bot was last woken for it, wakes the bot; one
+/// that waits for someone else, once after as long. No task is ever dropped here, and nothing of it
+/// goes to the user.
 pub fn watch(daemon: &Arc<Daemon>) {
     let Ok(tasks) = daemon.read(|store| store.open_bot_tasks()) else {
         return;
@@ -1164,7 +1310,7 @@ pub fn watch(daemon: &Arc<Daemon>) {
     let now = now_ms();
     let mut days_of: HashMap<String, Option<u32>> = HashMap::new();
     let mut drawn = Drawn::default();
-    for task in tasks.iter().filter(|task| watched(task)) {
+    for task in &tasks {
         let days = *days_of.entry(task.bot.clone()).or_insert_with(|| {
             daemon
                 .read(|store| store.bot(&task.bot))
@@ -1175,6 +1321,12 @@ pub fn watch(daemon: &Arc<Daemon>) {
         let Some(days) = days else {
             continue;
         };
+        if let Some(wait) = &task.waits_for {
+            still_waits(daemon, task, wait, days, now);
+        }
+        if !watched(task) {
+            continue;
+        }
         // What it sees of its sessions now is kept, so that one that leaves every list still
         // counts from its last turn.
         let seen = seen_now(daemon, task, &mut drawn);

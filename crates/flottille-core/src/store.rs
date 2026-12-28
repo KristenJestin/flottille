@@ -59,18 +59,22 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 }
 
 mod bots;
+mod commands;
 mod listens;
 use bots::NOT_A_BOT;
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod memory_corrections;
 mod routines;
+mod served;
 pub use bots::WatchElsewhere;
+pub use commands::doing;
 pub use memory::{
     Global, HubCopy, NoteBatch, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain,
     written_plain,
 };
 pub use routines::{Listed, NewRun};
+pub use served::{Served, serving};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Travel {
@@ -2179,6 +2183,28 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "served_writes",
+        r#"
+    -- What the user wrote on another machine while this one was off, and this one served
+    -- (`docs/remote.md`): the number of each request, written with what it changed, so that one sent
+    -- again is not served again. `until`: when it can no longer come; `refused`: why, if it was.
+    CREATE TABLE served_writes (
+        nonce   TEXT PRIMARY KEY,
+        until   INTEGER NOT NULL,
+        refused TEXT
+    ) STRICT;
+"#,
+    ),
+    (
+        "bot_task_waits_for",
+        r#"
+    -- Whom a bot's task waits for, other than the user (#2614, `docs/bots.md`, "Its tasks"): JSON,
+    -- `by` the names, `why`, `since` and whether the bot was told that it lasts. Its state stays
+    -- `in_progress`, which a former build reads. NULL while it waits for nobody else.
+    ALTER TABLE bot_tasks ADD COLUMN waits_for TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2326,7 +2352,7 @@ impl QuotaWait {
 
     pub fn to_json(&self) -> Value {
         json!({"agent": self.agent, "limited": true, "reset_at": self.reset_at,
-            "resume": self.resume, "limited_at": self.limited_at})
+            "resume": self.resume, "limited_at": self.limited_at, "again_at": self.again_at})
     }
 }
 
@@ -3027,6 +3053,7 @@ impl Store {
             params![agent.id, agent.parent],
         )?;
         let event = append_agent_event(&transaction, &agent.id, event.0, event.1)?;
+        commands::done(&transaction)?;
         transaction.commit()?;
         Ok(event)
     }
@@ -3722,7 +3749,7 @@ impl Store {
     /// The latest sign of activity of these agents, from what is recorded: their events (but
     /// those the daemon says on its own, `agent.tools_outdated`, `agent.tools_reload`,
     /// `agent.released`, `agent.requests_said`, `agent.questions_said` and `agent.reports_said`,
-    /// and the user's pin, `agent.pinned`), their
+    /// `agent.quota`, and the user's pin, `agent.pinned`), their
     /// deliveries made and sent, their runs started and ended, their requests asked and decided,
     /// and the agents' own `created_at`, `active_at` and `exchanged_at`. `None` for no agent.
     /// Of each agent's events, the last one written is read: a conversation of any length is
@@ -3737,7 +3764,7 @@ impl Store {
                  WHERE a.agent = tree.id \
                  AND a.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
                    'agent.released', 'agent.requests_said', 'agent.questions_said', \
-                   'agent.reports_said', 'agent.pinned') \
+                   'agent.reports_said', 'agent.pinned', 'agent.quota') \
                  ORDER BY a.seq DESC LIMIT 1) FROM tree \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \
@@ -4867,26 +4894,6 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// Takes `id` for `command`, typed as a message and run by an extension: a delivery that no
-    /// agent reads. `false` when one of its id was stored already.
-    pub fn take_command(&self, agent: &str, id: &str, command: &str) -> Result<bool> {
-        let taken = self.connection.execute(
-            "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, state, created_at) \
-             VALUES (?1, ?2, 'command', ?3, 'sent', ?4)",
-            params![id, agent, command, now_ms()],
-        )?;
-        Ok(taken > 0)
-    }
-
-    /// Gives `id` back: its command was refused, and nothing was done.
-    pub fn give_command_back(&self, agent: &str, id: &str) -> Result<()> {
-        self.connection.execute(
-            "DELETE FROM deliveries WHERE id = ?1 AND agent = ?2 AND kind = 'command'",
-            params![id, agent],
-        )?;
-        Ok(())
-    }
-
     /// Gives the delivery `id` another body while the agent has not taken it; whether it still
     /// waited.
     pub fn rewrite_queued(&self, id: &str, body: &str) -> Result<bool> {
@@ -5633,7 +5640,8 @@ impl Store {
             (_, Some(data)) => Some(data),
             (_, None) => Some(json!({"agent": agent, "limited": false, "why": why})),
         }
-        .map(|data| append_event(&transaction, "agent.quota", data))
+        // Its conversation keeps the moment.
+        .map(|data| append_agent_event(&transaction, agent, "agent.quota", data))
         .transpose()?;
         transaction.commit()?;
         Ok((after, event))
@@ -8904,6 +8912,13 @@ impl Space<'_> {
         })
     }
 
+    /// The composer command being run, if one is, did its work with this change: it is not run
+    /// again (`Store::take_command`).
+    pub fn command_done(&self) -> Result<()> {
+        self.confinement
+            .lifted(&self.transaction, || commands::done(&self.transaction))
+    }
+
     pub fn commit(self) -> Result<()> {
         let Space {
             confinement,
@@ -8989,6 +9004,7 @@ fn append_event(connection: &Connection, name: &str, data: Value) -> Result<Even
         params![at, name, text],
         |row| row.get(0),
     )?;
+    served::mark(connection)?;
     Ok(Event {
         seq,
         at,
@@ -13173,6 +13189,7 @@ mod tests {
             "agent.tools_outdated",
             "agent.tools_reload",
             "agent.released",
+            "agent.quota",
         ] {
             store
                 .append_agent_event(&agent.id, name, json!({}), false)
