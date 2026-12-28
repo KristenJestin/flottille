@@ -42,8 +42,10 @@ it, a table's head its rows. A passage is the same one in two texts when it is u
 in both; under another, only when it has three words at least and says the same, for `None.` is
 written under many. A title put over lines, or taken out from over them, changes nothing of them:
 they are matched by what stood there, whatever their length, when all of them are there. A table is
-known by its rows too, whatever its columns are called. Each goes in what holds it, wherever that one went: what one adds to a section
-the other moved goes with the section.
+known by its rows too, whatever its columns are called. A title put at another level, with
+most of what is under it, is the same title, at the level of the one who changed it. Each goes in
+what holds it, wherever that one went: what one adds to a section the other moved goes with the
+section.
 
 | The user | The agent | The document says | Left to choose |
 |---|---|---|---|
@@ -58,10 +60,14 @@ the other moved goes with the section.
 | added one | added one at the same place | both, the user's first | |
 | added one | added one at the same place that says nearly the same (four words of five) | the user's | the agent's |
 | added or changed one | says the same words under the same title, or anywhere with three words or more | it once, where the agent has it | |
+| moved it | added one after it | both, the agent's after it where the user put it | |
+| put a title at another level | wrote under it | the title at the user's level, with what the agent wrote | |
+| put a title at another level | changed its words, or put it at a third level | the user's title | the agent's |
 | wrote in a section | took the section out | its title, with what the user wrote | taking the title out |
 | deleted a section, a list, a table, an item with what is under it | added a passage there | nothing there | the agent's passage |
 
-Two passages that share no word are never one written again: one deleted, one added.
+Two passages that share no word are never one written again: one deleted, one added. Of many
+written again under one title (more than 40,000 pairs), each is looked for near its place only.
 
 What is left to choose stays until the user takes the agent's words or keeps theirs, writes one or
 the other themselves, or the agent no longer says it. Each has a number, never given to another
