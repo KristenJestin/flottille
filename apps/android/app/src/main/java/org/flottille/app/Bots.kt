@@ -515,7 +515,7 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
             Crossfade(railRank(task).takeIf { it == 2 || it == 3 }, animationSpec = Motion.spec(Motion.HOVER), label = "task mark") { rank ->
                 when (rank) {
                     2 -> Spinner()
-                    3 -> Person(palette.away, Modifier.testTag("task-person:${task.id}").size(14.dp))
+                    3 -> Person(palette.away, Modifier.testTag("task-person:${task.id}").size(12.dp))
                     else -> Box(Modifier.size(7.dp).background(ink, CircleShape))
                 }
             }
@@ -667,7 +667,7 @@ internal fun TaskCard(
         }
         Unfolding(listOfNotNull(known?.waitsFor), id = { "waits" }) { wait ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Person(palette.away, Modifier.padding(top = 2.dp).size(14.dp))
+                Person(palette.away, Modifier.size(14.dp))
                 Crossfade(wait.line().replaceFirstChar(Char::uppercase), animationSpec = Motion.spec(Motion.HOVER), label = "card waits") { said ->
                     WaitsWords(said, Modifier.testTag("task-card-waits:${entry.task}"))
                 }
