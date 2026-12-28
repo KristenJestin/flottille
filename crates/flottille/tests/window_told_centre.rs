@@ -1,12 +1,10 @@
 //! A bot's messages in the notification centre (#2109): what the user reads as it arrives is not
-//! notified, a bot's messages are one line of the bell whose click opens its page at the oldest
-//! one unread, what was read a day ago leaves, the bell draws what waits and a few read groups
-//! with "Show earlier" for the rest, and it opens at once however many notifications it keeps.
-//! On GPUI's test platform in front of a real daemon whose agent is the fake ACP agent, with a
-//! throwaway user. No window opens on a screen.
+//! notified, a message is toasted under the bot's name in plain words, and what was read a day ago
+//! leaves. On GPUI's test platform in front of a real daemon whose agent is the fake ACP agent, with
+//! a throwaway user. No window opens on a screen.
 
 use crate::common;
-use crate::window_notifications::{bell_count, has, label, settle, until};
+use crate::window_notifications::{has, label, settle, unread_count, until};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +13,6 @@ use common::User;
 use flottille_core::notification::New;
 use flottille_core::store::{Store, now_ms};
 use flottille_window::Shell;
-use flottille_window::session::SessionPage;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -101,11 +98,6 @@ fn window<'a>(
     (shell, cx)
 }
 
-fn open_bell(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| window.click("bell", cx));
-    settle(cx);
-}
-
 /// Rows written straight into the daemon's store, as many sessions' failures: `read` ones read
 /// at their time, each `at` the time given.
 fn kept(user: &User, rows: impl IntoIterator<Item = (String, u64, bool)>) {
@@ -158,100 +150,14 @@ fn a_told_message_to_a_bot_whose_page_is_in_front_adds_nothing_unread(cx: &mut T
     tell(&user, &bot, "status", 1);
 
     assert!(told_rows(&user)[0]["read_at"].is_number());
-    until(&shell, cx, "the bell has the row", |cx| {
+    until(&shell, cx, "the window has the row", |cx| {
         shell.read_with(cx, |s, _| !s.snapshot().bell.is_empty())
     });
-    assert_eq!(bell_count(&shell, cx), 0, "nothing unread");
+    assert_eq!(unread_count(&shell, cx), 0, "nothing unread");
 }
 
 #[gpui_kit::test]
-fn ten_told_messages_make_one_line_of_the_bell(cx: &mut TestAppContext) {
-    let user = user();
-    let bot = bot(&user, false);
-    tell(&user, &bot, "ten steps", 10);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the ten", |cx| {
-        bell_count(&shell, cx) == 10
-    });
-    open_bell(cx);
-
-    let order = shell.read_with(cx, |s, cx| s.bell_list().read(cx).order());
-    assert_eq!(
-        order,
-        [format!("bell-group-{bot}"), format!("bell-told-{bot}")],
-        "the bot's heading, then one line for its messages"
-    );
-    assert_eq!(
-        label(format!("bell-told-{bot}"), cx).as_deref(),
-        Some("10 messages")
-    );
-    assert_eq!(
-        label(format!("bell-told-{bot}-line"), cx).as_deref(),
-        Some("Step 10 done."),
-        "its newest's words"
-    );
-    assert!(has(format!("bell-told-{bot}-time"), cx), "and when");
-}
-
-#[gpui_kit::test]
-fn a_click_on_a_bots_line_opens_its_page_at_the_oldest_unread_message(cx: &mut TestAppContext) {
-    let user = user();
-    let bot = bot(&user, false);
-    tell(&user, &bot, "ten steps", 10);
-    let rows = told_rows(&user);
-    // The first three were read before: the oldest unread is the fourth.
-    let read: Vec<Value> = rows[..3].iter().map(|row| row["id"].clone()).collect();
-    user.call("notifications.read", json!({"ids": read}))
-        .unwrap();
-    let seq = rows[3]["event"].as_u64().unwrap();
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the seven", |cx| {
-        bell_count(&shell, cx) == 7
-    });
-    open_bell(cx);
-    assert_eq!(
-        label(format!("bell-told-{bot}"), cx).as_deref(),
-        Some("7 messages")
-    );
-
-    cx.update(|window, cx| window.click(format!("bell-told-{bot}"), cx));
-
-    let page = |cx: &mut VisualTestContext| -> Option<Entity<SessionPage>> {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
-    };
-    until(&shell, cx, "its page shows the fourth message, lit", |cx| {
-        page(cx).is_some_and(|page| {
-            page.read_with(cx, |page, cx| {
-                let view = page.conversation().read(cx);
-                view.row_of(seq)
-                    .is_some_and(|at| view.rows()[at].read(cx).is_lit())
-            })
-        })
-    });
-    until(&shell, cx, "its messages are read", |cx| {
-        bell_count(&shell, cx) == 0
-    });
-}
-
-#[gpui_kit::test]
-fn a_preview_with_markdown_shows_plain_text(cx: &mut TestAppContext) {
-    let user = user();
-    let bot = bot(&user, false);
-    tell(&user, &bot, "status", 1);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts it", |cx| {
-        bell_count(&shell, cx) == 1
-    });
-    open_bell(cx);
-
-    assert_eq!(
-        label(format!("bell-told-{bot}-line"), cx).as_deref(),
-        Some("ABC-12 – Export ready: the csv file its columns named")
-    );
-}
-
-#[gpui_kit::test]
-fn read_groups_older_than_a_day_are_gone(cx: &mut TestAppContext) {
+fn what_was_read_a_day_ago_is_gone(cx: &mut TestAppContext) {
     let user = user();
     let bot = bot(&user, false);
     let day = 24 * 3_600_000;
@@ -267,113 +173,20 @@ fn read_groups_older_than_a_day_are_gone(cx: &mut TestAppContext) {
     // What the bot tells wakes the keeper, which forgets what is read and old.
     tell(&user, &bot, "status", 1);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the two unread", |cx| {
-        bell_count(&shell, cx) == 2
+    until(&shell, cx, "the window counts the two unread", |cx| {
+        unread_count(&shell, cx) == 2
     });
-    open_bell(cx);
 
-    let order = shell.read_with(cx, |s, cx| s.bell_list().read(cx).order());
-    assert!(
-        order.contains(&"bell-group-s-old-unread".to_owned())
-            && order.contains(&"bell-group-s-new-read".to_owned()),
-        "{order:?}"
-    );
-    assert!(
-        !order.contains(&"bell-group-s-old-read".to_owned()),
-        "{order:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn the_bell_shows_what_waits_then_a_few_read_groups_and_the_rest_on_show_earlier(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    let now = now_ms();
-    kept(
-        &user,
-        (0..6).map(|n| (format!("s-read-{n}"), now - 60_000 * (n + 1), true)),
-    );
-    kept(&user, [("s-waits".to_owned(), now - 3_600_000, false)]);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the one waiting", |cx| {
-        bell_count(&shell, cx) == 1
-    });
-    open_bell(cx);
-
-    let groups = |cx: &mut VisualTestContext| -> Vec<String> {
-        shell
-            .read_with(cx, |s, cx| s.bell_list().read(cx).order())
-            .into_iter()
-            .filter(|key| key.starts_with("bell-group-"))
+    let kept: Vec<String> = shell.read_with(cx, |s, _| {
+        (s.snapshot().bell.iter())
+            .filter_map(|item| item.session.clone())
             .collect()
-    };
-    assert_eq!(
-        groups(cx),
-        [
-            "bell-group-s-waits",
-            "bell-group-s-read-0",
-            "bell-group-s-read-1",
-            "bell-group-s-read-2"
-        ]
-    );
-    assert!(has("bell-earlier", cx), "Show earlier");
-
-    // At the foot of the panel, which scrolls to it.
-    let list = cx.update(|window, _| window.find("bell-list").bounds());
-    for _ in 0..4 {
-        cx.simulate_event(gpui_kit::ScrollEvent {
-            position: list.center(),
-            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
-            ..Default::default()
-        });
-        settle(cx);
-    }
-    cx.update(|window, cx| window.click("bell-earlier", cx));
-    settle(cx);
-
-    assert_eq!(groups(cx).len(), 7, "{:?}", groups(cx));
-    settle(cx);
-    assert!(!has("bell-earlier", cx), "nothing left to show");
-}
-
-#[gpui_kit::test]
-fn opening_the_centre_with_500_notifications_stays_under_the_bound(cx: &mut TestAppContext) {
-    let user = user();
-    let now = now_ms();
-    kept(
-        &user,
-        (0..500u64).map(|n| (format!("s-{}", n % 50), now - 1_000 * (n + 1), false)),
-    );
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the 500", |cx| {
-        bell_count(&shell, cx) == 500
     });
-    settle(cx);
-
-    let started = Instant::now();
-    open_bell(cx);
-    let took = started.elapsed();
-
-    // What fits and a little more is drawn, never the 500 at once.
-    let drawn = cx.update(|window, _| {
-        window
-            .elements()
-            .into_iter()
-            .filter(|element| match element.path().last() {
-                Some(gpui_kit::ElementId::Name(name)) => {
-                    name.starts_with("bell-n-") && name.ends_with("-time")
-                }
-                _ => false,
-            })
-            .count()
-    });
-    assert!(drawn > 0 && drawn <= 30, "{drawn} rows drawn");
-    assert!(has("bell-earlier", cx), "Show earlier for the rest");
     assert!(
-        took < Duration::from_secs(2),
-        "the bell took {took:?} to open"
+        kept.contains(&"s-old-unread".to_owned()) && kept.contains(&"s-new-read".to_owned()),
+        "{kept:?}"
     );
+    assert!(!kept.contains(&"s-old-read".to_owned()), "{kept:?}");
 }
 
 /// The window, focused on the bot's page or on none, once the daemon knows it.
@@ -441,7 +254,7 @@ fn a_bots_question_in_markdown_is_toasted_and_listed_as_plain_words(cx: &mut Tes
                 .map(|item| item.detail.clone())
         })
     };
-    until(&shell, cx, "the bell has the question", |cx| {
+    until(&shell, cx, "the window has the question", |cx| {
         line(cx).is_some()
     });
     assert_eq!(line(cx).as_deref(), Some("Merge ABC-12 into main now?"));

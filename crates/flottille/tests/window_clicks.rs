@@ -242,9 +242,8 @@ const NAVIGATES: [&str; 5] = [
 ];
 
 /// Elements whose click is not a navigation, by exact id.
-const LEFT: [&str; 16] = [
+const LEFT: [&str; 15] = [
     "progress-open",
-    "bell",
     "top-search",
     "add-project",
     "new-workspace",

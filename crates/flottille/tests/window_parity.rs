@@ -202,7 +202,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("agent list", Window(&["agent.list"])),
     ("agent tree", Window(&["agent.tree"])),
     // ── What reaches you ─────────────────────────────────────────────────────────────────────
-    // The bell and the sessions that need an answer say what `inbox` lists.
+    // The sessions that need an answer say what `inbox` lists.
     // ── Bots: the sidebar's Bots section, New bot, a bot's page and its ⋯ settings ───────────
     ("bot list", Window(&["bot.list", "bot.hidden"])),
     // The row's menu and the page's ⋯ (Hide on this machine), and Settings, General, Hidden (Show).
@@ -257,6 +257,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
         Window(&["memory.type_set", "memory.type_retire"]),
     ),
     ("inbox", Window(&["notifications.list"])),
+    // No list in the window (#2625): the sidebar's rows, a bot's row and toasts say them; opening a
+    // session reads its own.
     ("notifications", Window(&["notifications.list"])),
     ("notifications read", Window(&["notifications.read"])),
     (

@@ -573,15 +573,10 @@ fn a_bot_of_another_machine_shows_what_it_tells_live_and_rings(cx: &mut TestAppC
     let work = work_at(&page, cx);
     assert!(!present(cx, format!("row-{work}-text")), "its work hidden");
 
-    // And its notification, in the pc's bell as every machine's is.
+    // And its notification, which the pc holds as every machine's.
     until(&shell, cx, "its notification, on the pc", |cx| {
-        shell.read_with(cx, |shell, cx| {
-            shell
-                .bell_list()
-                .read(cx)
-                .said()
-                .iter()
-                .any(|(_, detail, _)| detail.contains("Where things stand"))
+        shell.read_with(cx, |shell, _| {
+            (shell.bell_items().iter()).any(|(_, item)| item.detail.contains("Where things stand"))
         })
     });
 }
@@ -986,14 +981,9 @@ fn a_click_on_a_bot_that_waits_brings_its_card_in_sight(cx: &mut TestAppContext)
         .unwrap();
     // Another page is shown, and the row says that something waits.
     let (shell, cx) = window_signing(&pc, cx);
-    until(&shell, cx, "the request in the bell", |cx| {
-        shell.read_with(cx, |shell, cx| {
-            shell
-                .bell_list()
-                .read(cx)
-                .said()
-                .iter()
-                .any(|(label, _, _)| label == "Request #1 waits for you")
+    until(&shell, cx, "the request read", |cx| {
+        shell.read_with(cx, |shell, _| {
+            (shell.bell_items().iter()).any(|(_, item)| item.label == "Request #1 waits for you")
         })
     });
     shell.update_in(cx, |shell, window, cx| {

@@ -1051,14 +1051,14 @@ fn a_vault_ask_marks_the_session_as_waiting_in_the_sidebar(cx: &mut TestAppConte
     let id = session(&user, "log my time");
     let (shell, cx) = window(&user, cx);
 
-    // The session is not opened: its row says it waits for the user, and the bell rings.
+    // The session is not opened: its row says it waits for the user, and it is counted.
     until(&shell, cx, "the row says it waits", |cx| {
         shell.read_with(cx, |shell, cx| {
             shell.session(&id).and_then(|row| row.read(cx).mark())
         }) == Some(flottille_window::state::AgentState::NeedsYou)
     });
-    until(&shell, cx, "the bell rings", |cx| {
-        shell.read_with(cx, |shell, cx| shell.bell_sessions(cx).len()) == 1
+    until(&shell, cx, "it is counted", |cx| {
+        shell.read_with(cx, |shell, cx| shell.top().read(cx).waiting()) == 1
     });
     std::fs::write(user.path("fake/release"), "").unwrap();
 }

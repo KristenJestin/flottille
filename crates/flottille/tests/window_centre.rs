@@ -1,20 +1,21 @@
-//! The notification centre in the window (#1001): the bell's panel shows what the daemon keeps,
-//! grouped by session, what waits first, then the unread; a second window shows the same, and the state read or
-//! answered anywhere reaches it. On GPUI's test platform in front of a real daemon whose agent is
-//! the fake ACP agent, with a throwaway user. No window opens on a screen.
+//! The notification centre in the window (#1001, #2625): the window has no list of it, the rows
+//! and the pages say what waits, and a toast that stays says what nothing else does; the state read
+//! or answered anywhere reaches a second window. On GPUI's test platform in front of a real daemon
+//! whose agent is the fake ACP agent, with a throwaway user. No window opens on a screen.
 
 use crate::common;
 use crate::window_notifications::{
-    BRIEF, bell_count, bell_said, eventually, has, held_number, label, lead, open_session, session,
-    settle, until, user, window,
+    BRIEF, eventually, has, held_number, label, lead, notices_said, open_session, project, rect,
+    settle, toasts, unread_count, until, user, window,
 };
 
 use common::User;
+use flottille_core::notification::New;
+use flottille_core::store::{Store, now_ms};
 use flottille_window::Shell;
-use flottille_window::shell::{bell_group_id, bell_group_title_id};
 use flottille_window::tree::session_id;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 /// The request the call `.env` of a session's agent held.
@@ -22,15 +23,16 @@ fn hold(mcp: &common::mcp::Mcp) -> u64 {
     held_number(mcp.call("fs_read", json!({"path": ".env"})))
 }
 
+/// How many notifications wait for the user, as the window counts them.
+fn waiting(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> usize {
+    shell.read_with(cx, |s, cx| s.top().read(cx).waiting())
+}
+
 fn rows(user: &User) -> Vec<Value> {
     user.call("notifications.list", json!({})).unwrap()["notifications"]
         .as_array()
         .unwrap()
         .clone()
-}
-
-fn counts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (usize, usize) {
-    shell.read_with(cx, |s, cx| s.top().read(cx).counts())
 }
 
 #[gpui_kit::test]
@@ -43,25 +45,25 @@ fn a_notification_survives_the_window_closing(
     let number = hold(&mcp);
 
     let (shell, cx) = window(&user, first);
-    until(&shell, cx, "the bell counts the request", |cx| {
-        bell_count(&shell, cx) == 1
+    until(&shell, cx, "the window counts the request", |cx| {
+        unread_count(&shell, cx) == 1
     });
     shell.update(cx, |shell, cx| shell.closing(cx));
 
     // A window opened later, on the same daemon, has it.
     let (shell, cx) = window(&user, second);
-    until(&shell, cx, "the new window's bell counts it", |cx| {
-        bell_count(&shell, cx) == 1
+    until(&shell, cx, "the new window counts it", |cx| {
+        unread_count(&shell, cx) == 1
     });
     assert_eq!(
-        bell_said(&shell, cx),
+        notices_said(&shell, cx),
         [(
             format!("Request #{number} waits for you"),
             "Read .env".to_owned(),
             BRIEF.to_owned()
         )]
     );
-    assert_eq!(counts(&shell, cx), (1, 0), "a request needs the user");
+    assert_eq!(waiting(&shell, cx), 1, "a request needs the user");
 }
 
 #[gpui_kit::test]
@@ -70,8 +72,8 @@ fn opening_the_session_marks_its_notifications_read(cx: &mut TestAppContext) {
     let (lead, mcp) = lead(&user);
     let number = hold(&mcp);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the request", |cx| {
-        bell_count(&shell, cx) == 1
+    until(&shell, cx, "the window counts the request", |cx| {
+        unread_count(&shell, cx) == 1
     });
     until(&shell, cx, "the session is in the tree", |cx| {
         has(session_id(&lead), cx)
@@ -79,8 +81,8 @@ fn opening_the_session_marks_its_notifications_read(cx: &mut TestAppContext) {
 
     cx.update(|window, cx| window.click(session_id(&lead), cx));
 
-    until(&shell, cx, "the bell has nothing unread", |cx| {
-        bell_count(&shell, cx) == 0
+    until(&shell, cx, "nothing is unread", |cx| {
+        unread_count(&shell, cx) == 0
     });
     let kept = rows(&user);
     assert_eq!(kept.len(), 1, "it stays in the centre, read: {kept:?}");
@@ -96,8 +98,8 @@ fn a_request_answered_elsewhere_is_resolved_in_the_centre(cx: &mut TestAppContex
     let (_, mcp) = lead(&user);
     let number = hold(&mcp);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the request", |cx| {
-        bell_count(&shell, cx) == 1
+    until(&shell, cx, "the window counts the request", |cx| {
+        unread_count(&shell, cx) == 1
     });
 
     // From the command line, not from this window.
@@ -105,23 +107,12 @@ fn a_request_answered_elsewhere_is_resolved_in_the_centre(cx: &mut TestAppContex
     assert!(output.status.success(), "{output:?}");
 
     until(&shell, cx, "the centre says it is answered", |cx| {
-        bell_count(&shell, cx) == 0
+        unread_count(&shell, cx) == 0
             && shell.read_with(cx, |s, _| {
                 s.snapshot().bell.iter().all(|item| item.resolved)
             })
     });
-    // The panel says it too: the row no longer says it waits.
-    let key = shell.read_with(cx, |s, _| s.snapshot().bell[0].key.clone());
-    cx.update(|window, cx| window.click("bell", cx));
-    settle(cx);
-    assert_eq!(
-        label(format!("bell-{key}"), cx),
-        Some(format!("Request #{number} answered"))
-    );
-    assert_eq!(
-        bell_said(&shell, cx)[0].0,
-        format!("Request #{number} answered")
-    );
+    assert_eq!(waiting(&shell, cx), 0, "it is no longer counted");
 }
 
 #[gpui_kit::test]
@@ -142,198 +133,31 @@ fn a_request_arriving_in_the_open_session_stays_unread(cx: &mut TestAppContext) 
     until(&shell, cx, "the window took what the daemon said", |_| true);
     let kept = rows(&user);
     assert!(kept[0]["read_at"].is_null(), "nobody read it: {kept:?}");
-    assert_eq!(counts(&shell, cx), (1, 0), "it needs the user");
-}
-
-#[gpui_kit::test]
-fn clicking_a_bell_row_marks_it_read(cx: &mut TestAppContext) {
-    let user = user();
-    let (_, mcp) = lead(&user);
-    hold(&mcp);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the request", |cx| {
-        bell_count(&shell, cx) == 1
-    });
-    let key = shell.read_with(cx, |s, _| s.snapshot().bell[0].key.clone());
-    cx.update(|window, cx| window.click("bell", cx));
-    settle(cx);
-
-    cx.update(|window, cx| window.click(format!("bell-{key}"), cx));
-
-    until(&shell, cx, "the bell has nothing unread", |cx| {
-        bell_count(&shell, cx) == 0
-    });
-    eventually("the daemon has it read", || {
-        rows(&user)[0]["read_at"].is_number()
-    });
-}
-
-#[gpui_kit::test]
-fn the_centre_groups_by_session_those_that_wait_first(cx: &mut TestAppContext) {
-    let user = user();
-    let (lead, lead_mcp) = lead(&user);
-    let (other, other_mcp) = session(&user, "write the docs");
-    let first = hold(&lead_mcp);
-    let second = hold(&other_mcp);
-    let third = hold(&lead_mcp);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the three requests", |cx| {
-        bell_count(&shell, cx) == 3
-    });
-    // The lead's are read, from anywhere.
-    user.call("notifications.read", json!({"session": lead}))
-        .unwrap();
-    until(&shell, cx, "the lead's are read", |cx| {
-        bell_count(&shell, cx) == 1
-    });
-
-    let keys: Vec<String> = shell.read_with(cx, |s, _| {
-        s.snapshot()
-            .bell
-            .iter()
-            .map(|item| item.key.clone())
-            .collect()
-    });
-    let order = shell.read_with(cx, |s, cx| s.bell_list().read(cx).order());
-    // Each waits for an answer, read or not: the session that heard last first; under the lead,
-    // its notifications, the newest first.
-    assert_eq!(
-        order,
-        [
-            format!("bell-group-{lead}"),
-            keys[2].clone(),
-            keys[0].clone(),
-            format!("bell-group-{other}"),
-            keys[1].clone()
-        ],
-        "{first} {second} {third}"
-    );
-
-    cx.update(|window, cx| window.click("bell", cx));
-    settle(cx);
-    assert!(has(bell_group_id(&lead), cx) && has(bell_group_id(&other), cx));
-    assert_eq!(
-        label(bell_group_title_id(&lead), cx).as_deref(),
-        Some(BRIEF)
-    );
-    assert_eq!(
-        label("bell-counts", cx).as_deref(),
-        Some("1 need you"),
-        "the count of what needs you, apart"
-    );
-    for key in &keys {
-        assert!(has(format!("bell-{key}-time"), cx), "{key} says when");
-    }
-}
-
-#[gpui_kit::test]
-fn what_waits_for_the_user_comes_first_in_the_bell_read_or_not(cx: &mut TestAppContext) {
-    let user = user();
-    let (first, mcp) = lead(&user);
-    let number = hold(&mcp);
-    user.call("notifications.read", json!({"session": first}))
-        .unwrap();
-    // Another session's failure, later and unread.
-    let (second, _) = session(&user, "write the docs");
-    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
-    store
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    store
-        .execute(
-            "INSERT INTO notifications (source, at, kind, session, title, excerpt) \
-             VALUES ('event:later', 9000000000000, 'failure', ?1, 'Failed', 'the disk is full')",
-            [&second],
-        )
-        .unwrap();
-
-    let (shell, cx) = window(&user, cx);
-    let groups = |cx: &mut VisualTestContext| -> Vec<String> {
-        shell.read_with(cx, |shell, cx| {
-            let order = shell.bell_list().read(cx).order();
-            order
-                .into_iter()
-                .filter(|key| key.starts_with("bell-group-"))
-                .collect()
-        })
-    };
-    until(&shell, cx, "both sessions in the bell", |cx| {
-        groups(cx).len() == 2
-    });
-    assert_eq!(
-        groups(cx),
-        [
-            format!("bell-group-{first}"),
-            format!("bell-group-{second}")
-        ],
-        "the one that waits, though read, is first"
-    );
-
-    // Answered, it is a read one as any other.
-    user.call("approval.deny", json!({"number": number}))
-        .unwrap();
-    until(&shell, cx, "the unread one first", |cx| {
-        groups(cx).first() == Some(&format!("bell-group-{second}"))
-    });
-}
-
-#[gpui_kit::test]
-fn mark_all_read_empties_the_count(cx: &mut TestAppContext) {
-    let user = user();
-    let (_, lead_mcp) = lead(&user);
-    let (_, other_mcp) = session(&user, "write the docs");
-    hold(&lead_mcp);
-    hold(&other_mcp);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bell counts the requests", |cx| {
-        bell_count(&shell, cx) == 2
-    });
-    cx.update(|window, cx| window.click("bell", cx));
-    settle(cx);
-
-    cx.update(|window, cx| window.click("bell-mark-all", cx));
-
-    until(&shell, cx, "nothing is unread", |cx| {
-        counts(&shell, cx) == (0, 0)
-    });
-    eventually("the daemon says so", || {
-        user.call("notifications.list", json!({"unread": true}))
-            .unwrap()["notifications"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    });
-    // They stay in the panel, read; its count says nothing is unread.
-    assert_eq!(rows(&user).len(), 2);
-    until(&shell, cx, "the panel says nothing is unread", |cx| {
-        label("bell-counts", cx).as_deref() == Some("Nothing unread")
-    });
+    assert_eq!(waiting(&shell, cx), 1, "it needs the user");
 }
 
 #[gpui_kit::test]
 fn two_clients_see_the_same_read_state(first: &mut TestAppContext, second: &mut TestAppContext) {
     let user = user();
-    let (_, mcp) = lead(&user);
+    let (lead, mcp) = lead(&user);
     hold(&mcp);
     let (one, cx_one) = window(&user, first);
     let (two, cx_two) = window(&user, second);
     until(&one, cx_one, "the first window counts it", |cx| {
-        bell_count(&one, cx) == 1
+        unread_count(&one, cx) == 1
     });
     until(&two, cx_two, "the second window counts it", |cx| {
-        bell_count(&two, cx) == 1
+        unread_count(&two, cx) == 1
     });
 
     // Read in the first.
-    cx_one.update(|window, cx| window.click("bell", cx));
-    settle(cx_one);
-    cx_one.update(|window, cx| window.click("bell-mark-all", cx));
+    open_session(&one, &lead, cx_one);
 
     until(&one, cx_one, "the first window reads it", |cx| {
-        bell_count(&one, cx) == 0
+        unread_count(&one, cx) == 0
     });
     until(&two, cx_two, "the second window reads it too", |cx| {
-        bell_count(&two, cx) == 0
+        unread_count(&two, cx) == 0
     });
 }
 
@@ -352,8 +176,17 @@ fn recording_opener(
     opened
 }
 
+/// The user is in the window: what it says is seen.
+fn at_the_window(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.activate_window());
+    settle(cx);
+    until(shell, cx, "the window took it", |_| true);
+}
+
 #[gpui_kit::test]
-fn an_incident_is_told_opens_its_status_page_and_says_when_it_is_resolved(cx: &mut TestAppContext) {
+fn an_incident_is_said_in_a_toast_that_opens_its_page_and_leaves_once_it_is_over(
+    cx: &mut TestAppContext,
+) {
     use common::status_pages::{KEEP, Page, StatusPages, incident, jira_project};
     let pages = StatusPages::start(Page::Incidents(json!([incident(
         "inc1",
@@ -369,54 +202,185 @@ fn an_incident_is_told_opens_its_status_page_and_says_when_it_is_resolved(cx: &m
     let mcp = common::mcp::Mcp::initialize(&url, &authorization);
     let (shell, cx) = window(&user, cx);
     let opener = recording_opener(&shell, cx);
+    at_the_window(&shell, cx);
 
     mcp.call("tickets", json!({"action": "show", "ticket": "ABC-9"}));
 
-    until(&shell, cx, "the bell counts the incident", |cx| {
-        bell_said(&shell, cx)
-            .iter()
-            .any(|(said, _, _)| said == "Atlassian reports an incident")
-    });
-    let (_, detail, _) = bell_said(&shell, cx)
-        .into_iter()
-        .find(|(said, _, _)| said == "Atlassian reports an incident")
-        .unwrap();
+    until(&shell, cx, "the toast", |cx| !toasts(&shell, cx).is_empty());
+    let said = toasts(&shell, cx);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, "Atlassian reports an incident");
     assert!(
-        detail.starts_with("Degraded performance in EU region · investigating since "),
-        "{detail}"
-    );
-    let key = shell.read_with(cx, |s, _| {
-        s.snapshot()
-            .bell
-            .iter()
-            .find(|item| item.kind == "incident")
-            .unwrap()
-            .key
-            .clone()
-    });
-    cx.update(|window, cx| window.click("bell", cx));
-    settle(cx);
-
-    cx.update(|window, cx| window.click(format!("bell-{key}"), cx));
-    settle(cx);
-
-    assert_eq!(
-        opener.lock().unwrap().clone(),
-        [std::path::PathBuf::from(
-            "https://jira-software.status.atlassian.com/incidents/inc1"
-        )]
+        said[0]
+            .1
+            .starts_with("Degraded performance in EU region · investigating since "),
+        "{said:?}"
     );
     eventually("the daemon has it read", || {
         rows(&user)
             .iter()
             .any(|row| row["kind"] == "incident" && row["read_at"].is_number())
     });
+    // It stays, long after a toast that leaves by itself would have left.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(120));
+    settle(cx);
+    assert_eq!(toasts(&shell, cx).len(), 1, "still there");
 
     pages.set(Page::Incidents(json!([])));
+    until(&shell, cx, "the toast leaves with the incident", |cx| {
+        toasts(&shell, cx).is_empty()
+    });
+    assert!(opener.lock().unwrap().is_empty(), "nothing opens by itself");
+}
 
-    until(&shell, cx, "the row says the incident is resolved", |cx| {
-        bell_said(&shell, cx)
-            .iter()
-            .any(|(said, _, _)| said == "Atlassian's incident is resolved")
+/// A notification of the daemon's store, written before the window reads it.
+fn kept(user: &User, kind: &str, session: Option<&str>, title: &str, at: u64) {
+    let store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .add_notification(&New {
+            at,
+            kind: kind.into(),
+            source: match kind {
+                "incident" => format!("incident:https://status.example/{title}"),
+                _ => format!("test:{kind}:{title}"),
+            },
+            session: session.map(str::to_owned),
+            project: None,
+            workspace: None,
+            title: title.into(),
+            excerpt: "Why it is said".into(),
+        })
+        .unwrap()
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn what_nothing_else_in_the_window_says_is_said_in_a_toast_that_stays(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, _) = lead(&user);
+    let now = now_ms();
+    let said = [
+        ("incident", None, "Atlassian reports an incident"),
+        ("limit", None, "GitHub's limit is reached until 22:40"),
+        ("dropped", None, "A message for another machine was dropped"),
+        (
+            "unchecked",
+            Some(&lead),
+            "Agent folders were not all checked",
+        ),
+        ("put_back", Some(&lead), "Agent folders were put back"),
+        ("failure", None, "The workspace login is not removed"),
+    ];
+    for (kind, session, title) in &said {
+        kept(&user, kind, session.map(String::as_str), title, now);
+    }
+    // What its session's row or page says, and what is older than a day, is said by no toast.
+    let not = [
+        ("failure", now, "Failed"),
+        ("pull_request", now, "Opened a pull request"),
+        ("ticket", now, "Commented on a ticket"),
+        ("paused", now, "A session stopped waking"),
+        ("dropped", now - 2 * 24 * 3_600_000, "An old message"),
+    ];
+    for (kind, at, title) in not {
+        let session = (kind != "dropped").then_some(lead.as_str());
+        kept(&user, kind, session, title, at);
+    }
+
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the window has them", |cx| {
+        notices_said(&shell, cx).len() >= said.len() + not.len()
+    });
+    settle(cx);
+    assert!(toasts(&shell, cx).is_empty(), "nobody is at the window yet");
+
+    at_the_window(&shell, cx);
+    until(&shell, cx, "the toasts", |cx| {
+        toasts(&shell, cx).len() == said.len()
+    });
+    let mut titles: Vec<String> = toasts(&shell, cx).into_iter().map(|(t, _)| t).collect();
+    titles.sort();
+    let mut expected: Vec<&str> = said.iter().map(|(_, _, title)| *title).collect();
+    expected.sort_unstable();
+    assert_eq!(titles, expected);
+    shell.read_with(cx, |s, cx| {
+        assert!(s.toasts().read(cx).toasts().all(|toast| toast.is_failure()));
+    });
+
+    // Said, they are read, and the others are not: said once, by one window.
+    eventually("the daemon has them read", || {
+        (rows(&user).iter())
+            .filter(|row| !row["read_at"].is_null())
+            .count()
+            == said.len()
+    });
+    settle(cx);
+    assert_eq!(toasts(&shell, cx).len(), said.len(), "once each");
+}
+
+#[gpui_kit::test]
+fn a_toast_waits_for_the_end_of_do_not_disturb(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user);
+    let set = |on: bool| {
+        user.call(
+            "notifications.set_settings",
+            json!({"do_not_disturb": {"on": on}}),
+        )
+        .unwrap()
+    };
+    set(true);
+    kept(&user, "dropped", None, "A message was dropped", now_ms());
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the window has it", |cx| {
+        !notices_said(&shell, cx).is_empty()
+    });
+    at_the_window(&shell, cx);
+    assert!(toasts(&shell, cx).is_empty(), "nothing is said meanwhile");
+
+    set(false);
+    until(&shell, cx, "the toast", |cx| toasts(&shell, cx).len() == 1);
+}
+
+#[gpui_kit::test]
+fn the_top_bar_has_no_bell(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = lead(&user);
+    hold(&mcp);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the request is counted", |cx| {
+        waiting(&shell, cx) == 1
+    });
+    settle(cx);
+    assert!(!has("bell", cx) && !has("bell-list", cx));
+    // The settings are the last of the bar: at its end, with no gap where the bell was.
+    let settings = rect("settings", cx);
+    let end = cx.update(|window, _| window.viewport_size().width);
+    assert!(
+        end - settings.right() <= px(16.),
+        "{settings:?} in a window of {end:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_narrow_window_counts_what_waits_on_the_button_of_its_sidebar(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = lead(&user);
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(700.), px(900.)));
+    until(&shell, cx, "the sidebar is a drawer", |cx| {
+        label("open-tree", cx).as_deref() == Some("Projects")
+    });
+
+    let number = hold(&mcp);
+    until(&shell, cx, "the button counts the request", |cx| {
+        label("open-tree", cx).as_deref() == Some("Projects · 1 need you")
+    });
+
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    until(&shell, cx, "answered, it counts nothing", |cx| {
+        label("open-tree", cx).as_deref() == Some("Projects")
     });
 }

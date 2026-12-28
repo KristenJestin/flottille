@@ -84,7 +84,7 @@ pub struct Bot {
     pub state: String,
     /// What its face shows, as its daemon says it (`expression`): the one answer of every client.
     /// `None` for a bot of a machine of before, which says none: its face is then given by its
-    /// state and what the bell counts of it ([`crate::bots::face_of`]).
+    /// state and whether something of it waits for the user ([`crate::bots::face_of`]).
     pub expression: Option<String>,
     /// When the message its face says is not seen came, in ms after the epoch.
     pub unread_since: Option<u64>,
@@ -337,7 +337,7 @@ impl Snapshot {
         self.bots.iter().find(|bot| bot.id == id)
     }
 
-    /// The bot whose conversation `session` is, as a bell's item names it: of this machine
+    /// The bot whose conversation `session` is, as a notification names it: of this machine
     /// (`machine` none) by its id, of another by its id there (`a1@server`).
     pub fn bot_of_session(&self, machine: Option<&str>, session: &str) -> Option<&Bot> {
         self.bots
@@ -1254,7 +1254,6 @@ fn last_known(
 }
 
 /// One notification of the centre the daemon keeps (`notifications.list`, `docs/protocol.md`).
-/// Choosing it opens its session and marks it read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BellItem {
     /// The daemon's number for it.
@@ -1274,10 +1273,8 @@ pub struct BellItem {
     pub resolved: bool,
     /// It waits for the user's answer, rather than tells them of something.
     pub needs_you: bool,
-    /// An outside service's incident: its page, which a click opens with the system's handler.
+    /// An outside service's incident: its page, which its toast opens with the system's handler.
     pub link: Option<String>,
-    /// A bot's message: the event it is, where a click shows it in the bot's conversation.
-    pub event: Option<u64>,
 }
 
 impl BellItem {
@@ -1302,13 +1299,7 @@ impl BellItem {
             resolved: row["resolved"] == true,
             needs_you: row["needs_you"] == true,
             link: row["link"].as_str().map(str::to_owned),
-            event: row["event"].as_u64(),
         })
-    }
-
-    /// It waits for the user's answer still, read or not.
-    pub fn pends(&self) -> bool {
-        self.needs_you && !self.resolved
     }
 
     /// It waits for the user and has not been read.
@@ -1317,9 +1308,19 @@ impl BellItem {
     }
 }
 
+/// Whether a notification of `kind` is said nowhere else in the window, neither by a row nor by a
+/// page: a toast says it (#2625).
+pub fn said_by_a_toast(kind: &str, session: Option<&str>) -> bool {
+    match kind {
+        "incident" | "limit" | "dropped" | "unchecked" | "put_back" => true,
+        "failure" => session.is_none(),
+        _ => false,
+    }
+}
+
 /// A ticket or a pull request an agent created or changed: what `agent.tool_served` says of a
-/// write of `forge` or `tickets` that was done. The session's row and the bell say it until the
-/// session is opened.
+/// write of `forge` or `tickets` that was done. The session's row says it until the session is
+/// opened.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Forged {
     /// The event's number.
@@ -1777,8 +1778,8 @@ impl Snapshot {
     /// What waits for the user is the daemon's to say, as `flottille status` shows it:
     ///
     /// - a session is a root agent and its tree, in its root's place;
-    /// - the bell is the daemon's notification centre (`set_notifications`), never made of the
-    ///   requests and questions here: what the rows of a session say it waits on is read from them;
+    /// - the notifications are the daemon's (`set_notifications`), never made of the requests and
+    ///   questions here: what the rows of a session say it waits on is read from them;
     /// - a session needs the user (`NEEDS YOU`) when the daemon says its root `needs_user`;
     ///   otherwise it is running when an agent of its tree starts or works; otherwise it shows no
     ///   mark.
@@ -1794,7 +1795,7 @@ impl Snapshot {
             })
             .collect();
 
-        // What each session waits on, for its row's words: the bell is the daemon's.
+        // What each session waits on, for its row's words.
         let mut asks: Vec<(String, &'static str)> = Vec::new();
         // How many launches of led sessions each root asked are held for the user.
         let mut held: HashMap<&str, usize> = HashMap::new();
@@ -2189,6 +2190,16 @@ impl Snapshot {
     /// switcher. One that needs the user is a row as any session that does.
     pub fn kept_by_routine(&self, session: &Session) -> bool {
         session.routine && session.mark != Some(AgentState::NeedsYou)
+    }
+
+    /// The projects where a row of the sidebar says that something waits for the user: a session, or
+    /// one it launched, which its launcher's row says.
+    pub fn projects_that_need_the_user(&self) -> HashSet<String> {
+        (self.sessions.iter().chain(&self.elsewhere))
+            .filter(|session| session.mark == Some(AgentState::NeedsYou) && !session.ended)
+            .filter(|session| !self.launched(session))
+            .map(|session| session.project.clone())
+            .collect()
     }
 
     /// The session an agent belongs to: its tree's root, itself when it is not known.
@@ -2979,7 +2990,7 @@ mod tests {
     fn a_bot_of_a_machine_of_before_with_an_open_question_asks_as_the_bell_counts_it() {
         use crate::bots::face_of;
         use crate::face::Expression;
-        // Its machine says no face: its state gives it, and the bell's count makes it ask.
+        // Its machine says no face: its state gives it, and what waits for the user makes it ask.
         let before = bot_in("at_rest", Some("server"));
         assert_eq!(before.expression, None);
         assert_eq!(face_of(&before, true), Expression::Asking);
@@ -2988,7 +2999,7 @@ mod tests {
             face_of(&bot_in("working", Some("server")), false),
             Expression::Busy
         );
-        // A face its machine says is the one shown, whatever the bell counts.
+        // A face its machine says is the one shown, whatever waits.
         let said = Bot::of(&json!({"id": "b1", "name": "Ada", "state": "at_rest",
             "expression": "busy"}))
         .unwrap();
@@ -4162,7 +4173,10 @@ mod tests {
         let agents = json!({"agents": [agent("r1", None, "idle", None)]});
         let said = build(agents.clone(), json!({"requests": []}), &["r1"]);
         assert_eq!(said.sessions[0].mark, Some(AgentState::NeedsYou));
-        assert!(said.bell.is_empty(), "the bell is the centre's, set apart");
+        assert!(
+            said.bell.is_empty(),
+            "the notifications are the centre's, set apart"
+        );
         let not_said = build(agents, json!({"requests": []}), &[]);
         assert_eq!(not_said.sessions[0].mark, None);
     }

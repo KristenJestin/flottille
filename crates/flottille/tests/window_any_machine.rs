@@ -456,65 +456,42 @@ fn set_do_not_disturb(user: &User, on: bool) {
     .unwrap();
 }
 
-/// #1003: the bell's Do not disturb is the one of the machine shown, said and turned there.
+/// #1003, #2625: the Do not disturb of Settings is the one of the machine shown there, said and
+/// turned there.
 #[gpui_kit::test]
-fn the_bell_s_do_not_disturb_is_the_machine_shown_s(cx: &mut TestAppContext) {
+fn do_not_disturb_in_settings_is_the_machine_shown_s(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     set_do_not_disturb(&server.user, true);
     let (shell, cx) = window(&pc, cx);
-    let bell = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| s.bell_list().read(cx).do_not_disturb())
+    let on = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let page = s.main().read(cx).settings_page()?.read(cx);
+            page.notifications().read(cx).shown().map(|s| s.dnd_on)
+        })
     };
-    until(&shell, cx, "the bell says this machine's", |cx| {
-        bell(&shell, cx) == Some(false)
+    settings(&shell, "notifications", cx);
+    until(&shell, cx, "this machine's", |cx| {
+        on(&shell, cx) == Some(false) && present(cx, "notify-dnd-switch")
     });
 
-    // The server's page of the project: the machine shown, Settings closed (it is a modal whose
-    // machine is its own).
-    shell.update_in(cx, |shell, window, cx| {
-        shell.choose_machine_for(Some("server".to_owned()), "app", window, cx)
+    settings_of(&shell, "server", cx);
+    click(&shell, "settings-tabs-notifications", cx);
+    until(&shell, cx, "the server's", |cx| {
+        on(&shell, cx) == Some(true) && present(cx, "notify-dnd-switch")
     });
-    until(&shell, cx, "the server's page of app is shown", |cx| {
-        shell.read_with(cx, |s, _| s.machine_shown()).as_deref() == Some("server")
-    });
-    until(&shell, cx, "the bell says the server's", |cx| {
-        bell(&shell, cx) == Some(true)
-    });
-
-    // Turned off from the bell: on the server, this machine's untouched.
-    click(&shell, "bell", cx);
-    assert!(
-        present(cx, "bell-dnd-switch"),
-        "the panel shows Do not disturb"
-    );
-    click(&shell, "bell-dnd-switch", cx);
+    settle(&shell, cx);
+    click(&shell, "notify-dnd-switch", cx);
     eventually("the server lets it go", || !do_not_disturb(&server.user));
-    until(&shell, cx, "the bell says it is off", |cx| {
-        bell(&shell, cx) == Some(false)
+    until(&shell, cx, "it says it is off", |cx| {
+        on(&shell, cx) == Some(false)
     });
-    assert!(!do_not_disturb(&pc.user), "this machine's is untouched");
-
-    // On again from the bell, then back on this machine: its own again, still off.
-    assert!(present(cx, "bell-dnd-switch"), "the panel is still open");
-    click(&shell, "bell-dnd-switch", cx);
+    settle(&shell, cx);
+    click(&shell, "notify-dnd-switch", cx);
     eventually("the server holds it again", || do_not_disturb(&server.user));
-    until(&shell, cx, "the bell says it is on", |cx| {
-        bell(&shell, cx) == Some(true)
-    });
-    // The panel closed, the chooser is reached.
-    if shell.read_with(cx, |s, _| s.bell_open()) {
-        shell.update(cx, |s, cx| s.toggle_bell(cx));
-        settle(&shell, cx);
-    }
-    assert!(
-        !shell.read_with(cx, |s, _| s.bell_open()),
-        "the panel is closed"
-    );
-    shell.update_in(cx, |shell, window, cx| {
-        shell.choose_machine_for(None, "app", window, cx)
-    });
-    until(&shell, cx, "the bell says this machine's again", |cx| {
-        bell(&shell, cx) == Some(false)
+
+    settings_of(&shell, "here", cx);
+    until(&shell, cx, "this machine's again", |cx| {
+        on(&shell, cx) == Some(false)
     });
     assert!(!do_not_disturb(&pc.user), "this machine's is untouched");
 }

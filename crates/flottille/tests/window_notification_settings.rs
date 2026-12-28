@@ -1,6 +1,6 @@
 //! What rings, chosen in the window (#1003): the Notifications tab of Settings (what each kind
-//! does, its sound, the volume, the quiet hours), the Notifications tab of a project (its own
-//! level for each kind) and the Do not disturb switch of the bell's panel. Each control carries its
+//! does, its sound, the volume, the quiet hours, Do not disturb) and the Notifications tab of a
+//! project (its own level for each kind). Each control carries its
 //! label, a choice is the daemon's and a change made elsewhere is followed, and what moves is
 //! animated. On GPUI's test platform in front of a real daemon in temporary folders. No window
 //! opens on a screen.
@@ -116,7 +116,7 @@ fn the_notifications_tab_names_each_kind_and_what_it_does_and_a_request_has_no_o
         assert!(!has(format!("notify-kind-{kind}-off"), cx), "{kind}");
     }
     assert!(has("notify-kind-report-off", cx));
-    for section in ["kinds", "sound", "quiet"] {
+    for section in ["dnd", "kinds", "sound", "quiet"] {
         assert!(
             has(format!("notifications-{section}-title"), cx),
             "{section}"
@@ -153,7 +153,7 @@ fn each_section_s_skeleton_fades_into_what_the_daemon_said(cx: &mut TestAppConte
     open_tab(&shell, cx);
 
     // The controls are drawn where the skeleton waited, by what fades the one into the other.
-    for section in ["kinds", "sound", "quiet"] {
+    for section in ["dnd", "kinds", "sound", "quiet"] {
         let waiting = format!("notify-{section}-waiting");
         assert!(has(waiting.clone(), cx), "{section}");
         assert!(
@@ -702,25 +702,29 @@ fn a_project_has_its_own_level_for_each_kind_and_follows_the_default_until_it_se
 }
 
 #[gpui_kit::test]
-fn the_bell_turns_do_not_disturb_on_for_an_hour_and_off(cx: &mut TestAppContext) {
+fn settings_turns_do_not_disturb_on_for_an_hour_and_off_and_the_ring_follows_at_once(
+    cx: &mut TestAppContext,
+) {
     let user = user();
+    let played = desktop::with_fake_audio(&user);
+    let (_, mcp) = session(&user, "hello");
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the window knows what rings", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.bell_list().read(cx).do_not_disturb().is_some()
+    let page = open_tab(&shell, cx);
+    let on = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, cx| {
+            p.notifications().read(cx).shown().map(|shown| shown.dnd_on)
         })
-    });
-    click("bell", cx);
+    };
     assert_eq!(
-        label("bell-dnd-switch-label", cx).as_deref(),
+        label("notify-dnd-switch-label", cx).as_deref(),
         Some("Do not disturb")
     );
     // It says how long before it is on, and not once it is.
-    assert!(has("bell-dnd-how-field-label", cx));
-    click("bell-dnd-how", cx);
-    click("bell-dnd-how-one-hour", cx);
+    assert!(has("notify-dnd-how-field-label", cx));
+    click("notify-dnd-how", cx);
+    click("notify-dnd-how-one-hour", cx);
 
-    click("bell-dnd-switch", cx);
+    click("notify-dnd-switch", cx);
     until(&shell, cx, "the daemon holds it", |_| {
         settings_of(&user)["do_not_disturb"]["on"] == true
     });
@@ -734,31 +738,39 @@ fn the_bell_turns_do_not_disturb_on_for_an_hour_and_off(cx: &mut TestAppContext)
         until_ms > now + 3_000_000 && until_ms <= now + 3_700_000,
         "an hour: {until_ms} from {now}"
     );
-    until(&shell, cx, "the bell says it is on", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.bell_list().read(cx).do_not_disturb() == Some(true)
-        })
+    until(&shell, cx, "the tab says it is on", |cx| {
+        on(cx) == Some(true)
     });
     settle(cx);
     assert!(
-        !has("bell-dnd-how-field-label", cx),
+        !has("notify-dnd-how-field-label", cx),
         "on: the length folded away"
     );
-    let line = label("bell-dnd-line", cx).unwrap_or_default();
+    let line = label("notify-dnd-line", cx).unwrap_or_default();
     assert!(line.starts_with("Until "), "{line}");
 
-    click("bell-dnd-switch", cx);
+    // A request held now rings nothing: it is kept, and heard by nobody.
+    mcp.call("fs_read", json!({"path": ".env"}));
+    eventually("the request is kept", || {
+        user.call("notifications.list", json!({})).unwrap()["unread"]["needs_you"] == 1
+    });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(desktop::played(&played).is_empty(), "nothing rings");
+
+    click("notify-dnd-switch", cx);
     until(&shell, cx, "the daemon lets it go", |_| {
         settings_of(&user)["do_not_disturb"]["on"] == false
     });
-    until(&shell, cx, "the bell says it is off", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.bell_list().read(cx).do_not_disturb() == Some(false)
-        })
+    until(&shell, cx, "the tab says it is off", |cx| {
+        on(cx) == Some(false)
     });
     settle(cx);
     assert!(
-        has("bell-dnd-how-field-label", cx),
+        has("notify-dnd-how-field-label", cx),
         "off: the length is offered"
     );
+    mcp.call("fs_read", json!({"path": "config/.env"}));
+    eventually("the next one rings", || {
+        !desktop::played(&played).is_empty()
+    });
 }

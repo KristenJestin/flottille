@@ -1,9 +1,8 @@
-//! The window's frame: the top bar (the mark, search, the bell), the left tree, and the main area
+//! The window's frame: the top bar (the mark, search, the settings), the left tree, and the main area
 //! showing the open page. It follows the daemon through the [`link`](crate::link) and draws
 //! again only the parts a change touches.
 
 use crate::a11y::Told as _;
-use crate::glyphs;
 use crate::state::{AgentState, Status};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -14,17 +13,16 @@ use flottille_protocol::usage_limits::Room;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_design_system::color::mix;
-use gpui_design_system::motion::{ENTER, HOVER, Motion, RISE};
 use gpui_design_system::{
-    Badge, Button, Card, Drawer, Icon, Item, ListRow, Listing, Side, Toast, ToastStack, Type,
-    changing, dismiss_on_navigate, dismiss_top_overlay, enter, fade, icon, keys_held, open_overlay,
-    palette, presence, presence_of, pressable, space, toast,
+    Badge, Button, Card, Drawer, Icon, Side, Toast, ToastStack, Type, changing,
+    dismiss_top_overlay, enter, icon, keys_held, palette, presence, presence_of, pressable, space,
+    toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, LineCap, LineJoin, Modifiers, MouseButton,
-    NavigationDirection, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
+    App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, LineCap, LineJoin, Modifiers, MouseButton, NavigationDirection,
+    ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrokeOptions, Styled, Subscription, Task, TestSupportExt as _,
     WeakEntity, Window, canvas, div, point, px,
 };
@@ -300,7 +298,6 @@ pub struct Shell {
     sidebar: Entity<Sidebar>,
     main: Entity<MainArea>,
     left: Entity<Drawer>,
-    bell: Entity<BellList>,
     /// The results of the user's actions, at the bottom right, above everything.
     toasts: Entity<ToastStack>,
     /// The dialog of an agent's request to write a connection, opened from its card.
@@ -310,9 +307,6 @@ pub struct Shell {
     /// The requests for a vault entry whose answer was sent, by machine (`None`: this one) and
     /// number there: their buttons wait for that machine's answer.
     dismissing: HashSet<(Option<String>, u64)>,
-    bell_open: bool,
-    /// How far the bell's list is in view: it rises in and fades out, and stays drawn until then.
-    bell_shown: Motion,
     projects: HashMap<String, Entity<ProjectNode>>,
     /// The projects' rows in a machine's section, by project then machine, while the projects are
     /// shown by machine.
@@ -532,7 +526,7 @@ pub struct Shell {
     /// own link: a project's page there reads that machine's projects and sessions.
     copies: HashMap<String, Copied>,
     /// Each other machine's bell link and what it last read of that machine's notification
-    /// centre: the bell holds every machine's (#1280).
+    /// centre: the window says what waits on every machine (#1280).
     bells: HashMap<String, Bell>,
     /// The device key read for the bells, while it is read.
     key_reading: Option<Task<()>>,
@@ -547,6 +541,14 @@ pub struct Shell {
     unlisted: std::collections::BTreeMap<String, String>,
     /// The notifications of other machines asked to be marked read, once each.
     marked_there: HashSet<(String, u64)>,
+    /// The notifications a toast alone says ([`crate::model::said_by_a_toast`]) which it said, until
+    /// they are read.
+    noticed: HashSet<(Option<String>, u64)>,
+    /// Whether the user is in this window, where a toast is seen.
+    active: bool,
+    /// Whether nothing rings now, as the daemon last said it, or until it says it: a toast waits
+    /// for its end.
+    muted: bool,
     /// How many connections each other machine's bell links made, and how many reads of its
     /// ended sessions were started: what a test counts of what is asked there.
     asked_there: HashMap<String, (Arc<std::sync::atomic::AtomicUsize>, usize)>,
@@ -1195,7 +1197,6 @@ impl Shell {
             cx.new(|cx| MainArea::new(this, settings, services, cx))
         };
         let left = cx.new(|_| Drawer::new("tree-drawer", Side::Left, px(SIDEBAR), sidebar.clone()));
-        let bell = cx.new(|_| BellList::new(this.clone()));
         let toasts = cx.new(ToastStack::new);
         let connection_request = cx.new(|_| ConnectionRequest::new(this.clone().into()));
         let run_params = cx.new(|_| crate::run_params::RunParams::new());
@@ -1332,7 +1333,13 @@ impl Shell {
         // phone only while the user is away (`client.presence`): both are told when the window
         // gains or loses the focus.
         crate::text_scope::begin(window, cx);
-        cx.observe_window_activation(window, |this, window, _| {
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.active = window.is_window_active();
+            this.tell_notices(cx);
+            // The quiet hours end with no word of the daemon's.
+            if this.active && this.muted {
+                this.actions.send(Command::NotificationSettingsRead);
+            }
             this.tell_window_presence(window);
             this.tell_presence(window.is_window_active(), false)
         })
@@ -1375,13 +1382,10 @@ impl Shell {
             sidebar,
             main,
             left,
-            bell,
             toasts,
             connection_request,
             modals,
             dismissing: HashSet::new(),
-            bell_open: false,
-            bell_shown: Motion::settled(0.0),
             projects: HashMap::new(),
             machine_projects: HashMap::new(),
             gone: HashMap::new(),
@@ -1492,6 +1496,9 @@ impl Shell {
             ended_there: HashMap::new(),
             unlisted: std::collections::BTreeMap::new(),
             marked_there: HashSet::new(),
+            noticed: HashSet::new(),
+            active: window.is_window_active(),
+            muted: true,
             asked_there: HashMap::new(),
             kept_pages: HashMap::new(),
             reaches: HashMap::new(),
@@ -1756,7 +1763,7 @@ impl Shell {
     }
 
     /// A bell link for each other machine that runs sessions and is online, made once its key is
-    /// read: the bell holds what waits there too (#1280). One that goes off has its link ended, its
+    /// read: the window says what waits there too (#1280). One that goes off has its link ended, its
     /// notifications and its ended sessions taken out, and "Ended" says so once; it is followed
     /// again once it is back.
     fn follow_bells(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1840,7 +1847,7 @@ impl Shell {
                                 shell.key_failed = true;
                                 gpui_design_system::toast(
                                     gpui_design_system::Toast::failure(
-                                        "The bell cannot follow your other machines",
+                                        "What waits on your other machines cannot be followed",
                                     )
                                     .detail(why),
                                     cx,
@@ -2025,9 +2032,9 @@ impl Shell {
         }
     }
 
-    /// The bell's items of every machine: this one's as they are, another's keyed and tied to its
+    /// The notifications of every machine: this one's as they are, another's keyed and tied to its
     /// row by that machine's name (`n-3@server`, the session `a1@server`), with that machine.
-    fn bell_items(&self) -> Vec<(Option<&str>, BellItem)> {
+    pub fn bell_items(&self) -> Vec<(Option<&str>, BellItem)> {
         let mut items: Vec<(Option<&str>, BellItem)> = self
             .snapshot
             .bell
@@ -2588,7 +2595,7 @@ impl Shell {
         self.main
             .update(cx, |main, cx| main.set_settings(settings, cx));
         self.listen(cx);
-        // The bell's Do not disturb becomes the one of the machine now shown.
+        // What rings becomes what does on the machine now shown.
         self.actions.send(Command::NotificationSettingsRead);
     }
 
@@ -5199,8 +5206,6 @@ impl Shell {
                 if let Some(bot) = self.snapshot.bots.iter_mut().find(its) {
                     set(bot);
                     self.sync_bots(window, cx);
-                    // The bell's groups draw their bots' faces.
-                    self.ring(cx);
                 }
             }
             Update::BotReaction(reaction) => crate::bots::say_reaction(reaction, cx),
@@ -6678,11 +6683,10 @@ impl Shell {
                 }
             }
             Outcome::NotificationSettings { written, shown } => {
-                // The bell's Do not disturb is the machine shown's, whatever page is open: what
-                // another machine said fills its own Settings only.
+                // As the machine shown says it: what another one said fills its own Settings only.
                 if self.pages_shown() {
-                    self.bell
-                        .update(cx, |bell, cx| bell.set_settings(shown.as_ref().ok(), cx));
+                    self.muted = shown.as_ref().is_ok_and(|shown| shown.muted);
+                    self.tell_notices(cx);
                 }
                 let global = self.settings.read(cx).notifications().clone();
                 let project = self
@@ -7516,7 +7520,7 @@ impl Shell {
             self.read_settings();
         } else {
             self.ask_appearance(None);
-            // The bell's Do not disturb says what the daemon holds, on any page.
+            // Whether anything may ring now, on any page: a toast waits while nothing may.
             self.actions.send(Command::NotificationSettingsRead);
             // What the upgrade moved out of the vault is said once, on any page.
             self.actions.send(Command::FeatureKeys);
@@ -7978,8 +7982,13 @@ impl Shell {
         let now = now_ms();
         let this = cx.entity().downgrade();
         // A hidden project keeps its rows and its sessions' (a notification still opens its
-        // session): it is only not put in the sidebar, whose list folds its row away.
-        let hidden = self.hidden.clone();
+        // session): it is only not put in the sidebar, whose list folds its row away. One where
+        // something waits for the user is there until it is answered: nothing else would say it.
+        let waits = snapshot.projects_that_need_the_user();
+        let hidden: Vec<String> = (self.hidden.iter())
+            .filter(|name| !waits.contains(*name))
+            .cloned()
+            .collect();
         let mut projects = HashMap::new();
         let mut sessions = HashMap::new();
         let mut project_nodes = Vec::new();
@@ -8182,7 +8191,7 @@ impl Shell {
         self.sections = sections;
         // The ended sessions leave their places for one folded group below every project.
         let mut ended = snapshot.ended_sessions();
-        ended.retain(|session| !hidden.contains(&session.project));
+        ended.retain(|session| !self.hidden.contains(&session.project));
         let mut marks = Vec::new();
         let rows = self.session_rows(
             ended.iter().copied(),
@@ -8208,7 +8217,7 @@ impl Shell {
         self.say_unlisted(cx);
         // What an agent launched has no row of the sidebar (#1537), nor a routine's run (#1893),
         // but a row all the same, never drawn: its state, for its page opened from its launcher's
-        // panel, the Routines tab, a link or the bell.
+        // panel, the Routines tab, a link or a notification.
         let launched: Vec<&crate::model::Session> = snapshot
             .sessions
             .iter()
@@ -8420,8 +8429,7 @@ impl Shell {
     }
 
     /// A ticket or a pull request an agent changed: its session's row is marked, unless the
-    /// session is the one open, where it is in sight. The bell's item is the daemon's own
-    /// notification, which comes with its event.
+    /// session is the one open, where it is in sight.
     fn forged(&mut self, forged: Forged, cx: &mut Context<Self>) {
         let session = self.snapshot.root_of(&forged.agent);
         if self.selected == Some(Selection::Session(session.clone())) {
@@ -8542,6 +8550,14 @@ impl Shell {
             self.presence.unshown(rang.id, rang.machine);
             return;
         }
+        // Its row, which the window reads, is said by a toast that stays.
+        if crate::model::said_by_a_toast(&rang.kind, rang.session.as_deref())
+            && (rang.machine.as_ref()).is_none_or(|machine| self.bells.contains_key(machine))
+        {
+            self.muted = false;
+            self.tell_notices(cx);
+            return;
+        }
         let machine = rang.machine.clone();
         let key = toast_of(rang.id, machine.as_deref());
         // Its session is a bot's own: its click opens the bot's page, a bot's message even before
@@ -8617,13 +8633,23 @@ impl Shell {
         }
         if let Some(session) = rang.session {
             let shell = cx.entity().downgrade();
+            // A routine's run is read on its result page, not in the conversation.
+            let routine = (rang.kind == "routine" && machine.is_none())
+                .then(|| self.snapshot.session(&session))
+                .flatten()
+                .map(|found| (found.project.clone(), session.clone(), rang.title));
             let opens = match bot {
                 Some(bot) => Selection::Bot(bot),
                 None => Selection::Session(session),
             };
             toast = toast.on_open(move |window, cx| {
                 shell
-                    .update(cx, |shell, cx| shell.open(opens.clone(), window, cx))
+                    .update(cx, |shell, cx| match &routine {
+                        Some((project, session, name)) => {
+                            shell.open_routine_notified(project, session, name, window, cx)
+                        }
+                        None => shell.open(opens.clone(), window, cx),
+                    })
                     .ok();
             });
         }
@@ -8638,7 +8664,7 @@ impl Shell {
         }
         gpui_design_system::toast(
             gpui_design_system::Toast::failure("It was not answered").detail(format!(
-                "{} cannot be reached yet: the bell still holds it.",
+                "{} cannot be reached yet: it still waits there.",
                 machine.unwrap_or_default()
             )),
             cx,
@@ -8670,9 +8696,8 @@ impl Shell {
         }
     }
 
-    /// Brings the bell and the sessions' marks up to the notification centre the daemon keeps
-    /// and what the agents changed: each item says why it is there, a short excerpt, and its
-    /// session, which the panel groups them by.
+    /// Brings the sessions' and the bots' marks up to the notification centre the daemon keeps and
+    /// what the agents changed.
     fn ring(&mut self, cx: &mut Context<Self>) {
         for (id, row) in &self.sessions {
             let said = self.news.get(id).map(String::as_str);
@@ -8691,45 +8716,24 @@ impl Shell {
                 gpui_design_system::toast::withdraw(&toast_of(item.id, machine), cx);
             }
         }
-        // What waits on another machine says which (#1280).
-        let snapshot = &self.snapshot;
-        let rows: Vec<BellRow> = self
-            .bell_items()
-            .into_iter()
-            .map(|(machine, item)| {
-                let found = item.session.as_deref().and_then(|id| match machine {
-                    None => snapshot.session(id),
-                    Some(_) => snapshot.elsewhere(id),
-                });
-                // A bot's question is grouped under the bot: its avatar and its name.
-                let bot = item
-                    .session
-                    .as_deref()
-                    .and_then(|id| snapshot.bot_of_session(machine, id))
-                    .cloned();
-                let mut title = found
-                    .map(|s| match &s.started_by {
-                        Some(by) => format!("{} · started by {by}", s.title),
-                        None => s.title.clone(),
-                    })
-                    .or_else(|| bot.as_ref().map(|bot| bot.name.clone()))
-                    .unwrap_or_else(|| "Flottille".to_owned());
-                if let Some(machine) = machine
-                    && bot.is_none()
-                {
-                    title = format!("{title} · on {machine}");
-                }
-                BellRow {
-                    project: found.map(|s| s.project.clone()).unwrap_or_default(),
-                    item,
-                    title,
-                    bot,
-                }
-            })
-            .collect();
-        // Each bot needs the user while one of its questions or held requests waits for them,
-        // every machine's bell read: its row and its header say it, its face asks.
-        let questions = questions_of(&rows);
+        self.tell_notices(cx);
+        // Each bot needs the user while one of its questions or held requests waits for them, on
+        // every machine: its row and its header say it, its face asks.
+        let mut questions: HashMap<String, usize> = HashMap::new();
+        let mut waiting = 0;
+        for (machine, item) in self.bell_items() {
+            if !flottille_core::notification::NEEDS_YOU.contains(&item.kind.as_str())
+                || item.resolved
+            {
+                continue;
+            }
+            waiting += 1;
+            if let Some(bot) = (item.session.as_deref())
+                .and_then(|session| self.snapshot.bot_of_session(machine, session))
+            {
+                *questions.entry(bot.id.clone()).or_default() += 1;
+            }
+        }
         if let Some(page) = self.session_page.clone() {
             let waiting = questions.get(page.read(cx).id()).is_some_and(|n| *n > 0);
             page.update(cx, |page, cx| page.set_bot_waiting(waiting, cx));
@@ -8737,29 +8741,83 @@ impl Shell {
         self.bots_section
             .update(cx, |section, cx| section.set_questions(questions, cx));
         self.offer_bots(cx);
-        let counts = self
-            .bells
-            .values()
-            .filter_map(|bell| bell.read.as_ref())
-            .fold(snapshot.unread, |(needs, new), read| {
-                (needs + read.unread.0, new + read.unread.1)
-            });
-        if self.top.read(cx).counts() != counts {
-            self.top.update(cx, |top, cx| top.set_counts(counts, cx));
-        }
-        // A bot's picture read or changed redraws the avatar its group heads with.
-        let pictures = self.bot_pictures.clone();
-        let pictured = !crate::bots::same_pictures(&self.bell.read(cx).pictures, &pictures);
-        if self.bell.read(cx).rows != rows || pictured {
-            self.bell
-                .update(cx, |bell, cx| bell.set(rows, counts, pictures, cx));
-        } else if self.bell.read(cx).counts != counts {
-            self.bell.update(cx, |bell, cx| bell.set_counts(counts, cx));
+        if self.top.read(cx).waiting() != waiting {
+            self.top.update(cx, |top, cx| top.set_waiting(waiting, cx));
         }
         // What arrives in the session that is open stays unread: the window may be open with
-        // nobody looking. Opening the session, its row or "Mark all read" reads it.
+        // nobody looking. Opening the session reads it.
         // What waits for the user changes the bots' status.
         self.mark_bots(cx);
+    }
+
+    /// Says in a toast each notification nothing else in the window says (#2625): an outside
+    /// service's incident, a forge's limit, a message dropped, what the daemon says of a run's agent
+    /// folders, a failure of no session. The toast stays until the user dismisses it or it is over;
+    /// said, it is read. It waits until the user is in the window and what rings may ring, and what
+    /// is older than a read row is kept is no longer said.
+    fn tell_notices(&mut self, cx: &mut Context<Self>) {
+        let notices: Vec<(Option<String>, BellItem)> = (self.bell_items().into_iter())
+            .filter(|(_, item)| crate::model::said_by_a_toast(&item.kind, item.session.as_deref()))
+            .map(|(machine, item)| (machine.map(str::to_owned), item))
+            .collect();
+        let now = now_ms();
+        for (machine, item) in notices {
+            // An incident is one, on however many machines that read it.
+            let key = match &item.link {
+                Some(link) => format!("notice-{link}"),
+                None => format!("notice-{}", item.key),
+            };
+            let told = (machine.clone(), item.id);
+            if item.read {
+                // A limit back within the hour is unread again, and said again.
+                self.noticed.remove(&told);
+                if item.resolved {
+                    gpui_design_system::toast::withdraw(&key, cx);
+                }
+                continue;
+            }
+            if !self.active
+                || self.muted
+                || now.saturating_sub(item.at) > flottille_core::notification::READ_KEPT_MS
+                || !self.noticed.insert(told)
+            {
+                continue;
+            }
+            let title = match machine.as_deref().filter(|_| item.link.is_none()) {
+                Some(machine) => format!("{} · {machine}", item.label),
+                None => item.label.clone(),
+            };
+            let mut toast = Toast::failure(title).keyed(key);
+            if !item.detail.is_empty() {
+                toast = toast.detail(item.detail.clone());
+            }
+            let shell = cx.entity().downgrade();
+            if let Some(link) = item.link.clone() {
+                toast = toast.action("Open its page", move |_, cx| {
+                    shell.update(cx, |shell, _| shell.open_link(&link)).ok();
+                });
+            } else if let Some(session) = item.session.clone() {
+                let bot = (self.snapshot).bot_of_session(machine.as_deref(), &session);
+                let opens = match bot {
+                    Some(bot) => Selection::Bot(bot.id.clone()),
+                    None => Selection::Session(session),
+                };
+                toast = toast.on_open(move |window, cx| {
+                    shell
+                        .update(cx, |shell, cx| shell.open(opens.clone(), window, cx))
+                        .ok();
+                });
+            }
+            gpui_design_system::toast(toast, cx);
+            let ids = vec![item.id];
+            match machine {
+                Some(machine) => self.read_there(&machine, Reading::Ids(ids.clone()), ids),
+                None => {
+                    self.marked.insert(item.id);
+                    self.perform_here(Command::ReadNotifications(Reading::Ids(ids)));
+                }
+            }
+        }
     }
 
     /// The session a bot's conversation is told by, on whichever machine it runs.
@@ -8808,47 +8866,6 @@ impl Shell {
             self.perform_here(Command::ReadNotifications(Reading::Session(
                 session.to_owned(),
             )));
-        }
-    }
-
-    /// The bell's Do not disturb: turned on for the choice `how` of
-    /// `notification_settings::HOW_LONG`, or off.
-    pub fn set_do_not_disturb(&mut self, on: bool, how: usize) {
-        self.actions.send(Command::NotificationSettingsSet {
-            params: crate::notification_settings::dnd_patch(on, how, now_ms()),
-        });
-    }
-
-    /// "Mark all read" in the bell's panel.
-    pub fn read_all(&mut self) {
-        let unread: Vec<u64> = self
-            .snapshot
-            .bell
-            .iter()
-            .filter(|item| !item.read)
-            .map(|item| item.id)
-            .collect();
-        if !unread.is_empty() {
-            self.marked.extend(unread);
-            self.perform_here(Command::ReadNotifications(Reading::All));
-        }
-        let mut there: Vec<(String, u64)> = self
-            .bell_items()
-            .into_iter()
-            .filter_map(|(machine, item)| Some((machine?.to_owned(), item)))
-            .filter(|(_, item)| !item.read)
-            .map(|(machine, item)| (machine, item.id))
-            .collect();
-        there.sort();
-        let mut asked: Vec<String> = there.iter().map(|(machine, _)| machine.clone()).collect();
-        asked.dedup();
-        for machine in asked {
-            let ids = there
-                .iter()
-                .filter(|(of, _)| *of == machine)
-                .map(|(_, id)| *id)
-                .collect();
-            self.read_there(&machine, Reading::All, ids);
         }
     }
 
@@ -9451,7 +9468,7 @@ impl Shell {
 
     /// Opens the result of the run a routine's notification is about, in place of its session's
     /// page: the notification is read, as opening the session would read it.
-    fn open_routine_notified(
+    pub fn open_routine_notified(
         &mut self,
         project: &str,
         session: &str,
@@ -10206,152 +10223,6 @@ impl Shell {
         }
     }
 
-    pub fn toggle_bell(&mut self, cx: &mut Context<Self>) {
-        self.set_bell(!self.bell_open, cx);
-    }
-
-    fn set_bell(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.bell_open != open {
-            self.bell_open = open;
-            let now = cx.background_executor().now();
-            let duration = if open { ENTER } else { HOVER };
-            self.bell_shown.animate(
-                if open { 1.0 } else { 0.0 },
-                duration,
-                now,
-                cx.reduce_motion(),
-            );
-            if open {
-                self.bell.update(cx, |bell, cx| bell.show(true, cx));
-            } else {
-                // The marks stay while the list fades out.
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(HOVER + Duration::from_millis(20))
-                        .await;
-                    this.update(cx, |this, cx| {
-                        if !this.bell_open {
-                            this.bell.update(cx, |bell, cx| bell.show(false, cx));
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
-            }
-            cx.notify();
-        }
-    }
-
-    /// What the bell's items say of their sessions, in order: the session's title, and who
-    /// started it when an agent did.
-    pub fn bell_sessions(&self, cx: &App) -> Vec<String> {
-        self.bell
-            .read(cx)
-            .rows
-            .iter()
-            .map(|row| row.title.clone())
-            .collect()
-    }
-
-    /// The list the bell opens.
-    pub fn bell_list(&self) -> &Entity<BellList> {
-        &self.bell
-    }
-
-    pub fn bell_open(&self) -> bool {
-        self.bell_open
-    }
-
-    /// Opens what a bell item is about: its session, which marks its notifications read; one
-    /// that is no session's is marked read by itself, an incident's page opening with the
-    /// system's handler.
-    pub fn choose(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((machine, item)) = self
-            .bell_items()
-            .into_iter()
-            .find(|(_, item)| item.key == key)
-            .map(|(machine, item)| (machine.map(str::to_owned), item))
-        else {
-            return;
-        };
-        // An outside service's incident opens its page with the system's handler; the row is
-        // read below, as any row of no session.
-        if let Some(link) = &item.link {
-            self.open_link(link);
-        }
-        // A bot's question opens the bot's page, its conversation, where its card is.
-        if let Some(bot) = item
-            .session
-            .as_deref()
-            .and_then(|session| self.snapshot.bot_of_session(machine.as_deref(), session))
-        {
-            let id = bot.id.clone();
-            self.open(Selection::Bot(id), window, cx);
-            return;
-        }
-        // Another machine's: its session opens on that machine's page, which reads it there.
-        if let Some(machine) = machine {
-            match item.session {
-                Some(session) if self.snapshot.elsewhere(&session).is_some() => {
-                    self.open(Selection::Session(session), window, cx)
-                }
-                _ if !item.read && !self.marked_there.contains(&(machine.clone(), item.id)) => {
-                    self.read_there(&machine, Reading::Ids(vec![item.id]), vec![item.id])
-                }
-                _ => {}
-            }
-            return;
-        }
-        let project = item
-            .session
-            .as_deref()
-            .and_then(|id| self.snapshot.session(id))
-            .map(|s| s.project.clone());
-        match (item.session, project) {
-            // A routine's run is read on its result page, not in the conversation.
-            (Some(session), Some(project)) if item.kind == "routine" => {
-                self.open_routine_notified(&project, &session, &item.label, window, cx)
-            }
-            (Some(session), Some(_)) => self.open(Selection::Session(session), window, cx),
-            _ if !item.read && self.marked.insert(item.id) => {
-                self.perform_here(Command::ReadNotifications(Reading::Ids(vec![item.id])))
-            }
-            _ => {}
-        }
-    }
-
-    /// A bot's line of messages in the bell: its page opens, its notifications read, at the oldest
-    /// message the user had not read (#2109).
-    pub fn choose_told(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let items = self.bell_items();
-        let Some((machine, _)) = items
-            .iter()
-            .find(|(_, item)| item.session.as_deref() == Some(session))
-        else {
-            return;
-        };
-        let Some(bot) = self
-            .snapshot
-            .bot_of_session(*machine, session)
-            .map(|bot| bot.id.clone())
-        else {
-            return;
-        };
-        let oldest = items
-            .iter()
-            .filter(|(_, item)| {
-                item.session.as_deref() == Some(session) && item.kind == "told" && !item.read
-            })
-            .min_by_key(|(_, item)| (item.at, item.id))
-            .and_then(|(_, item)| item.event);
-        self.open(Selection::Bot(bot), window, cx);
-        if let Some(seq) = oldest
-            && let Some(page) = self.session_page.clone()
-        {
-            page.update(cx, |page, cx| page.show_event(seq, cx));
-        }
-    }
-
     pub fn open_tree(&mut self, cx: &mut Context<Self>) {
         self.left.update(cx, |drawer, cx| drawer.open(cx));
     }
@@ -10387,7 +10258,7 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         crate::timings::built::<Self>(cx);
         let _frame = crate::timings::frame("shell", cx);
@@ -10404,14 +10275,6 @@ impl Render for Shell {
         let (judge_notice, compaction_notice) =
             (judge_notice.is_some(), compaction_notice.is_some());
         let p = palette(cx);
-        let now = cx.background_executor().now();
-        if self.bell_shown.is_running(now) {
-            window.request_animation_frame();
-        } else {
-            self.bell_shown.settle(now);
-        }
-        let bell_in = self.bell_shown.value(now);
-        let bell_drawn = self.bell_open || bell_in > 0.0;
         let side = match self.layout {
             Layout::Wide => Some(SIDEBAR),
             Layout::Medium => Some(SIDEBAR_MEDIUM),
@@ -10436,22 +10299,6 @@ impl Render for Shell {
             })
             .child(div().flex_1().min_w_0().h_full().child(self.main.clone()))
             .when(side.is_none(), |d| d.child(self.left.clone()));
-        let shell = cx.entity().downgrade();
-        if self.bell_open {
-            let shell = shell.clone();
-            open_overlay(
-                "bell-scrim".into(),
-                // A key reaches this while the shell handles it: the update waits.
-                move |_, cx| {
-                    let shell = shell.clone();
-                    cx.defer(move |cx| {
-                        shell.update(cx, |this, cx| this.set_bell(false, cx)).ok();
-                    });
-                },
-                window,
-                cx,
-            );
-        }
         div()
             .id("shell")
             .track_focus(&self.focus)
@@ -10561,37 +10408,18 @@ impl Render for Shell {
             .when_some(notices[1].clone(), |d, text| {
                 d.child(self.notice_card(false, compaction_notice, text, cx))
             })
-            .when(bell_drawn, |d| {
-                let scrim = div()
-                    .id("bell-scrim")
-                    .absolute()
-                    .inset_0()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_bell(cx)));
-                d.when(self.bell_open, |d| {
-                    d.child(dismiss_on_navigate(scrim, move |_, cx| {
-                        shell.update(cx, |this, cx| this.set_bell(false, cx)).ok();
-                    }))
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(40. + RISE * (1.0 - bell_in)))
-                        .right(px(12.))
-                        .opacity(bell_in)
-                        .child(self.bell.clone()),
-                )
-            })
             .child(self.modals.clone())
             .child(self.toasts.clone())
     }
 }
 
-/// The top bar: the mark, the update's button while there is something to say of it, search, and
-/// the bell with the count of what waits for the user.
+/// The top bar: the mark, the update's button while there is something to say of it, search, the
+/// services and the settings; while the sidebar is a drawer, the button that opens it, with the
+/// count of what waits for the user, which its rows say.
 pub struct TopBar {
     shell: WeakEntity<Shell>,
-    /// The unread notifications: those that need the user, and the others.
-    counts: (usize, usize),
+    /// How many requests, questions and vault entries wait for the user's answer.
+    waiting: usize,
     online: bool,
     /// While offline: the daemon migrates its store, and the bar says so.
     updating: bool,
@@ -10608,7 +10436,7 @@ impl TopBar {
         Self {
             shell,
             update,
-            counts: (0, 0),
+            waiting: 0,
             online: true,
             updating: false,
             finishing: false,
@@ -10616,14 +10444,9 @@ impl TopBar {
         }
     }
 
-    /// How many notifications are unread.
-    pub fn count(&self) -> usize {
-        self.counts.0 + self.counts.1
-    }
-
-    /// The unread ones that need the user, and the others.
-    pub fn counts(&self) -> (usize, usize) {
-        self.counts
+    /// How many requests, questions and vault entries wait for the user's answer.
+    pub fn waiting(&self) -> usize {
+        self.waiting
     }
 
     pub fn online(&self) -> bool {
@@ -10640,9 +10463,9 @@ impl TopBar {
         self.finishing
     }
 
-    fn set_counts(&mut self, counts: (usize, usize), cx: &mut Context<Self>) {
-        if self.counts != counts {
-            self.counts = counts;
+    fn set_waiting(&mut self, waiting: usize, cx: &mut Context<Self>) {
+        if self.waiting != waiting {
+            self.waiting = waiting;
             cx.notify();
         }
     }
@@ -10697,22 +10520,19 @@ fn restart_flottille(program: std::io::Result<std::path::PathBuf>) {
 impl Render for TopBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let shell = self.shell.clone();
         let search_shell = self.shell.clone();
         let menu_shell = self.shell.clone();
         let settings_shell = self.shell.clone();
         let services_shell = self.shell.clone();
-        let mut bell = Button::icon(
-            "bell",
-            Icon::Bell,
-            counts_said(self.counts, "Notifications"),
-        )
-        .on_click(move |_, _, cx| {
-            shell.update(cx, |shell, cx| shell.toggle_bell(cx)).ok();
-        });
-        if self.count() > 0 {
-            bell = bell.badge(Badge::count(self.count()));
-        }
+        let tree = match self.waiting {
+            0 => Button::icon("open-tree", Icon::Menu, "Projects"),
+            waiting => Button::icon(
+                "open-tree",
+                Icon::Menu,
+                format!("Projects · {waiting} need you"),
+            )
+            .badge(Badge::count(waiting)),
+        };
         div()
             .flex_none()
             .h(px(40.))
@@ -10725,11 +10545,9 @@ impl Render for TopBar {
             .border_b_1()
             .border_color(p.line)
             .when(self.menu, |d| {
-                d.child(Button::icon("open-tree", Icon::Menu, "Projects").on_click(
-                    move |_, _, cx| {
-                        menu_shell.update(cx, |shell, cx| shell.open_tree(cx)).ok();
-                    },
-                ))
+                d.child(tree.on_click(move |_, _, cx| {
+                    menu_shell.update(cx, |shell, cx| shell.open_tree(cx)).ok();
+                }))
             })
             .child(
                 div()
@@ -10820,722 +10638,6 @@ impl Render for TopBar {
                     },
                 ),
             )
-            .child(bell)
-    }
-}
-
-/// A notification with the session it belongs to, as the panel groups them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BellRow {
-    pub item: BellItem,
-    /// The session's title, and who started it when an agent did; `Flottille` for what is no
-    /// session's.
-    pub title: String,
-    pub project: String,
-    /// The bot whose question it is: its group heads with the bot's avatar.
-    pub bot: Option<crate::model::Bot>,
-}
-
-/// The unread counts said apart: `2 need you · 5 new`; the fallback when nothing is unread.
-fn counts_said((needs, new): (usize, usize), none: &str) -> String {
-    match (needs, new) {
-        (0, 0) => none.to_owned(),
-        (needs, 0) => format!("{needs} need you"),
-        (0, new) => format!("{new} new"),
-        (needs, new) => format!("{needs} need you · {new} new"),
-    }
-}
-
-/// How many requests of each bot wait for the user, by the bot's id.
-fn questions_of(rows: &[BellRow]) -> HashMap<String, usize> {
-    let mut questions: HashMap<String, usize> = HashMap::new();
-    for row in rows {
-        if let Some(bot) = &row.bot
-            && flottille_core::notification::NEEDS_YOU.contains(&row.item.kind.as_str())
-            && !row.item.resolved
-        {
-            *questions.entry(bot.id.clone()).or_default() += 1;
-        }
-    }
-    questions
-}
-
-/// What the panel's list draws: a session's heading, one notification under it, or a bot's
-/// messages as one line.
-#[derive(Clone, Debug, PartialEq)]
-enum Entry {
-    Group {
-        session: Option<String>,
-        title: String,
-        project: String,
-        unread: usize,
-        bot: Option<crate::model::Bot>,
-        /// Read through: it counts against the few read groups shown first.
-        read: bool,
-    },
-    Row(BellRow),
-    /// A bot's messages (`told`), one line for all (#2109): its newest's words and time, how many
-    /// wait, and where a click opens its conversation.
-    Told(Told),
-}
-
-/// A bot's messages as the panel's one line of them.
-#[derive(Clone, Debug, PartialEq)]
-struct Told {
-    /// The bot's session, as its rows name it.
-    session: String,
-    /// The unread ones, or all of them once read.
-    count: usize,
-    read: bool,
-    /// The newest one.
-    newest: BellItem,
-}
-
-impl Told {
-    /// As [`bell_rank`]: a message tells, it waits for no answer.
-    fn rank(&self) -> u8 {
-        match self.read {
-            true => READ_RANK,
-            false => 1,
-        }
-    }
-}
-
-/// The read groups the panel shows before "Show earlier".
-const READ_GROUPS: usize = 3;
-/// The lines the panel draws before "Show earlier", and the more each click on it draws: what
-/// fits and a little more, never the whole centre at once.
-const BELL_PAGE: usize = 30;
-
-/// Where a notification stands in the panel: what still waits for the user's answer first, read
-/// or not (#2217), then what is unread, then the rest.
-fn bell_rank(item: &BellItem) -> u8 {
-    match (item.pends(), item.read) {
-        (true, _) => 0,
-        (_, false) => 1,
-        _ => READ_RANK,
-    }
-}
-const READ_RANK: u8 = 2;
-
-/// The panel's order: the sessions with something that waits for the user first, then those with
-/// something unread, the one that heard last on top; under each, its notifications in the same
-/// order (`bell_rank`), the newest first; a bot's messages one line among them.
-fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
-    let mut groups: Vec<(Option<String>, Vec<&BellRow>)> = Vec::new();
-    for row in rows {
-        match groups
-            .iter_mut()
-            .find(|(session, _)| *session == row.item.session)
-        {
-            Some((_, found)) => found.push(row),
-            None => groups.push((row.item.session.clone(), vec![row])),
-        }
-    }
-    let rank_of = |rows: &[&BellRow]| {
-        rows.iter()
-            .map(|row| bell_rank(&row.item))
-            .min()
-            .unwrap_or(READ_RANK)
-    };
-    groups.sort_by_key(|(_, rows)| {
-        let rank = rank_of(rows);
-        let newest = rows
-            .iter()
-            .filter(|row| bell_rank(&row.item) == rank)
-            .map(|row| row.item.at)
-            .max();
-        (rank, std::cmp::Reverse(newest))
-    });
-    let mut entries = Vec::new();
-    for (session, mut rows) in groups {
-        let rank = rank_of(&rows);
-        rows.sort_by_key(|row| {
-            (
-                bell_rank(&row.item),
-                std::cmp::Reverse((row.item.at, row.item.id)),
-            )
-        });
-        let first = rows[0];
-        let unread = rows.iter().filter(|row| !row.item.read).count();
-        entries.push((
-            format!("bell-group-{}", session.as_deref().unwrap_or("flottille")),
-            Entry::Group {
-                session: session.clone(),
-                title: first.title.clone(),
-                project: first.project.clone(),
-                unread,
-                bot: first.bot.clone(),
-                read: rank == READ_RANK,
-            },
-        ));
-        let (told, rest): (Vec<&BellRow>, Vec<&BellRow>) = rows
-            .into_iter()
-            .partition(|row| row.item.kind == "told" && row.bot.is_some());
-        let newest = told.iter().max_by_key(|row| (row.item.at, row.item.id));
-        let told = match (newest, session) {
-            (Some(newest), Some(session)) => {
-                let waiting = told.iter().filter(|row| !row.item.read).count();
-                Some(Told {
-                    count: match waiting {
-                        0 => told.len(),
-                        waiting => waiting,
-                    },
-                    read: waiting == 0,
-                    newest: newest.item.clone(),
-                    session,
-                })
-            }
-            _ => None,
-        };
-        // Its place among the others: by whether it waits, then by its newest's time.
-        let mut placed = told.is_none();
-        for row in rest {
-            if let Some(told) = told.as_ref().filter(|told| {
-                !placed
-                    && (told.rank(), std::cmp::Reverse(told.newest.at))
-                        <= (bell_rank(&row.item), std::cmp::Reverse(row.item.at))
-            }) {
-                entries.push((told_key(&told.session), Entry::Told(told.clone())));
-                placed = true;
-            }
-            entries.push((row.item.key.clone(), Entry::Row(row.clone())));
-        }
-        if let (Some(told), false) = (told, placed) {
-            entries.push((told_key(&told.session), Entry::Told(told)));
-        }
-    }
-    entries
-}
-
-/// The key of a bot's line of messages in the panel.
-fn told_key(session: &str) -> String {
-    format!("bell-told-{session}")
-}
-
-/// What the panel draws of `entries`: every group that waits, then the first few read ones, at
-/// most a page of lines; each click on "Show earlier" (`earlier` of them) a page more and every
-/// read group. Whether some are left for it.
-fn shown(entries: &[(String, Entry)], earlier: usize) -> (Vec<(String, Entry)>, bool) {
-    let room = BELL_PAGE * (earlier + 1);
-    let mut read_groups = 0;
-    let mut out = Vec::new();
-    for (key, entry) in entries {
-        if let Entry::Group { read: true, .. } = entry {
-            read_groups += 1;
-            if earlier == 0 && read_groups > READ_GROUPS {
-                return (out, true);
-            }
-        }
-        if out.len() == room {
-            return (out, true);
-        }
-        out.push((key.clone(), entry.clone()));
-    }
-    (out, false)
-}
-
-/// What a bot's line says, under the heading its name and face give: `3 messages`.
-fn told_label(told: &Told) -> String {
-    match told.count {
-        1 => "1 message".to_owned(),
-        count => format!("{count} messages"),
-    }
-}
-
-/// The element id of a session's heading in the panel, and of its title.
-pub fn bell_group_id(session: &str) -> ElementId {
-    ElementId::Name(format!("bell-group-{session}").into())
-}
-
-pub fn bell_group_title_id(session: &str) -> ElementId {
-    ElementId::Name(format!("bell-group-{session}-title").into())
-}
-
-/// The element id of a notification's line under its title, which is its excerpt.
-pub fn bell_line_id(key: &str) -> ElementId {
-    ElementId::Name(format!("bell-{key}-line").into())
-}
-
-/// The panel the bell opens: the notification centre the daemon keeps, grouped by session, the
-/// unread first, each with its time. Each line is one line cut with an ellipsis. It draws nothing
-/// while it is closed, so that a closed panel asks for no frame.
-pub struct BellList {
-    shell: WeakEntity<Shell>,
-    rows: Vec<BellRow>,
-    /// The panel's lines in order, made once for each change of the rows, not at each frame.
-    entries: Vec<(String, Entry)>,
-    /// How many times "Show earlier" was clicked since the panel opened.
-    earlier: usize,
-    counts: (usize, usize),
-    /// The bots' pictures, for the avatar that heads a bot's group.
-    pictures: std::collections::HashMap<String, Arc<gpui_kit::Image>>,
-    list: Listing<Entry>,
-    open: bool,
-    /// What the daemon says of what rings, for the panel's Do not disturb.
-    settings: Option<crate::notification_settings::Shown>,
-    /// How long Do not disturb lasts when the panel turns it on: the choice of `HOW_LONG`.
-    how_long: usize,
-}
-
-impl BellList {
-    fn new(shell: WeakEntity<Shell>) -> Self {
-        Self {
-            shell,
-            rows: Vec::new(),
-            entries: Vec::new(),
-            earlier: 0,
-            counts: (0, 0),
-            pictures: Default::default(),
-            list: Listing::default(),
-            open: false,
-            settings: None,
-            how_long: 0,
-        }
-    }
-
-    /// What the daemon says of what rings: the panel's Do not disturb follows it.
-    fn set_settings(
-        &mut self,
-        settings: Option<&crate::notification_settings::Shown>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(settings) = settings
-            && self.settings.as_ref() != Some(settings)
-        {
-            self.settings = Some(settings.clone());
-            cx.notify();
-        }
-    }
-
-    /// Whether Do not disturb holds, as the daemon last said it.
-    pub fn do_not_disturb(&self) -> Option<bool> {
-        self.settings.as_ref().map(|settings| settings.dnd_on)
-    }
-
-    fn set(
-        &mut self,
-        rows: Vec<BellRow>,
-        counts: (usize, usize),
-        pictures: std::collections::HashMap<String, Arc<gpui_kit::Image>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.entries = grouped(&rows);
-        self.rows = rows;
-        self.counts = counts;
-        self.pictures = pictures;
-        cx.notify();
-    }
-
-    fn set_counts(&mut self, counts: (usize, usize), cx: &mut Context<Self>) {
-        self.counts = counts;
-        cx.notify();
-    }
-
-    fn show(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.open = open;
-        // Opened again, it shows what waits and the latest again.
-        if !open {
-            self.earlier = 0;
-        }
-        cx.notify();
-    }
-
-    /// "Show earlier": a page more, and every read group.
-    pub fn show_earlier(&mut self, cx: &mut Context<Self>) {
-        self.earlier += 1;
-        cx.notify();
-    }
-
-    /// The words of each notification, in the order they were kept: why it is there, its
-    /// excerpt, its session.
-    pub fn said(&self) -> Vec<(String, String, String)> {
-        self.rows
-            .iter()
-            .map(|row| {
-                (
-                    label_of(&row.item),
-                    row.item.detail.clone(),
-                    row.title.clone(),
-                )
-            })
-            .collect()
-    }
-
-    /// What needs the user and what is new, every machine's.
-    pub fn counts(&self) -> (usize, usize) {
-        self.counts
-    }
-
-    /// The panel's order, as far as it draws it: each session's key, then the keys of its
-    /// notifications (a bot's messages, `bell-told-<session>`).
-    pub fn order(&self) -> Vec<String> {
-        shown(&self.entries, self.earlier)
-            .0
-            .into_iter()
-            .map(|(key, _)| key)
-            .collect()
-    }
-}
-
-/// Why a notification is there: once what it waited for was answered, it says so rather than
-/// that it still waits.
-fn label_of(item: &BellItem) -> String {
-    if !item.resolved {
-        return item.label.clone();
-    }
-    match item.kind.as_str() {
-        "request" => match item.label.strip_suffix(" waits for you") {
-            Some(request) => format!("{request} answered"),
-            None => "Request answered".to_owned(),
-        },
-        "question" => "Question answered".to_owned(),
-        "vault" => "Vault entry answered".to_owned(),
-        "paused" => "The session wakes again".to_owned(),
-        "incident" => match item.label.strip_suffix(" reports an incident") {
-            Some(service) => format!("{service}'s incident is resolved"),
-            None => "Incident resolved".to_owned(),
-        },
-        "limit" => "GitHub's limit is over".to_owned(),
-        "usage_limit" => match item.label.split_once(" is reached") {
-            Some((limit, _)) => format!("{limit} is over"),
-            None => "The usage limit is over".to_owned(),
-        },
-        _ => item.label.clone(),
-    }
-}
-
-/// How a kind of notification is drawn in front of its title.
-fn glyph_of(kind: &str) -> gpui_design_system::Icon {
-    match kind {
-        "request" | "question" | "vault" => Icon::Bell,
-        "ticket" => glyphs::TICKET,
-        "pull_request" => glyphs::PULL_REQUEST,
-        // A failure is told, never confused with a request that waits.
-        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" | "usage_limit" => {
-            Icon::Warning
-        }
-        _ => Icon::Text,
-    }
-}
-
-impl Render for BellList {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let at = cx.background_executor().now();
-        let (entries, more) = shown(&self.entries, self.earlier);
-        self.list.sync(entries, at, cx.reduce_motion());
-        let questions = questions_of(&self.rows);
-        let now = now_ms();
-        let list = div()
-            .id("bell-list")
-            .occlude()
-            .w(px(360.))
-            .max_h(px(480.))
-            .overflow_y_scroll()
-            .p(space::SM)
-            .rounded(px(12.))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.line2)
-            .flex()
-            .flex_col();
-        let shell = self.shell.clone();
-        let list = dismiss_on_navigate(list, move |_, cx| {
-            shell.update(cx, |shell, cx| shell.set_bell(false, cx)).ok();
-        });
-        let header_shell = self.shell.clone();
-        let header = div()
-            .flex_none()
-            .px(space::SM)
-            .pb(space::SM)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .id("bell-counts")
-                    .reads(counts_said(self.counts, "Nothing unread"))
-                    .text_size(px(12.5))
-                    .text_color(p.mute)
-                    .child(counts_said(self.counts, "Nothing unread"))
-                    .test_support(),
-            )
-            .child(
-                Button::quiet("bell-mark-all", "Mark all read")
-                    .disabled(self.counts == (0, 0))
-                    .on_click(move |_, _, cx| {
-                        header_shell.update(cx, |shell, _| shell.read_all()).ok();
-                    }),
-            );
-        let rows: Vec<AnyElement> =
-            self.list
-                .rows()
-                .map(|row| {
-                    let content = match row.value {
-                        Entry::Group {
-                            session,
-                            title,
-                            project,
-                            unread,
-                            bot,
-                            ..
-                        } => {
-                            let key = session.as_deref().unwrap_or("flottille");
-                            let faded = fade(
-                                ElementId::Name(format!("bell-group-{key}-unread").into()),
-                                *unread > 0,
-                                HOVER,
-                                window,
-                                cx,
-                            );
-                            div()
-                                .id(bell_group_id(key))
-                                .px(space::SM)
-                                .pt(space::MD)
-                                .pb(space::XS)
-                                .flex()
-                                .items_baseline()
-                                .gap(space::SM)
-                                .min_w_0()
-                                .when_some(bot.as_ref(), |d, bot| {
-                                    let picture = self.pictures.get(&bot.id).cloned();
-                                    let waiting = questions.contains_key(&bot.id);
-                                    d.child(
-                                        div()
-                                            .id(ElementId::Name(
-                                                format!("bell-group-{key}-avatar").into(),
-                                            ))
-                                            .flex_none()
-                                            .self_center()
-                                            .child(crate::bots::avatar(
-                                                bot, 14., picture, waiting, window, cx,
-                                            ))
-                                            .test_support(),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id(bell_group_title_id(key))
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(12.5))
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .text_color(mix(p.mute, p.text, faded))
-                                        .reads(SharedString::from(title.clone()))
-                                        .child(SharedString::from(title.clone()))
-                                        .test_support(),
-                                )
-                                .when(!project.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(px(11.))
-                                            .text_color(p.faint)
-                                            .child(SharedString::from(project.clone())),
-                                    )
-                                })
-                                .test_support()
-                                .into_any_element()
-                        }
-                        Entry::Told(told) => {
-                            let shell = self.shell.clone();
-                            let session = told.session.clone();
-                            let key = told_key(&told.session);
-                            let unread = fade(
-                                ElementId::Name(format!("{key}-unread").into()),
-                                !told.read,
-                                HOVER,
-                                window,
-                                cx,
-                            );
-                            let ink = mix(p.faint, p.acc, unread);
-                            let words = told.newest.detail.clone();
-                            let below =
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .when(!words.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .id(ElementId::Name(format!("{key}-line").into()))
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .text_size(px(12.))
-                                                .text_color(p.mute)
-                                                .reads(SharedString::from(words.clone()))
-                                                .child(SharedString::from(words.clone()))
-                                                .test_support(),
-                                        )
-                                    });
-                            let when = crate::model::ago(now, told.newest.at);
-                            ListRow::new(
-                                ElementId::Name(key.clone().into()),
-                                SharedString::from(told_label(told)),
-                            )
-                            .leading(
-                                icon(Icon::Text)
-                                    .size(px(14.))
-                                    .text_color(ink)
-                                    .into_any_element(),
-                            )
-                            .below(below)
-                            .trailing(
-                                div()
-                                    .id(ElementId::Name(format!("{key}-time").into()))
-                                    .text_size(px(11.))
-                                    .text_color(p.faint)
-                                    .reads(SharedString::from(when.clone()))
-                                    .child(SharedString::from(when))
-                                    .test_support(),
-                            )
-                            .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
-                            .on_click(move |_, window, cx| {
-                                shell
-                                    .update(cx, |shell, cx| shell.choose_told(&session, window, cx))
-                                    .ok();
-                            })
-                            .into_any_element()
-                        }
-                        Entry::Row(BellRow { item, .. }) => {
-                            let shell = self.shell.clone();
-                            let key = item.key.clone();
-                            // Read or unread moves: the ink and the fill fade over `HOVER`.
-                            let unread = fade(
-                                ElementId::Name(format!("bell-{}-unread", item.key).into()),
-                                !item.read,
-                                HOVER,
-                                window,
-                                cx,
-                            );
-                            // Answered, its glyph gives way to a check: the two cross-fade.
-                            let done = fade(
-                                ElementId::Name(format!("bell-{}-resolved", item.key).into()),
-                                item.resolved,
-                                HOVER,
-                                window,
-                                cx,
-                            );
-                            let ink = mix(p.faint, p.acc, unread);
-                            let leading = div()
-                                .relative()
-                                .size(px(14.))
-                                .child(div().absolute().inset_0().opacity(1. - done).child(
-                                    icon(glyph_of(&item.kind)).size(px(14.)).text_color(ink),
-                                ))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .opacity(done)
-                                        .child(icon(Icon::Check).size(px(14.)).text_color(ink)),
-                                )
-                                .into_any_element();
-                            let line = |id: ElementId, text: &str, ink| {
-                                div()
-                                    .id(id)
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.))
-                                    .text_color(ink)
-                                    .reads(SharedString::from(text.to_owned()))
-                                    .child(SharedString::from(text.to_owned()))
-                                    .test_support()
-                            };
-                            let below = div()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .when(!item.detail.is_empty(), |d| {
-                                    d.child(line(bell_line_id(&item.key), &item.detail, p.mute))
-                                });
-                            let when = crate::model::ago(now, item.at);
-                            ListRow::new(
-                                ElementId::Name(format!("bell-{}", item.key).into()),
-                                SharedString::from(label_of(item)),
-                            )
-                            .leading(leading)
-                            .below(below)
-                            .trailing(
-                                div()
-                                    .id(ElementId::Name(format!("bell-{}-time", item.key).into()))
-                                    .text_size(px(11.))
-                                    .text_color(p.faint)
-                                    .reads(SharedString::from(when.clone()))
-                                    .child(SharedString::from(when))
-                                    .test_support(),
-                            )
-                            .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
-                            .on_click(move |_, window, cx| {
-                                shell
-                                    .update(cx, |shell, cx| shell.choose(&key, window, cx))
-                                    .ok();
-                            })
-                            .into_any_element()
-                        }
-                    };
-                    Item::new(
-                        ElementId::Name(format!("bell-item-{}", row.key).into()),
-                        row.placement,
-                        content,
-                    )
-                    .into_any_element()
-                })
-                .collect();
-        let (on_shell, how_shell) = (self.shell.clone(), cx.entity().downgrade());
-        let how = self.how_long;
-        let dnd = crate::notification_settings::DoNotDisturb::block(
-            cx,
-            self.settings.as_ref(),
-            how,
-            |until| {
-                let time = flottille_core::notification_settings::local_time(until);
-                (time.minute / 60, time.minute % 60)
-            },
-            move |on, cx| {
-                on_shell
-                    .update(cx, |shell, _| shell.set_do_not_disturb(on, how))
-                    .ok();
-            },
-            move |chosen, cx| {
-                how_shell
-                    .update(cx, |bell, cx| {
-                        bell.how_long = chosen;
-                        cx.notify();
-                    })
-                    .ok();
-            },
-        );
-        let earlier = cx.entity().downgrade();
-        list.child(header)
-            .child(dnd)
-            .child(presence(
-                "bell-empty",
-                self.list.is_empty(),
-                div()
-                    .p(space::MD)
-                    .text_color(p.faint)
-                    .child("No notifications."),
-            ))
-            .children(rows)
-            .child(presence(
-                "bell-earlier-row",
-                more,
-                div().px(space::SM).pt(space::SM).flex().child(
-                    Button::quiet("bell-earlier", "Show earlier").on_click(move |_, _, cx| {
-                        earlier.update(cx, |bell, cx| bell.show_earlier(cx)).ok();
-                    }),
-                ),
-            ))
-            .test_support()
-            .into_any_element()
     }
 }
 
@@ -12019,8 +11121,8 @@ impl Shell {
         let bots = self.snapshot.bots.clone();
         self.bot_marks
             .retain(|id, _| bots.iter().any(|bot| &bot.id == id));
-        // A message a bot told that the user has not seen, on any machine's bell: the bell's
-        // unread, counted once, which its page read when seen (#2112).
+        // A message a bot told that the user has not seen, on any machine: its notification is
+        // unread, counted once, which its page reads when seen (#2112).
         let unread: HashSet<String> = self
             .bell_items()
             .into_iter()
