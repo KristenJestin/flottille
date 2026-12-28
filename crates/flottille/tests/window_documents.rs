@@ -1658,11 +1658,13 @@ struct There {
 }
 
 fn week_there() -> There {
+    week_between(User::with_fake_agent(), User::with_fake_agent())
+}
+
+/// [`week_there`], between the machines of these users.
+fn week_between(pc: User, server: User) -> There {
     use crate::remote::{Machine, pc_and_server_on};
-    let (hub, pc, server) = pc_and_server_on(
-        Machine::of(User::with_fake_agent()),
-        User::with_fake_agent(),
-    );
+    let (hub, pc, server) = pc_and_server_on(Machine::of(pc), server);
     set_up(&pc.user);
     set_up(&server.user);
     let (ada, mcp) = bot(&server.user);
@@ -1706,7 +1708,15 @@ fn on_ada_s_page<'a>(
     there: &There,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    let (shell, cx) = crate::window_bot_conversation::window_signing(&there.pc, cx);
+    on_ada_s_page_by(there, Arc::new(there.pc.user.connector()), cx)
+}
+
+fn on_ada_s_page_by<'a>(
+    there: &There,
+    connect: flottille_window::link::Connect,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (shell, cx) = crate::window_bot_conversation::window_signing_by(&there.pc, connect, cx);
     cx.simulate_resize(size(px(1760.), px(900.)));
     until(&shell, cx, "the server's bot", |cx| {
         shell.read_with(cx, |shell, _| {
@@ -1934,6 +1944,14 @@ fn the_machine_back_while_the_user_types_loses_nothing(cx: &mut TestAppContext) 
     // Typing goes on through it, with pauses long enough to be sent and none.
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut turn = 0;
+    // On the screen all along, never a frame without it.
+    let on_screen = |cx: &mut VisualTestContext, typed: &str| {
+        let said = lines(&shell, cx)[1].clone();
+        assert!(
+            said.ends_with(&format!("closed.{typed}")),
+            "{typed}: {said}"
+        );
+    };
     while present(cx, page::COPY) || turn < 12 {
         assert!(Instant::now() < deadline, "its machine never came back");
         let letter = (b'b' + (turn % 20) as u8) as char;
@@ -1942,11 +1960,13 @@ fn the_machine_back_while_the_user_types_loses_nothing(cx: &mut TestAppContext) 
         turn += 1;
         for _ in 0..if turn % 3 == 0 { 45 } else { 6 } {
             step(&shell, cx);
+            on_screen(cx, &typed);
         }
     }
 
     let all = next.replace("closed.", &format!("closed.{typed}"));
-    until(&shell, cx, "all of it is there", |_| {
+    until(&shell, cx, "all of it is there", |cx| {
+        on_screen(cx, &typed);
         text_of(&there.server.user, &id) == all
     });
     until(&shell, cx, "and in the text", |cx| {
@@ -2139,4 +2159,479 @@ fn a_window_closed_while_a_correction_waits_shows_it_as_it_opens_again(
         text_of(&there.server.user, &id) == mine
     });
     is_its_own(&shell, cx);
+}
+
+/// What the connections of a window go through.
+#[derive(Default)]
+struct Wire {
+    /// What another machine says a document is does not come yet.
+    held: std::sync::atomic::AtomicBool,
+    /// A correction is made, its answer lost.
+    deaf: std::sync::atomic::AtomicBool,
+    /// How many times a document was read.
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+fn through(wire: &Arc<Wire>, user: &User) -> flottille_window::link::Connect {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let (wire, reached) = (wire.clone(), user.connector());
+    Arc::new(move || {
+        let daemon = reached()?;
+        let (window, ours) = UnixStream::pair()?;
+        let shows = Arc::new(AtomicBool::new(false));
+        let edits = Arc::new(AtomicBool::new(false));
+        let (mut to, mut from) = (daemon.try_clone()?, ours.try_clone()?);
+        let (asked, show, edit) = (BufReader::new(ours), shows.clone(), edits.clone());
+        let there = wire.clone();
+        std::thread::spawn(move || {
+            for line in asked.lines().map_while(Result::ok) {
+                if line.contains("document.show") {
+                    there.reads.fetch_add(1, SeqCst);
+                    show.store(line.contains("\"machine\""), SeqCst);
+                }
+                edit.store(line.contains("document.edit"), SeqCst);
+                if writeln!(to, "{line}").is_err() {
+                    break;
+                }
+            }
+            to.shutdown(std::net::Shutdown::Both).ok();
+        });
+        let wire = wire.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(daemon).lines().map_while(Result::ok) {
+                if edits.load(SeqCst) && wire.deaf.load(SeqCst) {
+                    break;
+                }
+                while shows.load(SeqCst) && wire.held.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if writeln!(from, "{line}").is_err() {
+                    break;
+                }
+            }
+            from.shutdown(std::net::Shutdown::Both).ok();
+        });
+        Ok(window)
+    })
+}
+
+/// The window hears that the server is off since now, or that it is on.
+fn hears(cx: &mut VisualTestContext, off: bool) {
+    use flottille_window::machines::{Machine, Machines, Unreached};
+    let machine = Machine {
+        name: "server".into(),
+        fingerprint: String::new(),
+        state: if off { "offline" } else { "online" }.into(),
+        since: Some(flottille_window::shell::now_ms()),
+        reason: None,
+        role: None,
+        linked: !off,
+        projects: None,
+        version: None,
+        behind: None,
+    };
+    let machines = Machines {
+        machines: vec![machine],
+        ..Default::default()
+    };
+    cx.update(|_, cx| cx.set_global(Unreached::of(&machines)));
+}
+
+#[gpui_kit::test]
+fn a_machine_back_just_before_its_copy_was_to_be_read_leaves_no_line(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let there = week_there();
+    let id = there.id.clone();
+    let wire = Arc::new(Wire::default());
+    let (shell, cx) = on_ada_s_page_by(&there, through(&wire, &there.pc.user), cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+
+    hears(cx, true);
+    // 2.7 of the 3 seconds.
+    for _ in 0..170 {
+        step(&shell, cx);
+    }
+    assert!(!present(cx, page::COPY));
+    wire.held.store(true, SeqCst);
+    hears(cx, false);
+
+    // Past the 3 seconds, its text still on its way.
+    for _ in 0..80 {
+        step(&shell, cx);
+        assert!(!present(cx, page::COPY), "it is back");
+    }
+    wire.held.store(false, SeqCst);
+    // What it says is read, now and after.
+    let next = WEEK.replace("The test read", "The test had read");
+    change(&there.mcp, &id, &next, "One word.");
+    until(&shell, cx, "its version", |cx| {
+        let said = lines(&shell, cx);
+        said.iter().any(|line| line.starts_with("The test had")) && present(cx, version_id(2))
+    });
+    assert!(!present(cx, page::COPY));
+}
+
+#[gpui_kit::test]
+fn words_saved_as_their_copy_is_on_its_way_stay_when_the_machine_goes_off(cx: &mut TestAppContext) {
+    let pc = User::with_fake_agent();
+    let held = pc.path("held-copy");
+    let pc = pc.with_env("FLOTTILLE_TEST_HELD_COPY_FILE", held.to_str().unwrap());
+    let mut there = week_between(pc, User::with_fake_agent());
+    let id = there.id.clone();
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+    // pc is slow to keep the next copy.
+    std::fs::write(&held, "").unwrap();
+    written_after(&shell, cx, 1, " A calm week.");
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    saved(&shell, cx, &there.server.user, &id, &mine);
+    cut(&mut there);
+    is_a_copy(&shell, cx, "server is not reachable");
+    assert!(lines(&shell, cx)[1].ends_with("A calm week."));
+
+    // Read afresh, the copy says them too, and that they are there.
+    click(&shell, cx, page::CLOSE);
+    click(&shell, cx, card_part(&id, 1, "open"));
+    is_a_copy(&shell, cx, "server is not reachable");
+    assert!(lines(&shell, cx)[1].ends_with("A calm week."));
+    assert_ne!(label(cx, page::STATUS).as_deref(), Some(KEPT));
+    // Written over, they are no choice against the user's own.
+    written_after(&shell, cx, 1, " Really.");
+    until(&shell, cx, "it waits", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    std::fs::remove_file(&held).unwrap();
+    there.hub.start_again();
+
+    let more = mine.replace("A calm week.", "A calm week. Really.");
+    until(&shell, cx, "all of it is there", |_| {
+        text_of(&there.server.user, &id) == more
+    });
+    is_its_own(&shell, cx);
+    settle(&shell, cx);
+    assert!(lines(&shell, cx)[1].ends_with("A calm week. Really."));
+    assert!(!present(cx, choice_id(1)));
+}
+
+#[gpui_kit::test]
+fn a_correction_sent_again_as_its_machine_goes_off_is_no_choice(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut there = week_there();
+    let id = there.id.clone();
+    let wire = Arc::new(Wire::default());
+    let (shell, cx) = on_ada_s_page_by(&there, through(&wire, &there.pc.user), cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+    wire.deaf.store(true, SeqCst);
+    written_after(&shell, cx, 1, " A calm week.");
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    until(&shell, cx, "made, but not known to be", |cx| {
+        text_of(&there.server.user, &id) == mine
+            && label(cx, page::STATUS).as_deref() == Some("Not saved, trying again")
+    });
+
+    cut(&mut there);
+    cx.simulate_input(" Really.");
+    wire.deaf.store(false, SeqCst);
+    let more = mine.replace("A calm week.", "A calm week. Really.");
+    until(&shell, cx, "both wait", |cx| {
+        let asked = json!({"document": id});
+        let shown = there.pc.user.call("document.show", asked).unwrap();
+        shown["text"] == more.as_str() && label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    there.hub.start_again();
+
+    is_its_own(&shell, cx);
+    until(&shell, cx, "all of it is there", |_| {
+        text_of(&there.server.user, &id) == more
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, choice_id(1)));
+    let shown = json!({"document": id});
+    let shown = there.server.user.call("document.show", shown).unwrap();
+    assert_eq!(shown["choices"], json!([]));
+}
+
+/// What waited was dropped: said, and never that it is saved.
+fn is_refused(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    until(shell, cx, "what was dropped is said", |cx| {
+        assert_ne!(label(cx, page::STATUS).as_deref(), Some("Saved"));
+        let said = "Not made on server".to_owned();
+        toasts(shell, cx).contains(&said)
+    });
+    is_its_own(shell, cx);
+    for _ in 0..40 {
+        step(shell, cx);
+        assert_ne!(label(cx, page::STATUS).as_deref(), Some("Saved"));
+    }
+    let shown = label(cx, page::STATUS).unwrap_or_default();
+    assert!(shown.is_empty(), "{shown}");
+}
+
+#[gpui_kit::test]
+fn a_correction_its_machine_refuses_is_never_said_saved(cx: &mut TestAppContext) {
+    let mut there = week_there();
+    let id = there.id.clone();
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    on_its_page(&shell, cx, &id, 1);
+    opened(&shell, cx, &id, 1);
+    cut(&mut there);
+    is_a_copy(&shell, cx, "server is not reachable");
+    // More passages than a document holds, from another client of pc's.
+    let long = format!("{WEEK}\n{}", "One.\n\n".repeat(2_100));
+    let edit = json!({"document": id, "from": WEEK, "text": long});
+    let device = there.pc.device();
+    let kept = crate::remote::signed(&device, "1", "server", "document.edit", edit);
+    assert!(there.pc.raw(&kept)["result"]["waits"].is_string());
+    until(&shell, cx, "the header says it", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT) && lines(&shell, cx).len() > 2_000
+    });
+
+    there.hub.start_again();
+
+    is_refused(&shell, cx);
+    let where_it_is = shell.read_with(cx, |shell, cx| {
+        let toasts = shell.toasts().read(cx).toasts();
+        let mut said = toasts.filter_map(|toast| toast.second_line().map(str::to_owned));
+        said.find(|said| said.contains("Your text is in "))
+    });
+    assert!(where_it_is.is_some(), "the file is said");
+    until(&shell, cx, "the text is its machine's", |cx| {
+        lines(&shell, cx).len() < 100
+    });
+}
+
+#[gpui_kit::test]
+fn a_version_its_machine_does_not_restore_is_never_said_saved(cx: &mut TestAppContext) {
+    let mut there = week_there();
+    let id = there.id.clone();
+    let next = WEEK.replace("two incidents", "three incidents");
+    change(&there.mcp, &id, &next, "The third incident.");
+    copied(&there, |shown| shown["text"] == next.as_str());
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    on_its_page(&shell, cx, &id, 2);
+    opened(&shell, cx, &id, 2);
+    click(&shell, cx, version_id(1));
+    until(&shell, cx, "the first version", |cx| {
+        present(cx, page::RESTORE)
+    });
+    cut(&mut there);
+    is_a_copy(&shell, cx, "server is not reachable");
+    click(&shell, cx, page::RESTORE);
+    until(&shell, cx, "it waits", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    // It says there meanwhile what the first version said: nothing is left to restore.
+    let edit = json!({"document": id, "text": WEEK});
+    there.server.user.call("document.edit", edit).unwrap();
+
+    there.hub.start_again();
+
+    is_refused(&shell, cx);
+}
+
+#[gpui_kit::test]
+fn a_choice_its_machine_no_longer_has_is_never_said_saved(cx: &mut TestAppContext) {
+    let mut there = week_there();
+    let id = there.id.clone();
+    let mine = WEEK.replace("two incidents", "2 incidents");
+    let edit = json!({"document": id, "text": mine});
+    there.server.user.call("document.edit", edit).unwrap();
+    let its = WEEK.replace("two incidents", "three incidents");
+    change(&there.mcp, &id, &its, "The third incident.");
+    copied(&there, |shown| shown["choices"][0]["id"] == 1);
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    on_its_page(&shell, cx, &id, 3);
+    opened(&shell, cx, &id, 3);
+    until(&shell, cx, "the choice", |cx| present(cx, choice_id(1)));
+    cut(&mut there);
+    is_a_copy(&shell, cx, "server is not reachable");
+    click(&shell, cx, take_id(1));
+    until(&shell, cx, "it waits", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    // Theirs was kept there meanwhile.
+    let kept = json!({"document": id, "choice": 1, "take": false});
+    there.server.user.call("document.choose", kept).unwrap();
+
+    there.hub.start_again();
+
+    is_refused(&shell, cx);
+    until(&shell, cx, "the text is its machine's", |cx| {
+        lines(&shell, cx)[1].contains("2 incidents")
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_opened_as_its_machine_is_back_has_what_still_waits(cx: &mut TestAppContext) {
+    let server = User::with_fake_agent();
+    let held = server.path("held-document");
+    let server = server.with_env("FLOTTILLE_TEST_HELD_DOCUMENT_FILE", held.to_str().unwrap());
+    let mut there = week_between(User::with_fake_agent(), server);
+    let id = there.id.clone();
+    cut(&mut there);
+    let mine = WEEK.replace("closed.", "closed. A calm week.");
+    let edit = json!({"document": id, "from": WEEK, "text": mine});
+    let device = there.pc.device();
+    let kept = crate::remote::signed(&device, "1", "server", "document.edit", edit);
+    assert!(there.pc.raw(&kept)["result"]["waits"].is_string());
+    // The server is on, and slow to take it.
+    std::fs::write(&held, "").unwrap();
+    there.hub.start_again();
+    there.pc.wait_for("server", "online");
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    on_its_page(&shell, cx, &id, 1);
+    assert_eq!(text_of(&there.server.user, &id), WEEK);
+
+    click(&shell, cx, card_part(&id, 1, "open"));
+
+    until(&shell, cx, "its text", |cx| present(cx, block_id(1)));
+    assert!(lines(&shell, cx)[1].ends_with("A calm week."));
+    assert!(!present(cx, page::COPY), "its machine is on");
+    std::fs::remove_file(&held).unwrap();
+    until(&shell, cx, "it is there", |cx| {
+        assert!(lines(&shell, cx)[1].ends_with("A calm week."));
+        text_of(&there.server.user, &id) == mine && present(cx, version_id(2))
+    });
+}
+
+#[gpui_kit::test]
+fn a_bot_s_page_whose_machine_is_off_says_no_failure(cx: &mut TestAppContext) {
+    let there = week_there();
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    on_its_page(&shell, cx, &there.id, 1);
+    off(&there);
+    until(&shell, cx, "the window knows it", |cx| {
+        present(cx, "bot-off")
+    });
+    // Its page tries again, many times.
+    let tries = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < tries {
+        step(&shell, cx);
+        assert!(!present(cx, "session-behind"));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[gpui_kit::test]
+fn a_copy_that_changes_while_a_letter_is_composed_loses_nothing(cx: &mut TestAppContext) {
+    let mut there = week_there();
+    let id = there.id.clone();
+    cut(&mut there);
+    let (shell, cx) = on_ada_s_page(&there, cx);
+    opened_from_the_rail(&shell, cx, &id);
+    written_after(&shell, cx, 1, "");
+    let page = session_page(&shell, cx);
+    let field = page.read_with(cx, |page, cx| {
+        page.documents().read(cx).field().unwrap().clone()
+    });
+    field.update_in(cx, |field, window, cx| {
+        field.replace_and_mark_text_in_range(None, "´", None, window, cx)
+    });
+    step(&shell, cx);
+
+    // Another client of pc's writes in it.
+    let other = WEEK.replace("The test read", "The test had read");
+    let edit = json!({"document": id, "from": WEEK, "text": other});
+    let device = there.pc.device();
+    let kept = crate::remote::signed(&device, "1", "server", "document.edit", edit);
+    assert!(there.pc.raw(&kept)["result"]["waits"].is_string());
+    settle(&shell, cx);
+    field.update_in(cx, |field, window, cx| {
+        field.replace_text_in_range(None, "é", window, cx)
+    });
+
+    let both = other.replace("closed.", "closed.é");
+    until(&shell, cx, "both in the text", |cx| {
+        let said = lines(&shell, cx);
+        said[1].ends_with("closed.é") && said.iter().any(|line| line.starts_with("The test had"))
+    });
+    copied(&there, |shown| shown["text"] == both.as_str());
+    there.hub.start_again();
+    until(&shell, cx, "both are there", |_| {
+        text_of(&there.server.user, &id) == both
+    });
+    is_its_own(&shell, cx);
+}
+
+#[gpui_kit::test]
+fn two_windows_on_a_last_copy_show_what_each_writes(
+    first: &mut TestAppContext,
+    second: &mut TestAppContext,
+) {
+    let mut there = week_there();
+    let id = there.id.clone();
+    cut(&mut there);
+    let (one, first) = on_ada_s_page(&there, first);
+    opened_from_the_rail(&one, first, &id);
+    let (two, second) = on_ada_s_page(&there, second);
+    opened_from_the_rail(&two, second, &id);
+
+    written_after(&one, first, 1, " A calm week.");
+    until(&one, first, "it waits", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    until(
+        &two,
+        second,
+        "the other shows it, and that it waits",
+        |cx| {
+            lines(&two, cx)[1].ends_with("A calm week.")
+                && label(cx, page::STATUS).as_deref() == Some(KEPT)
+        },
+    );
+    written_after(&two, second, 4, " Always.");
+    until(&one, first, "and the first what the other wrote", |cx| {
+        lines(&one, cx)[4].ends_with("Always.")
+    });
+
+    there.hub.start_again();
+
+    let all = WEEK
+        .replace("closed.", "closed. A calm week.")
+        .replace("is reliable.", "is reliable. Always.");
+    for (shell, cx) in [(&one, first), (&two, second)] {
+        until(shell, cx, "all of it is there", |_| {
+            text_of(&there.server.user, &id) == all
+        });
+        is_its_own(shell, cx);
+        let said = lines(shell, cx);
+        assert!(said[1].ends_with("A calm week.") && said[4].ends_with("Always."));
+        assert!(!present(cx, choice_id(1)));
+    }
+}
+
+#[gpui_kit::test]
+fn a_document_back_on_its_machine_is_not_read_again_and_again(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut there = week_there();
+    let id = there.id.clone();
+    cut(&mut there);
+    let wire = Arc::new(Wire::default());
+    let (shell, cx) = on_ada_s_page_by(&there, through(&wire, &there.pc.user), cx);
+    opened_from_the_rail(&shell, cx, &id);
+    written_after(&shell, cx, 1, " A calm week.");
+    until(&shell, cx, "it waits", |cx| {
+        label(cx, page::STATUS).as_deref() == Some(KEPT)
+    });
+    // Off, its copy is read when it changes, not each while.
+    settle(&shell, cx);
+    let none_more = |cx: &mut VisualTestContext| {
+        let before = wire.reads.load(SeqCst);
+        // 12 seconds of the window's clock, more than twice what it is asked again after.
+        for _ in 0..750 {
+            step(&shell, cx);
+        }
+        assert_eq!(wire.reads.load(SeqCst), before);
+    };
+    none_more(cx);
+
+    there.hub.start_again();
+    is_its_own(&shell, cx);
+    until(&shell, cx, "its version", |cx| present(cx, version_id(2)));
+    settle(&shell, cx);
+
+    none_more(cx);
 }

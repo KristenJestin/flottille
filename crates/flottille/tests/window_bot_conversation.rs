@@ -791,6 +791,16 @@ pub fn window_signing<'a>(
     machine: &crate::remote::Machine,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let connect: flottille_window::link::Connect = Arc::new(machine.user.connector());
+    window_signing_by(machine, connect, cx)
+}
+
+/// [`window_signing`], its connections made by `connect`.
+pub fn window_signing_by<'a>(
+    machine: &crate::remote::Machine,
+    connect: flottille_window::link::Connect,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let user = &machine.user;
     let env = gpui_design_system::omarchy::Environment {
         os_release: user.path("os-release"),
@@ -798,7 +808,6 @@ pub fn window_signing<'a>(
     };
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     cx.update(|cx| flottille_window::init_with(env, cx));
-    let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let device = Some(flottille_window::device::Device::in_folder(
         user.path("state/flottille/remote"),
     ));

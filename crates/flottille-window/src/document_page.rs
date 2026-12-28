@@ -216,6 +216,8 @@ pub struct DocumentPage {
     off: Option<Unreachable>,
     /// What is read is the last copy, and why, until its machine gives the text.
     away: Option<SharedString>,
+    /// Until when what was dropped of the user's is said, in milliseconds since the Unix epoch.
+    dropped: u64,
     /// What is asked in a moment: a newer wait takes its place.
     _soon: Option<Task<()>>,
     session: String,
@@ -267,6 +269,7 @@ impl DocumentPage {
             machine,
             off,
             away: None,
+            dropped: 0,
             _soon: None,
             session,
             list,
@@ -448,6 +451,10 @@ impl DocumentPage {
             return;
         }
         self.off = off;
+        if self.off.is_none() {
+            // Back before its copy was to be read.
+            self._soon = None;
+        }
         if self.open.is_none() {
             return;
         }
@@ -477,7 +484,11 @@ impl DocumentPage {
         if left.is_zero() {
             return self.read_copy(said, cx);
         }
-        self.soon(left, cx, |page, cx| page.read_copy(said, cx));
+        self.soon(left, cx, |page, cx| {
+            if page.off.is_some() {
+                page.read_copy(said, cx);
+            }
+        });
     }
 
     fn read_copy(&mut self, why: SharedString, cx: &mut Context<Self>) {
@@ -603,9 +614,12 @@ impl DocumentPage {
                 .update(cx, |list, cx| list.set_open(Some(id.to_owned()), cx));
             self.away = None;
             self._soon = None;
-            match self.off {
-                Some(_) => self.leave(cx),
-                None => self.read_again(cx),
+            self.dropped = crate::shell::now_ms();
+            match (&self.off, &self.machine) {
+                (Some(_), _) => self.leave(cx),
+                // Something of it may still wait here, which the copy has and its machine has not.
+                (None, Some(_)) => self.ask_copy(),
+                (None, None) => self.read_again(cx),
             }
             cx.emit(Moved);
         } else if let Some(shown) = &mut self.shown {
@@ -840,8 +854,17 @@ impl DocumentPage {
 
     /// The last copy kept here, with what waits for its machine.
     fn copy_read(&mut self, answer: &Value, cx: &mut Context<Self>) {
-        let waiting = answer["document"]["waiting"].as_u64().unwrap_or_default() > 0;
+        let count = |key: &str| answer["document"][key].as_u64().unwrap_or_default();
+        // With what its machine has taken already, whose own text is on its way.
+        let waiting = count("waiting") > 0;
+        let sent = count("waiting") <= count("taken");
         let waited = self.waits();
+        let dropped = self.say_dropped(answer, cx);
+        let reading = self.shown.as_ref().is_some_and(|s| s.written.is_some());
+        if !reading && !waiting && self.off.is_none() && self.away.is_none() {
+            // Just opened, and nothing waits here.
+            return self.ask_there();
+        }
         if self.off.is_none() && (waiting || waited) {
             // An event that did not come is made up for.
             self.soon(ASK_AGAIN, cx, Self::read_again);
@@ -850,13 +873,10 @@ impl DocumentPage {
             if let Some(written) = self.written() {
                 written.waits = false;
             }
-            let word = match self.off {
+            if !dropped && !self.is_pending(cx) {
                 // Its machine took all of it, and has the text.
-                None => SAVED,
-                Some(_) => "",
-            };
-            if !self.is_pending(cx) {
-                self.say(word, cx);
+                let said = self.says_waiting();
+                self.say(if said { SAVED } else { "" }, cx);
             }
             if self.off.is_none() {
                 return self.ask_there();
@@ -865,15 +885,51 @@ impl DocumentPage {
         self.text_read(answer, cx);
         if waiting && let Some(written) = self.written() {
             written.waits = true;
-            if !self.is_pending(cx) {
-                self.say_waits(cx);
+            let said = self.says_waiting();
+            match (self.is_pending(cx) || dropped, sent, &self.off) {
+                (true, ..) => {}
+                (_, false, _) => self.say_waits(cx),
+                // It is there, and went off before this machine had its text back.
+                (_, true, Some(_)) if said => self.say(SAVED, cx),
+                (_, true, _) => {}
             }
         }
         // It was opened on what its machine alone has.
         let wanted = self.shown.as_mut().map(|shown| &mut shown.wanted);
-        if wanted.is_some_and(|wanted| std::mem::replace(wanted, Showing::Text) != Showing::Text) {
+        if self.away.is_some()
+            && wanted
+                .is_some_and(|wanted| std::mem::replace(wanted, Showing::Text) != Showing::Text)
+        {
             self.say_only_there(cx);
         }
+    }
+
+    /// The header says that something waits, or saves.
+    fn says_waiting(&self) -> bool {
+        let kept = self.machine.as_deref().map(last_copy::kept);
+        self.status == SAVING || Some(self.status.as_ref()) == kept.as_deref()
+    }
+
+    /// Says what was dropped since the document was opened of what waited, in the notice's words:
+    /// whether something was. The text goes back to its machine's.
+    fn say_dropped(&mut self, answer: &Value, cx: &mut Context<Self>) -> bool {
+        let dropped = &answer["dropped"];
+        let (Some(at), Some(text)) = (dropped["at"].as_u64(), dropped["text"].as_str()) else {
+            return false;
+        };
+        if at <= self.dropped {
+            return false;
+        }
+        self.dropped = at;
+        let machine = self.machine.as_deref().unwrap_or_default();
+        toast(
+            Toast::failure(format!("Not made on {machine}")).detail(text.to_owned()),
+            cx,
+        );
+        if !self.is_pending(cx) {
+            self.say("", cx);
+        }
+        true
     }
 
     /// Something the user wrote of it is not sent yet.

@@ -104,9 +104,11 @@ text, is two passages, nothing saying that one is the other; quoted, it is one.
     written from what the first was. Not one from a file, nor one that drops most of the words of the
     one that waits, nor one after a passage chosen or a version restored: each is a version of its
     own, in the order it was written. One that left for its machine is never replaced, its answer
-    known or not. Two too long to travel together (1 MiB, the four texts) wait each on its own.
+    known or not; nor is one its client sent again without knowing whether it was made. Two too long
+    to travel together (1 MiB, the four texts) wait each on its own.
   - What is written of a document as its machine comes back goes after what waits for it already,
-    never before: words of before are never merged over newer ones.
+    never before: words of before are never merged over newer ones. One made there at once stays
+    beside the copy here until the text that has it is back, as one that waited does.
   - A version restored is on its machine alone (a copy is of the last one): the copy says that
     something waits, and reads as before until then. The passages the waiting corrections leave to
     choose are numbered there: they are chosen once they are merged.
@@ -182,7 +184,10 @@ As the maintainer validated it on a prototype (variant A, 2026-12-22).
     notice where one was asked. A comparison open already stays.
   - It went off while the document is open: the same, once it has been for 3 seconds; nothing is said
     of a link made again before. Back, the page is the document's own again once its machine took all
-    that waited: what is typed meanwhile and the caret stay.
+    that waited: what is typed meanwhile and the caret stay. Opened then, it reads with what still
+    waits.
+  - What its machine did not take (it refused it, or was off 30 days) is said, in the words of the
+    notice, with the file, and the text goes back to the machine's: never `Saved`.
   - A copy does not say the agent's last text: opened from one whose last version is the user's, the
     line in the margin marks what they write from there on, until its machine is back.
 

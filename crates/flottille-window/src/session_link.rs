@@ -1402,7 +1402,13 @@ impl Link {
                 (true, true) => 1,
                 (false, _) => 0,
             };
-            if resume.read && broken >= 2 && !resume.behind {
+            // Off, its machine is said so already: that it is not followed is no failure.
+            let off = (self.ghost.as_ref())
+                .is_some_and(|ghost| broke.contains(&format!("{} is offline", ghost.machine)));
+            if off && resume.behind {
+                resume.behind = !self.send(SessionUpdate::Behind(None));
+            }
+            if resume.read && broken >= 2 && !resume.behind && !off {
                 resume.behind = self.send(SessionUpdate::Behind(Some(broke.clone())));
             }
             // A page of earlier events asked for says why it does not come.
