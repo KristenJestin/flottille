@@ -32,7 +32,7 @@ type Answer = Result<Value, Failure>;
 /// ask, report and end), answers no request of the gate's (they stay the user's), titles
 /// no session and reports to nobody. It ends a session of its scope with `agent_stop`. Those that
 /// act on the agent's own project can only fail for a bot, which has none.
-const LEFT_OUT: [&str; 11] = [
+const LEFT_OUT: [&str; 10] = [
     "agent_status",
     "approval_answer",
     "session_title",
@@ -43,7 +43,6 @@ const LEFT_OUT: [&str; 11] = [
     "skills",
     "commands",
     "skill_read",
-    "spec",
 ];
 
 /// How long a bot whose agent failed waits before it comes back by itself. `FLOTTILLE_BOT_BACK_MS`

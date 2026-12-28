@@ -345,20 +345,20 @@ the wrong code first).
     `no_field_of_a_project_s_settings_is_typed_in_place` walks every text field of every tab of a
     project's settings. A project's settings have seven tabs (Repositories,
     Workspaces, Tasks, Instructions, Features, Vault, Notifications); the project page has Work,
-    Pull requests, Tickets, Specs while it is on, Progress for a project with a tracker, and
+    Pull requests, Tickets, Progress for a project with a tracker, and
     Routines in every project, after Progress (#1123), then Memory while the memory is on in the
     project (#1906). The limit is the mess, not a number: the
     tabs stay few enough to read at a glance, and when they are no longer the structure is
     reviewed (#1145). A smaller part stays a row of the Features tab, which opens its page in
-    place of the list (`Subpage`), when the user turns it on or off (Specs, Review, the
+    place of the list (`Subpage`), when the user turns it on or off (Review, the
     compaction, Connections, later the handbook), or a section of the tab of its subject; a
     setting every agent shares is a section of a tab that exists. A tab with a single control is a
     section of another.
 14. **A feature's page, one pattern.** It starts with the same block, in this order: its switch,
-    labelled with what it does ("Review changes", "Write specs before building", "Compact long
+    labelled with what it does ("Review changes", "Compact long
     conversations", "Let a model decide in Auto"); its hint, one sentence of what it does and
     what it costs; its **usage line**, which says where and how it acts, the words found
-    elsewhere in the window in bold (`/review`, **Write the spec**, **Compact**, **Auto**),
+    elsewhere in the window in bold (`/review`, **Compact**, **Auto**),
     shown even while it is off, so that the user knows what a switch is for before turning it
     on. Off, the page is that block alone, the rest folding away with the switch. In a
     project, the same page holds the project's switch, with the global switch's label (the

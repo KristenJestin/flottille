@@ -244,7 +244,7 @@ fn tools(mcp: &Mcp) -> Vec<String> {
 /// A finding as the pilot reports it.
 pub(crate) fn finding(severity: &str, confidence: &str, text: &str) -> Value {
     json!({"severity": severity, "confidence": confidence, "file": "login.rs", "lines": "1",
-        "concerns": "code", "text": text, "case": "call login() twice"})
+        "text": text, "case": "call login() twice"})
 }
 
 pub(crate) fn report(pilot: &Mcp, findings: Value) -> Answer {
@@ -556,19 +556,32 @@ fn events(user: &User, agent: &str, name: &str) -> Vec<Value> {
         .collect()
 }
 
+/// A machine that had the specs may still name their pass among Review's (#2624).
 #[test]
-fn the_spec_pass_is_skipped_without_a_spec() {
+fn a_review_set_with_the_spec_pass_runs_with_its_others() {
     let user = user();
     let (session, _) = changed_session(&user);
+    std::fs::write(
+        user.path("config/flottille/extensions.toml"),
+        "[specs]\nenabled = true\n\n[review]\nenabled = true\npasses = [\"spec\", \"bugs\"]\n\
+         spec_model = {provider = \"claude\"}\n",
+    )
+    .unwrap();
 
     let started = start(&user, &session);
 
-    assert_eq!(started["passes"], json!(["bugs", "standards"]));
+    assert_eq!(started["passes"], json!(["bugs"]));
     let brief = prompted(&user, &["of the change of workspace"]);
-    assert!(brief.contains("the spec pass is skipped"), "{brief}");
+    assert!(!brief.contains("the spec"), "{brief}");
     let pilot = pilot(&user);
     let refusal = refused(pilot.call("review", json!({"action": "run_pass", "pass": "spec"})));
-    assert!(refusal.contains("no spec"), "{refusal}");
+    assert!(refusal.contains("may run the passes bugs"), "{refusal}");
+    ok(pilot.call("review", json!({"action": "run_pass", "pass": "bugs"})));
+    ok(report(
+        &pilot,
+        json!([finding("high", "confirmed", "signs in twice")]),
+    ));
+    assert!(delivered(&user).contains("signs in twice"));
 }
 
 #[test]
@@ -662,7 +675,7 @@ fn an_info_finding_is_shown_never_delivered() {
         &pilot,
         json!([
             finding("low", "confirmed", "SHOWN-LOW"),
-            {"severity": "info", "confidence": "confirmed", "concerns": "code",
+            {"severity": "info", "confidence": "confirmed",
                 "text": "ONLY-SHOWN-INFO"},
         ]),
     ));
@@ -690,25 +703,19 @@ fn a_high_finding_without_a_place_and_a_case_is_refused() {
 
     let no_place = refused(report(
         &pilot,
-        json!([{"severity": "high", "confidence": "confirmed", "concerns": "code",
+        json!([{"severity": "high", "confidence": "confirmed",
             "text": "a bug", "case": "twice"}]),
     ));
     assert!(no_place.contains("needs its place"), "{no_place}");
     let no_case = refused(report(
         &pilot,
-        json!([{"severity": "medium", "confidence": "plausible", "concerns": "code",
+        json!([{"severity": "medium", "confidence": "plausible",
             "file": "login.rs", "lines": "1", "text": "a bug"}]),
     ));
     assert!(no_case.contains("failing case"), "{no_case}");
-    let no_spec = refused(report(
-        &pilot,
-        json!([{"severity": "low", "confidence": "plausible", "concerns": "C1",
-            "text": "a C"}]),
-    ));
-    assert!(no_spec.contains("develops no spec"), "{no_spec}");
     let elsewhere = refused(report(
         &pilot,
-        json!([{"severity": "low", "confidence": "plausible", "concerns": "code",
+        json!([{"severity": "low", "confidence": "plausible",
             "file": "README.md", "lines": "1", "text": "not changed", "case": "x"}]),
     ));
     assert!(elsewhere.contains("not a file of the diff"), "{elsewhere}");
@@ -1198,93 +1205,6 @@ fn the_pull_request_switch_is_off_agents_start_on_by_default_and_both_take_a_boo
     assert!(file.contains("agents_start = false"), "{file}");
 }
 
-/// A Ready spec of project `app` developed by a session in a workspace of its own, which made a
-/// change: the session's id.
-fn spec_session(user: &User) -> String {
-    project(user);
-    user.call("extension.set", json!({"name": "specs", "enabled": true}))
-        .unwrap();
-    let spec = user
-        .call("spec.new", json!({"project": "app", "title": "Magic link"}))
-        .unwrap()["spec"]
-        .as_u64()
-        .unwrap();
-    for (section, content) in [
-        ("problem", json!("Users forget their passwords.")),
-        (
-            "behaviour",
-            json!([{"text": "A link sent by mail signs the user in once."}]),
-        ),
-        (
-            "verification",
-            json!([{"id": "C1", "text": "Open the link twice: the second is refused."}]),
-        ),
-    ] {
-        user.call(
-            "spec.write",
-            json!({"spec": spec, "section": section, "content": content}),
-        )
-        .unwrap();
-    }
-    user.call("spec.ready", json!({"spec": spec})).unwrap();
-    let developed = user.call("spec.develop", json!({"spec": spec})).unwrap();
-    let session = developed["agent"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{developed}"))
-        .to_owned();
-    let workspace = show(user, &session)["agent"]["workspace"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    eventually("the development's workspace", || {
-        user.call(
-            "workspace.show",
-            json!({"project": "app", "name": workspace}),
-        )
-        .unwrap()["state"]
-            == "ready"
-    });
-    let folder = PathBuf::from(
-        user.call(
-            "workspace.show",
-            json!({"project": "app", "name": workspace}),
-        )
-        .unwrap()["folder"]
-            .as_str()
-            .unwrap(),
-    );
-    change(user, &folder);
-    session
-}
-
-#[test]
-fn a_finding_naming_a_c_the_spec_does_not_have_is_refused() {
-    let user = user();
-    let session = spec_session(&user);
-
-    let started = start(&user, &session);
-
-    assert_eq!(started["passes"], json!(["spec", "bugs", "standards"]));
-    let brief = prompted(&user, &["of the change of workspace"]);
-    assert!(brief.contains("C1: A link sent by mail"), "{brief}");
-    let pilot = pilot(&user);
-    ok(pilot.call("review", json!({"action": "run_pass", "pass": "spec"})));
-    let unknown = refused(report(
-        &pilot,
-        json!([{"severity": "low", "confidence": "plausible", "concerns": "C9",
-            "text": "a C it lacks"}]),
-    ));
-    assert!(unknown.contains("C1"), "{unknown}");
-    ok(report(
-        &pilot,
-        json!([{"severity": "high", "confidence": "confirmed", "concerns": "C1",
-            "quote": "signs the user in once", "file": "login.rs", "lines": "1",
-            "text": "the link signs in twice", "case": "open it twice"}]),
-    ));
-    let delivery = delivered(&user);
-    assert!(delivery.contains("C1"), "{delivery}");
-}
-
 #[test]
 fn off_in_a_project_review_lists_nothing_there_and_keeps_its_data() {
     let user = user();
@@ -1599,7 +1519,7 @@ fn the_pilot_and_the_verifier_read_only_the_shared_guidance() {
     let (session, _) = changed_session(&user);
     user.call("review.set", json!({"text": "Shared: be brief."}))
         .unwrap();
-    for part in ["spec", "bugs", "standards", "security"] {
+    for part in ["bugs", "standards", "security"] {
         user.call(
             "review.set",
             json!({"part": part, "text": format!("Only for {part}.")}),
@@ -1622,7 +1542,7 @@ fn the_pilot_and_the_verifier_read_only_the_shared_guidance() {
         ("standards", standards),
     ] {
         assert!(text.contains("Shared: be brief."), "{who}: {text}");
-        for part in ["spec", "bugs", "security"] {
+        for part in ["bugs", "security"] {
             assert!(
                 !text.contains(&format!("Only for {part}.")),
                 "{who} reads {part}'s: {text}"
@@ -2143,7 +2063,7 @@ fn the_findings_of_a_pull_request_review_go_to_the_caller_and_nothing_is_posted(
     let said = ok(report(
         &pilot,
         json!([{"severity": "high", "confidence": "confirmed", "file": "three.rs",
-            "lines": "1", "concerns": "code", "text": "three.rs does nothing",
+            "lines": "1", "text": "three.rs does nothing",
             "case": "call it"}]),
     ));
 

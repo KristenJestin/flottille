@@ -276,10 +276,11 @@ fn a_part_switched_is_not_switched_back_by_an_older_list(cx: &mut TestAppContext
     let (shell, cx) = window_on(gate.before(&user), &user, cx);
     its_page(&shell, cx);
     let parts = shell.read_with(cx, |shell, _| shell.extensions().clone());
-    let on =
-        |cx: &mut VisualTestContext| parts.read_with(cx, |parts, _| parts.switch_on("specs", None));
+    let on = |cx: &mut VisualTestContext| {
+        parts.read_with(cx, |parts, _| parts.switch_on("review", None))
+    };
     until(&shell, cx, "the parts listed", |cx| {
-        parts.read_with(cx, |parts, _| parts.listed("specs").is_some())
+        parts.read_with(cx, |parts, _| parts.listed("review").is_some())
     });
     settle(&shell, cx);
     let was = on(cx);
@@ -289,7 +290,7 @@ fn a_part_switched_is_not_switched_back_by_an_older_list(cx: &mut TestAppContext
     until(&shell, cx, "a list from before", |_| {
         gate.held("extension.list").len() == 1
     });
-    parts.update(cx, |parts, cx| parts.flip("specs", None, cx));
+    parts.update(cx, |parts, cx| parts.flip("review", None, cx));
     until(&shell, cx, "the switch answered", |_| {
         gate.passed("extension.set") == 1
     });

@@ -80,7 +80,6 @@ pub const EXTENSION: Extension = Extension {
     },
     actions: &[],
     tools: &[],
-    started: starts_no_session,
     heard: &[
         ("item.opened", pull_opened),
         ("agent.created", session_created),
@@ -94,10 +93,6 @@ pub const EXTENSION: Extension = Extension {
     dynamic: None,
     needs_you: &[],
 };
-
-fn starts_no_session(_: &Daemon, _: &str) -> bool {
-    false
-}
 
 fn no_fact(_: &Daemon, _: &[String]) -> std::collections::HashMap<String, Value> {
     std::collections::HashMap::new()

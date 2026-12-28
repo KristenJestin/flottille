@@ -70,15 +70,9 @@ fn mcp_session(user: &User, which: impl Fn(&str) -> bool) -> Mcp {
     )
 }
 
-/// What the fixture holds that the sweep needs to name.
-struct Fixture {
-    user: User,
-    spec: u64,
-}
-
-/// Two projects: `app` (a GitHub tracker with milestones, so a Progress tab; Specs on, a spec; a
+/// Two projects: `app` (a GitHub tracker with milestones, so a Progress tab; a
 /// lead session with a child) and `web` (a bare repository, one session of its own).
-fn fixture() -> Fixture {
+fn fixture() -> User {
     let user = User::with_fake_agent()
         .with_fake_gh()
         .with_fetcher()
@@ -127,11 +121,6 @@ fn fixture() -> Fixture {
     .unwrap();
     user.call("items.refresh", json!({"project": "app"}))
         .unwrap();
-    user.call(
-        "extension.set",
-        json!({"name": "specs", "enabled": true, "project": null}),
-    )
-    .unwrap();
 
     // A lead with a child in `app`, and a session in `web`.
     let made = user
@@ -164,15 +153,7 @@ fn fixture() -> Fixture {
         json!({"project": "web", "message": "REPORT in web"}),
     )
     .unwrap();
-    let spec = user
-        .call(
-            "spec.new",
-            json!({"project": "app", "idea": "Let users log in with a link sent by mail"}),
-        )
-        .unwrap()["spec"]["spec"]
-        .as_u64()
-        .unwrap();
-    Fixture { user, spec }
+    user
 }
 
 fn window<'a>(
@@ -233,13 +214,7 @@ enum Kind {
 const PROJECTS: [&str; 2] = ["app", "web"];
 
 /// Elements that navigate, by exact id: the top bar, the headers.
-const NAVIGATES: [&str; 5] = [
-    "settings",
-    "services",
-    "new-session",
-    "project-settings",
-    "spec-crumb",
-];
+const NAVIGATES: [&str; 4] = ["settings", "services", "new-session", "project-settings"];
 
 /// Elements whose click is not a navigation, by exact id.
 const LEFT: [&str; 16] = [
@@ -333,7 +308,7 @@ fn on_screen(cx: &mut VisualTestContext) -> Vec<(String, Option<Kind>, bool)> {
             })
             .collect()
     });
-    // A row of a list (a ticket, a spec) holds its own `<id>-item`: the list names its rows by
+    // A row of a list (a ticket) holds its own `<id>-item`: the list names its rows by
     // the item they show, so the rows are the ids that have one.
     let names: Vec<String> = found.iter().map(|(id, ..)| id.clone()).collect();
     for (id, kind, _) in &mut found {
@@ -430,7 +405,7 @@ fn still_runs(shell: &Entity<Shell>, cx: &mut VisualTestContext, after: &str) {
 #[gpui_kit::test]
 fn every_navigable_element_of_every_page_can_be_clicked(cx: &mut TestAppContext) {
     let fixture = fixture();
-    let (shell, cx) = window(&fixture.user, cx);
+    let (shell, cx) = window(&fixture, cx);
     until(&shell, cx, "the sidebar lists the sessions", |cx| {
         on_screen(cx)
             .iter()
@@ -451,10 +426,6 @@ fn every_navigable_element_of_every_page_can_be_clicked(cx: &mut TestAppContext)
         Selection::Project("web".into()),
         Selection::Settings,
         Selection::ProjectSettings("app".into()),
-        Selection::Spec {
-            project: "app".into(),
-            spec: fixture.spec,
-        },
         Selection::Services,
     ];
     selections.extend(sessions.into_iter().map(Selection::Session));
@@ -543,7 +514,7 @@ fn an_element_that_looks_navigable_and_has_no_class_is_named_by_the_sweep() {
     // skipped; one with a class is clicked or left on purpose.
     assert!(looks_navigable("milestone-row-3"));
     assert_eq!(classify("milestone-row-3", None), None);
-    assert_eq!(classify("spec-crumb", None), Some(Kind::Navigates));
+    assert_eq!(classify("services", None), Some(Kind::Navigates));
     assert_eq!(classify("progress-open", None), Some(Kind::Left));
     assert!(!looks_navigable("rail-runs-skeleton-row"));
     assert!(!looks_navigable("provider-switch-opencode"));

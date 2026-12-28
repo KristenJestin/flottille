@@ -342,8 +342,7 @@ root's, for a child), and records that message as a source. A quote it does not 
 and the writer files the note as the agent's own reading, or not at all. No text can claim the
 user's authority without the user having written it.
 
-**The gate (D8, to confirm).** `note`, `recall`, `show` and `types` are harmless in every mode, as
-Specs' actions are (`extensions.md`, "Tools"): a note goes to Flottille's own store, which the user
+**The gate (D8, to confirm).** `note`, `recall`, `show` and `types` are harmless in every mode: a note goes to Flottille's own store, which the user
 sees and corrects, and reaches nothing outside it; asking for each would make the why the first
 thing an agent skips. One exception: in a **Read only** routine (`design.md` §5.10), `note` is a
 write and is refused as every write is; `recall`, `show` and `types` pass. The writer's own tools
@@ -889,7 +888,7 @@ memory.
   mission, read with `memory_read`, written with `journal_add`, `note_add` and `now_set`, under
   one rule: *write only what you alone know*. A replacement was told when its predecessor stopped
   and its last recorded action, and to **check the real state before acting**. Kept here: the rule
-  and the check. Left: the Spec (Specs is its own extension) and the Now (a session's state is
+  and the check. Left: the Spec and the Now (a session's state is
   Flottille's already: `<flottille_state>`, `design.md` §5.8).
 - **The journals Flottille's own lead agents kept by hand** while building Flottille: a queue of
   timed lines and a morning outbox in sections (in progress, merged, done, decisions, questions

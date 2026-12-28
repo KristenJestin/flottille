@@ -285,13 +285,9 @@ impl Ticket {
     }
 
     /// What `tickets show` answers: the comments themselves only when `full`, otherwise their
-    /// number and the way to get them, for the ticket that was named when one was.
-    pub fn text(&self, full: bool, named: Option<&str>, age: Option<u64>) -> String {
-        self.text_with(full, named, age, None)
-    }
-
-    /// `text`, with `outline` said before the description.
-    fn text_with(
+    /// number and the way to get them, for the ticket that was named when one was; `outline` is
+    /// said before the description.
+    fn text(
         &self,
         full: bool,
         named: Option<&str>,
@@ -1120,10 +1116,6 @@ struct TicketsCall {
     /// id, or a name found among the people; the token's own account when left out.
     to: Option<String>,
     author: Option<String>,
-    /// A write at the user's gesture (`written_for_user`): its comment is recorded by the id the
-    /// tracker gave, never by its words. Not a field of the tool: an agent cannot ask for it.
-    #[serde(skip)]
-    by_id_only: bool,
     /// An edit refused after some of it was done: which part is said, and none is recorded as the
     /// agent's. Not a field of the tool.
     #[serde(skip)]
@@ -2644,7 +2636,7 @@ async fn show(
                 true => replies::threaded(daemon, project, &key, &mut ticket).await,
                 false => None,
             };
-            let text = ticket.text_with(full, asked.ticket.as_deref(), age, outline);
+            let text = ticket.text(full, asked.ticket.as_deref(), age, outline);
             Outcome::Done(match unthreaded {
                 Some(why) => {
                     format!("{text}\n(The replies are not told from the comments: {why})\n")
@@ -2956,9 +2948,7 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
         Ok((id, note)) => {
             match (action, body) {
                 ("comment", Some(body)) => {
-                    if id.is_some() || !asked.by_id_only {
-                        crate::posts::record_comment(daemon, record, id, body);
-                    }
+                    crate::posts::record_comment(daemon, record, id, body);
                 }
                 ("edit", Some(body)) => crate::posts::record_body(daemon, record, body),
                 _ => {}
@@ -2986,78 +2976,6 @@ async fn write(daemon: &Daemon, project: &Project, asked: &TicketsCall, key: &Ke
             why.into()
         }
     }
-}
-
-/// A write another part of Flottille makes at the user's gesture (a spec written to its ticket, a
-/// comment the user posts): the same write as the agents' `tickets`, recorded the same way, so that
-/// there is one path to a tracker. What it answers, or why nothing was written.
-async fn written_for_user(
-    daemon: &Daemon,
-    project: &Project,
-    args: Value,
-) -> Result<String, Undone> {
-    if let Some(refusal) = unwritable(project, keyed(daemon, project), &args) {
-        return Err(refusal.into());
-    }
-    let mut asked: TicketsCall = serde_json::from_value(args).map_err(|error| error.to_string())?;
-    asked.by_id_only = true;
-    let outcome = match &asked.ticket {
-        None => create(daemon, project, &asked).await,
-        Some(ticket) => {
-            let key = accepted(project, ticket)?;
-            write(daemon, project, &asked, &key).await
-        }
-    };
-    match outcome {
-        Outcome::Done(said) => Ok(said),
-        Outcome::Unknown(why) => Err(Undone::Unknown(why)),
-        Outcome::Refused(why)
-        | Outcome::Invalid(why)
-        | Outcome::Failed(why)
-        | Outcome::Held(why) => Err(Undone::Failed(why)),
-    }
-}
-
-/// Writes `body` as the ticket's description.
-pub(crate) async fn edit_description(
-    daemon: &Daemon,
-    project: &Project,
-    key: &Key,
-    body: &str,
-) -> Result<(), Undone> {
-    let args = json!({"action": "edit", "ticket": key.text(), "body": body});
-    written_for_user(daemon, project, args).await.map(drop)
-}
-
-/// Posts `body` as a comment of the ticket.
-pub(crate) async fn post_comment(
-    daemon: &Daemon,
-    project: &Project,
-    key: &Key,
-    body: &str,
-) -> Result<(), Undone> {
-    let args = json!({"action": "comment", "ticket": key.text(), "body": body});
-    written_for_user(daemon, project, args).await.map(drop)
-}
-
-/// Creates a ticket of the tracker (its only Jira project), and says which.
-pub(crate) async fn create_ticket(
-    daemon: &Daemon,
-    project: &Project,
-    title: &str,
-    body: &str,
-) -> Result<Key, Undone> {
-    let args = json!({"action": "create", "title": title, "body": body});
-    let said = written_for_user(daemon, project, args)
-        .await
-        .map_err(|why| why.failed_as(|why| format!("no ticket was created: {why}")))?;
-    // Both trackers' answers end with the new ticket's link, whose last part is its key.
-    let last = said.trim().rsplit('/').next().unwrap_or_default();
-    accepted(project, last).map_err(|_| {
-        Undone::Failed(
-            "a ticket was opened but its key could not be read: link it with `spec link`".into(),
-        )
-    })
 }
 
 /// `acli <args>` for a write, or a search a write needs: what it printed, or why it failed,
@@ -3650,14 +3568,7 @@ async fn write_work_item(
     let mut description = None;
     match (action, mentioning) {
         ("comment", Some(document)) => {
-            return replies::comment_with_mentions(
-                daemon,
-                project,
-                on,
-                site,
-                (document, asked.by_id_only),
-            )
-            .await;
+            return replies::comment_with_mentions(daemon, project, on, site, document).await;
         }
         ("edit", Some(document)) => description = Some(document),
         _ => {}
@@ -3776,9 +3687,7 @@ async fn write_work_item(
                     Some(id) => Some(id),
                     None => posted_comment_id(daemon, on, site, &posted).await,
                 };
-                if id.is_some() || !asked.by_id_only {
-                    crate::posts::record_comment(daemon, on, id, &posted);
-                }
+                crate::posts::record_comment(daemon, on, id, &posted);
             }
             Outcome::Done(format!("{note}The comment was posted on {key}."))
         }
@@ -5086,7 +4995,7 @@ mod tests {
         }});
 
         let ticket = work_item("ABC-1", &item, "acme.atlassian.net");
-        let text = ticket.text(false, None, None);
+        let text = ticket.text(false, None, None, None);
 
         assert_eq!(ticket.attachments.len(), 2);
         assert!(
@@ -5112,7 +5021,7 @@ mod tests {
         let item = json!({"fields": {"attachment": files}});
 
         let ticket = work_item("ABC-1", &item, "acme.atlassian.net");
-        let text = ticket.text(false, None, None);
+        let text = ticket.text(false, None, None, None);
 
         assert!(text.contains("\nAttachments (32), named"), "{text}");
         assert!(text.contains("- file-30.pdf, "), "{text}");
@@ -5127,7 +5036,7 @@ mod tests {
             .collect::<Vec<_>>();
         let item = json!({"fields": {"attachment": files}});
 
-        let text = work_item("ABC-1", &item, "acme.atlassian.net").text(false, None, None);
+        let text = work_item("ABC-1", &item, "acme.atlassian.net").text(false, None, None, None);
 
         assert!(text.contains("- file-30.pdf, "), "{text}");
         assert!(!text.contains(" more"), "{text}");
@@ -5152,7 +5061,7 @@ mod tests {
     fn a_work_item_with_no_attachment_says_nothing_of_them() {
         let item = json!({"fields": {"summary": "x"}});
 
-        let text = work_item("ABC-1", &item, "acme.atlassian.net").text(false, None, None);
+        let text = work_item("ABC-1", &item, "acme.atlassian.net").text(false, None, None, None);
 
         assert!(!text.contains("Attachments"), "{text}");
     }

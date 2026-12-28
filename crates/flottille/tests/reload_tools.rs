@@ -146,11 +146,11 @@ fn reload_tools_restarts_the_process_on_the_same_conversation() {
 const RELOADED: &str = "Your tools were reloaded. These are your tools now, whatever you read of \
                         them before:";
 
-/// Turns Specs on, for every project.
-fn specs_on(user: &User) {
+/// Turns Review on, for every project.
+fn review_on(user: &User) {
     user.call(
         "extension.set",
-        json!({"name": "specs", "enabled": true, "project": null}),
+        json!({"name": "review", "enabled": true, "project": null}),
     )
     .unwrap();
 }
@@ -168,7 +168,7 @@ fn line_of<'a>(prompt: &'a str, tool: &str) -> &'a str {
 fn a_reload_tells_the_agent_every_tool_it_has_with_its_actions_even_when_nothing_changed() {
     let user = User::with_fake_agent();
     project(&user);
-    specs_on(&user);
+    review_on(&user);
     let (id, after) = run(&user, "hello");
     events_until(&user, &id, after, "agent.turn_ended");
 
@@ -179,11 +179,11 @@ fn a_reload_tells_the_agent_every_tool_it_has_with_its_actions_even_when_nothing
     assert!(prompt.contains(RELOADED), "{prompt}");
     assert!(!prompt.contains("nothing changed"), "{prompt}");
     assert!(!prompt.contains("Flottille was updated"), "{prompt}");
-    let spec = line_of(&prompt, "spec");
+    let review = line_of(&prompt, "review");
     assert!(
-        spec.starts_with("- spec: new, read, write, ask, questions, amend")
-            && spec.contains(" — The specs of this project: what an agent needs to build a task"),
-        "{spec}"
+        review.starts_with("- review: start, stop")
+            && review.contains(" — A review of a change with fresh eyes"),
+        "{review}"
     );
     // A tool without actions has no actions part: its line is its name and what it does.
     let fs_read = line_of(&prompt, "fs_read");

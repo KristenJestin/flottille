@@ -84,13 +84,12 @@ fn set_extension(machine: &Machine, name: &str, key: &str, value: &str) {
 }
 
 /// The guidance texts and the title rule: each refuses a secret, on sending and on receipt.
-const TEXTS: [&str; 9] = [
+const TEXTS: [&str; 8] = [
     "rules",
     "new_session_title_rule",
     "judge.guidance",
     "compaction.guidance",
     "review.guidance",
-    "review.guidance.spec",
     "review.guidance.bugs",
     "review.guidance.standards",
     "review.guidance.security",
@@ -204,23 +203,6 @@ fn cases() -> Vec<Case> {
                 let on: bool = text.parse().unwrap();
                 call(m, "tool_results.set", json!({"filters": on}));
             },
-            sourced: false,
-        },
-        Case {
-            name: "specs.language",
-            all: "\"fr-FR\"",
-            own: "\"de\"",
-            read: |m| extension(m, "specs", "language").to_string(),
-            put: |m, text| set_extension(m, "specs", "language", text),
-            sourced: false,
-        },
-        Case {
-            name: "specs.mode",
-            all: "\"ticket\"",
-            // The default written on a machine is still the machine's own.
-            own: "\"internal\"",
-            read: |m| extension(m, "specs", "mode").to_string(),
-            put: |m, text| set_extension(m, "specs", "mode", text),
             sourced: false,
         },
         Case {
@@ -549,8 +531,7 @@ fn a_value_that_would_be_refused_on_a_machine_is_refused_for_all() {
         ("tool_results.unchanged", "maybe".to_owned()),
         ("tool_results.outline", "maybe".to_owned()),
         ("tool_results.filters", "maybe".to_owned()),
-        ("specs.mode", "\"somewhere\"".to_owned()),
-        ("specs.language", "fr".to_owned()),
+        ("specs.mode", "\"internal\"".to_owned()),
         ("review.passes", "[\"nothing\"]".to_owned()),
         ("autosubscriptions.ticket", "[\"nothing\"]".to_owned()),
         ("appearance.shade", "grey".to_owned()),
@@ -559,6 +540,24 @@ fn a_value_that_would_be_refused_on_a_machine_is_refused_for_all() {
         assert!(!refused(&pc, name, &value).is_empty(), "{name}");
     }
     assert_eq!(hub_copy(&hub), "[]");
+}
+
+/// What an older machine shared of Review's checks may name the one of the specs, removed (#2624):
+/// it is read without it.
+#[test]
+fn a_shared_check_of_the_specs_is_left_out_of_a_review_s_checks() {
+    let (_hub, pc, server) = machines();
+
+    share(
+        &pc,
+        "pc",
+        "review.passes",
+        "[\"spec\",\"bugs\",\"security\"]",
+    );
+
+    eventually("the server reads the others", || {
+        extension(&server, "review", "passes") == json!(["bugs", "security"])
+    });
 }
 
 #[test]

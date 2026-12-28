@@ -103,24 +103,6 @@ pub const METHODS: &[(&str, Class)] = &[
     // The live view of a browser (#1734): its frames are read; the user's input acts in the page.
     ("connection.browser_frame", Read),
     ("connection.browser_input", Drive),
-    ("spec.new", Drive),
-    ("spec.from_ticket", Drive),
-    ("spec.answer", Drive),
-    // Settling a spec as developed is the daemon catching up on facts, not a decision of the
-    // user: a viewer sees the specs.
-    ("spec.list", Read),
-    ("spec.show", Read),
-    ("spec.write", Drive),
-    ("spec.ready", Drive),
-    ("spec.ticket", Drive),
-    // With `post`, it posts them on the tickets.
-    ("spec.departures", Drive),
-    ("spec.develop", Drive),
-    ("spec.link", Drive),
-    ("spec.unlink", Drive),
-    ("spec.amendments", Read),
-    ("spec.amendment", Drive),
-    ("spec.draft", Drive),
     ("review.start", Drive),
     ("review.stop", Drive),
     ("review.list", Read),
@@ -380,17 +362,14 @@ pub const METHODS: &[(&str, Class)] = &[
 ];
 
 /// The methods that start an agent's process (`docs/remote.md`, "Roles"): a machine whose member
-/// is no runner runs no agent, so it refuses them. Each may start one: `spec.new` when it is
-/// given an idea, `agent.quota_resume` when the reset comes, `agent.quota_try` at once.
+/// is no runner runs no agent, so it refuses them. Each may start one:
+/// `agent.quota_resume` when the reset comes, `agent.quota_try` at once.
 pub const LAUNCHES: &[&str] = &[
     "agent.start",
     "agent.run",
     "agent.resume",
     "agent.quota_resume",
     "agent.quota_try",
-    "spec.new",
-    "spec.from_ticket",
-    "spec.develop",
     "review.start",
     "routine.run",
 ];
@@ -398,6 +377,14 @@ pub const LAUNCHES: &[&str] = &[
 /// Whether `method` starts an agent's process.
 pub fn launches(method: &str) -> bool {
     LAUNCHES.contains(&method)
+}
+
+/// Why `method`, one of the specs' (removed, #2624), is not answered any more: what a machine or a
+/// client of a release that had them is told. `None` for any other method.
+pub fn gone(method: &str) -> Option<&'static str> {
+    method.starts_with("spec.").then_some(
+        "Flottille has no specs any more on this machine: those it held stay in its store, unread",
+    )
 }
 
 /// The class of `method`; none for a method the daemon does not answer.
@@ -503,15 +490,12 @@ mod tests {
             "agent.resume",
             "agent.quota_resume",
             "agent.quota_try",
-            "spec.new",
-            "spec.from_ticket",
-            "spec.develop",
             "review.start",
         ] {
             assert!(launches(method), "{method}");
         }
         // A command, a message to a session that runs, a read: no agent starts.
-        for method in ["task.run", "agent.send", "agent.list", "spec.list"] {
+        for method in ["task.run", "agent.send", "agent.list", "review.list"] {
             assert!(!launches(method), "{method}");
         }
         // Each launch is a method of the catalogue, and changes something.

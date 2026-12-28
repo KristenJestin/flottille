@@ -99,8 +99,7 @@ no other starts, and its session is made aside once the project's rules were rea
 then taken as it is by then; one removed starts nothing. The sweep and the events wait for none of
 it: an event that comes meanwhile is held, and given to the session once it is there. A project
 that does not answer fails the run, which says so. The other `routine.*` methods read Flottille's
-own files alone. A session Specs starts reads the rules the same way (`extensions::start_session`),
-and what it is started for is checked again after.
+own files alone.
 
 What another machine says to an agent here is masked with the secrets of that agent's place, read
 aside first (`across::giving`), and so is the last message of a turn told to the lead of a session,

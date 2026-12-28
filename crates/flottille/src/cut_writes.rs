@@ -76,10 +76,6 @@ impl Undone {
         }
     }
 
-    pub(crate) fn is_unknown(&self) -> bool {
-        matches!(self, Undone::Unknown(_))
-    }
-
     /// The same, a failure said by `say`: an unknown outcome's sentence stands alone.
     pub(crate) fn failed_as(self, say: impl FnOnce(String) -> String) -> Undone {
         match self {
@@ -467,7 +463,7 @@ mod tests {
             Err("HTTP 502".to_owned()),
         ] {
             let undone = cut(read).await.unwrap_err();
-            assert!(undone.is_unknown(), "{undone:?}");
+            assert!(matches!(undone, Undone::Unknown(_)), "{undone:?}");
             let said = undone.text();
             assert!(
                 said.ends_with("look for it before asking for it again"),
@@ -499,7 +495,7 @@ mod tests {
         let refused = Err::<u8, _>(Unwritten::Refused("gh issue create failed: no".into()));
         let read = async { Err("nothing is read back".to_owned()) };
         let undone = settled(refused, ASK, read).await.unwrap_err();
-        assert!(!undone.is_unknown());
+        assert!(matches!(undone, Undone::Failed(_)), "{undone:?}");
         assert_eq!(undone.text(), "gh issue create failed: no");
     }
 

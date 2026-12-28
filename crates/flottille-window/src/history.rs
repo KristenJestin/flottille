@@ -8,8 +8,8 @@ use crate::shell::Selection;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Visit {
     pub selection: Selection,
-    /// The machine whose page it was (`None`: this one): Settings, a project's settings and a
-    /// spec are each machine's own (#1271).
+    /// The machine whose page it was (`None`: this one): Settings and a project's settings
+    /// are each machine's own (#1271).
     pub machine: Option<String>,
     /// The sub-agent whose conversation is shown, `None` for the session's own.
     pub agent: Option<String>,

@@ -111,7 +111,6 @@ pub const EXTENSION: Extension = Extension {
     },
     actions: &[],
     tools: &[],
-    started: starts_no_session,
     heard: &[],
     fact: no_fact,
     launched: launches_none,
@@ -136,10 +135,6 @@ pub const EXTENSION: Extension = Extension {
         ("connection.tokens_unsaved", tokens_unsaved_text),
     ],
 };
-
-fn starts_no_session(_: &Daemon, _: &str) -> bool {
-    false
-}
 
 fn no_fact(_: &Daemon, _: &[String]) -> std::collections::HashMap<String, Value> {
     std::collections::HashMap::new()

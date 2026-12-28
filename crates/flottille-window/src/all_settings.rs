@@ -31,7 +31,7 @@ use crate::commands::{boxed, boxed_short, line_field, perform_later};
 use crate::shared_mark::{OnlyMark, SharedMark};
 
 /// The sections of All machines, top to bottom, after About you.
-pub const SECTIONS: [&str; 13] = [
+pub const SECTIONS: [&str; 12] = [
     "all-new-sessions",
     "all-models",
     "all-sessions",
@@ -43,17 +43,15 @@ pub const SECTIONS: [&str; 13] = [
     "all-review",
     "all-tool-results",
     "all-appearance",
-    "all-specs",
     "all-subscriptions",
 ];
 
 /// The guidance texts, each in a field of several lines.
-const TEXTS: [&str; 8] = [
+const TEXTS: [&str; 7] = [
     "rules",
     "judge.guidance",
     "compaction.guidance",
     "review.guidance",
-    "review.guidance.spec",
     "review.guidance.bugs",
     "review.guidance.standards",
     "review.guidance.security",
@@ -66,7 +64,6 @@ fn text_label(name: &str) -> &'static str {
         "judge.guidance" => "The Auto judge's guidance",
         "compaction.guidance" => "The compaction model's guidance",
         "review.guidance" => "Review's guidance",
-        "review.guidance.spec" => "Review: the spec",
         "review.guidance.bugs" => "Review: bugs",
         "review.guidance.standards" => "Review: project rules",
         _ => "Review: security",
@@ -80,10 +77,6 @@ fn words_of(name: &str) -> &'static [(&'static str, &'static str)] {
             &[("true", "On"), ("false", "Off")]
         }
         "appearance.shade" => &[("light", "Light"), ("dark", "Dark")],
-        "specs.mode" => &[
-            ("\"internal\"", "Kept in Flottille"),
-            ("\"ticket\"", "Written to the ticket"),
-        ],
         _ => &[],
     }
 }
@@ -114,7 +107,6 @@ fn names_of(section: &str) -> &'static [&'static str] {
         "all-models" => &[
             "judge",
             "compactor",
-            "review.spec_model",
             "review.bugs_model",
             "review.standards_model",
             "review.security_model",
@@ -133,7 +125,6 @@ fn names_of(section: &str) -> &'static [&'static str] {
         "all-review" => &[
             "review.passes",
             "review.guidance",
-            "review.guidance.spec",
             "review.guidance.bugs",
             "review.guidance.standards",
             "review.guidance.security",
@@ -145,7 +136,6 @@ fn names_of(section: &str) -> &'static [&'static str] {
             "tool_results.filters",
         ],
         "all-appearance" => &["appearance.shade"],
-        "all-specs" => &["specs.mode", "specs.language"],
         "all-subscriptions" => &[
             "autosubscriptions.created_pull",
             "autosubscriptions.branch_pull",
@@ -161,7 +151,6 @@ fn model_label(name: &str) -> &'static str {
         "new_session" => "Start on",
         "judge" => "Auto judge",
         "compactor" => "Compaction model",
-        "review.spec_model" => "Review: the spec",
         "review.bugs_model" => "Review: bugs",
         "review.standards_model" => "Review: project rules",
         "review.security_model" => "Review: security",
@@ -184,14 +173,12 @@ fn names_on_a_machine(part: &str) -> &'static [&'static str] {
         "version" => &["update.check"],
         "compaction" => &["compactor", "compaction.guidance"],
         "review" => &[
-            "review.spec_model",
             "review.bugs_model",
             "review.standards_model",
             "review.security_model",
             "review.verifier_model",
             "review.passes",
             "review.guidance",
-            "review.guidance.spec",
             "review.guidance.bugs",
             "review.guidance.standards",
             "review.guidance.security",
@@ -206,7 +193,6 @@ fn names_on_a_machine(part: &str) -> &'static [&'static str] {
             "tool_results.filters",
         ],
         "appearance" => &["appearance.shade"],
-        "specs" => &["specs.mode", "specs.language"],
         "autosubscriptions" => &[
             "autosubscriptions.created_pull",
             "autosubscriptions.branch_pull",
@@ -389,7 +375,7 @@ impl Shown {
 
 /// What the field of `name` shows of `shown`: all machines' value, else Flottille's default.
 fn field_shows(shown: &Shown, name: &str) -> String {
-    field_text(name, shown.shown_value(name))
+    shown.shown_value(name).to_owned()
 }
 
 /// A word with its first letter in capital.
@@ -499,45 +485,29 @@ struct Fields {
     remind: Entity<InputState>,
     folder: Entity<InputState>,
     limit: Entity<InputState>,
-    language: Entity<InputState>,
     title_rule: Entity<InputState>,
     texts: BTreeMap<&'static str, Entity<TextareaState>>,
 }
 
 impl Fields {
     /// The fields of one line, and the value each holds.
-    fn lines(&self) -> [(&Entity<InputState>, &'static str); 6] {
+    fn lines(&self) -> [(&Entity<InputState>, &'static str); 5] {
         [
             (&self.title_rule, "new_session_title_rule"),
             (&self.days, "sessions.end_inactive_days"),
             (&self.remind, "sessions.remind_unanswered_minutes"),
             (&self.folder, "workspaces_folder"),
             (&self.limit, "tool_results.limit"),
-            (&self.language, "specs.language"),
         ]
     }
 }
 
-/// What a field shows of a value: a language's tag without its quotes.
-fn field_text(name: &str, value: &str) -> String {
-    match name {
-        "specs.language" => serde_json::from_str::<String>(value).unwrap_or_default(),
-        _ => value.to_owned(),
-    }
-}
-
-/// The value a field's text is: a language's tag in quotes, and nothing for an empty field.
-fn field_value(name: &str, text: &str) -> String {
-    match (name, text) {
-        (_, "") => String::new(),
-        ("specs.language", text) => json!(text).to_string(),
-        (_, text) => text.to_owned(),
-    }
-}
-
-/// The words a list value holds.
+/// The words a list value holds. Among Review's checks, one of a release that had the specs is
+/// none any more (#2624).
 fn listed(value: &str) -> Vec<String> {
-    serde_json::from_str(value).unwrap_or_default()
+    let mut words: Vec<String> = serde_json::from_str(value).unwrap_or_default();
+    words.retain(|word| word != "spec");
+    words
 }
 
 /// The two ends of a choice between nothing shared and two values.
@@ -594,10 +564,6 @@ impl AllSettings {
 
     pub fn limit_field(&self) -> Option<&Entity<InputState>> {
         self.fields.as_ref().map(|fields| &fields.limit)
-    }
-
-    pub fn language_field(&self) -> Option<&Entity<InputState>> {
-        self.fields.as_ref().map(|fields| &fields.language)
     }
 
     pub fn title_rule_field(&self) -> Option<&Entity<InputState>> {
@@ -671,12 +637,10 @@ impl AllSettings {
                 }
             };
             let now = match *name {
-                "tool_results.limit" | "specs.language" => {
-                    self.fields.as_ref().and_then(|fields| {
-                        let (field, _) = fields.lines().into_iter().find(|(_, of)| of == name)?;
-                        from_default(field_value(name, field.read(cx).value().trim()))
-                    })
-                }
+                "tool_results.limit" => self.fields.as_ref().and_then(|fields| {
+                    let (field, _) = fields.lines().into_iter().find(|(_, of)| of == name)?;
+                    from_default(field.read(cx).value().trim().to_owned())
+                }),
                 name if TEXTS.contains(&name) => self.fields.as_ref().and_then(|fields| {
                     from_default(fields.texts.get(name)?.read(cx).value().to_string())
                 }),
@@ -851,7 +815,6 @@ impl AllSettings {
         let remind = line_field("3, or off", window, cx);
         let folder = line_field("~/work/<project>-ws", window, cx);
         let limit = line_field("8000, or off", window, cx);
-        let language = line_field("en, fr-FR", window, cx);
         let title_rule = line_field("Start with the ticket's key, then what is done", window, cx);
         let texts: BTreeMap<&'static str, Entity<TextareaState>> = TEXTS
             .iter()
@@ -869,7 +832,6 @@ impl AllSettings {
             remind,
             folder,
             limit,
-            language,
             title_rule,
             texts,
         };
@@ -1317,7 +1279,6 @@ impl AllSettings {
                 let mut body = card().child(s.subset("review.passes", offered, this, cx));
                 for name in [
                     "review.guidance",
-                    "review.guidance.spec",
                     "review.guidance.bugs",
                     "review.guidance.standards",
                     "review.guidance.security",
@@ -1372,31 +1333,6 @@ impl AllSettings {
                 THEMES_STAY,
                 card()
                     .child(s.words("appearance.shade", "Shade", this, cx))
-                    .into_any_element(),
-            ),
-            "all-specs" => (
-                "Specs",
-                "",
-                card()
-                    .child(s.words("specs.mode", "From a ticket", this, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                Field::new(
-                                    "all-specs-language",
-                                    "Written in",
-                                    boxed_short(
-                                        "all-specs-language-box",
-                                        Input::new(&fields.language),
-                                        cx,
-                                    ),
-                                )
-                                .hint("A language tag. Empty: each machine's own."),
-                            )
-                            .child(s.default_line("specs.language", cx)),
-                    )
                     .into_any_element(),
             ),
             "all-subscriptions" => {

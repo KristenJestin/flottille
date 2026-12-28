@@ -37,7 +37,6 @@ use crate::end_led::LedEnd;
 use crate::extensions::Registry;
 use crate::extensions::connection_request::ConnectionRequest;
 use crate::extensions::connections::ConnectionsSection;
-use crate::extensions::specs::SpecPage;
 use crate::group_name::GroupName;
 use crate::history::{History, Way};
 use crate::kept::{DraftKey, Folds, Written, machine_key};
@@ -155,11 +154,6 @@ pub enum Selection {
     Settings,
     /// A project's own settings.
     ProjectSettings(String),
-    /// A spec's page, in its project.
-    Spec {
-        project: String,
-        spec: u64,
-    },
     /// The services of the machine.
     Services,
     /// What is new since the version last run: a dialog over the page, never a page of its own
@@ -220,16 +214,6 @@ fn page_named(name: &str) -> Option<(Selection, Option<usize>)> {
         "project" => (Selection::Project(rest.to_owned()), None),
         "settings" => (Selection::Settings, rest.parse().ok()),
         "project-settings" => (Selection::ProjectSettings(rest.to_owned()), None),
-        "spec" => {
-            let (spec, project) = rest.split_once(':')?;
-            (
-                Selection::Spec {
-                    project: project.to_owned(),
-                    spec: spec.parse().ok()?,
-                },
-                None,
-            )
-        }
         "services" => (Selection::Services, None),
         "whats-new" => (Selection::WhatsNew, None),
         _ => return None,
@@ -504,10 +488,8 @@ pub struct Shell {
     arrangement: Arrangement,
     /// The quick switcher (Ctrl K): sessions, projects and actions found by what is typed.
     switcher: Entity<Switcher>,
-    /// What the window knows of the parts of Flottille it draws in its places (Specs).
+    /// What the window knows of the parts of Flottille it draws in its places.
     extensions: Entity<Registry>,
-    /// The open spec's page; made again for another spec.
-    spec_page: Option<Entity<SpecPage>>,
     /// The user's machines, read from this machine whichever one is shown.
     remote: crate::machines::Remote,
     machines: Entity<MachinesSection>,
@@ -622,7 +604,6 @@ struct Pages {
     providers_read: u64,
     forms: HashMap<String, Forms>,
     project_settings: Option<Entity<ProjectSettingsPage>>,
-    spec_page: Option<Entity<SpecPage>>,
     details_of: Option<(String, Work)>,
     /// Its Settings, its Features and its connections were read once.
     read: bool,
@@ -1311,7 +1292,7 @@ impl Shell {
         let reading = extensions.clone();
         cx.defer(move |cx| reading.update(cx, |registry, cx| registry.read(cx)));
         // What they list shows in many places: each is drawn again, and the page open is shown
-        // as it is now (a spec's page goes where Specs is turned off).
+        // as it is now.
         cx.observe_in(&extensions, window, |this, _, window, cx| {
             this.extensions_moved(window, cx)
         })
@@ -1473,7 +1454,6 @@ impl Shell {
             arrangement: Arrangement::default(),
             switcher,
             extensions,
-            spec_page: None,
             remote,
             machines,
             shared,
@@ -1650,7 +1630,6 @@ impl Shell {
                 self.selected = None;
                 self.session_page = None;
                 self.project_settings = None;
-                self.spec_page = None;
                 // The first of this machine's projects, never a page that says there is none.
                 self.show_next(self.first_shown(), window, cx);
             }
@@ -2409,7 +2388,7 @@ impl Shell {
     }
 
     /// The machine of the page `selection` names: a session's row says it; a project is this
-    /// machine's when it has one of that name; a project's settings and its specs are those of
+    /// machine's when it has one of that name; a project's settings are those of
     /// the page they were opened from, and Settings the machine chosen in it.
     fn machine_of(&self, selection: &Selection, cx: &App) -> Option<String> {
         match selection {
@@ -2428,9 +2407,7 @@ impl Shell {
                 // Nothing opens: `open` says so.
                 Start::Nowhere { .. } => None,
             },
-            Selection::ProjectSettings(_) | Selection::Spec { .. } | Selection::Settings => {
-                self.front.clone()
-            }
+            Selection::ProjectSettings(_) | Selection::Settings => self.front.clone(),
             Selection::Services | Selection::WhatsNew => None,
         }
     }
@@ -2787,7 +2764,6 @@ impl Shell {
             providers_read: 0,
             forms: HashMap::new(),
             project_settings: None,
-            spec_page: None,
             details_of: None,
             read: false,
         }
@@ -2804,7 +2780,6 @@ impl Shell {
         std::mem::swap(&mut self.providers_read, &mut pages.providers_read);
         std::mem::swap(&mut self.forms, &mut pages.forms);
         std::mem::swap(&mut self.project_settings, &mut pages.project_settings);
-        std::mem::swap(&mut self.spec_page, &mut pages.spec_page);
         std::mem::swap(&mut self.details_of, &mut pages.details_of);
         std::mem::swap(&mut self.pages_read, &mut pages.read);
         pages
@@ -3428,26 +3403,6 @@ impl Shell {
         &self.extensions
     }
 
-    /// The open spec's page, made the first time and kept while the same spec is open; opened,
-    /// it asks the daemon for the spec.
-    fn spec_page_for(&mut self, page: &Page, cx: &mut Context<Self>) -> Option<Entity<SpecPage>> {
-        let Page::Spec { project, spec } = page else {
-            self.spec_page = None;
-            return None;
-        };
-        if let Some(open) = self.spec_page.clone()
-            && open.read(cx).spec() == *spec
-        {
-            return Some(open);
-        }
-        let this = crate::commands::ShellOf::on(cx.entity().downgrade(), self.pages_machine());
-        let made = cx.new(|_| SpecPage::new(this, project.clone(), *spec));
-        let reading = made.clone();
-        cx.defer(move |cx| reading.update(cx, |page, cx| page.read(cx)));
-        self.spec_page = Some(made.clone());
-        Some(made)
-    }
-
     /// What the registry lists changed: the pages that draw it are drawn again, and the page open
     /// is shown as it is now.
     fn extensions_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3458,24 +3413,14 @@ impl Shell {
         if let Some(page) = self.project_settings.clone() {
             page.update(cx, |_, cx| cx.notify());
         }
-        if let Some(page) = self.main.read(cx).project_page().cloned() {
-            let items = page.read(cx).items().clone();
-            items.update(cx, |items, cx| items.extensions_moved(cx));
-        }
-        if let Some(page) = self.spec_page.clone() {
-            page.update(cx, |_, cx| cx.notify());
-        }
         if let Some(selection) = self.selected.clone() {
             let page = self.page_of(&selection, cx);
             if self.main.read(cx).page() != &page {
                 let forms = self.forms_for(&page, window, cx);
                 let session = self.session_for(&page, window, cx);
                 let settings = self.project_settings_for(&page, window, cx);
-                let spec = self.spec_page_for(&page, cx);
-                self.main.update(cx, |main, cx| {
-                    main.set_spec_page(spec);
-                    main.show(page, forms, session, settings, cx)
-                });
+                self.main
+                    .update(cx, |main, cx| main.show(page, forms, session, settings, cx));
                 self.hold_shown_page(cx);
             }
         }
@@ -4490,11 +4435,7 @@ impl Shell {
             return;
         }
         let on = match &self.selected {
-            Some(
-                Selection::Project(name)
-                | Selection::ProjectSettings(name)
-                | Selection::Spec { project: name, .. },
-            ) => name.clone(),
+            Some(Selection::Project(name) | Selection::ProjectSettings(name)) => name.clone(),
             _ => return,
         };
         if self.is_hidden(&on) {
@@ -4574,11 +4515,8 @@ impl Shell {
                 self.tell_window_presence(window);
                 self.behind = None;
                 self.project_settings = None;
-                self.spec_page = None;
-                self.main.update(cx, |main, cx| {
-                    main.set_spec_page(None);
-                    main.show(Page::Empty, None, None, None, cx)
-                });
+                self.main
+                    .update(cx, |main, cx| main.show(Page::Empty, None, None, None, cx));
             }
         }
     }
@@ -5162,9 +5100,6 @@ impl Shell {
                     .update(cx, |registry, cx| registry.changed(cx));
                 let connections = self.settings.read(cx).connections().clone();
                 connections.update(cx, |section, cx| section.read(cx));
-                if let Some(page) = self.spec_page.clone() {
-                    page.update(cx, |page, cx| page.read(cx));
-                }
             }
             Update::Forged(forged) => self.forged(forged, cx),
             Update::News(news) => self.news(news, cx),
@@ -6405,23 +6340,9 @@ impl Shell {
                 then: crate::extensions::Then::Bot(then),
                 answer,
             } => self.bot_answered(then, answer, window, cx),
-            Outcome::Asked { then, answer } => {
-                let page = match &then {
-                    crate::extensions::Then::Specs(specs) => specs.for_page(),
-                    _ => None,
-                };
-                match (page, self.spec_page.clone()) {
-                    (Some(spec), Some(open)) if open.read(cx).spec() == spec => {
-                        let crate::extensions::Then::Specs(then) = then else {
-                            unreachable!("a page's answer is a spec's")
-                        };
-                        open.update(cx, |page, cx| page.answered(then, answer, cx));
-                    }
-                    _ => self
-                        .extensions
-                        .update(cx, |registry, cx| registry.answered(then, answer, cx)),
-                }
-            }
+            Outcome::Asked { then, answer } => self
+                .extensions
+                .update(cx, |registry, cx| registry.answered(then, answer, cx)),
             // A read that failed is not "no draft": the composer writes nothing, and the read is
             // asked again.
             Outcome::Draft { key, found } => match key {
@@ -7566,7 +7487,7 @@ impl Shell {
     }
 
     /// The page shown, named for [`Shell::reopen`]: `session:<id>`, `project:<name>`,
-    /// `settings:<tab>`, `project-settings:<name>`, `spec:<n>:<project>`, `services`. What's new
+    /// `settings:<tab>`, `project-settings:<name>`, `services`. What's new
     /// is a dialog over the page, never the page shown: `whats-new` is a name `reopen` takes (it
     /// opens the dialog) and this never gives.
     pub fn page_name(&self, cx: &gpui_kit::App) -> Option<String> {
@@ -7576,7 +7497,6 @@ impl Shell {
             Selection::Project(name) => format!("project:{name}"),
             Selection::Settings => format!("settings:{}", self.settings.read(cx).tab()),
             Selection::ProjectSettings(name) => format!("project-settings:{name}"),
-            Selection::Spec { project, spec } => format!("spec:{spec}:{project}"),
             Selection::Services => "services".to_owned(),
             Selection::WhatsNew => "whats-new".to_owned(),
         })
@@ -8345,11 +8265,8 @@ impl Shell {
                     let forms = self.forms_for(&page, window, cx);
                     let session = self.session_for(&page, window, cx);
                     let settings = self.project_settings_for(&page, window, cx);
-                    let spec = self.spec_page_for(&page, cx);
-                    self.main.update(cx, |main, cx| {
-                        main.set_spec_page(spec);
-                        main.show(page, forms, session, settings, cx)
-                    });
+                    self.main
+                        .update(cx, |main, cx| main.show(page, forms, session, settings, cx));
                     self.hold_shown_page(cx);
                 }
                 self.say_reading(cx);
@@ -8365,7 +8282,7 @@ impl Shell {
         // project: their sections load as here. A project it does not list yet (just added) is
         // read from the machine itself.
         let project_page = match &self.selected {
-            Some(Selection::Project(_) | Selection::Spec { .. }) => true,
+            Some(Selection::Project(_)) => true,
             Some(selection @ Selection::ProjectSettings(_)) => !self.listed_there(selection, cx),
             _ => false,
         };
@@ -9536,10 +9453,7 @@ impl Shell {
         self.bring(machine, window, cx);
         // A copy read for the modal (another machine's project's settings) ends with it, as when
         // another page is shown: only a project's page of the machine in front keeps its own.
-        let of_a_project = matches!(
-            selection,
-            Some(Selection::Project(_) | Selection::Spec { .. })
-        );
+        let of_a_project = matches!(selection, Some(Selection::Project(_)));
         let front = self.front.clone();
         self.copies
             .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
@@ -9770,10 +9684,8 @@ impl Shell {
         // A project's pages of another machine read what was read of it, by its own link. Its
         // settings read only themselves: what they show is the project's, not the machine's
         // sessions (#1614).
-        if let (
-            Some(front),
-            Selection::Project(_) | Selection::ProjectSettings(_) | Selection::Spec { .. },
-        ) = (self.front.clone(), &selection)
+        if let (Some(front), Selection::Project(_) | Selection::ProjectSettings(_)) =
+            (self.front.clone(), &selection)
         {
             if !self.listed_there(&selection, cx) {
                 self.copy_of(&front);
@@ -9784,7 +9696,7 @@ impl Shell {
         // ends, and the page coming back reads it again.
         let of_a_project = matches!(
             selection,
-            Selection::Project(_) | Selection::ProjectSettings(_) | Selection::Spec { .. }
+            Selection::Project(_) | Selection::ProjectSettings(_)
         );
         let front = self.front.clone();
         if !modal {
@@ -9817,9 +9729,7 @@ impl Shell {
         let forms = self.forms_for(&page, window, cx);
         let session = self.session_for(&page, window, cx);
         let project_settings = self.project_settings_for(&page, window, cx);
-        let spec = self.spec_page_for(&page, cx);
         self.main.update(cx, |main, cx| {
-            main.set_spec_page(spec);
             main.show(page, forms, session, project_settings, cx)
         });
         self.hold_shown_page(cx);
@@ -9910,21 +9820,6 @@ impl Shell {
                     || self.pages().projects.iter().any(|p| &p.name == name)
                 {
                     Page::ProjectSettings { name: name.clone() }
-                } else {
-                    Page::Empty
-                }
-            }
-            // Only where Specs is on: nothing of it shows elsewhere.
-            Selection::Spec { project, spec } => {
-                if self
-                    .extensions
-                    .read(cx)
-                    .active(crate::extensions::specs::NAME, project)
-                {
-                    Page::Spec {
-                        project: project.clone(),
-                        spec: *spec,
-                    }
                 } else {
                     Page::Empty
                 }
@@ -10150,7 +10045,6 @@ impl Shell {
             // A bot has no project: the first shown is the composer's.
             Some(Selection::Bot(_)) => None,
             Some(Selection::ProjectSettings(name)) => Some(name.clone()),
-            Some(Selection::Spec { project, .. }) => Some(project.clone()),
             Some(Selection::Settings | Selection::Services | Selection::WhatsNew) | None => None,
         }
         // A hidden project's page can be open (a notification opens it), and no session starts

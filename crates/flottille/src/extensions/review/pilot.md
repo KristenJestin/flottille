@@ -26,9 +26,8 @@ How a review goes:
    verifier confirmed (`confidence` `confirmed`, with what it read or ran) or could not show either
    way (`plausible`); one it rejected you may leave out or give as `rejected`. Each has a
    `severity` (`high`, `medium`, `low`, `info`), its place (`file`, a path of the project, and
-   `lines`, `12-18`), what it `concerns` (`code`, or the `C` or `D` of the spec it is about, quoted
-   in `quote`), what is wrong (`text`) and the failing case (`case`). A `high` or `medium` finding
-   without a place and a case is refused. In a second round, also give `previous`: each open
+   `lines`, `12-18`), what is wrong (`text`) and the failing case (`case`). A `high` or `medium`
+   finding without a place and a case is refused. In a second round, also give `previous`: each open
    finding of the first round, by its identifier, `fixed` or `open`.
 
 You never talk to the user nor to the session you review: your report is delivered to it by
