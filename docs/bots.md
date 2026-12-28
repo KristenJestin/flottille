@@ -441,7 +441,19 @@ task, but a note, a memory or a routine.
 
 - **Kept in the store with the bot** (`bot_tasks`): its title, its state (`to do`, `in progress`,
   `waiting for you`, `done`, `dropped`), the sessions attached, its pull requests, its tickets, its
-  proof, its reason when dropped, its times. Removing the bot removes them.
+  proof, its reason when dropped, whom it waits for, its times. Removing the bot removes them.
+- **Whom it waits for** (#2614), other than the user: a review, a colleague's answer. The bot says it
+  with `waits_for`, one or more names, and `why`, what for in a few words, and Flottille keeps since
+  when; the same said again lasts since it was first said, and anything else is a new wait. The card,
+  the rail, the phone and `flottille bot tasks` say it in the words and with the mark of a session
+  that waits for someone (`docs/design.md` §10, "Blocked by others"): `Waits for Maya · review of
+  #123`, the person's silhouette, the `away` ink, and never `In progress` meanwhile; the names are
+  whole, what for is what is cut. It is taken off as the bot says the task's state again
+  (`in_progress`, `done`, `dropped`…), or gives no name. **`waiting for you` is the user's alone**: a
+  task that waits for both keeps both, the user first. The bot's word alone counts: a session of the
+  task that waits for someone says it on its own row, and changes nothing of the task. On the wire and
+  in the store the state stays `in_progress`, `waits_for` beside it, so that a client or a machine of
+  before reads `In progress`. A session waits by itself, from what it follows; a task, as its bot says.
 - **Few tasks, one per subject the user would name** (#2126): a task holds one or more tickets and
   pull requests (`bot_task` `pull` and `ticket` add one, `remove` takes one off), and its watches.
   **A ticket or a pull request is in one open task at most**: adding it to a second is refused,
@@ -580,6 +592,11 @@ said was running counts from that session's last known turn, as an ended one doe
   task's line in the rail says `Stuck 6 days`: the days it had not moved at the last wake
   (`stuck_days`, `bot.tasks`), told to the window with the wake. Any movement starts the count
   again and clears the words.
+- **A task that waits for someone else** (`waits_for`, "Its tasks") is not stuck: what it watches
+  (its pull request, its ticket) wakes the bot. After the same N days of that wait the bot is told
+  once (`task-stale`): `"Add the export" has waited for Maya · review of #12 for 3 days: ask again, or
+  go on otherwise`, and not at each period after. Once it goes on it is watched as any other, from
+  then.
 - **A task waiting for you** waits on the bot's `ask`, which the reminders of what is unanswered
   follow (`docs/design.md` §5.2): this watch leaves it alone.
 - **Flottille never drops a task**, and never puts one to the user as a decision: nothing of it
@@ -1394,11 +1411,15 @@ what waits for it waits there; it comes back by itself with its machine.
   closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The
   sections:
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
-    progress, what is to do (the oldest first among equals): its line says its state's mark (the
-    spinner while it is in progress, the pulsing dot while it waits for the user, a filled dot when
-    it does not move, a hollow one to do), its title, its tickets and pull requests (`ABC-12,
+    progress, what waits for someone else, what is to do (the oldest first among equals): its line
+    says its state's mark (the
+    spinner while it is in progress, the pulsing dot while it waits for the user, a person's
+    silhouette while it waits for someone else, a filled dot when it does not move, a hollow one to
+    do), its title, its tickets and pull requests (`ABC-12,
     #409`) and its state in the prototype's small tinted pill, uppercase (`WAITING FOR YOU`, `STUCK 3
-    DAYS`, `IN PROGRESS` in blue, `TO DO`), a chevron; every mark in one box, so that every title
+    DAYS`, `IN PROGRESS` in blue, `TO DO`), or, on a line of its own in its place, whom it waits for
+    (`Waits for Maya · review of #12`, what for cut in the rail's width, since when in a tooltip), a
+    chevron; every mark in one box, so that every title
     starts on one line. A ticket or a pull request is a link: its page when
     known, else its detail in its project's lists, whatever their filters and search hide (a
     colleague's merged pull request); one not read yet opens once its list is, unless the user
@@ -1433,7 +1454,8 @@ what waits for it waits there; it comes back by itself with its machine.
   A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
   fold and unfold under it, its order slides, a task done folds away.
 - **Its tasks' cards**: the task's card in the
-  conversation says its title (wrapped on words at the card's width), its state,
+  conversation says its title (wrapped on words at the card's width), its state, or under the title,
+  with the person's silhouette, whom it waits for,
   `Sessions · 2 launched · 1 running` (running counts the sessions that work now; none running is
   not said, and a card with no session has no such line) and `launched by Ada`, each session as a
   row that opens its

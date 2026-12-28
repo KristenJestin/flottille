@@ -938,8 +938,20 @@ fn state(daemon: &Daemon, agent: &str, notes: &[Note]) -> String {
     let list = |of: &Value, key: &str| of[key].as_array().cloned().unwrap_or_default();
     let head = |task: &Value| {
         let text = |key: &str| mask(task[key].as_str().unwrap_or_default());
+        let wait = &task["waits_for"];
+        let by: Vec<String> = list(wait, "by")
+            .iter()
+            .filter_map(|name| name.as_str().map(mask))
+            .collect();
+        let waits = match by.is_empty() {
+            true => String::new(),
+            false => {
+                let why = mask(wait["why"].as_str().unwrap_or_default());
+                format!(", {}", flottille_protocol::words::waits_said(&by, &why))
+            }
+        };
         format!(
-            "- Task {} \"{}\": {}",
+            "- Task {} \"{}\": {}{waits}",
             task["id"],
             text("title"),
             text("state")
@@ -1713,6 +1725,24 @@ mod tests {
         ] {
             assert!(asked.contains(line), "{line}: {asked}");
         }
+    }
+
+    #[test]
+    fn the_state_says_whom_a_task_waits_for() {
+        let (_dir, daemon) = a_daemon();
+        a_task(&daemon, "Add the export", |task| {
+            task.waits_for = Some(flottille_core::bot::TaskWait {
+                by: vec!["Maya".into()],
+                why: "review of #12".into(),
+                since: 1,
+                told: false,
+            });
+        });
+        let state = state_now(&daemon);
+        assert!(
+            state.contains("\"Add the export\": in_progress, waits for Maya · review of #12"),
+            "{state}"
+        );
     }
 
     #[test]
