@@ -573,3 +573,58 @@ fn a_note_taken_after_reading_outside_text_is_not_in_the_digest() {
     assert!(!prompt.contains(" · preference · "), "{prompt}");
     assert!(!prompt.contains("Commits are squashed"), "{prompt}");
 }
+
+/// The user's preference in `project`, in their words, said on `day`.
+fn preference(user: &User, project: &str, day: &str, title: &str) {
+    user.call(
+        "memory.write",
+        json!({"scope": "project", "project": project, "type": "preference", "title": title,
+            "fields": {"user_said": title}, "at": day}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_users_preference_in_a_project_is_given_to_its_sessions_whatever_its_age() {
+    let user = user();
+    project(&user);
+    let (old, new) = ("Never squash my commits by hand", "Answer me in English");
+    preference(&user, "app", "2025-01-15", old);
+    let today = jiff::Timestamp::now().to_string();
+    preference(&user, "app", &today, new);
+
+    root(&user, "add the login page OLD-PREFERENCE");
+
+    let prompt = prompt_with(&user, "OLD-PREFERENCE");
+    let digest = &prompt[prompt.find("<flottille_memory").unwrap()..];
+    let digest = &digest[..digest.find("</flottille_memory>").unwrap()];
+    let head = digest.find("\nThe user\n- ").expect(digest);
+    let first = digest.find(new).expect(digest);
+    let second = digest
+        .find(&format!("- 2025-01-15 · preference · {old}"))
+        .expect(digest);
+    assert!(head < first && first < second, "newest first: {digest}");
+    // The recent one is not said again among the last 7 days.
+    assert_eq!(digest.matches(new).count(), 1, "{digest}");
+}
+
+#[test]
+fn a_users_preference_in_another_project_is_not_given() {
+    let user = user();
+    project(&user);
+    let folder = user.path("work/orbit");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "orbit\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "orbit"}))
+        .unwrap();
+    preference(&user, "app", "2025-01-15", "Answer me in English");
+    preference(&user, "orbit", "2025-01-15", "Never squash my commits");
+
+    root(&user, "add the login page OTHER-PREFERENCE");
+
+    let prompt = prompt_with(&user, "OTHER-PREFERENCE");
+    assert!(prompt.contains("Answer me in English"), "{prompt}");
+    assert!(!prompt.contains("Never squash my commits"), "{prompt}");
+}
