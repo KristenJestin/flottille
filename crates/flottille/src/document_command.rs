@@ -2,7 +2,7 @@
 //! "Documents"): listed, read, compared, corrected, restored, written to a file, removed.
 
 use std::cmp::Reverse;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
@@ -324,22 +324,13 @@ fn kept(answer: &Value) -> Option<String> {
 
 /// Writes the file the user named, and no other: one that is there stays unless they said so.
 fn export(to: &Path, text: &str, force: bool) -> Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true);
-    match force {
-        true => options.create(true).truncate(true),
-        false => options.create_new(true),
-    };
     let named = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::AlreadyExists => {
             format!("{} is there already: --force writes over it", to.display())
         }
         _ => format!("{}: {error}", to.display()),
     };
-    options
-        .open(to)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .map_err(|error| named(error).into())
+    flottille_core::document::export(to, text, force).map_err(|error| named(error).into())
 }
 
 fn read(file: &Path) -> Result<String> {
