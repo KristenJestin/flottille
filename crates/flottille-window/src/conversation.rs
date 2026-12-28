@@ -2196,6 +2196,12 @@ impl Conversation {
             }),
             // An agent that wrote no handoff is told by the mark that follows.
             "agent.compaction_failed" if data["source"] == "agent" => Vec::new(),
+            // Not needed any more, and nothing failed: the user chose otherwise.
+            "agent.compaction_failed" if data["given_up"] == true => {
+                self.end_compaction(Block::Changed {
+                    said: flottille_protocol::usage_limits::given_up_said(data),
+                })
+            }
             "agent.compaction_failed" => self.end_compaction(Block::Notice {
                 kind: COMPACTION_FAILED_KIND.into(),
                 text: format!("The conversation was not compacted: {}", text("reason")),

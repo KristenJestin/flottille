@@ -959,12 +959,13 @@ fn a_session_of_another_machine_goes_on_there_on_another_account(cx: &mut TestAp
 #[gpui_kit::test]
 fn what_waits_for_a_limited_session_unfolds(cx: &mut TestAppContext) {
     let user = user().with_env("FLOTTILLE_TEST_CLOCK", "1");
-    let (id, _) = spent(&user);
+    // Its reset is not known: no hour of the day ends the limit under the test.
+    let id = start(&user, "unreadable");
     let (url, authorization) = common::mcp::server_of(&user, 0);
     let mcp = common::mcp::Mcp::initialize(&url, &authorization);
-    let wake = mcp.call("wake", json!({"minutes": 20, "why": "look at the export"}));
+    let wake = mcp.call("wake", json!({"minutes": 5, "why": "look at the export"}));
     assert!(!wake.error, "{}", wake.text);
-    user.call("test.advance", json!({"ms": 21 * 60_000}))
+    user.call("test.advance", json!({"ms": 6 * 60_000}))
         .unwrap();
     eventually("it waits", || quota(&user, &id)["waiting"] == 1);
     let (shell, cx) = window(&user, cx);
