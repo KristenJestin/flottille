@@ -764,7 +764,7 @@ ink of what waits, never of what needs the user. The limit has its name (`Weekly
 from its provider's words, else from the window that was full. `Don't resume` turns to `Resume at
 the reset`, the bar then drawn quiet, and its "⋯" leads to the setting. With no known reset it says
 so (`reset time unknown`, `still reached at 12:17` after a try) and offers `Try now`
-(`agent.quota_try`), which tries at once with what waits; a refusal that is no limit of the account's
+(`agent.quota_try`; not of a machine of before 0.7.7, which has no such method), which tries at once with what waits; a refusal that is no limit of the account's
 says when it tries again. When the provider's words are no reset to wait for (`Your org is out of
 usage · add funds to continue`), they are said in place of `reset time unknown`: only they say what to
 do. A try is said while it runs (`trying…`); once the limit is over the bar says

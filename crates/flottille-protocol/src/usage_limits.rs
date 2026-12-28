@@ -124,6 +124,10 @@ pub struct Wait {
     pub again_at: Option<u64>,
     /// How many things came for it meanwhile, the user's own messages aside.
     pub waiting: u64,
+    /// Its machine takes a try (`agent.quota_try`): one of before 0.7.7, which counts nothing that
+    /// waits, knows none.
+    #[serde(default)]
+    pub tries: bool,
 }
 
 fn text_of(value: &Value) -> Option<String> {
@@ -143,6 +147,7 @@ impl Wait {
             tried_at: quota["tried_at"].as_u64(),
             again_at: quota["again_at"].as_u64(),
             waiting: quota["waiting"].as_u64().unwrap_or(0),
+            tries: quota["waiting"].is_u64(),
         })
     }
 

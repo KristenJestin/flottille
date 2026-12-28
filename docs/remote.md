@@ -2216,7 +2216,8 @@ recreated.
   `resumes Sun 27 Dec, 13:00`, with a clock for its mark; two or more on one limit have one line for them
   all at the top (`limits_said`). A message refused meanwhile says `Waits for the reset` under it. The core
   reads the line of a session again (`agent.status`) when an event says its wait moved; a page says its
-  dates again at midnight. A machine of before 0.7.7 names neither the limit nor its account.
+  dates again at midnight. A machine of before 0.7.7 names neither the limit nor its account, and is
+  offered no **Try now**. A read lost with its link is asked by the next link, never while the machine is off.
 - **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Paused`, `Bot saved`) is
   said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
   and everything the core says by itself (`said`), is a failure.

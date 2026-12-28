@@ -28,7 +28,7 @@ pub enum News {
 pub enum Ends {
     /// The choice of what happens at the reset, and what it is now.
     Choice(bool),
-    /// `Try now`, and whether a try runs.
+    /// `Try now`, and whether a try runs: never of a machine of before, which takes none.
     Try(bool),
     /// Near the limit: it is closed.
     Closes,
@@ -275,7 +275,10 @@ impl Bar {
             Some(News::Trying) => {
                 let wait = self.kept.as_ref()?;
                 return Some(Line {
-                    ends: Ends::Try(true),
+                    ends: match wait.tries {
+                        true => Ends::Try(true),
+                        false => Ends::Nothing,
+                    },
                     trying: true,
                     ..plain(wait.title().to_owned(), wait.trying())
                 });
@@ -287,7 +290,8 @@ impl Bar {
             wait.resume = self.choice().unwrap_or(wait.resume);
             let ends = match self.choice() {
                 Some(resume) => Ends::Choice(resume),
-                None => Ends::Try(false),
+                None if wait.tries => Ends::Try(false),
+                None => Ends::Nothing,
             };
             return Some(Line {
                 ends,
@@ -317,7 +321,7 @@ mod tests {
     fn wait(reset_at: Option<u64>, limited_at: u64) -> Option<Wait> {
         Wait::of(
             &json!({"reset_at": reset_at, "resume": true, "limited_at": limited_at,
-            "limit": "Weekly", "account": "Claude"}),
+            "limit": "Weekly", "account": "Claude", "waiting": 0}),
         )
     }
 
@@ -371,6 +375,32 @@ mod tests {
             said(&bar).unwrap(),
             "Usage limit reached · Weekly · reset time unknown"
         );
+    }
+
+    #[test]
+    fn a_machine_of_before_is_offered_no_try() {
+        let ends = |bar: &Bar| {
+            let clock = Clock {
+                now: NOW,
+                offset: &|_| 0,
+                twelve: false,
+            };
+            bar.line(&clock, None).unwrap().ends
+        };
+        assert_eq!(ends(&at(None)), Ends::Try(false));
+        let mut bar = Bar::default();
+        let before = Wait::of(&json!({"reset_at": null, "resume": false, "limited_at": 1}));
+        let _ = bar.set(before, None, false);
+        assert_eq!(
+            said(&bar).unwrap(),
+            "Usage limit reached · reset time unknown"
+        );
+        assert_eq!(ends(&bar), Ends::Nothing);
+        // The user wrote: it tries, with no button either.
+        let wrote = json!({"limited": false, "why": "the user wrote"});
+        let _ = bar.hear("agent.quota", &wrote, NOW);
+        assert_eq!(said(&bar).unwrap(), "Usage limit reached · trying…");
+        assert_eq!(ends(&bar), Ends::Nothing);
     }
 
     #[test]

@@ -61,8 +61,8 @@ class LimitBarTest {
     private var now = Instant.parse("2026-12-23T10:42:00Z").toEpochMilli()
     private val sunday = Instant.parse("2026-12-27T13:00:00Z").toEpochMilli()
 
-    private fun limited(reset: Long? = sunday, resume: Boolean = reset != null, waiting: Int = 0, more: String = "\"limit\":\"Weekly\",\"account\":\"Claude\",") =
-        """{"reset_at":$reset,"resume":$resume,"limited_at":1,$more"waiting":$waiting}"""
+    private fun limited(reset: Long? = sunday, resume: Boolean = reset != null, waiting: Int = 0, tries: Boolean = true, more: String = "\"limit\":\"Weekly\",\"account\":\"Claude\",") =
+        """{"reset_at":$reset,"resume":$resume,"limited_at":1,$more"waiting":$waiting,"tries":$tries}"""
 
     private fun bar(wait: String) = """{"wait":$wait,"kept":$wait,"ran":false}"""
 
@@ -225,7 +225,7 @@ class LimitBarTest {
 
     @Test
     fun try_now_is_offered_when_the_reset_is_unknown() {
-        // A machine of before names neither the limit nor its account.
+        // Neither the limit nor its account is always named.
         val unknown = limited(reset = null, more = "")
         val phone = start(bar(unknown))
         said("Usage limit reached · reset time unknown")
@@ -240,6 +240,13 @@ class LimitBarTest {
         update(phone) { it.copy(limit = bar(unknown.replace("\"waiting\"", "\"tried_at\":$now,\"waiting\""))) }
         said("Usage limit reached · still reached at 10:42")
         tagged("limit-act").assertIsEnabled()
+    }
+
+    @Test
+    fun a_machine_of_before_is_offered_no_try() {
+        start(bar(limited(reset = null, tries = false, more = "")))
+        said("Usage limit reached · reset time unknown")
+        assertFalse(exists("limit-act"))
     }
 
     @Test

@@ -316,7 +316,8 @@ impl LimitBar {
             Button::icon("limit-close", Icon::Close, "Dismiss")
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
         });
-        let more = matches!(line.ends, Ends::Choice(_) | Ends::Try(_)).then(|| self.menu.clone());
+        // The setting is there for as long as it waits, whatever its machine takes.
+        let more = (!line.over && line.ends != Ends::Closes).then(|| self.menu.clone());
         div()
             .id("limit-bar")
             .mx(space::MD)
