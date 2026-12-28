@@ -319,7 +319,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                         entry.task.toLong(), entry.work, entry.ledTo.toLong(), entry.at.toLong(),
                         entry.given.map { GivenLine(it.kind, it.text, it.about) },
-                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong()) },
+                        entry.parts.map { Part(it.words, it.number.toInt(), it.quote, it.agent, it.seq.toLong(), it.picture, it.name) },
                         entry.limit?.let { LimitKept(it.at.toLong(), it.ended?.toLong(), it.resumed, it.refused, it.sentence) },
                     )
                 },
@@ -333,6 +333,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         task.line, task.tickets, task.pulls, task.watches, task.proof, task.reason,
                         task.stuckDays?.toLong(),
                         task.proofFile?.let { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
+                        task.waitsFor?.let { Blocked(it.by, it.why, it.since.toLong()) },
+                        task.pages,
                     )
                 },
                 tasksRead = page.tasksRead,

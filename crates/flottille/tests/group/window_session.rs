@@ -103,6 +103,8 @@ mod window_remote_rail_runs;
 mod window_run_line;
 #[path = "../window_runs_on.rs"]
 mod window_runs_on;
+#[path = "../window_sent_in_sight.rs"]
+mod window_sent_in_sight;
 #[path = "../window_session_options.rs"]
 mod window_session_options;
 #[path = "../window_session_subject.rs"]

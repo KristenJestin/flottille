@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -228,7 +227,11 @@ fun Tag(
     }
 }
 
-/** A message that unfolds and fades in, and folds away and fades out, with the gap around it. */
+/**
+ * A message that unfolds and fades in, and folds away and fades out, with the gap around it. What
+ * [failed] is in the red of a failure, the rest in the quiet look of a card; one that takes the
+ * place of the other fades from its colours.
+ */
 @Composable
 fun Message(text: String?, modifier: Modifier = Modifier, tag: String = "message", failed: Boolean = true) {
     val palette = LocalPalette.current
@@ -238,19 +241,27 @@ fun Message(text: String?, modifier: Modifier = Modifier, tag: String = "message
         enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
         exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
     ) {
-        // The last text stays while it folds away.
+        // The last text stays while it folds away, in the colours it was said in.
         var shown by remember { mutableStateOf(text.orEmpty()) }
-        if (text != null) shown = text
+        var red by remember { mutableStateOf(failed) }
+        if (text != null) {
+            shown = text
+            red = failed
+        }
+        val fill by animateColorAsState(if (red) palette.failBg else palette.card, Motion.spec(Motion.HOVER), label = "message fill")
+        val line by animateColorAsState(if (red) palette.failLine else palette.line, Motion.spec(Motion.HOVER), label = "message line")
+        val ink by animateColorAsState(if (red) palette.fail else palette.text, Motion.spec(Motion.HOVER), label = "message ink")
         Box(
             Modifier
                 .padding(vertical = Space.Xs)
                 .fillMaxWidth()
-                .background(if (failed) palette.failBg else palette.card, RoundedCornerShape(10.dp))
-                .border(BorderStroke(1.dp, if (failed) palette.failLine else palette.line), RoundedCornerShape(10.dp))
+                .background(fill, RoundedCornerShape(10.dp))
+                .border(BorderStroke(1.dp, line), RoundedCornerShape(10.dp))
                 .padding(Space.Md)
-                .testTag(tag),
+                .testTag(tag)
+                .semantics { set(FillColour, fill) },
         ) {
-            Label(shown, style = Type.Label, color = if (failed) palette.fail else palette.text)
+            Label(shown, style = Type.Label, color = ink)
         }
     }
 }
@@ -401,7 +412,7 @@ fun Sheet(
                         exit = slideOutVertically(Motion.spec(Motion.PANEL)) { it },
                     )
                     .fillMaxWidth()
-                    .heightIn(max = 600.dp)
+                    .toastAbove(tallest = 600.dp)
                     .background(palette.bg, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     // A tap on the panel is not one on the scrim; with no semantics, its rows stay their own.
                     .pointerInput(Unit) { detectTapGestures { } }

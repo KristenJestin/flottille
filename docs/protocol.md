@@ -1761,8 +1761,8 @@ pictures decoded and written off the runtime's threads.
   (a project unfolded, the "Ended" group folded). Apart from them, a key per bot,
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
   `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
-  `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`): whether that section of the rail
-  is unfolded, as it is when there is none. `bot.remove` forgets a bot's. A key per question whose
+  `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`, and the groups of its tasks, `tasks-to-do` and the others): whether that section of the rail
+  is unfolded, as it is when there is none (`tasks-to-do` is folded then). `bot.remove` forgets a bot's. A key per question whose
   card the user folded, `"ask-folded:<agent>:<ask>": true`, the ask's number on the machine of the
   agent that asks: there only while the question waits and is folded (`docs/design.md` §10, the
   dock), forgotten with its agent. Beside
@@ -4287,17 +4287,22 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pulls", "tickets", "watches", "proof", "proof_file", "reason", "handoff", "stuck_days", "created_at",
-"updated_at"}`; `proof` is what proves it done, a link or the words that say it (`logo.svg`, `Report of
+"pulls", "tickets", "refs", "watches", "proof", "proof_file", "reason", "handoff", "waits_for",
+"stuck_days", "created_at", "updated_at"}`; `proof` is what proves it done, a link or the words that say it (`logo.svg`, `Report of
 «Login»`), and `proof_file` the file kept of one that is no link, `null` otherwise: `{"shown",
 "name"}`, `shown` what `agent.file` serves it by and `name` its name (`docs/bots.md`, "Its tasks"); `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
-them, in that order, and `watches` the bot's subscriptions that belong to it (`{"id", "source",
+them, `refs` the same ready to be shown, each once whatever it was given by, its tickets first
+(`{"kind": "pull" | "ticket", "said": "api #12", "key": "#12", "url"}`, `url` its page or `null`; a daemon
+of before leaves it out), and `watches` the bot's subscriptions that belong to it (`{"id", "source",
 "named", "project"?, "kind"?, "key"?}`, `named` as `subscriptions` says it; a watch of a pull
 request or a ticket says what it follows, `kind` `pull` or `ticket` and its `key`, `#12`, `ABC-5`, which
 the window opens; `docs/bots.md`, "Its tasks");
 `handoff` is what the last session its bot stopped before its work was done left it, `null` when
 none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
-"at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is
+"at"}`, `docs/bots.md`, "A stopped task's handoff"); `waits_for`
+is whom it waits for other than the user, `null` when nobody: `{"by": ["Maya"], "why": "review of #12",
+"since"}`, as a session's `blocked` says it (`since` in milliseconds), the `state` staying `in_progress`, or
+`waiting_for_you` when it waits for the user too; a daemon of before leaves it out; `stuck_days` is
 the days it had not moved when its bot was last woken for it, while it still has not (`Stuck
 6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
 `{"id", "title", "state", "needs_you", "machine", "project", "model", "pull_request", "ticket"}`,

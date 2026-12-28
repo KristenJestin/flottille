@@ -462,6 +462,11 @@ fn the_role_s_fixed_part_holds_what_a_task_is_and_that_what_waits_long_is_no_tas
     );
     assert!(fixed.contains("only with its proof"), "{fixed}");
     assert!(fixed.contains("only with its reason"), "{fixed}");
+    // Whom it waits for is said by the task, never by its title (#2614).
+    assert!(
+        fixed.contains("says whom and why (`waits_for`), never in its title"),
+        "{fixed}"
+    );
     assert!(
         fixed.contains("Tell the user only what finishes or needs them"),
         "{fixed}"
@@ -824,6 +829,221 @@ fn no_task_is_ever_dropped_by_flottille_and_nothing_reaches_the_inbox_for_it() {
     );
 }
 
+// Whom a task waits for, other than the user (#2614).
+
+/// The bot's task `title`, which waits for `by` for a review: its id.
+fn waiting(mcp: &Mcp, title: &str, by: &[&str]) -> u64 {
+    let id = add(mcp, title);
+    let said = change(mcp, id, json!({"waits_for": by, "why": "review of #12"}));
+    assert!(!said.error, "{}", said.text);
+    id
+}
+
+fn change(mcp: &Mcp, id: u64, change: Value) -> Answer {
+    let mut call = json!({"action": "update", "task": id});
+    for (key, value) in change.as_object().unwrap() {
+        call[key] = value.clone();
+    }
+    mcp.call("bot_task", call)
+}
+
+#[test]
+fn a_task_that_waits_for_someone_says_whom_and_not_in_progress() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Ship the export");
+    let said = change(
+        &mcp,
+        id,
+        json!({"waits_for": ["Maya", " Noor ", "Maya"], "why": "review of #12"}),
+    );
+    assert!(
+        said.text
+            .contains("waits for Maya and Noor · review of #12."),
+        "{}",
+        said.text
+    );
+    let wait = task(&user, &bot, id)["waits_for"].clone();
+    assert_eq!(wait["by"], json!(["Maya", "Noor"]));
+    assert_eq!(wait["why"], "review of #12");
+    let since = wait["since"].as_u64().unwrap();
+
+    // Said again a day later, it still lasts since it was first said; someone else is a new wait.
+    advance(&user, DAY);
+    let again = json!({"waits_for": ["Maya", "Noor"], "why": "review of #12"});
+    assert!(!change(&mcp, id, again).error);
+    assert_eq!(task(&user, &bot, id)["waits_for"]["since"], since);
+    let other = json!({"waits_for": ["Sam"], "why": "an answer on the colours"});
+    assert!(!change(&mcp, id, other).error);
+    assert!(
+        task(&user, &bot, id)["waits_for"]["since"]
+            .as_u64()
+            .unwrap()
+            > since
+    );
+
+    // The command line says it in the same words, before what is in progress.
+    moved_to(&mcp, "Fix the login", "in_progress");
+    let ran = user.run(&["bot", "tasks", "Ada"]);
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[1].ends_with("Fix the login: In progress"), "{out}");
+    assert!(
+        lines[0].contains("Ship the export: Waits for Sam · an answer on the colours, since "),
+        "{out}"
+    );
+}
+
+#[test]
+fn it_goes_on_as_the_bot_says_so() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = waiting(&mcp, "Ship the export", &["Maya"]);
+    // Another change of it leaves the wait.
+    assert!(!change(&mcp, id, json!({"ticket": "ABC-12"})).error);
+    assert_eq!(task(&user, &bot, id)["waits_for"]["by"], json!(["Maya"]));
+
+    let said = change(&mcp, id, json!({"state": "in_progress"}));
+    assert!(
+        said.text
+            .contains("is in progress. It waits for Maya no more"),
+        "{}",
+        said.text
+    );
+    let now = task(&user, &bot, id);
+    assert!(now["waits_for"].is_null(), "{now}");
+    assert_eq!(now["state"], "in_progress");
+
+    // With no name, it waits for nobody any more, its state left as it is.
+    let id = waiting(&mcp, "Fix the login", &["Noor"]);
+    assert!(
+        change(&mcp, id, json!({"pull": "#13"}))
+            .text
+            .contains("Noor")
+    );
+    assert!(!change(&mcp, id, json!({"waits_for": []})).error);
+    let now = task(&user, &bot, id);
+    assert!(now["waits_for"].is_null(), "{now}");
+    assert_eq!(now["state"], "in_progress");
+}
+
+#[test]
+fn done_or_dropped_it_waits_for_nobody() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let done = waiting(&mcp, "Ship the export", &["Maya"]);
+    let proof = json!({"state": "done", "proof": "https://forge.example/app/pull/12"});
+    assert!(!change(&mcp, done, proof).error);
+    let dropped = waiting(&mcp, "Fix the login", &["Maya"]);
+    let reason = json!({"state": "dropped", "reason": "a duplicate"});
+    assert!(!change(&mcp, dropped, reason).error);
+    for id in [done, dropped] {
+        let ended = task(&user, &bot, id);
+        assert!(ended["waits_for"].is_null(), "{ended}");
+        let back = mcp.call("bot_task", json!({"action": "reopen", "task": id}));
+        assert!(!back.error, "{}", back.text);
+        assert!(task(&user, &bot, id)["waits_for"].is_null());
+    }
+}
+
+#[test]
+fn a_task_that_waits_for_someone_is_not_stuck_but_asked_again_once() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = waiting(&mcp, "Ship the export", &["Maya"]);
+    advance(&user, 3 * DAY - 60_000);
+    assert!(stale_wakes(&user, &bot).is_empty());
+
+    advance(&user, 60_000);
+    let woken = stale_wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(
+        woken[0].contains(
+            "\"Ship the export\" has waited for Maya · review of #12 for 3 days: ask again, or \
+             go on otherwise"
+        ),
+        "{}",
+        woken[0]
+    );
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+
+    // Not at each period after.
+    advance(&user, 3 * DAY);
+    advance(&user, 3 * DAY);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+
+    // Once it goes on, it is watched as any other, from then.
+    assert!(!change(&mcp, id, json!({"state": "in_progress"})).error);
+    advance(&user, 3 * DAY - 60_000);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+    advance(&user, 60_000);
+    assert_eq!(stale_wakes(&user, &bot).len(), 2);
+    assert_eq!(task(&user, &bot, id)["stuck_days"], 3);
+}
+
+#[test]
+fn the_user_s_wait_comes_before_someone_else_s() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = waiting(&mcp, "Ship the export", &["Maya"]);
+    let said = change(&mcp, id, json!({"state": "waiting_for_you"}));
+    assert!(
+        said.text
+            .contains("is waiting for you, waits for Maya · review of #12."),
+        "{}",
+        said.text
+    );
+    let both = task(&user, &bot, id);
+    assert_eq!(both["state"], "waiting_for_you");
+    assert_eq!(both["waits_for"]["by"], json!(["Maya"]));
+    let ran = user.run(&["bot", "tasks", "Ada"]);
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert!(
+        out.contains(": Waiting for you. Waits for Maya · review of #12"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_client_of_before_reads_it_in_progress() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = waiting(&mcp, "Ship the export", &["Maya"]);
+    // The state it knows, as `bot.tasks` and the store say it.
+    let said = task(&user, &bot, id);
+    assert_eq!(said["state"], "in_progress");
+    assert!(said["waits_for"].is_object());
+    let kept = store(&user).bot_task(id).unwrap().unwrap();
+    assert_eq!(kept.state.as_str(), "in_progress");
+}
+
+#[test]
+fn whom_it_waits_for_is_names_with_what_for_and_never_ends_a_task() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Ship the export");
+    let long = "x".repeat(61);
+    for refused in [
+        json!({"waits_for": ["Maya"]}),
+        json!({"why": "review of #12"}),
+        json!({"waits_for": ["Maya"], "why": "review of #12", "state": "done",
+            "proof": "https://forge.example/app/pull/12"}),
+        json!({"waits_for": ["Maya"], "why": "review of #12", "state": "to_do"}),
+        json!({"waits_for": [long], "why": "review of #12"}),
+        json!({"waits_for": ["Maya\nNoor"], "why": "review of #12"}),
+        json!({"waits_for": ["a", "b", "c", "d", "e", "f"], "why": "review of #12"}),
+        json!({"waits_for": ["Maya"], "why": "x".repeat(121)}),
+    ] {
+        let answer = change(&mcp, id, refused.clone());
+        assert!(answer.error, "{refused}: {}", answer.text);
+        assert!(answer.text.contains("refused: "), "{}", answer.text);
+    }
+    let kept = task(&user, &bot, id);
+    assert_eq!(kept["state"], "to_do");
+    assert!(kept["waits_for"].is_null(), "{kept}");
+}
+
 // Each session whole on its task (#2044).
 
 #[test]
@@ -1144,4 +1364,166 @@ fn the_role_s_fixed_part_says_to_reuse_a_subject_s_task_and_that_a_watch_belongs
     let (fixed, _) = record.instructions.split_once(BOUNDARY).unwrap();
     assert!(fixed.contains("reuse its task"), "{fixed}");
     assert!(fixed.contains("each watch to a task"), "{fixed}");
+}
+
+// One pull request or ticket, whatever name the bot gives it (#2622).
+
+const PAGE: &str = "https://github.com/acme/api/pull/12";
+
+/// What a client shows of what the task holds: the words of each, and its page.
+fn refs(user: &User, bot: &str, id: u64) -> Vec<(String, Option<String>)> {
+    task(user, bot, id)["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            let said = one["said"].as_str().unwrap().to_owned();
+            (said, one["url"].as_str().map(str::to_owned))
+        })
+        .collect()
+}
+
+fn read(said: &str, page: Option<&str>) -> (String, Option<String>) {
+    (said.to_owned(), page.map(str::to_owned))
+}
+
+#[test]
+fn a_task_s_pull_request_reads_as_its_number_whatever_was_given() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Add the login page");
+    for given in [
+        json!({"pull": PAGE}),
+        json!({"pull": "#14", "ticket": "https://github.com/acme/api/issues/5"}),
+        json!({"ticket": "https://acme.example.net/browse/ABC-12"}),
+    ] {
+        let answer = change(&mcp, id, given);
+        assert!(!answer.error, "{}", answer.text);
+    }
+    let issue = "https://github.com/acme/api/issues/5";
+    let ticket = "https://acme.example.net/browse/ABC-12";
+    assert_eq!(
+        refs(&user, &bot, id),
+        [
+            read("#5", Some(issue)),
+            read("ABC-12", Some(ticket)),
+            read("#12", Some(PAGE)),
+            read("#14", None),
+        ]
+    );
+    // What the bot gave stays as it gave it, for it and for a client of before.
+    assert_eq!(task(&user, &bot, id)["pulls"], json!([PAGE, "#14"]));
+    let ran = user.run(&["bot", "tasks", "Ada"]);
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert!(
+        out.contains("Add the login page (#5, ABC-12, #12, #14): To do"),
+        "{out}"
+    );
+
+    // The project has a second repository: each is said with its own.
+    let web = user.path("work/app/web");
+    user.git_init(&web);
+    std::fs::write(web.join("README.md"), "web\n").unwrap();
+    user.git(&web, &["add", "."]);
+    user.git(&web, &["commit", "--quiet", "-m", "start"]);
+    let origin = "git@github.com:acme/web.git";
+    user.git(&web, &["remote", "add", "origin", origin]);
+    user.call(
+        "project.add_repository",
+        json!({"name": "app", "path": "web"}),
+    )
+    .unwrap();
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [
+            {"path": "api", "forge": {"kind": "github", "repository": "acme/api"}},
+            {"path": "web", "forge": {"kind": "github", "repository": "acme/web"}}]}),
+    )
+    .unwrap();
+    let said: Vec<String> = refs(&user, &bot, id).into_iter().map(|r| r.0).collect();
+    assert_eq!(said, ["api #5", "ABC-12", "api #12", "#14"]);
+}
+
+#[test]
+fn the_address_and_the_number_of_a_pull_request_are_one() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let first = add(&mcp, "Add the login page");
+    // In one task: the number then the address is one, whose address is kept for the click.
+    for pull in ["#12", PAGE, "12", "acme/api#12"] {
+        let answer = change(&mcp, first, json!({"pull": pull}));
+        assert!(!answer.error, "{}", answer.text);
+    }
+    assert_eq!(task(&user, &bot, first)["pulls"], json!([PAGE]));
+    // In two: refused under either name, and the same number of another repository is another.
+    let second = add(&mcp, "Review the login page");
+    for pull in ["#12", "https://github.com/acme/api/pull/12/files"] {
+        let refused = change(&mcp, second, json!({"pull": pull}));
+        assert_eq!(
+            refused.text,
+            format!("refused: {pull} is in \"Add the login page\": add to it")
+        );
+    }
+    let other = json!({"pull": "https://github.com/acme/other/pull/12"});
+    let answer = change(&mcp, second, other);
+    assert!(!answer.error, "{}", answer.text);
+    // It is taken off by its number too.
+    let answer = change(&mcp, first, json!({"remove": "#12"}));
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(task(&user, &bot, first)["pulls"], json!([]));
+}
+
+#[test]
+fn the_key_and_the_address_of_a_ticket_are_one() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let first = add(&mcp, "Admin dashboards");
+    let page = "https://acme.example.net/browse/ABC-12";
+    for ticket in ["ABC-12", page] {
+        let answer = change(&mcp, first, json!({"ticket": ticket}));
+        assert!(!answer.error, "{}", answer.text);
+    }
+    assert_eq!(refs(&user, &bot, first), [read("ABC-12", Some(page))]);
+    let second = add(&mcp, "Export the reports");
+    let refused = change(&mcp, second, json!({"ticket": "abc-12"}));
+    assert_eq!(
+        refused.text,
+        "refused: abc-12 is in \"Admin dashboards\": add to it"
+    );
+}
+
+#[test]
+fn two_tasks_that_hold_one_since_before_keep_it() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let first = add(&mcp, "Add the login page");
+    let second = add(&mcp, "Review the login page");
+    // As a version of before kept them, which told the two names apart.
+    let kept = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    kept.busy_timeout(Duration::from_secs(5)).unwrap();
+    for (id, pulls) in [(first, json!(["#12", PAGE])), (second, json!([PAGE]))] {
+        let changed = kept
+            .execute(
+                "UPDATE bot_tasks SET pull = ?1 WHERE id = ?2",
+                rusqlite::params![pulls.to_string(), id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+    for id in [first, second] {
+        assert_eq!(refs(&user, &bot, id), [read("#12", Some(PAGE))]);
+        // Each goes on.
+        let answer = change(&mcp, id, json!({"state": "in_progress"}));
+        assert!(!answer.error, "{}", answer.text);
+    }
+    // The next one is refused.
+    let refused = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Merge it", "pull": "#12"}),
+    );
+    assert!(
+        refused.text.starts_with("refused: #12 is in "),
+        "{}",
+        refused.text
+    );
 }

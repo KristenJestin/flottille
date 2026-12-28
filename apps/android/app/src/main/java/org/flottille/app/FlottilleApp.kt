@@ -67,9 +67,12 @@ import org.flottille.app.ui.IconButton
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
+import org.flottille.app.ui.LocalToastPlace
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Space
+import org.flottille.app.ui.ToastOver
+import org.flottille.app.ui.ToastPlace
 import org.flottille.app.ui.Type
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
@@ -81,6 +84,9 @@ private enum class Tab(val label: String, val tag: String) {
     Sessions("Sessions", "sessions"),
     Machines("Machines", "machines"),
 }
+
+/** A result, said over the page: what [failed] in red, what went well as a quiet card. */
+private data class Toast(val words: String, val failed: Boolean = true)
 
 /**
  * The app (`docs/remote.md`, "The Android app"). A phone that joined no hub is asked to connect to
@@ -107,8 +113,9 @@ fun FlottilleApp(
     background: Background = Background.None,
     sounds: NotifySounds = NotifySounds.Silent,
     updates: UpdateModel? = null,
+    viewer: PictureViewer = remember { PictureViewer() },
 ) {
-    Themed(updates) {
+    Themed(updates, viewer) {
         val palette = LocalPalette.current
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         val context = LocalContext.current
@@ -121,7 +128,7 @@ fun FlottilleApp(
         // The update's page, over the first page or Settings, whichever led to it.
         var updating by rememberSaveable { mutableStateOf(false) }
         var newSession by rememberSaveable { mutableStateOf(false) }
-        var toast by remember { mutableStateOf<String?>(null) }
+        var toast by remember { mutableStateOf<Toast?>(null) }
         // The session page on screen: one entry point, by machine and session id, for the list and
         // for a notification that opens it.
         var page by rememberSaveable(stateSaver = SessionKey.Saver) { mutableStateOf(open) }
@@ -135,6 +142,7 @@ fun FlottilleApp(
                 page = open
                 settings = false
                 updating = false
+                viewer.close()
                 onOpened()
             }
         }
@@ -169,13 +177,13 @@ fun FlottilleApp(
             }
         }
         // What of a share could not be taken is said once, as the other results are.
-        LaunchedEffect(sharedNote) { if (sharedNote != null) toast = sharedNote }
+        LaunchedEffect(sharedNote) { if (sharedNote != null) toast = Toast(sharedNote) }
         // What the core says is on the join screen until the phone is joined, then a toast, each
-        // sentence once.
+        // sentence once: each says something the phone could not do.
         var heard by rememberSaveable { mutableStateOf(emptyList<String>()) }
         LaunchedEffect(view.said, joining) {
             val fresh = view.said - heard.toSet()
-            if (!joining && fresh.isNotEmpty()) toast = fresh.joinToString("\n")
+            if (!joining && fresh.isNotEmpty()) toast = Toast(fresh.joinToString("\n"))
             heard = view.said
         }
         LaunchedEffect(toast) {
@@ -220,7 +228,7 @@ fun FlottilleApp(
                             carried = emptyList()
                             onSharedPlaced()
                         },
-                        onToast = { toast = it },
+                        onToast = { toast = Toast(it) },
                         updates = updates,
                         onUpdate = { updating = true },
                     )
@@ -269,7 +277,8 @@ fun FlottilleApp(
                                     carried = emptyList()
                                     onSharedPlaced()
                                 },
-                                onToast = { toast = it },
+                                onToast = { toast = Toast(it) },
+                                onDone = { toast = Toast(it, failed = false) },
                                 onBack = { page = null },
                                 tunnels = tunnels,
                                 now = now,
@@ -301,7 +310,7 @@ fun FlottilleApp(
                                     phone.leave()
                                     view = phone.view
                                 } catch (refused: PhoneException) {
-                                    toast = refused.why
+                                    toast = Toast(refused.why)
                                 }
                             }
                         },
@@ -317,12 +326,10 @@ fun FlottilleApp(
                 }
             }
             // A result, as a toast: it comes in and goes out, and goes by itself.
-            Message(
-                toast,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(Space.Lg),
-                tag = "toast",
-            )
+            ToastOver(toast?.words, failed = toast?.failed != false)
         }
+        // Over the whole window, the system's bars included, where the page keeps clear of them.
+        PictureLayer(viewer)
     }
 }
 
@@ -339,10 +346,14 @@ internal fun covered(open: Boolean): Boolean {
     return open && whole
 }
 
-/** The app's theme, and what the screens hold the app's own update with. */
+/** The app's theme, what the screens hold the app's own update with, what a picture opens in, and where its toast stands. */
 @Composable
-private fun Themed(updates: UpdateModel?, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalUncut provides (updates?.uncut ?: LocalUncut.current)) { FlottilleTheme(content = content) }
+private fun Themed(updates: UpdateModel?, viewer: PictureViewer, content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        LocalUncut provides (updates?.uncut ?: LocalUncut.current),
+        LocalPictureViewer provides viewer,
+        LocalToastPlace provides remember { ToastPlace() },
+    ) { FlottilleTheme(content = content) }
 }
 
 @Composable

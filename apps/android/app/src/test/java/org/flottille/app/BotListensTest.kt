@@ -1,5 +1,7 @@
 package org.flottille.app
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -15,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import java.time.Instant
 import java.time.ZoneOffset
+import org.flottille.app.ui.Palette
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
@@ -114,6 +117,10 @@ class BotListensTest {
     private fun tagged(id: Int, tag: String) =
         rule.onNode(hasText(tag) and hasAnyAncestor(hasTestTag("listen-tag:$id")), useUnmergedTree = true).assertExists()
 
+    /** What a screen reader says of the first one's Pause or Resume. */
+    private fun state(said: String) =
+        assertEquals(said, rule.onNodeWithTag("listen-pause:1").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
+
     private fun relisten(phone: FakePhone, listens: List<Listen>) {
         rule.runOnIdle { phone.state.value = phone.state.value.let { it.copy(conversation = it.conversation!!.copy(listens = listens)) } }
         rule.waitForIdle()
@@ -169,10 +176,21 @@ class BotListensTest {
         tap("listen-pause:1")
         assertEquals(listOf("server:1" to true), phone.listenPauses)
         tagged(1, "Paused")
+        // The row and the button say it, to a screen reader too: no toast does.
+        rule.onNodeWithTag("toast").assertDoesNotExist()
+        state("Paused")
         rule.onNodeWithTag("listen-pause:1").assertContentDescriptionEquals("Resume Practice under 60")
         tap("listen-pause:1")
         assertEquals("server:1" to false, phone.listenPauses.last())
+        rule.onNodeWithTag("toast").assertDoesNotExist()
+        state("Listening")
         says("listen-sign:1", "2 h ago")
+
+        // Refused, it is said, and the row stays as it was.
+        phone.refusals["pauseListen"] = "server is not reachable"
+        tap("listen-pause:1")
+        rule.assertToast("Not paused: server is not reachable", Palette.Light, failed = true)
+        state("Listening")
 
         // Remove asks first, and Cancel removes nothing.
         rule.onNodeWithTag("listen-remove:1").performScrollTo()
@@ -189,6 +207,7 @@ class BotListensTest {
         tap("listen-remove:1")
         tap("confirm")
         rule.onNodeWithText("Not removed: server is not reachable", useUnmergedTree = true).assertExists()
+        rule.assertToast("Not removed: server is not reachable", Palette.Light, failed = true)
         rule.onNodeWithTag("listen-line:1").assertExists()
 
         // Removed, the last one takes the part with it.
@@ -196,6 +215,7 @@ class BotListensTest {
         tap("listen-remove:1")
         tap("confirm")
         assertEquals(listOf("server:1"), phone.listensRemoved)
+        rule.assertToast("Removed", Palette.Light, failed = false)
         rule.onNodeWithTag("listen-line:1").assertDoesNotExist()
         rule.onNodeWithTag("rail-listens").assertDoesNotExist()
         rule.onNodeWithTag("bot-rail-sheet").assertIsDisplayed()

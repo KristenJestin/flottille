@@ -22,6 +22,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -191,33 +193,55 @@ private fun stateInk(state: String, palette: Palette): Color =
         else -> palette.mute
     }
 
+/** Whether [Task.said] is whom it waits for: the user, when it waits for them too, comes first. */
+private fun waits(task: Task): Boolean = task.waitsFor != null && task.state != "waiting_for_you"
+
 /** An open task's state as the rail says it (the window's `task_rail_state`). */
 internal fun railSaid(task: Task): String {
     val days = task.stuckDays
     return when {
         task.state == "waiting_for_you" -> "Waiting for you"
+        waits(task) -> task.said
         days != null -> if (days == 1L) "Stuck 1 day" else "Stuck $days days"
         task.state == "in_progress" -> "In progress"
         else -> "To do"
     }
 }
 
-/** Where an open task stands in the rail: waiting for the user, not moving, in progress, to do (`task_rail_rank`). */
+/** Where an open task stands in the rail: waiting for the user, waiting for someone else, in progress, to do (the window's groups, `task_rail_group`). */
 internal fun railRank(task: Task): Int =
     when {
         task.state == "waiting_for_you" -> 0
-        task.stuckDays != null -> 1
+        waits(task) -> 1
         task.state == "in_progress" -> 2
         else -> 3
     }
 
+/** Whether a task waits for nobody and does not move: its mark is a dot in the ink of a failure. */
+private fun stuck(task: Task): Boolean = task.stuckDays != null && railRank(task) > 1
+
 private fun railInk(task: Task, palette: Palette): Color =
-    when (railRank(task)) {
-        0 -> palette.wait
-        1 -> palette.fail
-        2 -> palette.acc
+    when {
+        stuck(task) -> palette.fail
+        railRank(task) == 0 -> palette.wait
+        railRank(task) == 1 -> palette.away
+        railRank(task) == 2 -> palette.acc
         else -> palette.faint
     }
+
+/**
+ * Whom a task waits for, in the ink of a session's row that does: the names whole, on as many lines
+ * as they take, and what for on one line, cut.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WaitsWords(said: String, modifier: Modifier = Modifier) {
+    val style = Type.Small.copy(color = LocalPalette.current.away)
+    FlowRow(modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(Space.Xs)) {
+        BasicText("${said.substringBefore(" · ")} ·", Modifier.testTag("waits-names"), style = style)
+        BasicText(said.substringAfter(" · "), Modifier.testTag("waits-why"), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
 
 /** What the rail holds, as its button says it (the window's `rail_counts`): `2 tasks · 1 agent`. */
 internal fun railCounts(tasks: Int, agents: Int): String {
@@ -488,31 +512,42 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Its state's mark: the spinner while it is in progress, a dot in its state's ink else.
-            Crossfade(railRank(task) == 2, animationSpec = Motion.spec(Motion.HOVER), label = "task mark") { running ->
-                if (running) Spinner() else Box(Modifier.size(7.dp).background(ink, CircleShape))
+            // Its state's mark: the spinner while it is in progress, a person while it waits for
+            // someone else, a dot in its state's ink else.
+            Crossfade(railRank(task).takeIf { (it == 1 || it == 2) && !stuck(task) }, animationSpec = Motion.spec(Motion.HOVER), label = "task mark") { rank ->
+                when (rank) {
+                    2 -> Spinner()
+                    1 -> Person(palette.away, Modifier.testTag("task-person:${task.id}").size(12.dp))
+                    else -> Box(Modifier.size(7.dp).background(ink, CircleShape))
+                }
             }
             Column(Modifier.weight(1f)) {
                 Crossfade(task.title, animationSpec = Motion.spec(Motion.HOVER), label = "task title") {
                     BasicText(it, style = Type.Label.copy(color = palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
-                    // Its tickets and pull requests; one given by its address opens it.
+                    // Its tickets and pull requests; one whose page is known opens it.
                     Crossfade(refs, animationSpec = Motion.spec(Motion.HOVER), label = "task refs") { _ ->
                         Row {
                             (task.tickets + task.pulls).forEachIndexed { at, ref ->
-                                val web = ref.startsWith("https://") || ref.startsWith("http://")
+                                val page = task.pages[ref]
                                 Label(
                                     if (at == 0) ref else ", $ref",
-                                    if (web) Modifier.testTag("task-ref:${task.id}:$ref").clickable(role = Role.Button) { onLink(ref) } else Modifier.testTag("task-ref:${task.id}:$ref"),
+                                    if (page != null) Modifier.testTag("task-ref:${task.id}:$ref").clickable(role = Role.Button) { onLink(page) } else Modifier.testTag("task-ref:${task.id}:$ref"),
                                     style = Type.Small,
-                                    color = if (web) palette.acc else palette.faint,
+                                    color = if (page != null) palette.acc else palette.faint,
                                 )
                             }
                         }
                     }
-                    Crossfade(railSaid(task), animationSpec = Motion.spec(Motion.HOVER), label = "task state") {
-                        Label(it, Modifier.testTag("task-state:${task.id}"), style = Type.Small, color = ink)
+                    Crossfade(railSaid(task).takeUnless { waits(task) }, animationSpec = Motion.spec(Motion.HOVER), label = "task state") {
+                        if (it != null) Label(it, Modifier.testTag("task-state:${task.id}"), style = Type.Small, color = ink)
+                    }
+                }
+                // Whom it waits for takes the place of its state, on a line of its own.
+                Unfolding(listOf(task).filter(::waits), id = { "waits" }) {
+                    Crossfade(it.said, animationSpec = Motion.spec(Motion.HOVER), label = "task waits") { said ->
+                        WaitsWords(said, Modifier.testTag("task-waits:${task.id}"))
                     }
                 }
             }
@@ -623,11 +658,20 @@ internal fun TaskCard(
             Crossfade(known?.title ?: entry.text, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "card title") {
                 BasicText(it, style = Type.Label.copy(fontWeight = FontWeight.SemiBold, color = palette.text))
             }
-            Crossfade(known?.said, animationSpec = Motion.spec(Motion.HOVER), label = "card state") { said ->
+            // Whom it waits for is said under its title, in place of its state unless the user comes first.
+            Crossfade(known?.let { if (waits(it)) "" else it.said }, animationSpec = Motion.spec(Motion.HOVER), label = "card state") { said ->
                 if (said == null) {
                     Skeleton(Modifier.testTag("task-card-pending:${entry.task}").width(64.dp).height(12.dp))
-                } else {
+                } else if (said.isNotEmpty()) {
                     Label(said, Modifier.testTag("task-card-state:${entry.task}"), style = Type.Small, color = ink)
+                }
+            }
+        }
+        Unfolding(listOfNotNull(known?.waitsFor), id = { "waits" }) { wait ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Person(palette.away, Modifier.size(14.dp))
+                Crossfade(wait.line().replaceFirstChar(Char::uppercase), animationSpec = Motion.spec(Motion.HOVER), label = "card waits") { said ->
+                    WaitsWords(said, Modifier.testTag("task-card-waits:${entry.task}"))
                 }
             }
         }

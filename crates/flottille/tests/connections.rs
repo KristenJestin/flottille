@@ -10696,6 +10696,30 @@ fn a_server_that_does_not_answer_the_close_still_lets_the_session_end_and_is_log
     });
 }
 
+#[test]
+fn a_playwright_browser_that_cannot_be_told_to_run_keeps_its_session_s_tab() {
+    let user = user();
+    let (a, mcp) = tabs_ready(&user);
+    tabs_until(&user, &a, |tabs| {
+        tabs.len() == 1 && tabs[0]["picture"].is_string()
+    });
+    // Its folder a link for a moment, which Flottille never looks through (#2606).
+    let folder = user.path("state/flottille/browsers/browser");
+    let aside = user.path("state/flottille/browsers/aside");
+    std::fs::rename(&folder, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &folder).unwrap();
+    act_navigate(&mcp, "https://shop.example.com/basket");
+    std::thread::sleep(Duration::from_millis(1000));
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(&aside, &folder).unwrap();
+    assert_eq!(open_tabs(&user), ["https://shop.example.com/basket"]);
+
+    user.call("agent.stop", json!({"agent": a})).unwrap();
+    eventually("the server stops", || {
+        connection(&user, "browser")["running"] == false
+    });
+}
+
 /// The connection `browser` as `tabs_ready` makes it, the agent's navigation answered after
 /// `sleep_ms`, and the agent's session: no page opened yet.
 fn slow_tabs_ready(user: &User, sleep_ms: u64) -> (String, Mcp) {

@@ -833,7 +833,7 @@ fn a_limit_tried_many_times_loses_no_refused_message() {
 fn a_bot_the_user_does_not_resume_is_not_woken_by_the_active_account() {
     let known = json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"jetbrains":
         {"air": {"sessionFailure": {"severity": "error", "category": "limit",
-            "message": "You've hit your weekly limit · resets 1pm (Europe/Paris)"}}}}}});
+            "message": common::weekly_limit_ahead()}}}}}});
     let user = user_with(json!([
         {"when": "<cut_message", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "Noted."}}}]},

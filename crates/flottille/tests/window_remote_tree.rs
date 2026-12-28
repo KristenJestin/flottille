@@ -3172,6 +3172,13 @@ fn a_bot_s_task_opens_its_session_on_another_machine_from_its_line_and_its_card(
     until(&shell, cx, "the bot's rail", |cx| {
         present(cx, flottille_window::bot_tasks::TASKS_HEADING.into())
     });
+    // Under what is to do, folded at first.
+    let group = flottille_window::bot_tasks::group_heading(3);
+    until(&shell, cx, "its group", |cx| {
+        present(cx, group.clone().into())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(group, cx));
     until(&shell, cx, "the bot's task", |cx| {
         present(cx, task_line_id(task))
     });
@@ -3312,6 +3319,9 @@ fn a_bot_of_another_machine_has_its_rail(first: &mut TestAppContext, second: &mu
     };
     let (shell, cx) = window(&pc, first);
     on_its_page(&shell, cx);
+    // What is to do is folded at first, as for a bot of its own (#2622).
+    assert!(!present(cx, task_line_id(task)));
+    cx.update(|window, cx| window.click(flottille_window::bot_tasks::group_heading(3), cx));
     until(&shell, cx, "its task", |cx| present(cx, task_line_id(task)));
     assert_eq!(
         label(cx, task_line_id(task)).as_deref(),
