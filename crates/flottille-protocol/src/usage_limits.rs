@@ -129,6 +129,7 @@ pub struct Wait {
     #[serde(default)]
     pub tries: bool,
     /// It is a bot's, whose settings have another account to offer.
+    #[serde(default)]
     pub other_accounts: bool,
 }
 
