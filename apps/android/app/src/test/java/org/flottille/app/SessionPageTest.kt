@@ -916,18 +916,18 @@ class SessionPageTest {
         rule.waitForIdle()
         rule.onNodeWithTag("session-menu").assertIsDisplayed()
         rule.onNodeWithTag("pin").assertTextContains("Stays open: never closed for inactivity").assertIsOff()
-        // On: pinned on its machine, said in a toast; the switch follows the machine.
+        // On: pinned on its machine; the switch follows the machine, and says it alone.
         rule.onNodeWithTag("pin").performClick()
         rule.waitForIdle()
         assertEquals(listOf(Triple("server", "a1", true)), phone.pins)
         rule.onNodeWithTag("pin").assertIsOn()
-        assertHas("toast", "Stays open: never closed for inactivity")
+        rule.onNodeWithTag("toast").assertDoesNotExist()
         // Off again: unpinned.
         rule.onNodeWithTag("pin").performClick()
         rule.waitForIdle()
         assertEquals(Triple("server", "a1", false), phone.pins.last())
         rule.onNodeWithTag("pin").assertIsOff()
-        assertHas("toast", "May close for inactivity again")
+        rule.onNodeWithTag("toast").assertDoesNotExist()
         // A refusal is said, and the switch stays where the machine has it.
         phone.refusals["pin"] = "the link to server ended"
         rule.onNodeWithTag("pin").performClick()
