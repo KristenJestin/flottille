@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -288,6 +290,7 @@ fun Entrance(index: Int = 0, modifier: Modifier = Modifier, content: @Composable
  * The one confirmation dialog: a scrim and a card that fade and scale in over [Motion.MODAL]. It
  * asks once; [onConfirm] is the danger button, [onCancel] the ghost one (and the scrim's tap, and Back).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Confirm(
     visible: Boolean,
@@ -325,7 +328,12 @@ fun Confirm(
                 Label(title, style = Type.Title)
                 if (body.isNotEmpty()) Label(body, color = palette.mute)
                 content()
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Sm, Alignment.End)) {
+                // One under the other where a grown text leaves no room for both: no word is cut.
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Space.Sm, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(Space.Sm),
+                ) {
                     FButton("Cancel", onCancel, kind = ButtonKind.Ghost)
                     FButton(confirm, onConfirm, kind = ButtonKind.Danger, enabled = enabled, modifier = Modifier.testTag("confirm"))
                 }

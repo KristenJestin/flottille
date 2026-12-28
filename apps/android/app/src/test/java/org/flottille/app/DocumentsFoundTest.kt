@@ -285,16 +285,27 @@ class DocumentsFoundTest {
         tap("documents:app")
         tap("closed-document:laptop:d1")
         askRemoval()
-        rule.onNodeWithTag("document-remove-off").assertTextEquals("laptop is offline since 14:15: it is removed there.")
+        rule.onNodeWithTag("document-remove-off", useUnmergedTree = true).assertTextEquals("laptop is offline since 14:15: it is removed there.")
         rule.onNodeWithTag("confirm").assertIsNotEnabled().performClick()
         rule.waitForIdle()
         assertTrue(phone.documentsRemoved.isEmpty())
         // It is back while it is asked.
         link(phone, MachineState.Online)
-        rule.onNodeWithTag("document-remove-off").assertDoesNotExist()
+        rule.onNodeWithTag("document-remove-off", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithTag("confirm").assertIsEnabled()
         tap("confirm")
         assertEquals(listOf("laptop:d1"), phone.documentsRemoved)
+    }
+
+    @Test
+    @Config(fontScale = 2f)
+    fun the_buttons_of_the_confirmation_stand_one_under_the_other_in_a_large_text() {
+        start(phone())
+        tap("documents:app")
+        tap("closed-document:laptop:d1")
+        askRemoval()
+        val cancel = rule.onNodeWithText("Cancel").fetchSemanticsNode().run { positionInRoot.y + size.height }
+        assertTrue("$cancel, ${bounds("confirm")}", bounds("confirm").top >= cancel)
     }
 
     @Test
