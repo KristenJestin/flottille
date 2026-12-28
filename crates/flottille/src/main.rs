@@ -54,6 +54,7 @@ mod developer;
 mod display;
 mod document_command;
 mod documents;
+mod documents_away;
 mod done;
 mod done_command;
 mod drafts;

@@ -218,6 +218,11 @@ pub enum MachineMessage {
     /// a machine that said so (`listens`), kept by the sender until it is answered, each event
     /// taken once. Answered `{}`, `{"later": why}`, or refused.
     Announced(Box<crate::Announced>),
+    /// The documents the receiver's bots and sessions handed, asked once a link by a machine that
+    /// keeps their last copy (`docs/documents.md`, "Machines are one"). Answered `{}`, then, on the
+    /// same stream, a [`crate::DocumentNews`] a frame for as long as the link lasts, or refused. A
+    /// machine of before refuses it as a kind it does not know: it has none.
+    Documents(crate::DocumentsAsk),
 }
 
 /// The names of a vault entry before and after the user renamed it.

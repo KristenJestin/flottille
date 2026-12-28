@@ -9,6 +9,7 @@
 
 mod announced;
 mod control;
+mod documents;
 mod ghosts;
 mod hello;
 mod link;
@@ -46,6 +47,7 @@ pub use control::{
     Paired, Pairing, PresenceOf, Pushed, RELAY_PACKET, RelayPort, Relays, SILENCE, Session, Stream,
     Tls, ToDevice, Transcript, arrive, relays_in_memory,
 };
+pub use documents::{DocumentNews, DocumentsAsk, MOST_DOCUMENT_BYTES, MOST_DOCUMENTS};
 pub use ghosts::{GHOST_EVENTS, GhostAsk, GhostNews};
 pub use hello::{Hello, NeedsUpdate, PeerState, choose, choose_hub};
 pub use link::{
