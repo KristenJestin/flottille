@@ -1,10 +1,11 @@
-//! The socket protocol: one JSON object per line (`docs/protocol.md`). Serde only, so that a
-//! client speaks it without the store or the daemon.
+//! The socket protocol: one JSON object per line (`docs/protocol.md`). Serde and a Markdown parser
+//! only, so that a client speaks it without the store or the daemon.
 
 pub mod address;
 pub mod attached;
 mod catalogue;
 pub mod condition;
+pub mod document;
 pub mod hidden;
 pub mod last_copy;
 pub mod listens;

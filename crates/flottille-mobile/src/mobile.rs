@@ -54,6 +54,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How long a notice waits for the link to its runner: the phone it woke may be linking still.
 const NOTICE_WAIT: Duration = Duration::from_secs(20);
 
+/// How long the link to a machine that was reachable a moment ago is waited for before the last copy
+/// of its document is read.
+const LINK_SOON: Duration = Duration::from_secs(3);
+
 /// What the app is given each time something changed: the events that came, and the view state.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Batch {
@@ -89,7 +93,8 @@ pub struct AttachedFile {
 
 /// A passage of the conversation the user quoted to answer it (`docs/protocol.md`, `agent.send`):
 /// [`Quote::answer`] empty sends the quote alone; [`Quote::agent`] and [`Quote::seq`] are where it
-/// was written, the agent whose conversation holds it and the number of its entry.
+/// was written, the agent whose conversation holds it and the number of its entry (none for a
+/// passage of a document).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Quote {
     pub text: String,
@@ -270,6 +275,13 @@ pub(crate) enum Note {
         machine: String,
         bot: String,
         listens: Value,
+    },
+    /// The documents the followed bot or session handed (`document.list`); `document.changed` says
+    /// them from then on.
+    Documents {
+        machine: String,
+        agent: String,
+        listed: Value,
     },
     Changed,
 }
@@ -621,9 +633,21 @@ impl Core {
                         .await
                 {
                     inner.note(Note::Listens {
-                        machine,
-                        bot: agent,
+                        machine: machine.clone(),
+                        bot: agent.clone(),
                         listens,
+                    });
+                }
+                // Read last too. A machine of before has no document.
+                if let Ok(link) = inner.link_of(&machine)
+                    && let Ok(listed) = inner
+                        .whole(&machine, &link, "document.list", json!({"agent": agent}))
+                        .await
+                {
+                    inner.note(Note::Documents {
+                        machine,
+                        agent,
+                        listed,
                     });
                 }
                 Ok(())
@@ -793,7 +817,8 @@ impl Core {
                 .map(|quote| flottille_protocol::Quote {
                     text: quote.text,
                     answer: quote.answer,
-                    from: Some(flottille_protocol::QuoteSource {
+                    // A passage of a document was written in no message.
+                    from: (!quote.agent.is_empty()).then_some(flottille_protocol::QuoteSource {
                         agent: quote.agent,
                         seq: quote.seq,
                     }),
@@ -2073,6 +2098,28 @@ impl Inner {
         self.note(Note::Changed);
     }
 
+    /// Whether `machine` is linked now: a link that ended may be held a moment still.
+    pub(crate) fn is_linked(&self, machine: &str) -> bool {
+        self.link_of(machine).is_ok_and(|link| !link.is_gone())
+    }
+
+    /// Whether a link to `machine` is made within [`LINK_SOON`]; at once no for one that has been
+    /// off for longer.
+    pub(crate) async fn linked_soon(&self, machine: &str) -> bool {
+        let until = tokio::time::Instant::now() + LINK_SOON;
+        let off = || {
+            let soon = LINK_SOON.as_millis() as u64;
+            self.state().view.off_since(machine, soon)
+        };
+        while !self.is_linked(machine) {
+            if off() || tokio::time::Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(FIRST_WAIT).await;
+        }
+        true
+    }
+
     /// `method` on `machine` once it is linked, within `NOTICE_WAIT`.
     async fn linked_call(
         &self,
@@ -2253,6 +2300,11 @@ async fn pump(
                         bot,
                         listens,
                     } => state.view.listens(&machine, &bot, &listens),
+                    Note::Documents {
+                        machine,
+                        agent,
+                        listed,
+                    } => state.view.documents(&machine, &agent, &listed),
                     Note::Changed => {}
                 }
             }

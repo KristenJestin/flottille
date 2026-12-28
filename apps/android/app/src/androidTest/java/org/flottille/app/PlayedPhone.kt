@@ -253,6 +253,17 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
     override fun listenSaid(listen: org.flottille.core.Listen, bot: String, now: Long, zone: java.time.ZoneId, twelve: Boolean): org.flottille.core.ListenSaid =
         throw PhoneException("nothing is listened to on the played phone")
 
+    override suspend fun document(machine: String, document: String): org.flottille.core.DocumentText =
+        throw PhoneException("no document is handed on the played phone")
+
+    override suspend fun documentVersion(machine: String, document: String, number: Long, against: org.flottille.core.DocumentAgainst): org.flottille.core.DocumentCompared =
+        throw PhoneException("no document is handed on the played phone")
+
+    override suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) = Unit
+
+    override suspend fun restoreDocument(machine: String, document: String, number: Long): Long =
+        throw PhoneException("no document is handed on the played phone")
+
     override fun isLocal(url: String): Boolean =
         Regex("^\\w+://(localhost|127\\.0\\.0\\.1|\\[::1]|0\\.0\\.0\\.0)(:\\d+)?([/?#]|$)").containsMatchIn(url)
 

@@ -21,6 +21,7 @@ use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::words::{self, THE_CONVERSATION, announced_by, woken_by};
 use flottille_protocol::work::{self, Row};
 
+use crate::documents::{DocumentCard, DocumentView, Read};
 use crate::face::FaceLook;
 use crate::listens::ListenView;
 use crate::tunnel::{TunnelEnd, TunnelView};
@@ -338,6 +339,11 @@ pub struct ConversationView {
     pub listens: Vec<ListenView>,
     /// What says, under them, that the bot's machine hears no program itself; none otherwise.
     pub deaf: Option<String>,
+    /// The documents the bot or the session handed, the last changed first; empty on a machine of
+    /// before, which has none.
+    pub documents: Vec<DocumentView>,
+    /// Whether its machine listed them: one of before refuses, and nothing is said of documents.
+    pub documents_read: bool,
 }
 
 /// A command of a session that runs and has an address (`run.started`, `run.ready`).
@@ -350,8 +356,8 @@ pub struct RunView {
     pub url: String,
 }
 
-/// One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link`, `delivery`, or a bot's
-/// `task` and `dropped`, and its text.
+/// One entry of a conversation: `user`, `agent`, `thought`, `tool`, `link`, `delivery`, `document`,
+/// or a bot's `task` and `dropped`, and its text.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Entry {
     /// The number of the event the entry starts at: stable, and what orders the page.
@@ -388,6 +394,8 @@ pub struct Entry {
     /// quotes and at its pictures' markers, which is drawn in place of `text` (the same as the agent
     /// read it). Empty for the rest: an older window's quotes have no place in its words.
     pub parts: Vec<Part>,
+    /// The version of a document a `document` entry is the card of; none for the rest.
+    pub document: Option<DocumentCard>,
 }
 
 /// A part of a message that is cut ([`Entry::parts`]): words, or the quote or the picture that
@@ -772,7 +780,12 @@ pub(crate) struct View {
     said: Vec<String>,
     /// What [`View::say_once`] said.
     told: std::collections::HashSet<String>,
+    /// The documents read last, by machine and id, the oldest first: in memory alone.
+    read: Vec<(String, String, Read)>,
 }
+
+/// How many documents read are kept.
+const READ_KEPT: usize = 16;
 
 /// The session whose page is on screen.
 struct Followed {
@@ -800,17 +813,33 @@ struct Followed {
     /// `bot.tidying` said it since the page is followed: a tree read before it, and applied after,
     /// no longer does.
     tidying_heard: bool,
+    /// Its documents by id, as `document.list` and `document.changed` gave them.
+    documents: BTreeMap<String, Value>,
+    documents_read: bool,
 }
 
 impl Followed {
     /// The entries of its page, from the events it holds.
     fn entries(&self) -> Vec<Entry> {
-        entries(
+        let mut entries = entries(
             self.events.values(),
             !self.info["parent"].is_null(),
             &self.children,
             self.bot,
-        )
+        );
+        for card in entries.iter_mut().filter_map(|it| it.document.as_mut()) {
+            let now = self.documents.get(&card.document);
+            card.corrected = !card.newer && now.is_some_and(|it| it["version"]["by"] == "user");
+        }
+        entries
+    }
+
+    /// Its documents, the last changed first.
+    fn documents(&self) -> Vec<DocumentView> {
+        let documents = self.documents.values().filter_map(DocumentView::of);
+        let mut documents: Vec<DocumentView> = documents.collect();
+        documents.sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
+        documents
     }
 }
 
@@ -1048,6 +1077,7 @@ impl View {
         self.requests.retain(|(of, _), _| of != machine);
         self.asks.retain(|(of, _), _| of != machine);
         self.answered.retain(|(of, _), _| of != machine);
+        self.read.retain(|(of, _, _)| of != machine);
         if self.followed.as_ref().is_some_and(|f| f.machine == machine) {
             self.followed = None;
         }
@@ -1246,6 +1276,8 @@ impl View {
             deaf: false,
             tidying: None,
             tidying_heard: false,
+            documents: BTreeMap::new(),
+            documents_read: false,
         });
     }
 
@@ -1322,6 +1354,81 @@ impl View {
         {
             followed.listens = listed["listens"].as_array().cloned().unwrap_or_default();
             followed.deaf = listed["deaf"].is_string();
+        }
+    }
+
+    /// The documents `agent` handed, as `document.list` gave them: one that changed since it was
+    /// asked stays as it was said.
+    pub(crate) fn documents(&mut self, machine: &str, agent: &str, listed: &Value) {
+        let Some(followed) = self
+            .followed
+            .as_mut()
+            .filter(|f| f.machine == machine && f.agent == agent)
+        else {
+            return;
+        };
+        followed.documents_read = listed["documents"].is_array();
+        for document in listed["documents"].as_array().into_iter().flatten() {
+            let at = |document: &Value| document["version"]["at"].as_u64();
+            if let Some(id) = document["id"].as_str()
+                && followed
+                    .documents
+                    .get(id)
+                    .is_none_or(|had| at(had) <= at(document))
+            {
+                followed.documents.insert(id.to_owned(), document.clone());
+            }
+        }
+    }
+
+    /// A document of the followed session is no longer what it was (`document.changed`), or it is
+    /// removed.
+    fn document_changed(&mut self, machine: &str, data: &Value) {
+        let document = &data["document"];
+        // Another machine's, as this one keeps its copy: its own machine says it.
+        let Some(id) = document["id"].as_str() else {
+            return;
+        };
+        if !document["machine"].is_null() {
+            return;
+        }
+        let removed = data["removed"] == true;
+        if removed {
+            self.read.retain(|(of, it, _)| of != machine || it != id);
+        }
+        if let Some(followed) = self
+            .followed
+            .as_mut()
+            .filter(|f| f.machine == machine && document["agent"] == f.agent.as_str())
+        {
+            match removed {
+                true => followed.documents.remove(id),
+                false => followed.documents.insert(id.to_owned(), document.clone()),
+            };
+        }
+    }
+
+    /// Whether `machine` was not reachable `within` ms ago already: it is not waited for.
+    pub(crate) fn off_since(&self, machine: &str, within: u64) -> bool {
+        let known = self.machines.iter().find(|view| view.name == machine);
+        known.is_none_or(|view| !view.online && now_millis().saturating_sub(view.since) > within)
+    }
+
+    /// What this phone last read of a document.
+    pub(crate) fn document_read(&self, machine: &str, document: &str) -> Option<Read> {
+        let mut read = self.read.iter();
+        read.find(|(of, id, _)| of == machine && id == document)
+            .map(|(_, _, read)| read.clone())
+    }
+
+    /// `read` is the last this phone read of a document: what it shows while its machine is off.
+    pub(crate) fn document_was_read(&mut self, machine: &str, document: &str, read: &Read) {
+        self.read
+            .retain(|(of, id, _)| of != machine || id != document);
+        self.read
+            .push((machine.to_owned(), document.to_owned(), read.clone()));
+        if self.read.len() > READ_KEPT {
+            self.read.remove(0);
         }
     }
 
@@ -1512,6 +1619,7 @@ impl View {
             self.parents.insert(key.clone(), parent.to_owned());
         }
         match name {
+            "document.changed" => self.document_changed(machine, data),
             "project.added" => {
                 if let Some(project) = data["name"].as_str() {
                     self.listed
@@ -2195,6 +2303,8 @@ impl View {
                         .filter_map(|kept| Some(ListenView::of(&Listen::of(kept)?, kept)))
                         .collect(),
                     deaf: followed.deaf.then(|| deaf_said(&followed.machine, &title)),
+                    documents: followed.documents(),
+                    documents_read: followed.documents_read,
                     title,
                     mode: followed.mode.clone(),
                     working: followed.state == "working",
@@ -2553,6 +2663,7 @@ fn entries<'a>(
                     at: event["at"].as_u64().unwrap_or_default(),
                     given: Vec::new(),
                     parts: Vec::new(),
+                    document: None,
                 });
                 message = None;
             }
@@ -2562,6 +2673,28 @@ fn entries<'a>(
         }
         if event["name"] == "agent.prompted" {
             entries.extend(delivered(event, child, children, &mut said));
+            message = None;
+            continue;
+        }
+        // A version of a document, handed: its card.
+        if event["name"] == "agent.document_handed" {
+            entries.push(Entry {
+                seq: event["seq"].as_u64().unwrap_or_default(),
+                kind: "document".into(),
+                text: text(&data["title"]),
+                images: Vec::new(),
+                link: String::new(),
+                delivery: String::new(),
+                summary: String::new(),
+                files: Vec::new(),
+                task: 0,
+                work: false,
+                led_to: 0,
+                at: event["at"].as_u64().unwrap_or_default(),
+                given: Vec::new(),
+                parts: Vec::new(),
+                document: Some(DocumentCard::of(data)),
+            });
             message = None;
             continue;
         }
@@ -2659,9 +2792,19 @@ fn entries<'a>(
                 at: event["at"].as_u64().unwrap_or_default(),
                 given: Vec::new(),
                 parts: Vec::new(),
+                document: None,
             }),
         }
         message = if piece { id } else { None };
+    }
+    // The last version of each document is whole; those before it are a line.
+    let mut last = HashSet::new();
+    for card in entries
+        .iter_mut()
+        .rev()
+        .filter_map(|it| it.document.as_mut())
+    {
+        card.newer = !last.insert(card.document.clone());
     }
     if bot {
         for entry in &mut entries {
@@ -2773,6 +2916,7 @@ fn delivered(
         at: event["at"].as_u64().unwrap_or_default(),
         given: Vec::new(),
         parts: Vec::new(),
+        document: None,
     };
     let mut out = Vec::new();
     if !bare.is_empty() {
@@ -2806,6 +2950,7 @@ fn delivered(
             at: event["at"].as_u64().unwrap_or_default(),
             given: Vec::new(),
             parts: Vec::new(),
+            document: None,
         };
         // An attached file is said by its number and its name, not by where the machine has it.
         let mine = || {
@@ -5474,6 +5619,36 @@ mod tests {
             page.deaf.as_deref(),
             Some("server hears no program itself: Ada is woken by what your other machines hear.")
         );
+    }
+
+    #[test]
+    fn a_document_read_is_kept_until_it_or_its_machine_goes() {
+        use serde_json::json;
+        let mut view = linked_to(&["server", "laptop"]);
+        let read = |text: &str| Read {
+            shown: json!({"text": text}),
+            history: Value::Null,
+            handed: None,
+        };
+        for (machine, id) in [("server", "d1"), ("server", "d2"), ("laptop", "d1")] {
+            view.document_was_read(machine, id, &read("before"));
+            view.document_was_read(machine, id, &read(machine));
+        }
+        let kept = |view: &View, machine: &str, id: &str| {
+            let read = view.document_read(machine, id);
+            read.map(|read| text(&read.shown["text"]))
+        };
+        assert_eq!(kept(&view, "server", "d1").as_deref(), Some("server"));
+        let gone = json!({"document": {"id": "d1", "agent": "b1"}, "removed": true});
+        view.document_changed("server", &gone);
+        assert_eq!(kept(&view, "server", "d1"), None);
+        assert_eq!(kept(&view, "laptop", "d1").as_deref(), Some("laptop"));
+        view.forget("laptop");
+        assert_eq!(kept(&view, "laptop", "d1"), None);
+        for n in 0..READ_KEPT {
+            view.document_was_read("server", &format!("e{n}"), &read("more"));
+        }
+        assert_eq!(kept(&view, "server", "d2"), None, "the oldest goes");
     }
 
     #[test]

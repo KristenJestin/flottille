@@ -2343,7 +2343,8 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   listens to and its condition, the bot's note, its last three events, what the limit held back and
   what was lost, **Pause** or **Resume**, and **Remove**, which asks first; for a viewer, neither. The
   words are those of `flottille_protocol::listens`, on the phone's clock. A bot of a daemon of before,
-  which has no `bot.listens`, has no such section), nothing of its tasks above the messages, its
+  which has no `bot.listens`, has no such section; between the two, **Documents** (#2555,
+  `docs/documents.md`, "On the phone"), whose cards are in the conversation, a session's too), nothing of its tasks above the messages, its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
   tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send` and says
   `Tidying its memory…` while the bot does, as the window's (`tidying` of the view state, and `waits`,
@@ -2360,6 +2361,10 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   gives way). A viewer has no ⋯.
 - **Notifications**: a bot's question is a `question` notice naming the bot's id as its session,
   by its kind and ids only, as the gate's requests are; a tap opens the bot's page.
+- **A document's motion**: its page slides in over the conversation, which goes back a little
+  (`PANEL`); a card folds to its line as a newer version comes; its text and what changed cross-fade,
+  the bars above them unfold; a passage that comes or goes fades, the others slide, the line in the
+  margin grows, and what both wrote folds away once chosen.
 - **Motion**: a bot's row comes and goes with `animateItem`, its state's words and its mark
   cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the rail's sheet rises and
   falls, its sections unfold and fold under their headings, **Listens to** unfolding whole with the
@@ -2994,7 +2999,7 @@ One monorepo. The crates and folders this milestone adds:
 
 | Where | What |
 |---|---|
-| `crates/flottille-protocol` | Typed requests, answers and events; serde only (from the preparation). |
+| `crates/flottille-protocol` | Typed requests, answers and events, and what both sides read alike (a document's merge); serde and a Markdown parser only (from the preparation). |
 | `crates/flottille-client` | Connect, request, resume `events.watch {after}`; used by the command line, the window and the mobile core (from the preparation). |
 | `crates/flottille-link` | Identity, keys, the member list and its checks, joining, the transport, signing and checking requests. |
 | `crates/flottille-hub` | The hub's binary (control plane only), its `Dockerfile` and a compose example. |

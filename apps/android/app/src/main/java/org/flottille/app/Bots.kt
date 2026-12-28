@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.rememberTransition
@@ -37,9 +38,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +62,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -71,6 +76,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.flottille.app.face.Face
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
@@ -237,8 +244,8 @@ internal fun runningAgents(children: List<org.flottille.core.Child>, bot: String
  * A bot's rail, the window's, as a sheet from its page's header (`docs/bots.md`, "Its rail"): its
  * open tasks, what waits for the user first, then its agents. Its sections are unfolded at first and
  * all in sight at once, each scrolling inside past its share of the sheet; each task is folded under
- * its line. A section the user folds stays so for that bot. What it listens to is a third, there only
- * while it listens to something.
+ * its line. A section the user folds stays so for that bot. Under them the documents it handed, a tap
+ * on which opens one ([onDocument]), and what it listens to, there only while it listens to something.
  */
 @Composable
 internal fun BotRail(
@@ -249,6 +256,9 @@ internal fun BotRail(
     onOpen: (String, String) -> Unit,
     onLink: (String) -> Unit = {},
     onFile: (FileLink) -> Unit = {},
+    documents: List<org.flottille.core.Document> = emptyList(),
+    documentsRead: Boolean = false,
+    onDocument: (String) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val open = tasks.filter { it.open }.withIndex().sortedWith(compareBy<IndexedValue<Task>>({ railRank(it.value) }, { it.index })).map { it.value }
@@ -267,6 +277,10 @@ internal fun BotRail(
                 Label("No agent running.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
             }
             Unfolding(agents, id = { it.agent }) { AgentLine(it) }
+        },
+        // Nothing of it until they are listed: a machine of before has none to ask for.
+        RailPart("Documents", documents.size, "rail-documents", present = documentsRead) {
+            DocumentLines(documents, listening.now, "No document yet. Ask ${listening.bot} for a summary, a plan or a note.", onDocument)
         },
         RailPart("Listens to", listening.listens.size, "rail-listens", present = listening.listens.isNotEmpty()) { ListenLines(listening) },
     )
@@ -440,10 +454,11 @@ private fun Folding(state: MutableTransitionState<Boolean>, content: @Composable
 /**
  * Rows that unfold and fade in as they come, and fold away and fade out as they leave, a row leaving
  * drawn as it last was until its fold ends. Those there when it is first drawn are simply there.
- * One that comes goes under the others, or over them when the [newestFirst] is.
+ * One that comes goes under the others, or over them when the [newestFirst] is. They stay where they came,
+ * unless the rows are [ordered] as the items are: one that moves in the list then slides to its place.
  */
 @Composable
-internal fun <T> Unfolding(items: List<T>, id: (T) -> String, newestFirst: Boolean = false, row: @Composable (T) -> Unit) {
+internal fun <T> Unfolding(items: List<T>, id: (T) -> String, newestFirst: Boolean = false, ordered: Boolean = false, row: @Composable (T) -> Unit) {
     val ids = items.map(id).toSet()
     val first = remember { ids }
     // What each row last was and the order the rows came in.
@@ -454,15 +469,43 @@ internal fun <T> Unfolding(items: List<T>, id: (T) -> String, newestFirst: Boole
         last[id(it)] = it
         if (id(it) !in order) order.add(if (newestFirst) 0 else order.size, id(it))
     }
-    order.toList().forEach { each ->
+    if (ordered) {
+        // One leaving stays after the row it was after.
+        val now = ids.toMutableList()
+        order.forEachIndexed { at, each -> if (each !in ids) now.add(if (at == 0) 0 else now.indexOf(order[at - 1]) + 1, each) }
+        order.clear()
+        order += now
+    }
+    order.toList().forEachIndexed { at, each ->
         key(each) {
             val state = shown.getOrPut(each) { MutableTransitionState(each in first) }
             state.targetState = each in ids
-            Folding(state) {
-                last[each]?.let { row(it) }
-            }
+            val drawn: @Composable () -> Unit = { Folding(state) { last[each]?.let { row(it) } } }
+            if (ordered) Box(Modifier.sliding(at)) { drawn() } else drawn()
         }
     }
+}
+
+/** What slides to its new place as its place in the list, [at], is another; it follows what unfolds beside it at once. */
+@Composable
+private fun Modifier.sliding(at: Int): Modifier {
+    val scope = rememberCoroutineScope()
+    val shift = remember { mutableFloatStateOf(0f) }
+    val was = remember { arrayOf<Pair<Int, Float>?>(null) }
+    val slide = remember { arrayOf<Job?>(null) }
+    return onPlaced { placed ->
+        val top = placed.positionInParent().y
+        val (before, from) = was[0] ?: (at to top)
+        was[0] = at to top
+        if (before != at && from != top) {
+            // From where it was drawn, before this frame is.
+            shift.floatValue += from - top
+            slide[0]?.cancel()
+            slide[0] = scope.launch {
+                animate(shift.floatValue, 0f, animationSpec = Motion.spec(Motion.PANEL)) { value, _ -> shift.floatValue = value }
+            }
+        }
+    }.graphicsLayer { translationY = shift.floatValue }
 }
 
 /**

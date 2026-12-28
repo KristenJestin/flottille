@@ -1,14 +1,14 @@
 //! A document a bot or a session hands its user (`docs/documents.md`): Markdown both write, each
 //! version of it kept. The merge of what they wrote is `merge`, a pure function.
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+// The merge and the reading are the protocol crate's, which the phone's core reads too and which
+// holds no store: the path stays for the daemon and the window.
+pub use flottille_protocol::document::{By, merge, reading};
 
 pub mod aside;
-pub mod merge;
-pub mod reading;
 
 use merge::Choice;
+use serde_json::{Value, json};
 
 /// The longest text of a document, in characters.
 pub const MAX_CHARS: usize = 100_000;
@@ -23,30 +23,6 @@ pub const MAX_VERSIONS: usize = 100;
 /// How deep a list or a quote goes on one line: far past what is read, short of what a parser
 /// cannot take.
 const MAX_DEPTH: usize = 50;
-
-/// Who wrote a version, or a passage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum By {
-    Agent,
-    User,
-}
-
-impl By {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            By::Agent => "agent",
-            By::User => "user",
-        }
-    }
-
-    pub fn parse(word: &str) -> By {
-        match word {
-            "user" => By::User,
-            _ => By::Agent,
-        }
-    }
-}
 
 /// A document, without its text: the store gives a version's (`Store::document_text`).
 #[derive(Clone, Debug, PartialEq, Eq)]
