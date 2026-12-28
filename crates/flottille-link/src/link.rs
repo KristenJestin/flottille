@@ -196,7 +196,8 @@ pub enum MachineMessage {
     /// What the user wrote to a session or a bot of the receiver while it was off
     /// ([`crate::KEPT_WRITES`]), signed by their device and kept by the sender: sent once it links
     /// again, kept until it is answered, and served once (a message that names its delivery is
-    /// stored once). Answered `{}`, `{"later": why}`, or refused. A machine of before refuses it
+    /// stored once). Answered `{}`, `{"later": why}`, with `"undone": true` when nothing was done of
+    /// it, or refused. A machine of before refuses it
     /// as a kind it does not know: it is then dropped and said, as any message refused.
     Write(Box<crate::Request>),
     /// Corrections of a document of the receiver that waited together, each written from the one

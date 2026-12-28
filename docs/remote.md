@@ -899,7 +899,10 @@ to update rather than refuse each other's frames without saying why.
   known already is answered as taken, its session ended since or not. The user takes it back from the
   phone (`remote.take_back`), unless it left the machine that keeps it. That machine says nothing of
   what becomes of it, which its device does, and forgets it once that device is no member. What is
-  written in a conversation of which something waits there waits behind it, linked or not. A message whose pictures travel before it (an upload) cannot
+  written in a conversation of which something waits there waits behind it, linked or not, while that is
+  on its way or was not answered. A message its machine says it cannot take now, and did nothing of
+  (`{"later", "undone"}`), holds none, may be taken back, and is tried again after half a minute; nothing
+  of one conversation holds another's. A message whose pictures travel before it (an upload) cannot
   wait and is refused, as anything else the user sends there is (an answer to a request, a new
   session), with since when. **The close of a session** ("One list of every machine") is kept the
   same way.
@@ -2240,7 +2243,9 @@ recreated.
   (`flottille_link::fits_with`); past that they would travel before it, and it is refused, in the
   window's words, and stays in the composer. A child's page has no composer.
   - **Not taken for now**: a machine that answers that it cannot (`unavailable`) is asked again every
-    half minute, and one whose clock refuses what the phone signs sooner; the line says why. A message
+    half minute, what is written after it going past it, and one whose clock refuses what the phone
+    signs sooner; the line says why. A message with pictures is tried later each time, up to ten
+    minutes, and at once when the link or the clocks change. A message
     whose page still waits for its answer is refused there at once instead, its words in the composer.
   - **Edit** and **Cancel** take it back, from the machines that were given it first
     (`remote.take_back`). It is not said taken back when it may still be read: it was sent and not
