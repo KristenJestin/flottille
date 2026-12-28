@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -131,11 +134,12 @@ class DocumentsTest {
     }
 
     private lateinit var back: OnBackPressedDispatcher
+    private var shows by mutableStateOf(true)
 
     private fun start(phone: FakePhone): FakePhone {
         rule.setContent {
             back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
-            FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = SessionKey("laptop", "b1"))
+            if (shows) FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = SessionKey("laptop", "b1"))
         }
         rule.waitForIdle()
         return phone
@@ -157,6 +161,22 @@ class DocumentsTest {
 
     private fun type(words: String) {
         rule.onNodeWithTag("passage-field").performTextReplacement(words)
+        rule.waitForIdle()
+    }
+
+    /** Typed at an earlier run of the app. */
+    private fun typed(typed: Typed) {
+        drafts().open(typed)
+        drafts().type(typed)
+    }
+
+    private fun changed(phone: FakePhone, version: Long) {
+        rule.runOnIdle {
+            phone.state.value = phone.state.value.let { view ->
+                val page = view.conversation!!
+                view.copy(conversation = page.copy(documents = page.documents.map { if (it.id == "d1") it.copy(version = version, at = now) else it }))
+            }
+        }
         rule.waitForIdle()
     }
 
@@ -443,7 +463,7 @@ class DocumentsTest {
     fun what_was_typed_is_there_after_the_app_was_killed_and_goes_once_linked() {
         // Typed in the text of before, which the bot changed since.
         val former = week.copy(text = "# The week\n\nTen merged.\n", passages = listOf(DocumentPassage("text", markdown = "Ten merged.", corrected = true, place = 1, written = "Ten merged.")))
-        drafts().type(Typed("laptop", "b1", "d1", "The week", former.text, 1, "Ten merged, and mine."))
+        typed(Typed("laptop", "b1", "d1", "The week", former.text, 1, "Ten merged, and mine."))
         val phone = phone()
         phone.former[former.text] = former
         start(phone)
@@ -470,17 +490,24 @@ class DocumentsTest {
         rule.waitForIdle()
         type("Twelve")
         phone.documents["d1"] = week.copy(version = 3, text = "Other.", passages = listOf(DocumentPassage("text", markdown = "Other.", corrected = true, written = "Other.")))
-        rule.runOnIdle {
-            phone.state.value = phone.state.value.let { view ->
-                val page = view.conversation!!
-                view.copy(conversation = page.copy(documents = page.documents.map { if (it.id == "d1") it.copy(version = 3, at = now) else it }))
-            }
-        }
-        rule.waitForIdle()
+        changed(phone, 3)
         rule.onNodeWithTag("passage-field").assertIsFocused().assertTextEquals("Twelve")
         passage("The week").assertIsDisplayed()
+        // Cancelled, the page is the version that came.
+        tap("correct-cancel")
+        says("document-version", "Version 3")
+        passage("Other.").assertIsDisplayed()
+        rule.onNodeWithText("The week").assertDoesNotExist()
+        assertEquals(emptyList<FakePhone.Corrected>(), phone.corrections)
+
+        // Done, it is written from the text it was typed in, and the page goes on from the version that came.
+        phone.documents["d1"] = week
+        changed(phone, 4)
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
         type("Twelve merged.")
-        // Cancelled, the page is the version that came; Done, it is written from the text it was typed in.
+        phone.documents["d1"] = week.copy(version = 3, text = "Other.", passages = listOf(DocumentPassage("text", markdown = "Other.", corrected = true, written = "Other.")))
+        changed(phone, 5)
         tap("correct-done")
         assertEquals(week.text, phone.corrections.single().from)
         says("document-version", "Version 3")
@@ -534,8 +561,8 @@ class DocumentsTest {
 
     @Test
     fun words_typed_as_the_phone_leaves_its_hub_are_said() {
-        drafts().type(Typed("laptop", "b1", "d1", "The week", week.text, 1, "Twelve merged."))
-        drafts().type(Typed("server", "b2", "d3", "Notes", "One.\n", 0, "Two."))
+        typed(Typed("laptop", "b1", "d1", "The week", week.text, 1, "Twelve merged."))
+        typed(Typed("server", "b2", "d3", "Notes", "One.\n", 0, "Two."))
         val phone = start(phone())
         // The server is none of the user's machines any more.
         says("aside-why", "What you wrote in “Notes”. server is no longer one of your machines.")
@@ -544,6 +571,48 @@ class DocumentsTest {
         rule.waitForIdle()
         says("aside-words", "Twelve merged.")
         assertEquals(emptyList<Typed>(), drafts().typed())
+    }
+
+    /** The page reads again while the text a draft was typed in is: the draft is placed all the same, and is never erased. */
+    @Test
+    fun a_draft_is_placed_though_the_document_changes_as_it_is() {
+        val former = week.copy(text = "Before.", passages = listOf(DocumentPassage("text", markdown = "Before.", corrected = true, written = "Before.")))
+        typed(Typed("laptop", "b1", "d1", "The week", former.text, 0, "Before, mine."))
+        val phone = phone()
+        phone.former[former.text] = former
+        val held = CompletableDeferred<Unit>()
+        phone.typedInHeld = held
+        start(phone)
+        tap("document-open:d1")
+        changed(phone, 3)
+        assertEquals("the first was let go", 2, phone.typedInAsked)
+        assertEquals("Before, mine.", drafts().typed("laptop", "d1")?.words)
+        held.complete(Unit)
+        rule.waitForIdle()
+        rule.onNodeWithTag("passage-field").assertTextEquals("Before, mine.")
+    }
+
+    /** What is typed is a draft once the user pauses, and as the page goes; the text it is typed in, once, as the field opens. */
+    @Test
+    fun what_is_typed_is_a_draft_once_the_user_pauses_and_as_the_page_goes() {
+        val phone = start(phone())
+        tap("document-open:d1")
+        passage("Eleven merged.").performClick()
+        rule.waitForIdle()
+        assertNull("nothing is typed yet", drafts().typed("laptop", "d1"))
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithTag("passage-field").performTextReplacement("Twelve")
+        rule.mainClock.advanceTimeBy(100)
+        assertNull(drafts().typed("laptop", "d1"))
+        rule.mainClock.advanceTimeBy(400)
+        assertEquals("Twelve" to week.text, drafts().typed("laptop", "d1")?.let { it.words to it.from })
+        // Another page takes its place before the pause ends.
+        rule.onNodeWithTag("passage-field").performTextReplacement("Twelve merged.")
+        rule.runOnUiThread { shows = false }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertEquals("Twelve merged.", drafts().typed("laptop", "d1")?.words)
+        assertEquals(emptyList<FakePhone.Corrected>(), phone.corrections)
     }
 
     /** The line typed, Cancel and Done stay over the keyboard, with the largest text too. */

@@ -744,7 +744,7 @@ interface Phone {
     /** Takes the other words of the passage [choice] both wrote ([take]), or keeps the user's. */
     suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean): Boolean
 
-    /** Puts the version [number] of a document back: the number of the new version, null while it waits for its machine. */
+    /** Puts the version [number] of a document back: the number of the new version, 0 when its machine does not say it, null while it waits for that machine. */
     suspend fun restoreDocument(machine: String, document: String, number: Long): Long?
 
     /**

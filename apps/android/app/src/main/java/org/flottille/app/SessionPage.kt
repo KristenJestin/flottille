@@ -563,7 +563,7 @@ fun SessionPage(
         if (follows && page?.documentsRead == true) {
             val drafts = Drafts(context)
             val there = page.documents.map { it.id }
-            drafts.typed().filter { it.machine == key.machine && it.agent == key.agent && it.document !in there }.forEach { setAside(phone, drafts, it, REMOVED) }
+            drafts.typed().filter { it.machine == key.machine && it.agent == key.agent && it.document !in there && it.document != reading?.document }.forEach { setAside(phone, drafts, it, REMOVED) }
         }
     }
 

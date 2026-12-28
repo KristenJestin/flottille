@@ -362,10 +362,18 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         return org.flottille.core.DocumentCorrection(corrections.size.toLong(), made)
     }
 
+    /** Holds the reading of a text typed in until it is completed; how many times it was asked. */
+    var typedInHeld: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    var typedInAsked = 0
+
     /** What a document said, by its text. */
     val former = mutableMapOf<String, DocumentText>()
 
-    override suspend fun documentTypedIn(machine: String, document: String, from: String): DocumentText = former.getValue(from)
+    override suspend fun documentTypedIn(machine: String, document: String, from: String): DocumentText {
+        typedInAsked += 1
+        typedInHeld?.await()
+        return former.getValue(from)
+    }
 
     override suspend fun correctionSettled(write: Long): org.flottille.core.DocumentSettled {
         settling?.await()

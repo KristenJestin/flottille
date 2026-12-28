@@ -183,7 +183,7 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun choosePassage(machine: String, document: String, choice: Long, take: Boolean) =
         core.choosePassage(machine, document, choice.toULong(), take)
 
-    /** Puts a version of a document back (`document.restore`): none while it waits for its machine. */
+    /** Puts a version of a document back (`document.restore`): none while it waits for its machine, 0 when that machine does not say its number. */
     suspend fun restoreDocument(machine: String, document: String, number: Long): Long? =
         core.restoreDocument(machine, document, number.toULong())?.toLong()
 
@@ -198,9 +198,9 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun correctionSettled(write: Long) = core.correctionSettled(write.toULong())
 
     /** Words typed in a document that nothing takes any more: shown until the user lets them go. */
-    fun setWordsAside(title: String, words: String, why: String) = core.setWordsAside(title, words, why)
+    suspend fun setWordsAside(title: String, words: String, why: String) = core.setWordsAside(title, words, why)
 
-    fun letAsideGo(aside: Long) = core.letAsideGo(aside.toULong())
+    suspend fun letAsideGo(aside: Long) = core.letAsideGo(aside.toULong())
 
     /** The answers to the ask `asked`, one [Reply] per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =

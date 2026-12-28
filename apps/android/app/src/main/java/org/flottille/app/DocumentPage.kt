@@ -45,6 +45,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -91,6 +92,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -170,6 +174,9 @@ private const val SAVING = "Saving…"
 private const val SAVED = "Saved"
 private const val SAVED_FOR = 1_800L
 
+/** How long the user stops typing for before the words are a draft on the disk. */
+private const val PAUSE = 300L
+
 /** Where a correction is kept and followed: leaving its page, or turning the phone, stops none. */
 private val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -182,7 +189,7 @@ private const val ASK_AGAIN = 5_000L
  * read again as its machine says it changed ([listed], its row in the rail), or answers again ([online]).
  *
  * A passage in its field is written in the text it was opened in: the page keeps that text until it is
- * `Done` or cancelled. What is typed is a draft from the first key ([Drafts]); `Done`, it is the core's,
+ * `Done` or cancelled. What is typed is a draft at each pause, and as the page goes ([Drafts]); `Done`, it is the core's,
  * which keeps it until its machine has it.
  */
 @Composable
@@ -228,6 +235,9 @@ internal fun DocumentPage(
     var later by remember(document) { mutableStateOf<DocumentText?>(null) }
     // What was typed before the app went, or this page was left, is looked for once.
     var looked by remember(document) { mutableStateOf(false) }
+    fun draft(field: Correcting) = Typed(machine, agent, document, read?.title.orEmpty(), field.from, field.passage.place, field.words.text)
+    /** The words in the field, if they are not those it opened with, are a draft. */
+    fun keep() = correcting?.let { field -> if (field.typed || drafts.typed(machine, document) != null) drafts.type(draft(field)) }
     fun shows(got: DocumentText) {
         val before = read
         if (correcting == null || before == null) {
@@ -237,13 +247,12 @@ internal fun DocumentPage(
             read = before.copy(lastCopy = got.lastCopy, at = got.at)
         }
     }
-    LaunchedEffect(document, listed, online, again) {
+    LaunchedEffect(document, listed, online, again, readOnly) {
         val settled = chosen.toSet()
         try {
             val got = phone.document(machine, document)
             refused = null
             val typed = if (looked || readOnly) null else drafts.typed(machine, document)
-            looked = true
             val there = typed?.let { if (it.from == got.text) got else phone.documentTypedIn(machine, document, it.from) }
             val passage = there?.passages?.firstOrNull { it.corrected && it.place == typed?.place }
             if (typed != null && there != null && passage != null && correcting == null) {
@@ -251,13 +260,18 @@ internal fun DocumentPage(
                 later = got
                 correcting = Correcting(passage, typed.from, TextFieldValue(typed.words, TextRange(typed.words.length)))
             } else {
+                // Its text has no such passage: its words are said before anything is typed elsewhere.
+                if (typed != null && correcting == null) setAside(phone, drafts, typed, "This passage is no longer there.")
                 shows(got)
             }
+            // Once it is placed: the read may start again until then, and finds it again.
+            if (!readOnly) looked = true
             choosing -= settled
             chosen -= settled
         } catch (why: PhoneException) {
             if (why.gone) {
                 onToast("This document was removed")
+                keep()
                 drafts.typed(machine, document)?.let { setAside(phone, drafts, it, REMOVED) }
                 correcting = null
                 onClose()
@@ -309,10 +323,25 @@ internal fun DocumentPage(
     val answers by rememberUpdatedState(online)
     fun type(words: TextFieldValue) {
         val field = correcting ?: return
-        if (keeping) return
-        correcting = field.copy(words = words)
-        if (words.text == field.words.text) return
-        drafts.type(Typed(machine, agent, document, read?.title.orEmpty(), field.from, field.passage.place, words.text))
+        if (!keeping) correcting = field.copy(words = words)
+    }
+    fun correct(field: Correcting) {
+        correcting = field
+        drafts.open(draft(field))
+    }
+    // Once the user pauses, and as the page or the app goes.
+    LaunchedEffect(correcting?.words?.text) {
+        delay(PAUSE)
+        keep()
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(document, lifecycle) {
+        val leaves = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) keep() }
+        lifecycle.addObserver(leaves)
+        onDispose {
+            lifecycle.removeObserver(leaves)
+            keep()
+        }
     }
     /** Closes the field, if one is open, then goes on: with what is typed in it kept, or as it was. */
     fun close(keep: Boolean, then: () -> Unit = {}) {
@@ -379,7 +408,13 @@ internal fun DocumentPage(
         scope.launch {
             try {
                 val made = phone.restoreDocument(machine, document, number)
-                onDone(if (made != null) "Version $number is back, as version $made" else "Version $number goes back once $machine has it")
+                onDone(
+                    when (made) {
+                        null -> "Version $number goes back once $machine has it"
+                        0L -> "Version $number is back"
+                        else -> "Version $number is back, as version $made"
+                    },
+                )
                 onLook(Look.Text)
                 again += 1
             } catch (why: PhoneException) {
@@ -445,7 +480,7 @@ internal fun DocumentPage(
                                             correcting != null -> ({ close(keep = true) })
                                             passage.kind == "table" -> ({ onDone(TABLE_IN_WINDOW) })
                                             !passage.corrected -> null
-                                            else -> ({ correcting = Correcting(passage, text.text, TextFieldValue(passage.written, TextRange(passage.written.length))) })
+                                            else -> ({ correct(Correcting(passage, text.text, TextFieldValue(passage.written, TextRange(passage.written.length)))) })
                                         },
                                         onHold = { if (correcting == null) held = passage },
                                         onLink = onLink,
@@ -651,16 +686,20 @@ private val TASK = Regex("^\\S+\\s+\\[[ xX]]")
 /** Why what was typed in a document has nowhere to go. */
 internal const val REMOVED = "This document was removed."
 
+/** The drafts being set aside now. */
+private val setting = mutableSetOf<String>()
+
 /** What was typed and not `Done` goes nowhere any more, for [why]: it is said, and no draft. */
 internal suspend fun setAside(phone: Phone, drafts: Drafts, typed: Typed, why: String) {
-    // One that said it before left none.
-    if (drafts.typed(typed.machine, typed.document) == null) return
-    drafts.untype(typed.machine, typed.document)
+    // One that said it before left none, or is saying it.
+    if (drafts.typed(typed.machine, typed.document) == null || !setting.add(typed.key)) return
     try {
         phone.setWordsAside(typed.title, typed.words, why)
+        drafts.untype(typed.machine, typed.document)
     } catch (_: PhoneException) {
         // It stays a draft, said at the next start.
-        drafts.type(typed)
+    } finally {
+        setting -= typed.key
     }
 }
 
