@@ -738,6 +738,10 @@ fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
     );
     assert!(!shown("vault-widens", cx), "nothing added yet");
     click("vault-use-add", cx);
+    // The connections are read apart from the vault's entries.
+    until(&shell, cx, "the connection is offered", |cx| {
+        shown("vault-use-add-connection:notes", cx)
+    });
     settle(cx);
     assert!(
         !shown("vault-use-add-connection:jira_api", cx),

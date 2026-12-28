@@ -748,7 +748,8 @@ fn a_question_open_to_the_bot_goes_to_whoever_leads_it_again() {
             .first()
             .is_some_and(|asked| asked.data["pilot"] == bea.as_str())
     });
-    let wakes_before = wakes(&user, &ada).len();
+    let asks = |wake: &String| wake.contains("Cover the timeout too?");
+    assert!(!wakes(&user, &ada).iter().any(asks));
 
     detach(&bea_mcp, bea_task, &session);
 
@@ -758,8 +759,6 @@ fn a_question_open_to_the_bot_goes_to_whoever_leads_it_again() {
     assert_eq!(asked[0].data["to"], "pilot", "{:?}", asked[0].data);
     assert_eq!(asked[0].data["pilot"], ada.as_str());
     assert_eq!(asked[0].data["moved_from"], bea.as_str());
-    eventually("Ada woken by it", || {
-        wakes(&user, &ada).len() > wakes_before
-    });
-    assert!(wakes(&user, &ada)[0].contains("Cover the timeout too?"));
+    // The session's next turn, told whom it works for, ends and wakes Ada too, before or after.
+    eventually("Ada woken by it", || wakes(&user, &ada).iter().any(asks));
 }

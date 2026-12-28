@@ -992,6 +992,15 @@ impl User {
     /// command line's `connect_or_start`): `flottille status` starts it, then the socket is
     /// opened. Usable from any thread; once the user is dropped it fails and starts nothing.
     pub fn connector(&self) -> impl Fn() -> std::io::Result<UnixStream> + Send + Sync + 'static {
+        self.connector_through(Path::new(env!("CARGO_BIN_EXE_flottille")))
+    }
+
+    /// [`Self::connector`] of a client installed at `program`: the daemon it starts is that one.
+    pub fn connector_through(
+        &self,
+        program: &Path,
+    ) -> impl Fn() -> std::io::Result<UnixStream> + Send + Sync + 'static {
+        let program = program.to_owned();
         let dir = self.dir.path().to_owned();
         let env = self.env.clone();
         let closed = self.closed.clone();
@@ -1000,7 +1009,7 @@ impl User {
             if *closed {
                 return Err(std::io::Error::other("the user was dropped"));
             }
-            let output = command_of(&dir, &env, &["status", "--json"]).output()?;
+            let output = command_for(&program, &dir, &env, &["status", "--json"]).output()?;
             if !output.status.success() {
                 return Err(std::io::Error::other(
                     String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -1191,9 +1200,12 @@ impl User {
         std::fs::write(self.project_file(name), text).unwrap();
     }
 
+    /// `flottille watch`. With no argument it is of what happens from now on: it follows the events
+    /// once this returns, so that nothing the test does next is missed.
     pub fn watch(&self, args: &[&str]) -> Watch {
+        let hello: &[&str] = if args.is_empty() { &["--hello"] } else { &[] };
         let mut child = self
-            .command(&[&["watch"], args].concat())
+            .command(&[&["watch"], args, hello].concat())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -1208,7 +1220,11 @@ impl User {
                 }
             }
         });
-        Watch { child, lines }
+        let watch = Watch { child, lines };
+        if args.is_empty() {
+            assert_eq!(watch.next_event()["name"], "watch.started");
+        }
+        watch
     }
 }
 

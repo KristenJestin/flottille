@@ -1246,7 +1246,6 @@ fn a_service_marked_to_ask(machine: &Machine) {
 
 /// The MCP session of a session of `machine` working in its workspace `workspace`, in `mode`.
 fn root_in(machine: &Machine, workspace: &str, mode: &str) -> Mcp {
-    let opened = machine.user.received_requests("session/new").len();
     let started = machine
         .user
         .call(
@@ -1255,7 +1254,18 @@ fn root_in(machine: &Machine, workspace: &str, mode: &str) -> Mcp {
         )
         .unwrap();
     let id = started["agent"]["id"].as_str().unwrap();
-    let (url, authorization) = server_of(&machine.user, opened);
+    // Its own session, by where it works: one launched before it may only open now.
+    let place = machine.user.call(
+        "workspace.show",
+        json!({"project": "app", "name": workspace}),
+    );
+    let folder = place.unwrap()["folder"].clone();
+    let session = || {
+        let opened = machine.user.received_requests("session/new");
+        opened.iter().position(|new| new["params"]["cwd"] == folder)
+    };
+    eventually("the root's session", || session().is_some());
+    let (url, authorization) = server_of(&machine.user, session().unwrap());
     eventually("the root's first turn", || {
         machine.agent(id)["state"] == "idle"
     });
