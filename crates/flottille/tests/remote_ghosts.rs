@@ -565,7 +565,8 @@ fn a_machine_no_longer_a_runner_writes_no_ghost() {
 
 #[test]
 fn the_sessions_of_a_machine_made_a_runner_while_linked_have_their_ghosts() {
-    let server = User::with_fake_agent();
+    // What the server offers is not looked at again by itself: its new role alone says it.
+    let server = User::with_fake_agent().with_env("FLOTTILLE_TEST_OFFER_MS", "600000");
     server.fake_script(script());
     let (hub, pc, server) = (TestHub::new(), Machine::new(), Machine::of(server));
     set_up(&hub, &pc);

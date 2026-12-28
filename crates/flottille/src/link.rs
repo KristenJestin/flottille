@@ -1674,19 +1674,21 @@ fn moves_offer(name: &str) -> bool {
 }
 
 /// Keeps what this machine offers (`docs/remote.md`, "Roles"), looked at when a link is made,
-/// after an event that may change it (`moves_offer`) and every `OFFER_POLL`; never while no
-/// machine is linked to this one.
+/// after an event that may change it (`moves_offer`), at each member list, which may give or take
+/// its role, and every `OFFER_POLL`; never while no machine is linked to this one.
 async fn keep_offering(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Receiver<bool>) {
     let mut live = remote
         .daemon
         .get()
         .and_then(std::sync::Weak::upgrade)
         .and_then(|daemon| daemon.live());
+    let mut lists = remote.lists.subscribe();
     let mut poll = tokio::time::interval(offer_poll());
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = remote.offer_now.notified() => {}
+            _ = lists.changed() => {}
             _ = poll.tick() => {}
             moved = moved(&remote, &mut live) => match moved {
                 Moved::Nothing => continue,
