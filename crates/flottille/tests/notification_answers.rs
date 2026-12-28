@@ -283,6 +283,46 @@ fn a_reply_that_comes_too_late_is_told_with_its_words_and_opens_the_page() {
 }
 
 #[test]
+fn a_reply_that_crosses_the_withdrawal_of_its_question_is_told_with_its_words() {
+    let Some(desk) = desk(WRITES) else {
+        return;
+    };
+    let (id, asked) = desk.session("ask which");
+    desk.server.invoke(asked.id, asked.key_of("dev"));
+    // Answered, it leaves the desktop, and the user had just sent their words.
+    desk.server.wait_closed(asked.id);
+
+    desk.server.reply(asked.id, "Neither of them");
+
+    let said = desk.server.wait_for(2)[1].clone();
+    assert_eq!(said.summary, "The question was not answered", "{said:?}");
+    assert!(
+        said.body.ends_with("\nYou wrote: Neither of them"),
+        "{said:?}"
+    );
+    assert_eq!(desk.answers(&id), [json!([{"choices": ["dev"]}])]);
+}
+
+#[test]
+fn a_choice_made_before_the_desktop_said_the_number_of_its_notification_is_taken() {
+    let Some(desk) = desk(WRITES) else {
+        return;
+    };
+    desk.server.hold_answers(true);
+    let (id, asked) = desk.session("ask which");
+
+    // The desktop's own order: the click goes out, and then the answer to `Notify`.
+    desk.server.invoke(asked.id, asked.key_of("dev"));
+    std::thread::sleep(Duration::from_millis(300));
+    desk.server.hold_answers(false);
+
+    eventually("the choice", || {
+        desk.answers(&id) == [json!([{"choices": ["dev"]}])]
+    });
+    desk.server.wait_closed(asked.id);
+}
+
+#[test]
 fn a_refusal_on_the_desktop_opens_its_page_after_a_restart() {
     let Some(desk) = desk(WRITES) else {
         return;

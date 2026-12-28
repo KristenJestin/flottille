@@ -86,6 +86,12 @@ impl Paths {
         self.runtime.join("daemon.finishing")
     }
 
+    /// There, with its pid then the other's, while a daemon waits for another one that still holds
+    /// the store: a client says it rather than take it for a slow start (`docs/cli.md`).
+    pub fn held_up(&self) -> PathBuf {
+        self.runtime.join("daemon.held-up")
+    }
+
     /// Why a restart to update could not start the daemon again: the next daemon says it in the
     /// update's place, then removes it.
     pub fn restart_failed(&self) -> PathBuf {

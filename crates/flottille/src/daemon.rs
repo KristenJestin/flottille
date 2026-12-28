@@ -222,6 +222,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     children::say_sessions_in(paths.sessions())?;
     let _store_lock = hold_store(paths)?;
     extensions::check_tools(extensions::ALL)?;
+    playing_slow_disk();
     // A store a former build wrote may take a while to migrate: the clients waiting for the
     // daemon to listen are told, and wait.
     let opened = Store::open_saying(&paths.database(), || {
@@ -297,6 +298,18 @@ fn playing_slow_migration() {
     }
 }
 
+/// Plays a disk that stalls as the store is opened: in a test build, for as long as the file
+/// `FLOTTILLE_TEST_SLOW_DISK_FILE` names exists.
+fn playing_slow_disk() {
+    if cfg!(debug_assertions)
+        && let Some(file) = std::env::var_os("FLOTTILLE_TEST_SLOW_DISK_FILE")
+    {
+        while std::path::Path::new(&file).exists() {
+            std::thread::sleep(crate::client::POLL);
+        }
+    }
+}
+
 /// The folders runs work in, as the configuration and the store have them: each project's folder
 /// and the folder its workspaces are made in, the default one for the projects to come, and each
 /// workspace's own (one made before the folder of its project's workspaces moved).
@@ -344,10 +357,7 @@ fn start_again(paths: &Paths, binary: &std::path::Path) -> Box<dyn std::error::E
 /// daemon: one that starts or stops holds it, and so does an update while it replaces the binary
 /// (`keep_from_starting`). It is waited for, as long as a store's migration may take.
 fn wait_for_lock(paths: &Paths) -> Result<Option<File>> {
-    let wait = std::env::var("FLOTTILLE_START_WAIT_MS")
-        .ok()
-        .and_then(|ms| ms.parse().ok())
-        .map_or(crate::client::UPDATE_WAIT, std::time::Duration::from_millis);
+    let wait = crate::client::start_wait();
     let deadline = Instant::now() + wait;
     let mut said = false;
     loop {
@@ -434,7 +444,14 @@ fn hold_store(paths: &Paths) -> Result<File> {
                 "flottille daemon: waiting for the daemon {} to stop, which still holds the store",
                 pid.trim()
             );
-            lock.lock()?;
+            // The clients waiting for this one to listen are told why it does not.
+            let mark = format!("{} {}\n", std::process::id(), pid.trim());
+            if let Err(error) = std::fs::write(paths.held_up(), mark) {
+                eprintln!("flottille daemon: cannot say it waits for another one: {error}");
+            }
+            let locked = lock.lock();
+            let _ = std::fs::remove_file(paths.held_up());
+            locked?;
         }
         Err(TryLockError::Error(error)) => return Err(error.into()),
     }

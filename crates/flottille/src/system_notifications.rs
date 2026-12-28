@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use flottille_protocol::offers::Written;
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use zbus::zvariant::Value;
 
 const DESTINATION: &str = "org.freedesktop.Notifications";
@@ -91,11 +92,22 @@ pub enum Heard {
     Closed { server: String, number: u32 },
 }
 
+impl Heard {
+    /// The notification it is of.
+    pub fn shown(&self) -> Shown {
+        match self {
+            Heard::Action { server, number, .. }
+            | Heard::Replied { server, number, .. }
+            | Heard::Closed { server, number } => (server.clone(), *number),
+        }
+    }
+}
+
 /// A notification the desktop shows: the server that numbered it, and its number.
 pub type Shown = (String, u32);
 
-/// What is done with what the desktop tells back.
-pub type Hears = Arc<dyn Fn(Heard) + Send + Sync>;
+/// What is done with what the desktop tells back, one word after the other.
+pub type Hears = Arc<dyn Fn(Heard) -> BoxFuture<'static, ()> + Send + Sync>;
 
 struct Link {
     connection: zbus::Connection,
@@ -388,7 +400,7 @@ async fn open(hears: &Hears) -> Result<Link, String> {
     tokio::spawn(async move {
         while let Some(message) = signals.next().await {
             if let Some(heard) = heard_in(&message, replies) {
-                hears(heard);
+                hears(heard).await;
             }
         }
     });

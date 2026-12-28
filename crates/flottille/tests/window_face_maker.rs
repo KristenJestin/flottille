@@ -536,13 +536,18 @@ fn a_temper_under_the_pointer_shows_its_habits(cx: &mut TestAppContext) {
     );
     let at = bounds(cx, grumpy).unwrap().center();
     cx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+    // Counted from its first drawing: its first act is drawn by chance, and one that glances then
+    // holds has done most of its moves by the time the face is wholly there.
+    until(&shell, cx, "it lives", |_| {
+        seen(format!("{grumpy}-live-builds")).is_some()
+    });
+    let builds = seen(format!("{grumpy}-live-builds")).unwrap();
     settle(&shell, cx);
     assert!(bounds(cx, &format!("{grumpy}-live")).is_some(), "it lives");
     assert_eq!(
         label(cx, "new-bot-face-temper-said").as_deref(),
         Some("Grumpy")
     );
-    let builds = seen(format!("{grumpy}-live-builds")).unwrap();
     settle(&shell, cx);
     settle(&shell, cx);
     assert!(

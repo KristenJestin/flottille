@@ -469,6 +469,11 @@ through `crates/flottille-window/src/a11y.rs`:
 - **a field** is `TokenField::label(..)` or `text_input(..)` around gpui-kit's `Input`, which says
   nothing of itself. The fields of the settings' forms are not told yet. A secret is never told: a
   masked field gives no text;
+- **the option the keyboard is on**, in a group that holds the focus itself, is
+  `.when(on && focus.is_focused(window), |d| d.aria_active_descendant())`: one at most in the
+  window. Marked without the focus, those of several groups count at once when the focus is on the
+  dialog around them: a debug build panics, a release one tells the last. **[test]**
+  `window_rules.rs`;
 - **two elements with a role never have the same ids above and on them**: a debug build panics on
   the second once a client is attached. `window_accessibility.rs` goes through the pages with one.
 

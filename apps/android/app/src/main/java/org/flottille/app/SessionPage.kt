@@ -66,7 +66,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -438,6 +437,7 @@ fun SessionPage(
             }
         }
     }
+    val messagePictures = rememberMessagePictures(phone, key, online, onToast)
     val busy = remember(key) { mutableStateListOf<String>() }
     val opening = Opening(
         readOnly = readOnly,
@@ -602,7 +602,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, messagePictures, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -1010,6 +1010,7 @@ private fun ConversationList(
     phone: Phone,
     key: SessionKey,
     page: Conversation,
+    pictures: MessagePictures,
     /** A bot's "Show its work": its work ([Entry.work]) is drawn only when it is on. */
     showWork: Boolean,
     zone: ZoneId,
@@ -1290,7 +1291,7 @@ private fun ConversationList(
                                             MenuEntry(if (told in opened) HIDE_ITS_WORK else SEE_ITS_WORK) { toggleWork(told) }
                                         }
                                         val message: @Composable () -> Unit = {
-                                            MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote, onPassage, offered)
+                                            MessageView(pictures, line.entry, line.id, opening, onCopied, onQuote, onPassage, offered)
                                         }
                                         if (over == null) message() else Column {
                                             TimeTold(over, line.id)
@@ -1365,8 +1366,7 @@ private fun TimeLine(said: String) {
  */
 @Composable
 private fun MessageView(
-    phone: Phone,
-    key: SessionKey,
+    pictures: MessagePictures,
     entry: Entry,
     id: String,
     opening: Opening,
@@ -1394,55 +1394,25 @@ private fun MessageView(
         Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id").then(actions), onCopied, onLink, entry.files, opening.file, quote, offered)
         return
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+        // The pictures sent stand above the bubble of their message (#2462), which one sent alone has not.
+        if (entry.images.isNotEmpty()) Thumbnails(pictures, entry, id)
+        if (entry.text.isEmpty() && entry.images.isNotEmpty()) return@Column
         Box(Modifier.fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
             Column(
                 Modifier
                     .background(palette.card2, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 4.dp, bottomStart = 16.dp))
                     .testTag("entry:$id")
                     .padding(horizontal = Space.Md, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Each picture sent sits inside the bubble of its message, above its words.
-                entry.images.forEach { name -> PictureView(phone, key, name) }
                 if (entry.parts.isNotEmpty()) {
-                    Selectable(onCopied = onCopied, onQuote = quote) { QuotedText(entry.parts, onPassage) }
+                    Selectable(onCopied = onCopied, onQuote = quote) {
+                        QuotedText(entry.parts, onPassage) { part -> PictureChip(pictures, entry, id, part) }
+                    }
                 } else if (entry.text.isNotEmpty()) {
                     Markdown(entry.text, onCopied = onCopied, onLink = onLink, onQuote = quote)
                 }
             }
-        }
-    }
-}
-
-/** A picture of the conversation: a placeholder that fades into the picture once it is in. */
-@Composable
-private fun PictureView(phone: Phone, key: SessionKey, name: String) {
-    val palette = LocalPalette.current
-    val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, key, name) {
-        value = try {
-            val bytes = phone.picture(key.machine, key.agent, name)
-            decode(bytes, 900)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (refused: PhoneException) {
-            null
-        }
-    }
-    val alpha by animateFloatAsState(if (picture != null) 1f else 0f, Motion.spec(Motion.ENTER), label = "picture")
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp, max = 320.dp)
-            .background(palette.field, RoundedCornerShape(8.dp))
-            .testTag("picture:$name"),
-        contentAlignment = Alignment.Center,
-    ) {
-        val shown = picture
-        if (shown != null) {
-            Image(shown, name, Modifier.fillMaxWidth().alpha(alpha), contentScale = ContentScale.Fit)
-        } else {
-            Label(name, style = Type.Small, color = palette.faint)
         }
     }
 }
@@ -1458,7 +1428,7 @@ internal fun reduction(wide: Int, high: Int, width: Int): Int {
 }
 
 /** A picture's bytes as an image about [width] px wide, or none when they are no picture. */
-private fun decode(bytes: ByteArray, width: Int): androidx.compose.ui.graphics.ImageBitmap? {
+internal fun decode(bytes: ByteArray, width: Int): androidx.compose.ui.graphics.ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     val sample = reduction(bounds.outWidth, bounds.outHeight, width)
