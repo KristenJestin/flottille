@@ -24,8 +24,9 @@ use flottille_link::{
 };
 use flottille_mobile::{
     AttachedFile, Batch, BotChanges, Core, DocumentAgainst, LimitAct, LimitBarSaid, LimitWaiter,
-    LimitsSaid, Listener, MobileError, Moment, Offsets, Picture, Quote, Reply, Sealer, ViewState,
-    hub_card, limit_bar_said, limits_said, listen_said,
+    LimitsSaid, Listener, MobileError, Moment, Offsets, Picture, Quote, QuotedDocument, Reply,
+    Sealer, SendAct, SendStep, SendView, ViewState, hub_card, limit_bar_said, limits_said,
+    listen_said, quoted_at,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -7671,4 +7672,471 @@ async fn a_limit_near_is_closed_once() {
         .emit("provider.limits_read", json!({"name": "claude"}));
     until(&again, "the next one", |view| bar(view).is_some()).await;
     place.served.stop().await;
+}
+
+/// What a machine read of `app`: two tickets, one closed, and a pull request of the other
+/// repository.
+fn items() -> Value {
+    let item = |kind: &str, repository: &str, key: &str, title: &str, state: &str| {
+        json!({"kind": kind, "repository": repository, "key": key, "title": title,
+            "state": state, "details": {}, "url": format!("https://forge.test/{key}")})
+    };
+    json!({"project": "app", "sources": [], "items": [
+        item("ticket", ".", "5", "Users land on the home page", "closed"),
+        item("ticket", ".", "21", "Keep the old export?", "open"),
+        item("pull", "web", "12", "The export waits", "open"),
+    ]})
+}
+
+/// What `items.comment` answers of `text`, that it cannot go for `problem`.
+fn exact(text: &str, problem: Option<&str>) -> Value {
+    json!({"project": "app", "text": text, "length": text.chars().count(), "limit": 40,
+        "problem": problem, "url": null, "posted": false})
+}
+
+/// The sheet once it `holds`.
+async fn sending(phone: &Core, holds: impl Fn(&SendView) -> bool) -> SendView {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut now = phone.send_view();
+        while !holds(&now) {
+            now = phone.send_changed(now.turn).await;
+        }
+        now
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the sheet never came to it: {:#?}", phone.send_view()))
+}
+
+/// What is found of `query`, as it is read: its heading, its title and its line.
+fn found_to_send(phone: &Core, query: &str) -> Vec<String> {
+    let rows = phone.send_found(query.into()).rows.into_iter();
+    rows.map(|row| {
+        let title: String = row.title.iter().map(|one| one.words.as_str()).collect();
+        format!("{}: {title} ({})", row.group, row.line)
+    })
+    .collect()
+}
+
+/// The parameters of each comment asked to be posted on `runner`.
+fn posted(runner: &Runner) -> Vec<Value> {
+    let asked = runner.taken("items.comment");
+    let asked = asked.iter().map(params_of);
+    asked.filter(|params| params["post"] == true).collect()
+}
+
+/// The sheet open on a document of a session of `app` on `server`, its items read.
+async fn sends_a_document(place: &Place) -> Arc<Core> {
+    place.runner.answer("items.list", items());
+    place
+        .runner
+        .answer("items.comment", exact("Eleven merged.", None));
+    let (phone, _taken) = place.linked().await;
+    send_the_week(&phone).await;
+    phone
+}
+
+async fn send_the_week(phone: &Core) {
+    phone.send_document(
+        "server".into(),
+        "app".into(),
+        "The week".into(),
+        2,
+        "Eleven merged.\n".into(),
+    );
+    sending(phone, |now| now.step == SendStep::Item && !now.reading).await;
+}
+
+/// The exact text that goes to the item `key`, read.
+async fn chosen(phone: &Core, key: &str) -> SendView {
+    phone.send_choose(key.into());
+    sending(phone, |now| now.step == SendStep::Text && !now.reading).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_is_sent_to_a_ticket_once_its_exact_text_was_confirmed() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let phone = sends_a_document(&place).await;
+    assert_eq!(
+        phone.send_view().heading,
+        "Send to a ticket or a pull request"
+    );
+    assert_eq!(
+        params_of(&runner.taken("items.list")[0]),
+        json!({"project": "app"})
+    );
+    // The open ones first, the repository said as there are several.
+    assert_eq!(
+        found_to_send(&phone, ""),
+        [
+            "Tickets: Keep the old export? (#21 · open · app)",
+            "Tickets: Users land on the home page (#5 · closed · app)",
+            "Pull requests: The export waits (#12 · open · web)",
+        ]
+    );
+    assert_eq!(
+        found_to_send(&phone, "old export"),
+        ["Tickets: Keep the old export? (#21 · open · app)"]
+    );
+    assert_eq!(found_to_send(&phone, "#5").len(), 1);
+    assert_eq!(
+        phone.send_found("nowhere".into()).nothing,
+        "Nothing matches what is typed."
+    );
+
+    let shown = chosen(&phone, "ticket-.-21").await;
+    assert_eq!(shown.heading, "Comment on the ticket #21?");
+    assert_eq!(
+        shown.sentence,
+        "The week, version 2. Everyone who reads #21 will see it."
+    );
+    assert_eq!(shown.text.as_deref(), Some("Eleven merged."));
+    assert_eq!((shown.act, shown.ready), (Some(SendAct::Send), true));
+    assert!(
+        posted(runner).is_empty(),
+        "nothing goes before it is confirmed"
+    );
+    // Back to the items, which are not read again; then left.
+    phone.send_back();
+    assert_eq!(phone.send_view().step, SendStep::Item);
+    assert_eq!(found_to_send(&phone, "").len(), 3);
+    phone.send_back();
+    assert_eq!(phone.send_view().step, SendStep::Closed);
+    assert!(posted(runner).is_empty());
+
+    send_the_week(&phone).await;
+    chosen(&phone, "ticket-.-21").await;
+    // A second tap sends nothing more.
+    phone.send_post();
+    phone.send_post();
+    let done = sending(&phone, |now| now.said.is_some()).await;
+    assert_eq!(done.step, SendStep::Closed);
+    let said = done.said.unwrap();
+    assert_eq!(said.words, "Sent to #21: The week, version 2");
+    assert!(!said.failed);
+    assert_eq!(
+        posted(runner),
+        [
+            json!({"project": "app", "kind": "ticket", "id": "21", "repository": null,
+            "text": "Eleven merged.", "post": true})
+        ]
+    );
+    phone.send_heard();
+    assert_eq!(phone.send_view().said, None, "it is said once");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_is_sent_to_a_pull_request_once_its_exact_text_was_confirmed() {
+    let place = Place::new().await;
+    let phone = sends_a_document(&place).await;
+    let shown = chosen(&phone, "pull-web-12").await;
+    assert_eq!(shown.heading, "Comment on the pull request #12?");
+    // Refused, it says why, stays, and may be sent.
+    let refused = "nothing was sent: the pull request is locked";
+    place.runner.refuse("items.comment", refused);
+    phone.send_post();
+    let shown = sending(&phone, |now| now.problem.is_some()).await;
+    assert_eq!(
+        shown.problem.as_deref(),
+        Some("Nothing was sent: the pull request is locked")
+    );
+    assert_eq!((shown.act, shown.ready), (Some(SendAct::Send), true));
+    place.runner.refusals.lock().unwrap().clear();
+    phone.send_post();
+    sending(&phone, |now| now.said.is_some()).await;
+    let sent = posted(&place.runner);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1],
+        json!({"project": "app", "kind": "pull", "id": "12", "repository": "web",
+            "text": "Eleven merged.", "post": true})
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_too_long_for_its_ticket_is_said_before_it_is_sent() {
+    let place = Place::new().await;
+    let phone = sends_a_document(&place).await;
+    let long = "One more line of the week, as long as any.".to_owned();
+    let why = "the text is 42 characters long, and a comment on GitHub holds 40 at most";
+    place
+        .runner
+        .answer("items.comment", exact(&long, Some(why)));
+    let shown = chosen(&phone, "ticket-.-21").await;
+    let said = shown.problem.unwrap();
+    assert!(said.starts_with("The text is 42 characters long"), "{said}");
+    assert!(said.ends_with("or copy the part that matters."), "{said}");
+    assert_eq!(shown.text, Some(long));
+    // The document itself is what is shared, not what would have gone.
+    assert_eq!(shown.act, Some(SendAct::Share));
+    assert_eq!(shown.document, "Eleven merged.\n");
+    phone.send_post();
+    phone.send_close();
+    assert!(posted(&place.runner).is_empty());
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_s_document_asks_for_its_project_first() {
+    let place = Place::new().await;
+    let laptop = place.runner("laptop", 2).await;
+    let project = |name: &str, forge: &str| {
+        json!({"name": name, "repositories": [{"path": ".",
+            "forge": {"kind": "github", "repository": forge}}]})
+    };
+    let of = |projects: Vec<Value>| json!({"projects": projects, "errors": []});
+    place.runner.answer(
+        "project.list",
+        of(vec![
+            project("site", "acme/site"),
+            project("app", "acme/app"),
+        ]),
+    );
+    // The same app, another project named site, and one the laptop alone has.
+    laptop.answer(
+        "project.list",
+        of(vec![
+            project("app", "acme/app"),
+            project("site", "other/site"),
+            project("tools", "acme/tools"),
+        ]),
+    );
+    place.runner.answer("items.list", items());
+    let (phone, _taken) = place.linked().await;
+    until(&phone, "every project", |view| view.listed.len() == 5).await;
+    let send = || {
+        phone.send_document("server".into(), "".into(), "The week".into(), 2, "x".into());
+        phone.send_view()
+    };
+
+    let shown = send();
+    assert_eq!(shown.step, SendStep::Project);
+    assert_eq!(
+        shown.heading,
+        "Send to a ticket or a pull request: which project?"
+    );
+    assert!(place.runner.taken("items.list").is_empty());
+    // By the bot's machine when it has it.
+    assert_eq!(
+        found_to_send(&phone, ""),
+        [
+            "Projects: app (on server)",
+            "Projects: site (on server)",
+            "Projects: site (on laptop)",
+            "Projects: tools (on laptop)",
+        ]
+    );
+    phone.send_choose("project-server-app".into());
+    let shown = sending(&phone, |now| now.step == SendStep::Item && !now.reading).await;
+    assert_eq!(shown.heading, "Send to a ticket or a pull request of app");
+    assert_eq!(found_to_send(&phone, "").len(), 3);
+    assert!(laptop.taken("items.list").is_empty());
+    phone.send_back();
+    assert_eq!(phone.send_view().step, SendStep::Project);
+
+    // One whose machines are all off is not offered.
+    turned_off(&phone, &laptop).await;
+    send();
+    assert_eq!(
+        found_to_send(&phone, ""),
+        ["Projects: app (on server)", "Projects: site (on server)"]
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_that_may_have_been_sent_is_not_sent_again() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let phone = sends_a_document(&place).await;
+    chosen(&phone, "ticket-.-21").await;
+    runner.lost.lock().unwrap().push("items.comment".into());
+    phone.send_post();
+    let shown = sending(&phone, |now| now.problem.is_some()).await;
+    let lost = "It may have been sent: its answer was lost. Look at #21 before you send it again.";
+    assert_eq!(shown.problem.as_deref(), Some(lost));
+    assert_eq!((shown.act, shown.ready), (Some(SendAct::Open), true));
+    assert_eq!(shown.url.as_deref(), Some("https://forge.test/21"));
+    phone.send_post();
+    phone.send_again();
+    assert_eq!(posted(runner).len(), 1);
+    // Nor is what its machine itself does not know.
+    phone.send_close();
+    runner.lost.lock().unwrap().clear();
+    send_the_week(&phone).await;
+    chosen(&phone, "ticket-.-21").await;
+    runner.refuse_as("items.comment", "unavailable", "HTTP 502: Bad Gateway");
+    phone.send_post();
+    let shown = sending(&phone, |now| now.problem.is_some()).await;
+    assert_eq!(shown.problem.as_deref(), Some(lost));
+    assert_eq!(posted(runner).len(), 2);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_on_its_way_as_the_app_is_put_aside_is_said_and_not_sent_again() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    let phone = sends_a_document(&place).await;
+    chosen(&phone, "ticket-.-21").await;
+    *runner.silent.lock().unwrap() = Some("items.comment".into());
+    phone.send_post();
+    eventually(|| posted(runner).len() == 1).await;
+    // Closed, and opened on the same again while it goes: it is not sent twice.
+    phone.send_close();
+    *runner.silent.lock().unwrap() = None;
+    send_the_week(&phone).await;
+    chosen(&phone, "ticket-.-21").await;
+    phone.send_post();
+    let shown = sending(&phone, |now| now.problem.is_some()).await;
+    assert_eq!(
+        shown.problem.as_deref(),
+        Some("This text is on its way to #21 already.")
+    );
+    phone.send_close();
+    // Killed before its answer: the next start says it, once.
+    let folder = place.phone_folder();
+    let kept = Path::new(&folder).join("sending.json");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), r##"["#21"]"##);
+    let lost = "It may have been sent: its answer was lost. Look at #21 before you send it again.";
+    let copy = tempfile::tempdir().unwrap();
+    std::fs::copy(&kept, copy.path().join("sending.json")).unwrap();
+    let start = || {
+        let folder = copy.path().to_string_lossy().into_owned();
+        Core::new(folder, Arc::new(TestSealer)).unwrap().view().said
+    };
+    assert_eq!(start(), [lost]);
+    assert!(start().is_empty());
+
+    // Put aside, its link goes: said over the page.
+    phone.disconnect();
+    let said = sending(&phone, |now| now.said.is_some())
+        .await
+        .said
+        .unwrap();
+    assert_eq!((said.words.as_str(), said.failed), (lost, true));
+    assert!(!kept.exists());
+    assert_eq!(posted(runner).len(), 1);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_of_before_says_to_be_updated_to_send_from_it() {
+    let place = Place::new().await;
+    let phone = sends_a_document(&place).await;
+    for (code, why) in [
+        (
+            "refused",
+            "refused: items.comment is not a method of Flottille's",
+        ),
+        ("unknown-method", "unknown method `items.comment`"),
+    ] {
+        place.runner.refuse_as("items.comment", code, why);
+        let shown = chosen(&phone, "ticket-.-21").await;
+        assert_eq!(
+            shown.problem.as_deref(),
+            Some("That machine runs an older Flottille: update it to send from it")
+        );
+        assert_eq!(shown.act, Some(SendAct::Again));
+        phone.send_back();
+    }
+    // Updated, it is asked again.
+    chosen(&phone, "ticket-.-21").await;
+    place.runner.refusals.lock().unwrap().clear();
+    phone.send_again();
+    let shown = sending(&phone, |now| now.text.is_some()).await;
+    assert_eq!(shown.problem, None);
+    assert!(posted(&place.runner).is_empty());
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passage_quoted_leads_back_to_its_document() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    runner.answer(
+        "document.list",
+        json!({"documents": [week(2, "agent", 5_000)], "more": false}),
+    );
+    says(runner, 2, NINE);
+    let phone = with_a_bot(&place).await;
+    until(&phone, "its documents", |view| {
+        the_page(view).documents.len() == 1
+    })
+    .await;
+    let read = phone.document("server".into(), "d1".into()).await.unwrap();
+    assert_eq!(read.origin, "From the document «The week», version 2.");
+    let quote = format!("One waits\n\n{}", read.origin);
+    runner.emit(
+        "agent.prompted",
+        json!({"agent": "b1", "text": "[flottille:user]\n> One waits", "typed": [
+            {"text": "[Quote 1] Who?", "commands": [], "quotes": [{"text": quote}]}]}),
+    );
+    // Its chip in the message is one that leads somewhere.
+    until(&phone, "the message", |view| {
+        let mut parts = the_page(view).entries.iter().flat_map(|it| &it.parts);
+        parts.any(|part| part.of_document && part.quote == quote)
+    })
+    .await;
+
+    let find = |quote: &str| phone.quoted_document("server".into(), "b1".into(), quote.into());
+    let passage = "One waits".to_owned();
+    let document = "d1".to_owned();
+    assert_eq!(
+        find(&quote),
+        Some(QuotedDocument::There {
+            document,
+            passage: passage.clone()
+        })
+    );
+    assert_eq!(find("One waits"), None, "a message's is of no document");
+    let at = quoted_at(read.text, passage.clone()).unwrap();
+    assert_eq!((at.first, at.count), (2, 1));
+    // Changed since: its document is there, and the passage is not.
+    assert_eq!(quoted_at("# The week\n\nNobody.\n".into(), passage), None);
+
+    runner.emit(
+        "document.changed",
+        json!({"document": week(2, "agent", 5_000), "removed": true}),
+    );
+    until(&phone, "it is gone", |view| {
+        the_page(view).documents.is_empty()
+    })
+    .await;
+    assert_eq!(
+        find(&quote),
+        Some(QuotedDocument::Gone {
+            why: "That document is no longer here: The week".into()
+        })
+    );
+    place.served.stop().await;
+}
+
+#[test]
+fn a_passage_quoted_is_found_among_those_drawn() {
+    let rows: Vec<String> = (1..=30).map(|n| format!("| row {n} | {n} |")).collect();
+    let text = format!(
+        "# The week\n\nEleven **merged**, see [#21](https://a.test/21).\n\n- [x] the colours\n\n\
+         ```\n# not a title\nlet a = 1;\n```\n\n| Name | N |\n|---|---|\n{}\n\nThe end.\n",
+        rows.join("\n")
+    );
+    let at = |passage: &str| {
+        let at = quoted_at(text.clone(), passage.into())?;
+        Some((at.first, at.count))
+    };
+    // As the phone quotes one, without its marks, and as the window does, in Markdown.
+    assert_eq!(at("Eleven merged, see #21."), Some((1, 1)));
+    assert_eq!(
+        at("Eleven **merged**, see [#21](https://a.test/21)."),
+        Some((1, 1))
+    );
+    assert_eq!(at("the colours"), Some((2, 1)));
+    assert_eq!(at("# not a title\nlet a = 1;"), Some((3, 1)));
+    // A long table is drawn in two parts.
+    assert_eq!(at("| row 2 | 2 |\n| row 3 | 3 |"), Some((4, 1)));
+    assert_eq!(at("row 25 | 25"), Some((5, 1)));
+    assert_eq!(at("The end."), Some((6, 1)));
+    assert_eq!(at("Twelve merged."), None);
 }

@@ -53,7 +53,7 @@ fn matched(query: &str, title: &str, context: &str) -> Option<Match> {
     Some(found)
 }
 
-fn pieces(found: &Match, title: &str) -> Vec<FoundPiece> {
+pub(crate) fn pieces(found: &Match, title: &str) -> Vec<FoundPiece> {
     let pieces = found.pieces(title).into_iter();
     pieces
         .map(|(words, typed)| FoundPiece { words, typed })

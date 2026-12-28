@@ -455,6 +455,9 @@ pub struct Part {
     /// gives it. Both empty for the rest.
     pub picture: String,
     pub name: String,
+    /// The passage was quoted from a document, which `Core::quoted_document` finds.
+    #[uniffi(default = false)]
+    pub of_document: bool,
 }
 
 /// The parts of a message of the user, `body` as the agent read it, which came with `images`: cut
@@ -483,6 +486,7 @@ fn parts(typed: &Value, body: &str, images: &[String]) -> Vec<Part> {
                     .map(|it| it.agent.clone())
                     .unwrap_or_default(),
                 seq: quote.from.as_ref().map_or(0, |it| it.seq),
+                of_document: quote::FromDocument::of(quote).is_some(),
                 ..Part::default()
             }),
         }

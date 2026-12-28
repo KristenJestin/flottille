@@ -165,6 +165,7 @@ pub(crate) struct Inner {
     browser_idle: AtomicU64,
     /// Android said the network changed: the hub, dialled again, is dialled at once.
     network: tokio::sync::Notify,
+    pub(crate) sending: crate::send::Sending,
 }
 
 pub(crate) struct State {
@@ -362,6 +363,10 @@ impl Core {
             view.say(unread);
         }
         view.asides(corrections.asides());
+        let (sending, lost) = crate::send::Sending::read(&folder);
+        for lost in lost {
+            view.say(lost);
+        }
         let inner = Arc::new(Inner {
             folder,
             sealed,
@@ -384,6 +389,7 @@ impl Core {
             connections: AtomicU64::new(1),
             browser_idle: AtomicU64::new(crate::tunnel::BROWSER_IDLE.as_millis() as u64),
             network: tokio::sync::Notify::new(),
+            sending,
         });
         Ok(Arc::new(Core {
             inner,
@@ -1299,6 +1305,7 @@ impl Inner {
         state.corrections_left(false);
         drop(state);
         drop(ended);
+        self.sending.close();
         Ok(())
     }
 

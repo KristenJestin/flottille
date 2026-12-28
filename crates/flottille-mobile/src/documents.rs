@@ -8,6 +8,7 @@ use flottille_protocol::document::field;
 use flottille_protocol::document::merge::{self, Both, Changed, Choice, Kind};
 use flottille_protocol::document::reading::{self, Body, Change, Compared, Mark, Run};
 use flottille_protocol::document::{By, Whose, capital, chosen, take_theirs, wrote_meanwhile};
+use flottille_protocol::quote::{self, FromDocument};
 use serde_json::{Value, json};
 
 use crate::MobileError;
@@ -69,6 +70,10 @@ pub struct DocumentText {
     pub versions: Vec<DocumentVersion>,
     /// Its machine does not answer: this is its last copy.
     pub last_copy: bool,
+    /// The project of the session that handed it, as its machine names it; empty for a bot's.
+    pub project: String,
+    /// What a passage quoted from it ends with, by which its chip leads back to it.
+    pub origin: String,
 }
 
 /// A version of a document, against another or as it was.
@@ -80,6 +85,27 @@ pub struct DocumentCompared {
     /// What the version changed, in its author's words.
     pub said: String,
     pub passages: Vec<DocumentPassage>,
+    /// As [`DocumentText::origin`], for the version `to`.
+    pub origin: String,
+}
+
+/// The document a passage was quoted from, among those the followed page knows.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum QuotedDocument {
+    There {
+        document: String,
+        /// The passage alone, which [`quoted_at`] finds in its text.
+        passage: String,
+    },
+    /// It is no longer there: what is said of it.
+    Gone { why: String },
+}
+
+/// Where a passage quoted is in a document: the first of its passages, and how many.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct QuotedAt {
+    pub first: u32,
+    pub count: u32,
 }
 
 /// What a version is read against.
@@ -297,8 +323,11 @@ impl Read {
             choice: choice_of(choice, author, number, by_user),
         });
         let left = left.collect();
+        let title = self::text(&document["title"]);
         DocumentText {
-            title: self::text(&document["title"]),
+            origin: quote::of_document(&title, number, !writes.is_empty()),
+            title,
+            project: self::text(&document["project"]),
             author: author.unwrap_or("The agent").to_owned(),
             version: number,
             by_user,
@@ -357,15 +386,17 @@ fn choice_of(choice: &Choice, author: Option<&str>, number: u64, by_user: bool) 
     }
 }
 
-/// The passages of `text` as a page draws them, a table whole: `mine`, those the user corrected,
-/// and what is left to choose, each by the passage it is under.
-fn passages(text: &str, mine: &HashSet<usize>, choices: Vec<Left>) -> Vec<DocumentPassage> {
+/// The passages of `text`, which `said` cuts, as a page draws them, with the one drawn that holds
+/// each, and the head of the table it is in.
+fn drawn(
+    text: &str,
+    said: &[merge::Said],
+    mine: &HashSet<usize>,
+) -> (Vec<DocumentPassage>, Vec<usize>, Vec<Option<String>>) {
     let mut made: Vec<DocumentPassage> = Vec::new();
-    // The one drawn that holds each passage.
     let mut holds = Vec::new();
-    let said = merge::passages(text);
-    // The head of the table a row is in, and how many rows its last part has.
     let mut heads: Vec<Option<String>> = Vec::new();
+    // How many rows the last part of a table has.
     let mut rows = 0;
     for (at, (said, drawn)) in said.iter().zip(reading::compared(text, &[])).enumerate() {
         let body = dedented(&said.text, said.depth, drawn.kind);
@@ -405,6 +436,14 @@ fn passages(text: &str, mine: &HashSet<usize>, choices: Vec<Left>) -> Vec<Docume
         holds.push(made.len() - 1);
         made[holds[at]].mine |= mine.contains(&at);
     }
+    (made, holds, heads)
+}
+
+/// The passages of `text` as a page draws them, a table whole: `mine`, those the user corrected,
+/// and what is left to choose, each by the passage it is under.
+fn passages(text: &str, mine: &HashSet<usize>, choices: Vec<Left>) -> Vec<DocumentPassage> {
+    let said = merge::passages(text);
+    let (mut made, holds, heads) = drawn(text, &said, mine);
     if made.is_empty() && !choices.is_empty() {
         // Nothing is left of the text but what is to choose.
         made.push(DocumentPassage {
@@ -741,6 +780,51 @@ impl Core {
             .await
     }
 
+    /// The document `quote`, a passage of a message of `agent`, was quoted from: by its title, as it
+    /// is now or as the card of the version quoted said it. None when it was quoted from no document.
+    pub fn quoted_document(
+        &self,
+        machine: String,
+        agent: String,
+        quote: String,
+    ) -> Option<QuotedDocument> {
+        let from = FromDocument::of(&flottille_protocol::Quote {
+            text: quote,
+            answer: String::new(),
+            from: None,
+        })?;
+        let page = self.inner.state().view.state().conversation;
+        let page = page.filter(|page| page.machine == machine && page.agent == agent);
+        let found = page.and_then(|page| {
+            let known = page.documents.iter();
+            // Two of one title: the one that has that version, the last changed first.
+            let titled = known
+                .filter(|one| one.title == from.title)
+                .max_by_key(|one| (one.version >= from.version, one.at))
+                .map(|one| one.id.clone());
+            titled.or_else(|| {
+                let mut cards = page
+                    .entries
+                    .iter()
+                    .filter_map(|entry| entry.document.as_ref());
+                let handed =
+                    cards.find(|card| card.title == from.title && card.version == from.version)?;
+                let known = page.documents.iter().any(|one| one.id == handed.document);
+                // Until they are listed, its card says it is there.
+                (known || !page.documents_read).then(|| handed.document.clone())
+            })
+        });
+        Some(match found {
+            Some(document) => QuotedDocument::There {
+                document,
+                passage: from.passage,
+            },
+            None => QuotedDocument::Gone {
+                why: format!("{}: {}", quote::DOCUMENT_GONE, from.title),
+            },
+        })
+    }
+
     /// Removes a document for good, its versions with it (`document.remove`): its machine does it, so
     /// one that is off refuses. One removed elsewhere meanwhile is removed.
     pub async fn remove_document(
@@ -791,6 +875,8 @@ impl Core {
                 let said = this.map(|version| version.said.clone()).unwrap_or_default();
                 let asked = json!({"document": document, "version": number});
                 let shown = inner.call(&machine, "document.show", asked).await?;
+                let title = text(&shown["document"]["title"]);
+                let origin = quote::of_document(&title, number, false);
                 let changes = match from {
                     None => Value::Null,
                     Some(from) => {
@@ -818,10 +904,58 @@ impl Core {
                     to: number,
                     said,
                     passages,
+                    origin,
                 })
             })
             .await
     }
+}
+
+/// The words of the passages of `text`, blanks as one, a table's cells apart.
+fn words_of(text: &str) -> Vec<String> {
+    let blanks = |said: &str| said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let passages = merge::passages(text)
+        .into_iter()
+        .map(|said| match said.kind {
+            Kind::Head | Kind::Row => {
+                let row = said.text.lines().next().unwrap_or_default();
+                let cells = reading::cells(row).into_iter();
+                blanks(
+                    &cells
+                        .map(|cell| reading::plain(&cell))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            }
+            kind => blanks(&reading::plain(&dedented(&said.text, said.depth, kind))),
+        });
+    passages.collect()
+}
+
+/// Where `passage`, quoted from a document, is among the passages its page draws of `text`; none
+/// when it is no longer there as it was quoted.
+#[uniffi::export]
+pub fn quoted_at(text: String, passage: String) -> Option<QuotedAt> {
+    let said = words_of(&text);
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
+    let find = |quoted: Vec<String>| {
+        let quoted: Vec<&str> = quoted.iter().map(String::as_str).collect();
+        reading::quoted_at(&said, &quoted)
+    };
+    // Words quoted without their marks (code, a compared row) may read otherwise as Markdown.
+    let lines = || {
+        let lines = passage.lines().map(|line| line.replace('|', " "));
+        lines
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    let found = find(words_of(&passage)).or_else(|| find(lines()))?;
+    let (_, holds, _) = drawn(&text, &merge::passages(&text), &HashSet::new());
+    let first = holds[found.start];
+    Some(QuotedAt {
+        first: first as u32,
+        count: (holds[found.end - 1] + 1 - first) as u32,
+    })
 }
 
 /// Runs `work` where it holds no link up.

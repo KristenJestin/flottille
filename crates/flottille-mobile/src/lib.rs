@@ -28,6 +28,7 @@ mod listens;
 mod mobile;
 mod panic;
 mod search;
+mod send;
 mod start;
 mod tunnel;
 mod view;
@@ -37,6 +38,7 @@ pub use corrections::{DocumentAside, DocumentCorrection, DocumentSettled};
 pub use documents::{
     DocumentAgainst, DocumentCard, DocumentChoice, DocumentCompared, DocumentPassage,
     DocumentPiece, DocumentRow, DocumentText, DocumentVersion, DocumentView, DocumentWords,
+    QuotedAt, QuotedDocument, quoted_at,
 };
 pub use face::{FaceLife, FaceLook};
 pub use face_choice::{FaceFamily, FaceOption, FaceSurprise};
@@ -51,6 +53,7 @@ pub use listens::{ListenHeard, ListenSaid, ListenView, NoteWords, listen_said};
 pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};
 pub use panic::{PANIC_FILE, keep_panics, last_panic};
 pub use search::{FoundPiece, FoundView};
+pub use send::{SendAct, SendFound, SendRow, SendSaid, SendStep, SendView};
 pub use start::{StartAgent, StartChoices, StartLimit, StartPlace, StartRepository};
 pub use tunnel::{Opened, TunnelEnd, TunnelView};
 pub use view::{
