@@ -595,7 +595,7 @@ impl UsageSection {
             "model" => "Weighted tokens of each model, the most used first.",
             "purpose" => {
                 "Weighted tokens of each kind of work, from what launched the agent: a session, \
-                 a review, the Auto judge, a compaction, a routine or a spec."
+                 a review, the Auto judge, a compaction or a routine."
             }
             "session" => "The sessions that cost the most, with all they launched.",
             "account" => {

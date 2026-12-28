@@ -1,7 +1,7 @@
 //! The scenarios of #1461 and #1525 in the window: the guidance and the rest of "Shared,
 //! personal" on All machines and on a machine (`docs/remote.md`, "Settings for all machines"). On
 //! All machines the rules for every project, the judge's, the compaction's and Review's guidance,
-//! the limits of long tool results, the shade, Specs and the automatic subscriptions are values
+//! the limits of long tool results, the shade and the automatic subscriptions are values
 //! every machine uses, a change signed with the device key; where none is shared yet, All machines
 //! shows Flottille's default and says so. On a machine a value changed there is its own ("Changed
 //! on server" and Use all machines' value). Each of these moves. On GPUI's test platform in front
@@ -30,13 +30,12 @@ use serde_json::{Value, json};
 const RULES: &str = "Small commits, tests first.";
 
 /// The sections this part adds to All machines.
-const SECTIONS: [&str; 7] = [
+const SECTIONS: [&str; 6] = [
     "all-rules",
     "all-guidance",
     "all-review",
     "all-tool-results",
     "all-appearance",
-    "all-specs",
     "all-subscriptions",
 ];
 
@@ -228,8 +227,6 @@ fn all_machines_offers_the_guidance_and_the_rest(cx: &mut TestAppContext) {
         "all-tool_results-outline-false",
         "all-tool_results-filters-false",
         "all-appearance-shade-light",
-        "all-specs-mode-ticket",
-        "all-specs-language-box",
         "all-autosubscriptions-ticket-closed",
     ] {
         assert!(present(cx, control), "{control}");
@@ -302,7 +299,7 @@ fn the_rest_chosen_on_all_machines_reaches_every_machine(cx: &mut TestAppContext
                 .find(|setting| setting["key"] == "passes")
                 .unwrap()["value"]
                 .clone();
-            passes == json!(["spec", "bugs", "standards", "security"])
+            passes == json!(["bugs", "standards", "security"])
                 && call(&server, "review.show", json!({"part": "bugs"}))["text"]
                     == "Hunt the off-by-one."
         },
@@ -332,7 +329,7 @@ fn all_machines_shows_the_default_where_nothing_is_shared(cx: &mut TestAppContex
     assert_eq!(text_of(&rules, cx), default);
     let judge = text_field(&shell, "judge.guidance", cx);
     assert!(!text_of(&judge, cx).contains("every write"));
-    for name in ["rules", "judge-guidance", "appearance-shade", "specs-mode"] {
+    for name in ["rules", "judge-guidance", "appearance-shade"] {
         assert_eq!(
             label(cx, &format!("all-{name}-default")).as_deref(),
             Some(DEFAULT_SAID),

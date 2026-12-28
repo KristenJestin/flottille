@@ -1541,9 +1541,14 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         // Whatever module its prefix leads to, a method the catalogue leaves out is unknown: the
         // daemon answers no method without a class (`docs/remote.md`, "Roles").
         if flottille_protocol::class(&request.method).is_none() {
-            let message = format!("unknown method `{}`", request.method);
-            let unknown = Message::error(Some(request.id), code::UNKNOWN_METHOD, message);
-            let _ = out.send(unknown).await;
+            let answer = match flottille_protocol::gone(&request.method) {
+                Some(why) => crate::projects::Failure::refused(why).answer(Some(request.id)),
+                None => {
+                    let message = format!("unknown method `{}`", request.method);
+                    Message::error(Some(request.id), code::UNKNOWN_METHOD, message)
+                }
+            };
+            let _ = out.send(answer).await;
             continue;
         }
         request.method.clone_into(&mut last_asked);

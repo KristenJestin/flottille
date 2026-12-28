@@ -1533,12 +1533,10 @@ fn the_window_draws_no_frame_at_rest_on_a_project_feature_s_page_with_a_value_se
 ) {
     let user = User::with_fake_agent();
     idle_session(&user);
-    user.call("extension.set", json!({"name": "specs", "enabled": true}))
-        .unwrap();
     user.call(
         "extension.set",
-        json!({"name": "specs", "project": "app",
-            "settings": {"language": "fr", "mode": "ticket"}}),
+        json!({"name": "autosubscriptions", "project": "app",
+            "settings": {"created_pull": ["merged"], "ticket": ["closed"]}}),
     )
     .unwrap();
     let (shell, cx) = window(&user, cx);
@@ -1557,16 +1555,21 @@ fn the_window_draws_no_frame_at_rest_on_a_project_feature_s_page_with_a_value_se
         })
     });
     cx.update(|window, cx| window.click("project-settings-tabs-features", cx));
-    until(&shell, cx, "Specs is listed", |cx| {
-        cx.update(|window, _| window.try_find("project-features-specs").is_some())
-    });
-    cx.update(|window, cx| window.click("project-features-specs", cx));
-    until(&shell, cx, "the values say they are set here", |cx| {
+    until(&shell, cx, "the subscriptions are listed", |cx| {
         cx.update(|window, _| {
             window
-                .try_find("project-specs-setting-language-set")
+                .try_find("project-features-autosubscriptions")
                 .is_some()
-                && window.try_find("project-specs-setting-mode-set").is_some()
+        })
+    });
+    cx.update(|window, cx| window.click("project-features-autosubscriptions", cx));
+    until(&shell, cx, "the values say they are set here", |cx| {
+        cx.update(|window, _| {
+            ["created_pull", "ticket"].iter().all(|key| {
+                window
+                    .try_find(format!("project-autosubscriptions-setting-{key}-set"))
+                    .is_some()
+            })
         })
     });
     settle(&shell, cx);
@@ -1774,8 +1777,6 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_settings_and_a_feature_s_pag
         .unwrap();
     user.call("extension.set", json!({"name": "review", "enabled": true}))
         .unwrap();
-    user.call("extension.set", json!({"name": "specs", "enabled": true}))
-        .unwrap();
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the project is known", |cx| {
         shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
@@ -1815,7 +1816,10 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_settings_and_a_feature_s_pag
     settle(&shell, cx);
     for (row, shown) in [
         ("review", "review-checks"),
-        ("specs", "specs-setting-mode-internal"),
+        (
+            "autosubscriptions",
+            "autosubscriptions-setting-ticket-closed",
+        ),
         ("compaction", "compaction-switch"),
         ("web", "web-key-field-label"),
     ] {
@@ -2661,114 +2665,6 @@ fn the_window_draws_no_frame_at_rest_on_a_pilot_s_page_with_its_led_rows(cx: &mu
         })
     });
     settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
-}
-
-#[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_spec_page_with_amendments(cx: &mut TestAppContext) {
-    let user = User::with_fake_agent()
-        .with_fetcher()
-        .with_env("FLOTTILLE_TEST_CLOCK", "1")
-        // The development's workspace fetches from `origin`: it reaches no server. The daemon's
-        // git runs the `ssh` it found, never the test's `GIT_SSH_COMMAND`, so that was the real
-        // one, which waited for example.com for the 30 s of a read; the fake one fails at once
-        // (no repository of that name in the user's `remotes`).
-        .with_fake_ssh(&[]);
-    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
-    let folder = user.path("work/app");
-    user.git_init(&folder);
-    std::fs::write(folder.join("README.md"), "app\n").unwrap();
-    user.git(&folder, &["add", "README.md"]);
-    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
-    user.git(
-        &folder,
-        &["remote", "add", "origin", "git@example.com:acme/app.git"],
-    );
-    user.call("project.add", json!({"folder": folder, "name": "app"}))
-        .unwrap();
-    user.call("extension.set", json!({"name": "specs", "enabled": true}))
-        .unwrap();
-    let spec = user
-        .call(
-            "spec.new",
-            json!({"project": "app", "title": "Order filters"}),
-        )
-        .unwrap()["spec"]
-        .as_u64()
-        .unwrap();
-    user.call(
-        "spec.write",
-        json!({"spec": spec, "section": "behaviour",
-            "content": [{"text": "The orders list filters by status."}]}),
-    )
-    .unwrap();
-    user.call("spec.ready", json!({"spec": spec})).unwrap();
-    let opened = user.received_requests("session/new").len();
-    user.call("spec.develop", json!({"spec": spec})).unwrap();
-    let (url, authorization) = common::mcp::server_of(&user, opened);
-    let developer = common::mcp::Mcp::initialize(&url, &authorization);
-    for content in [
-        json!({"id": "C1", "text": "The orders list filters by status, with chips."}),
-        json!({"text": "Filters are remembered."}),
-        json!({"text": "Filters are shared by link."}),
-    ] {
-        let answer = developer.call(
-            "spec",
-            json!({"action": "amend", "spec": spec, "section": "behaviour",
-                "content": content, "why": "The user chose it."}),
-        );
-        assert!(!answer.error, "{}", answer.text);
-    }
-    let numbers: Vec<u64> =
-        user.call("spec.amendments", json!({"spec": spec})).unwrap()["amendments"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a["amendment"].as_u64().unwrap())
-            .collect();
-    for (n, answer) in [(numbers[0], "accept"), (numbers[2], "refuse")] {
-        user.call(
-            "spec.amendment",
-            json!({"spec": spec, "amendment": n, "answer": answer}),
-        )
-        .unwrap();
-    }
-    let (shell, cx) = window(&user, cx);
-    // Tall enough that the page's toggles are on screen to be clicked.
-    cx.simulate_resize(size(px(1280.), px(1600.)));
-    until(&shell, cx, "the spec is listed", |cx| {
-        shell.update_in(cx, |s, window, cx| {
-            s.open(
-                Selection::Spec {
-                    project: "app".into(),
-                    spec,
-                },
-                window,
-                cx,
-            )
-        });
-        cx.update(|window, _| window.try_find("spec-behaviour-C1-was-toggle").is_some())
-    });
-    settle(&shell, cx);
-    // The old text and the refused ones unfolded: what unfolds settles too.
-    for toggle in [
-        "spec-behaviour-C1-was-toggle",
-        "spec-amendments-refused-toggle",
-    ] {
-        cx.update(|window, cx| window.click(toggle.to_owned(), cx));
-    }
-    settle(&shell, cx);
-    assert!(cx.update(|window, _| window.try_find("spec-behaviour-C1-was-text").is_some()));
-    assert!(cx.update(|window, _| {
-        window
-            .try_find(format!("spec-amendment-{}", numbers[1]))
-            .is_some()
-    }));
 
     assert_eq!(
         frames_at_rest(&shell, cx),
@@ -3966,7 +3862,7 @@ fn the_window_draws_no_frame_at_rest_on_a_section_a_machine_changed(cx: &mut Tes
 }
 
 /// #1525: a machine's Agents with rules of its own over all machines' (their mark drawn), then All
-/// machines with its last sections (Review, Specs, the subscriptions, a default said under each
+/// machines with its last sections (Review, the subscriptions, a default said under each
 /// value), each at rest once settled.
 #[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_the_guidance_of_all_machines(cx: &mut TestAppContext) {
@@ -4023,7 +3919,7 @@ fn the_window_draws_no_frame_at_rest_on_the_guidance_of_all_machines(cx: &mut Te
         cx.update(|window, _| window.try_find("all-subscriptions-title").is_some())
     });
     settle(&shell, cx);
-    assert!(cx.update(|window, _| window.try_find("all-specs-mode-default").is_some()));
+    assert!(cx.update(|window, _| window.try_find("all-appearance-shade-default").is_some()));
     assert_eq!(
         frames_at_rest(&shell, cx),
         (0, 0),

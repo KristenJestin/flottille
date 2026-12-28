@@ -770,7 +770,11 @@ fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
         By::Role => row.role.clone(),
         By::Tuning => row.tuning.clone(),
         By::Effort => row.effort.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
-        By::Purpose => row.purpose.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
+        // The turns of a session that wrote a spec, while Flottille had them, are a session's.
+        By::Purpose => match row.purpose.as_deref() {
+            Some("spec") => usage::Purpose::Session.as_str().to_owned(),
+            purpose => purpose.unwrap_or(UNKNOWN).to_owned(),
+        },
         By::Account => row.account.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
         By::Session => row.session.clone(),
     }

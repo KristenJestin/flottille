@@ -1,4 +1,4 @@
-//! The test binary `group_window_work`: the window: items, specs, reviews, commands and the states at rest.
+//! The test binary `group_window_work`: the window: items, reviews, commands and the states at rest.
 //!
 //! Each test file stays in `tests/` and is a module of this binary, so a test is named
 //! `<file>::<test>` and `cargo test -p flottille --test group_window_work <file>::` runs one file
@@ -59,8 +59,6 @@ mod window_routines;
 mod window_setup_choice;
 #[path = "../window_skeletons.rs"]
 mod window_skeletons;
-#[path = "../window_specs.rs"]
-mod window_specs;
 #[path = "../window_start_mode.rs"]
 mod window_start_mode;
 #[path = "../window_states.rs"]

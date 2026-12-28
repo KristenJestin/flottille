@@ -8,15 +8,14 @@
 pub mod connection_request;
 pub mod connections;
 pub mod review;
-pub mod specs;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::{
-    Chosen, Field, Icon, ModelChoice, RadioChoices, Select, SelectOption, SetHere, Switch, Toast,
-    enter, hoverable, palette, presence, presence_of, space, toast,
+    Chosen, Field, Icon, ModelChoice, SetHere, Switch, Toast, enter, hoverable, palette, presence,
+    presence_of, space, toast,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, HighlightStyle,
@@ -36,14 +35,11 @@ pub struct Setting {
     pub key: String,
     pub label: String,
     pub hint: String,
-    /// `language`, `choice` (one of `choices`), `subset` (some of `options`), `switch` (on or off)
-    /// or `model` (a slot):
-    /// the kinds come with their first need.
+    /// `subset` (some of `options`), `switch` (on or off) or `model` (a slot): the kinds come with
+    /// their first need.
     pub kind: String,
     /// The values a `subset` takes some of, in their order.
     pub options: Vec<String>,
-    /// The values a `choice` takes one of, in their order, as the daemon says them.
-    pub choices: Vec<Pick>,
     /// A project may set its own value.
     pub per_project: bool,
     /// Its global value: this machine's own when `set`, all machines' when `from_all`, else its
@@ -53,14 +49,6 @@ pub struct Setting {
     pub from_all: bool,
     /// For a `model` slot, what it gives left unset, as the daemon says it.
     pub default: Option<SlotDefault>,
-}
-
-/// One value of a `choice` setting, and the words that say it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pick {
-    pub value: String,
-    pub label: String,
-    pub line: String,
 }
 
 /// What a model slot left on its default does: the daemon's rule in words, and the model it runs
@@ -151,6 +139,12 @@ pub struct Listed {
     pub guidance_parts: Vec<String>,
 }
 
+/// What a machine of a release that had the specs (#2624) still lists of them: the feature, and in
+/// Review its model and its check. None is shown.
+const GONE: &str = "specs";
+const GONE_SETTING: &str = "spec_model";
+const GONE_CHECK: &str = "spec";
+
 impl Listed {
     fn of(value: &Value) -> Self {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
@@ -170,30 +164,21 @@ impl Listed {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .filter(|setting| setting["key"] != GONE_SETTING)
                 .map(|setting| Setting {
                     key: text(&setting["key"]),
                     label: text(&setting["label"]),
                     hint: text(&setting["hint"]),
                     kind: match &setting["kind"] {
                         Value::Object(kind) if kind.contains_key("subset") => "subset".into(),
-                        Value::Object(kind) if kind.contains_key("choice") => "choice".into(),
                         kind => text(kind),
                     },
                     options: setting["kind"]["subset"]
                         .as_array()
                         .into_iter()
                         .flatten()
+                        .filter(|word| **word != GONE_CHECK)
                         .map(text)
-                        .collect(),
-                    choices: setting["kind"]["choice"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|pick| Pick {
-                            value: text(&pick["value"]),
-                            label: text(&pick["label"]),
-                            line: text(&pick["line"]),
-                        })
                         .collect(),
                     per_project: setting["per_project"] == true,
                     value: setting["value"].clone(),
@@ -229,6 +214,7 @@ impl Listed {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .filter(|part| **part != GONE_CHECK)
                 .map(text)
                 .collect(),
         }
@@ -261,7 +247,6 @@ pub enum Then {
         project: Option<String>,
         setting: Option<String>,
     },
-    Specs(specs::Then),
     Review(review::Then),
     /// Connections' own: the shell gives the answer to its section of Settings.
     Connections(connections::Then),
@@ -304,8 +289,6 @@ pub struct Registry {
     /// A switch flipped, until the daemon answers: what it was asked to become, by the part's
     /// name and its project (`None` for the global switch).
     pending: HashMap<(String, Option<String>), bool>,
-    /// What Specs lists of its specs.
-    specs: specs::Specs,
     /// The editor of each one's guidance, by its name, made once it is listed with one.
     guidance: HashMap<String, Entity<RulesEditor>>,
     /// The editor of each part of a guidance, by the name and the part.
@@ -325,7 +308,6 @@ impl Registry {
             asked: 0,
             listed_at: 0,
             pending: HashMap::new(),
-            specs: specs::Specs::default(),
             guidance: HashMap::new(),
             parts: HashMap::new(),
             unfolded: HashSet::new(),
@@ -370,24 +352,6 @@ impl Registry {
         self.list.iter().find(|listed| listed.name == name)
     }
 
-    /// What the setting `key` of `name` is in `project`: the project's own value, else Settings'
-    /// (its default while none is set).
-    pub fn setting_in(&self, name: &str, project: &str, key: &str) -> Option<Value> {
-        let listed = self.listed(name)?;
-        listed
-            .in_project(project)
-            .and_then(|side| side.settings.get(key))
-            .filter(|own| !own.is_null())
-            .or_else(|| {
-                listed
-                    .settings
-                    .iter()
-                    .find(|setting| setting.key == key)
-                    .map(|setting| &setting.value)
-            })
-            .cloned()
-    }
-
     /// Whether `name` is on in `project`: its screens show there.
     pub fn active(&self, name: &str, project: &str) -> bool {
         self.listed(name)
@@ -419,10 +383,6 @@ impl Registry {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    pub fn specs(&self) -> &specs::Specs {
-        &self.specs
     }
 
     /// The editor of `name`'s guidance.
@@ -567,6 +527,7 @@ impl Registry {
                             .as_array()
                             .into_iter()
                             .flatten()
+                            .filter(|listed| listed["name"] != GONE)
                             .map(Listed::of)
                             .collect();
                         self.error = None;
@@ -578,7 +539,6 @@ impl Registry {
                     }
                     Err(why) => self.error = Some(why),
                 }
-                self.read_specs(cx);
             }
             Then::Set {
                 name,
@@ -641,10 +601,8 @@ impl Registry {
                     }
                 }
                 self.pending.remove(&(name, project));
-                self.read_specs(cx);
                 cx.notify();
             }
-            Then::Specs(then) => specs::answered(self, then, answer, cx),
             Then::Review(then) => review::answered(self, then, answer, cx),
             Then::Connections(_)
             | Then::ConnectionRequest(_)
@@ -658,45 +616,10 @@ impl Registry {
             | Then::Bot(_) => {}
         }
     }
-
-    fn read_specs(&mut self, cx: &mut Context<Self>) {
-        if self
-            .listed(specs::NAME)
-            .is_some_and(|listed| listed.enabled)
-        {
-            specs::read(self, cx);
-        } else if self.specs.forget() {
-            cx.notify();
-        }
-    }
 }
 
-/// The languages a select offers, by their tag; a value set by hand that is none of them is
-/// offered too.
-const LANGUAGES: [(&str, &str); 10] = [
-    ("en", "English"),
-    ("fr", "French"),
-    ("de", "German"),
-    ("es", "Spanish"),
-    ("it", "Italian"),
-    ("pt", "Portuguese"),
-    ("nl", "Dutch"),
-    ("pl", "Polish"),
-    ("ja", "Japanese"),
-    ("zh", "Chinese"),
-];
-
-fn language_said(tag: &str) -> String {
-    LANGUAGES
-        .iter()
-        .find(|(key, _)| *key == tag)
-        .map_or_else(|| tag.to_owned(), |(_, name)| (*name).to_owned())
-}
-
-/// The control of one setting, chosen by its kind (rule 4 of `docs/reference/gpui.md`): a language
-/// is a select, the first option the value it has when none is set here (`default`); a choice is
-/// radios, the first one Settings' value in a project; a subset is a
-/// switch for each of its values; a model slot is a select of the models the providers offer, the
+/// The control of one setting, chosen by its kind (rule 4 of `docs/reference/gpui.md`): a subset is
+/// a switch for each of its values; a model slot is a select of the models the providers offer, the
 /// first option the default.
 #[allow(clippy::too_many_arguments)]
 fn control(
@@ -797,86 +720,6 @@ fn bare_control(
             .ok();
     };
     match setting.kind.as_str() {
-        "language" => {
-            let own = own.as_ref().and_then(Value::as_str).map(str::to_owned);
-            let default = default.as_str().unwrap_or_default().to_owned();
-            let mut tags: Vec<String> = LANGUAGES.iter().map(|(t, _)| (*t).to_owned()).collect();
-            if let Some(own) = &own
-                && !tags.contains(own)
-            {
-                tags.push(own.clone());
-            }
-            let first = match project {
-                None => {
-                    SelectOption::new("default", format!("Yours ({})", language_said(&default)))
-                }
-                // What Settings gives is on its second line.
-                Some(_) => {
-                    SelectOption::new("default", "As in Settings").line(language_said(&default))
-                }
-            };
-            let options = std::iter::once(first).chain(
-                tags.iter()
-                    .map(|tag| SelectOption::new(tag.clone(), language_said(tag))),
-            );
-            let chosen = own
-                .as_ref()
-                .and_then(|own| tags.iter().position(|tag| tag == own))
-                .map_or(0, |at| at + 1);
-            let select = Select::new(SharedString::from(format!("{id}-select")), options, chosen)
-                .on_choose(move |at, _, cx| {
-                    set(at.checked_sub(1).map(|at| json!(tags[at])), cx);
-                });
-            Some(select.into_any_element())
-        }
-        "choice" => {
-            let word = |value: &Value| value.as_str().map(str::to_owned);
-            let said = |value: &str| {
-                setting
-                    .choices
-                    .iter()
-                    .find(|pick| pick.value == value)
-                    .map(|pick| (pick.label.clone(), pick.line.clone()))
-                    .unwrap_or_default()
-            };
-            let mut radios = RadioChoices::new(SharedString::from(id.to_owned()), &*setting.label);
-            // In a project, the first radio is Settings' value, said with what it is today.
-            let inherits = project.is_some();
-            if inherits {
-                let (label, line) = said(default.as_str().unwrap_or_default());
-                radios = radios.choice("default", format!("As in Settings ({label})"), line);
-            }
-            for pick in &setting.choices {
-                radios = radios.choice(pick.value.clone(), pick.label.clone(), pick.line.clone());
-            }
-            let values: Vec<String> = setting.choices.iter().map(|p| p.value.clone()).collect();
-            let chosen = match inherits {
-                true => own
-                    .as_ref()
-                    .and_then(word)
-                    .and_then(|own| values.iter().position(|value| *value == own))
-                    .map_or(0, |at| at + 1),
-                false => own
-                    .as_ref()
-                    .or(Some(&default))
-                    .and_then(word)
-                    .and_then(|own| values.iter().position(|value| *value == own))
-                    .unwrap_or(0),
-            };
-            Some(
-                radios
-                    .chosen(chosen)
-                    .on_choose(move |at, _, cx| {
-                        let at = if inherits {
-                            at.checked_sub(1)
-                        } else {
-                            Some(at)
-                        };
-                        set(at.map(|at| json!(values[at])), cx);
-                    })
-                    .into_any_element(),
-            )
-        }
         "subset" => {
             let words = |value: &Value| -> Vec<String> {
                 value
@@ -1337,7 +1180,6 @@ fn projects_line(registry: &Entity<Registry>, name: &str, on: bool, cx: &App) ->
 /// The icon a declaration names (a Lucide file name): those the window embeds, else a generic one.
 pub fn icon_named(name: &str) -> Icon {
     match name {
-        "file-text" => Icon::Lucide("file-text"),
         "scan-search" => Icon::Lucide("scan-search"),
         "shrink" => Icon::Lucide("shrink"),
         "plug" => Icon::Lucide("plug"),
@@ -1454,6 +1296,28 @@ mod tests {
                 "Small for Claude".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn what_an_older_machine_lists_of_the_specs_in_review_is_not_shown() {
+        let listed = Listed::of(&json!({
+            "name": "review", "title": "Review", "scope": "project", "enabled": true,
+            "settings": [
+                {"key": "passes", "label": "What it checks", "per_project": true,
+                    "kind": {"subset": ["spec", "bugs", "standards", "security"]},
+                    "value": ["spec", "bugs"], "set": true},
+                {"key": "spec_model", "label": "The spec", "kind": "model", "value": null},
+                {"key": "bugs_model", "label": "Bugs", "kind": "model", "value": null}],
+            "projects": [], "guidance": true,
+            "guidance_parts": ["spec", "bugs", "standards", "security"]
+        }));
+        let keys: Vec<&str> = listed.settings.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, ["passes", "bugs_model"]);
+        assert_eq!(
+            listed.settings[0].options,
+            ["bugs", "standards", "security"]
+        );
+        assert_eq!(listed.guidance_parts, ["bugs", "standards", "security"]);
     }
 
     #[test]

@@ -3,10 +3,9 @@
 //! row in the settings, Settings and New workspace), the composer that starts a session, then its
 //! tabs: **Work**, one column of the project's places (`main` first, then the workspaces from the
 //! newest), each with its sessions and the task runs going on there, the ended runs folded at the
-//! bottom; **Pull requests**, **Tickets**, **Specs** while Specs is on, and **Progress** for a
-//! project that declares a tracker: its milestones and their tickets (`progress.rs`). Each place is
-//! its own view: a session changing redraws its block, a letter typed in the composer redraws
-//! neither.
+//! bottom; **Pull requests**, **Tickets**, and **Progress** for a project that declares a tracker:
+//! its milestones and their tickets (`progress.rs`). Each place is its own view: a session changing
+//! redraws its block, a letter typed in the composer redraws neither.
 
 mod ended;
 mod machine;
@@ -163,7 +162,6 @@ pub enum PageTab {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct ListsSaid {
     counts: [usize; 2],
-    specs: Option<usize>,
     chosen: Option<Kind>,
     /// The results of its routines not opened yet: the Routines tab's count.
     unread: usize,
@@ -246,7 +244,7 @@ impl ProjectPage {
         cx.defer(move |cx| reading.update(cx, |section, cx| section.read(cx)));
         let items = {
             let (shell, project) = (shell.clone(), name.clone());
-            cx.new(|cx| ProjectItems::new(shell, project, cx))
+            cx.new(|_| ProjectItems::new(shell, project))
         };
         let reading = items.clone();
         cx.defer(move |cx| reading.update(cx, |items, cx| items.read(cx)));
@@ -674,8 +672,7 @@ impl ProjectPage {
         let items = self.items.read(cx);
         let said = ListsSaid {
             counts: items.counts(),
-            specs: items.specs_count(cx),
-            chosen: items.chosen(cx),
+            chosen: Some(items.tab()),
             unread: self.routines.read(cx).unread(),
             memory: self.memory.read(cx).known(),
         };
@@ -804,9 +801,8 @@ impl Render for ProjectPage {
             header
         };
 
-        // The tabs: Work, the two lists, Specs while it is on, and Progress while the project
-        // declares a tracker.
-        let progress_at = 3 + usize::from(self.lists.specs.is_some());
+        // The tabs: Work, the two lists, and Progress while the project declares a tracker.
+        let progress_at = 3;
         let routines_at = progress_at + usize::from(self.tracked);
         let memory_at = routines_at + 1;
         // Shown until the daemon says the memory is off: a link that opens it before the first
@@ -820,9 +816,8 @@ impl Render for ProjectPage {
         }
         let chosen = match (self.tab, self.lists.chosen) {
             (PageTab::Work, _) => 0,
-            (PageTab::Lists, Some(Kind::Pulls)) => 1,
             (PageTab::Lists, Some(Kind::Tickets)) => 2,
-            (PageTab::Lists, None) => 3,
+            (PageTab::Lists, _) => 1,
             (PageTab::Progress, _) => progress_at,
             (PageTab::Routines, _) => routines_at,
             (PageTab::Memory, _) => memory_at,
@@ -836,9 +831,6 @@ impl Render for ProjectPage {
             .tab("work", "Work")
             .counted("pulls", "Pull requests", self.lists.counts[0].to_string())
             .counted("tickets", "Tickets", self.lists.counts[1].to_string())
-            .when_some(self.lists.specs, |tabs, count| {
-                tabs.counted("specs", "Specs", count.to_string())
-            })
             .when(self.tracked, |tabs| tabs.tab("progress", "Progress"))
             // Always counted: the kit scales the count in and out as results come and are opened.
             .counted(
@@ -863,9 +855,6 @@ impl Render for ProjectPage {
                 match at {
                     1 => items.update(cx, |items, cx| items.choose(Kind::Pulls, cx)),
                     2 => items.update(cx, |items, cx| items.choose(Kind::Tickets, cx)),
-                    3 if tab == PageTab::Lists => {
-                        items.update(cx, |items, cx| items.choose_specs(cx))
-                    }
                     _ => {}
                 }
                 this.update(cx, |page, cx| {
@@ -941,8 +930,7 @@ impl Render for ProjectPage {
             at if at == progress_at && self.tracked => "progress",
             at if at == routines_at => "routines",
             at if at == memory_at && remembers => "memory",
-            at if at == done_at => "done",
-            _ => "specs",
+            _ => "done",
         };
         let column = div()
             .max_w(space::COLUMN + pad * 2.)

@@ -212,7 +212,7 @@ pub enum Update {
         data: Value,
     },
     /// A part of Flottille the window draws in its places was switched or changed what it keeps
-    /// (`extension.changed`, `spec.*`), or a project changed: what it shows is read again.
+    /// (`extension.changed`), or a project changed: what it shows is read again.
     Extensions,
     /// A connection's sign-in ended, or its tokens were lost or not kept (`connection.signed_in`,
     /// `.sign_in_failed`, `.signed_out`, `.tokens_unsaved`): the event's last word, the
@@ -1035,12 +1035,11 @@ fn items_of(event: &Event) -> Option<(String, Option<crate::items::ItemKey>)> {
 }
 
 /// Whether an event may change what the window draws in the places of a part of Flottille: one
-/// switched, a spec made or changed, a review's guidance or findings changed, a project's file
+/// switched, a review's guidance or findings changed, a project's file
 /// changed (its own switch is there) or a project added or removed.
 fn extensions_of(event: &Event) -> bool {
     let name = event.name.as_str();
     name == "extension.changed"
-        || name.starts_with("spec.")
         || name.starts_with("review.")
         || name.starts_with("connection.")
         || matches!(

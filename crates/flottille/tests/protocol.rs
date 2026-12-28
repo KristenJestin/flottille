@@ -92,7 +92,6 @@ const BESIDES: &[&str] = &[
     "sessions.end_inactive_days",
     "sessions.resume_at_reset",
     "sessions.remind_unanswered_minutes",
-    "review.spec_model",
     "review.bugs_model",
     "review.standards_model",
     "review.security_model",

@@ -35,7 +35,7 @@ the sessions it launches. Its tools are a root's, but those it has no use
 of: it follows no child (`agent_status`; `agent_launch` starts sessions, "The sessions it
 launches", and its short reads, whose questions it answers with `agent_send`, "Its agents"), answers none of the gate's requests (they stay the user's), titles no
 session and reports to nobody. It has no project of its own, so what acts on the agent's own project
-is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`, `spec`), and its `project` lists
+is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`), and its `project` lists
 the user's machines, says what was done and reads the rules of its projects, alone. It has `sessions`, and `agent_stop` for the sessions of its scope
 (below); `bot_create`, the bots it creates ("The bots it creates"); `bots` and `bot_send`, the
 user's other bots ("Bots between them"); `forge` and `tickets` when

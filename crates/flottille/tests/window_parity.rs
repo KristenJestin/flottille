@@ -19,7 +19,7 @@ pub enum Place {
 
 use Place::{Script, Window};
 
-/// Every command of `docs/cli.md`, by its words (`spec link`), in the order of the file.
+/// Every command of `docs/cli.md`, by its words (`connection list`), in the order of the file.
 pub const COMMANDS: &[(&str, Place)] = &[
     // ── The daemon ───────────────────────────────────────────────────────────────────────────
     (
@@ -89,7 +89,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("tunnel open", Window(&["tunnel.open"])),
     ("tunnel list", Window(&["tunnel.list"])),
     ("tunnel close", Window(&["tunnel.close"])),
-    // ── Extensions and specs ─────────────────────────────────────────────────────────────────
+    // ── Extensions ───────────────────────────────────────────────────────────────────────────
     ("extension list", Window(&["extension.list"])),
     ("extension on", Window(&["extension.set"])),
     ("extension off", Window(&["extension.set"])),
@@ -101,22 +101,6 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("connection login", Window(&["connection.login"])),
     ("connection share", Window(&["connection.share"])),
     ("connection accept", Window(&["connection.accept"])),
-    ("spec new", Window(&["spec.new"])),
-    ("spec from-ticket", Window(&["spec.from_ticket"])),
-    ("spec answer", Window(&["spec.answer"])),
-    ("spec list", Window(&["spec.list"])),
-    ("spec show", Window(&["spec.show"])),
-    ("spec write", Window(&["spec.write"])),
-    ("spec link", Window(&["spec.link"])),
-    ("spec unlink", Window(&["spec.unlink"])),
-    ("spec ready", Window(&["spec.ready"])),
-    ("spec ticket", Window(&["spec.ticket"])),
-    ("spec departures", Window(&["spec.departures"])),
-    ("spec develop", Window(&["spec.develop"])),
-    ("spec draft", Window(&["spec.draft"])),
-    // The page of a spec draws its amendments from `spec.show`, which carries them.
-    ("spec amendments", Window(&["spec.show"])),
-    ("spec amendment accept|refuse", Window(&["spec.amendment"])),
     ("review", Window(&["review.start", "review.stop"])),
     // ── Projects ─────────────────────────────────────────────────────────────────────────────
     ("project add", Window(&["project.add"])),

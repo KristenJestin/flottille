@@ -244,6 +244,9 @@ impl Requests {
             return refused("this request was received already".to_owned());
         }
         let Some(class) = class(&signed.method) else {
+            if let Some(why) = flottille_protocol::gone(&signed.method) {
+                return refused(why.to_owned());
+            }
             return refused(format!(
                 "{} is not a method of Flottille's",
                 shown(&signed.method)

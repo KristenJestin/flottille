@@ -218,10 +218,10 @@ and is a module of one **group**: the `main` of the group in `tests/group/<group
    (`autotests = false`), and the fast check selects nothing for it.
 
 The groups: `group_agents` (the agents and their providers), `group_sessions` (sessions and their
-tree), `group_forges` (forges, workspaces, services), `group_tickets` (tickets, specs, projects),
+tree), `group_forges` (forges, workspaces, services), `group_tickets` (tickets, projects),
 `group_remote` (connections, vault, MCP, remote), `group_daemon` (the daemon, its protocol, the
 CLI, the release and CI files), and the window's `group_window_session` (a conversation),
-`group_window_shell` (the shell, settings, composer) and `group_window_work` (items, specs,
+`group_window_shell` (the shell, settings, composer) and `group_window_work` (items,
 reviews). Pick by what the file tests; a group that grows far beyond the others' build time is
 split in a pull request of its own. A pull request's `Tests:` line names the files, never a whole
 group ("When done"). A test is named `<file>::<test>`: to run one file,

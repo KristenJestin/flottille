@@ -701,7 +701,7 @@ mod tests {
     /// played aside (`Place::aside`, `git::held::read_in`), masking with what was read as the call
     /// arrived (`mcp::secrets_of`), or of Flottille's own files and `/proc`. It reads these files' text alone: a read
     /// made by a function of another file they call is not seen, nor what waits after a decision.
-    const OFF_THE_THREAD: [(&str, &str, &[&str]); 23] = [
+    const OFF_THE_THREAD: [(&str, &str, &[&str]); 22] = [
         (
             "mcp.rs",
             include_str!("mcp.rs"),
@@ -778,11 +778,6 @@ mod tests {
         ("routine_tool.rs", include_str!("routine_tool.rs"), &[]),
         ("session_read.rs", include_str!("session_read.rs"), &[]),
         ("subscriptions.rs", include_str!("subscriptions.rs"), &[]),
-        (
-            "specs",
-            include_str!("extensions/specs/mod.rs"),
-            &["masked", "tool_call_now", "tool_new"],
-        ),
         (
             "show.rs",
             include_str!("show.rs"),

@@ -1092,7 +1092,6 @@ pub fn brief_at_start(daemon: &Arc<Daemon>) {
         let launched = agent.parent_here().is_some()
             || agent.launched_by.is_some()
             || agent.detached_from.is_some()
-            || crate::extensions::started(daemon, &agent.id)
             || crate::launches::started_here(daemon, &agent.id);
         if agent.state.is_final() || agent.brief.is_none() || !launched {
             continue;
@@ -1113,9 +1112,9 @@ pub fn brief_at_start(daemon: &Arc<Daemon>) {
 pub const LAUNCHED: &str = " started this session for the user with this message:";
 
 /// The kind and the body of an agent's first message as it is delivered: a root's is the user's
-/// (`user`), a child's its parent's `brief` (an extension's session's too), and a session an
-/// agent started for the user's `launched`, under a line naming that agent: never the user's
-/// words, for the window, the judge or the agent itself.
+/// (`user`), a child's its parent's `brief`, and a session an agent started for the user's
+/// `launched`, under a line naming that agent: never the user's words, for the window, the judge
+/// or the agent itself.
 pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
     let brief = agent.brief.clone().unwrap_or_default();
     // Detached, it is still that agent's words.
@@ -1154,9 +1153,7 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
         return ("launched", format!("{who}{LAUNCHED}\n\n{brief}{guide}"));
     }
     let Some(launcher) = agent.launched_by.as_ref().or(agent.detached_from.as_ref()) else {
-        // An extension's session was not started with the user's words.
-        let theirs =
-            agent.parent_here().is_none() && !crate::extensions::started(daemon, &agent.id);
+        let theirs = agent.parent_here().is_none();
         let kind = if theirs { "user" } else { "brief" };
         return (kind, brief);
     };

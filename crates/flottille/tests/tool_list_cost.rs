@@ -1,7 +1,7 @@
 //! The tool list of each kind of agent, as the real MCP server serves it (#676, the measure of
 //! `docs/research/tool-list-cost.md`): a root, a led session, a worker, a child that is given the
 //! role `lead`, and the agents the extensions launch, in a project with nothing declared, in one
-//! with a forge and a tracker, and in one with Specs and Review on. And what the server answers to
+//! with a forge and a tracker, and in one with Review on. And what the server answers to
 //! a call that gets its arguments wrong, which is what a model meets when it calls a tool whose
 //! schema it did not have in view. Against the real daemon with the fake ACP agent, throwaway
 //! repositories and temporary XDG folders; no real agent runs.
@@ -147,7 +147,7 @@ impl Kind {
 }
 
 /// Every kind of agent, in the three projects: `plain` (nothing declared), `full` (a forge and a
-/// tracker) and `app` (a forge, a tracker, Specs and Review), the only one with a workspace.
+/// tracker) and `app` (a forge, a tracker and Review), the only one with a workspace.
 fn kinds(user: &User) -> Vec<Kind> {
     project(user, "plain");
     project(user, "full");
@@ -155,17 +155,15 @@ fn kinds(user: &User) -> Vec<Kind> {
 
     let folder = project(user, "app");
     declare_forge_and_tracker(user, "app");
-    // On for every project, then off for the two that are measured without them.
-    for name in ["specs", "review"] {
-        user.call("extension.set", json!({"name": name, "enabled": true}))
-            .unwrap();
-        for off in ["plain", "full"] {
-            user.call(
-                "extension.set",
-                json!({"name": name, "enabled": false, "project": off}),
-            )
-            .unwrap();
-        }
+    // On for every project, then off for the two that are measured without it.
+    user.call("extension.set", json!({"name": "review", "enabled": true}))
+        .unwrap();
+    for off in ["plain", "full"] {
+        user.call(
+            "extension.set",
+            json!({"name": "review", "enabled": false, "project": off}),
+        )
+        .unwrap();
     }
     // The roots of `app` are given `review` while agents may start a review: on by default, said
     // here so that the measure does not hang on the default.
@@ -241,9 +239,9 @@ fn kinds(user: &User) -> Vec<Kind> {
             lead_child_at,
         ),
         kind("led session", "full", led, led_at),
-        kind("root with Specs and Review", "app", extended, extended_at),
+        kind("root with Review", "app", extended, extended_at),
         kind(
-            "worker with Specs and Review",
+            "worker with Review",
             "app",
             extended_worker,
             extended_worker_at,
@@ -344,18 +342,17 @@ fn a_root_is_served_the_tools_its_project_declares() {
     let kinds = kinds(&user);
 
     // The agent's list is its role's and its project's: a forge and a tracker add one tool each,
-    // Specs and Review one each (`docs/design.md` §4.3).
+    // Review one more (`docs/design.md` §4.3).
     let plain = kind(&kinds, "root", "plain").names();
     let full = kind(&kinds, "root", "full").names();
-    let extended = kind(&kinds, "root with Specs and Review", "app").names();
+    let extended = kind(&kinds, "root with Review", "app").names();
     assert_eq!(full.len(), plain.len() + 2, "{plain:?} {full:?}");
-    assert_eq!(extended.len(), full.len() + 2, "{full:?} {extended:?}");
+    assert_eq!(extended.len(), full.len() + 1, "{full:?} {extended:?}");
     for name in ["forge", "tickets"] {
         assert!(full.contains(&name.to_owned()) && !plain.contains(&name.to_owned()));
     }
-    for name in ["spec", "review"] {
-        assert!(extended.contains(&name.to_owned()) && !full.contains(&name.to_owned()));
-    }
+    let review = "review".to_owned();
+    assert!(extended.contains(&review) && !full.contains(&review));
 }
 
 #[test]
@@ -405,7 +402,7 @@ fn the_agents_an_extension_launches_are_served_a_worker_list_without_ask() {
     user.fake_script(script());
     let kinds = kinds(&user);
 
-    let worker = kind(&kinds, "worker with Specs and Review", "app").names();
+    let worker = kind(&kinds, "worker with Review", "app").names();
     let pilot = kind(&kinds, "review pilot", "app").names();
     let pass = kind(&kinds, "review pass", "app").names();
     let without_ask: Vec<&String> = worker.iter().filter(|name| *name != "ask").collect();
@@ -519,7 +516,7 @@ fn the_lists_and_the_answers_to_misuse_are_written_for_the_measure() {
     let user = User::with_fake_agent();
     user.fake_script(script());
     let kinds = kinds(&user);
-    let root = kind(&kinds, "root with Specs and Review", "app");
+    let root = kind(&kinds, "root with Review", "app");
     let (alone, linked) = (User::with_fake_agent(), User::with_fake_agent());
     alone.fake_script(script());
     linked.fake_script(script());

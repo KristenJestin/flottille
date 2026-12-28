@@ -13529,8 +13529,6 @@ pub struct SessionRail {
     ticket_error: Option<SharedString>,
     /// The last ticket the place had, drawn while its line folds away after an unlink.
     last_ticket: Option<TicketFacts>,
-    /// The last spec the session was said to write or develop, drawn while its line folds away.
-    last_spec: Option<crate::extensions::specs::OfSession>,
     _ticket_subscription: Option<Subscription>,
     /// Where the session may run, and whether it waits at its usage limit, for the agent's menu.
     places: Vec<Room>,
@@ -13623,7 +13621,6 @@ impl SessionRail {
             linking: false,
             ticket_error: None,
             last_ticket: None,
-            last_spec: None,
             _ticket_subscription: None,
             confirming: false,
             teardown_checked: Vec::new(),
@@ -16182,34 +16179,6 @@ impl Render for SessionRail {
                 ticket_content.unwrap_or_else(|| div().into_any_element()),
             ),
         );
-        // The spec the session writes or develops: its line opens the spec's page.
-        let of_spec = self
-            .agents
-            .iter()
-            .find(|agent| agent.parent.is_none())
-            .and_then(|root| crate::extensions::specs::OfSession::of(&root.extensions));
-        if of_spec.is_some() {
-            self.last_spec = of_spec.clone();
-        }
-        let shell = self.page.upgrade().map(|page| page.read(cx).shell.clone());
-        let spec_content = self.last_spec.clone().zip(shell).map(|(of, shell)| {
-            let said = of.said();
-            let row = crate::extensions::specs::session_value(shell, &self.project, &of, cx);
-            fact_line(
-                "rail-line-spec".to_owned(),
-                Some(Icon::File),
-                "Spec",
-                said,
-                row,
-                p,
-            )
-            .into_any_element()
-        });
-        let spec_line = presence(
-            "rail-spec-block",
-            of_spec.is_some(),
-            spec_content.unwrap_or_else(|| div().into_any_element()),
-        );
         // What the session noted for the memory: a link to the project's Memory tab, on what it
         // noted (`docs/memory.md`, "In the window").
         let noted = self.page.upgrade().map(|page| {
@@ -16368,7 +16337,6 @@ impl Render for SessionRail {
                         .child(about_line)
                         .child(held_line)
                         .child(wait_top)
-                        .child(spec_line)
                         .child(memory_line)
                         .child(account_line)
                         .children(lines)

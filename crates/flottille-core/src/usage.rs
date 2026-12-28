@@ -42,8 +42,6 @@ pub enum Purpose {
     Compaction,
     /// A routine's run.
     Routine,
-    /// A session Specs started, writing or developing a spec, and its agents.
-    Spec,
     /// The memory writer, filing the notes of a session's agents (`docs/memory.md`).
     Memory,
     /// A bot, talked to (`docs/bots.md`).
@@ -51,13 +49,12 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    pub const ALL: [Purpose; 8] = [
+    pub const ALL: [Purpose; 7] = [
         Purpose::Session,
         Purpose::Review,
         Purpose::Judge,
         Purpose::Compaction,
         Purpose::Routine,
-        Purpose::Spec,
         Purpose::Memory,
         Purpose::Bot,
     ];
@@ -69,7 +66,6 @@ impl Purpose {
             Purpose::Judge => "judge",
             Purpose::Compaction => "compaction",
             Purpose::Routine => "routine",
-            Purpose::Spec => "spec",
             Purpose::Memory => "memory",
             Purpose::Bot => "bot",
         }

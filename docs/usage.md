@@ -54,8 +54,6 @@ the store, `usage.stats`, `flottille usage` and the window:
 - `judge`: the Auto judge's turn, judging a call of a session's agent (`design.md` §7);
 - `compaction`: Flottille's compactor summarising an agent (`design.md` §5.8);
 - `routine`: a routine's run; nothing launches one yet, the word is kept for it;
-- `spec`: a session Specs started to write a spec, and its agents (`extensions.md`, "Specs").
-  The session Specs launches to develop a spec does a task's work: it is a `session`.
 - `memory`: the memory writer filing the notes of a session's agents (`memory.md`, "The memory
   writer"), counted as the judge's turns are, under its own name (`memory writer`).
 
@@ -237,10 +235,8 @@ those whose answer the agent never reported, are counted under **No reason recor
 - **Each part of a split has its own tasks**: a task with turns in two parts is counted in both,
   with the cost it spent in each.
 - **A purpose is read from the launch records** when the turn ends: Review's record of its pilot
-  and passes, Specs' record of the sessions it started to write a spec, walking up from the agent
-  to its root. Nothing launches a routine yet, so no turn is `routine` today.
-- **Developing a spec is a `session`**: the work of its development session is a task's; only
-  writing the spec is `spec`.
+  and passes, walking up from the agent to its root. Nothing launches a routine yet, so no turn is `routine` today.
+- **A turn recorded as `spec`**, by a release that had the specs (#2624), is counted as a `session`.
 - **The walk stops at a parent on another machine**: an agent launched here by an agent of another
   machine is counted where it ran, as a `session`, whatever its parent there was for.
 - **A judgement or a compaction whose turn did not end is not counted**: one that timed out or

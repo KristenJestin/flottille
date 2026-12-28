@@ -1023,9 +1023,7 @@ the first message, each time it is shown and after each start: a choice for one 
 carries over to the next. The default is the user's alone, for the sessions the user starts: a
 session an agent starts, and a child, keep the rules below (a child follows its tree's mode, a
 session an agent starts in another project is in Auto, never above its launcher's tree's; the
-pilot door's `agent_start`, which an outside agent drives, starts in Auto; the session an
-extension starts for the user, a spec's writer or its developer, does not go through
-`agent.start` and stays in Auto; a launch from a tree on another machine takes that tree's mode,
+pilot door's `agent_start`, which an outside agent drives, starts in Auto; a launch from a tree on another machine takes that tree's mode,
 Full included, as on one machine: [Machines are one](remote.md#machines-are-one)), so that a default of Full lends nothing to a tree that
 is not in Full. Choosing Full as the default
 says once, under the choice, what Full lends: a session's commands run as the user's, as in their
@@ -1816,8 +1814,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   message. A start refused says why there (and in a toast), the message kept in the composer,
   with Try again and Edit message. No page change shows "No project yet." while projects are
   listed: a page not known yet is a skeleton (#1579); then its tabs, **Work**, **Pull
-  requests** and **Tickets**, **Specs** while Specs is on in the project, and **Progress** while
-  the project declares a tracker (the fifth), and **Routines** in every project, after Progress,
+  requests** and **Tickets**, **Progress** while
+  the project declares a tracker (the fourth), and **Routines** in every project, after Progress,
   then **Memory** while it is on and **Done**, the last, what was done in the project between two
   days ([`done.md`](done.md), "In the window"),
   the chosen one alone below them (`reference/gpui.md`, rule 13). **Progress** is a project's
@@ -1917,12 +1915,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   "No forge set for this project. **Choose one in Settings**", which opens Repositories, one with
   no tracker the same for its tickets, and a source that fails says why; a click opens the item's
   detail in a dialog: its description in Markdown, its branches, its checks with their links, its
-  reviews and comments, an agent's marked "posted by an agent", and Open in browser. A ticket's
-  row offers "Write the spec", which starts it at once in the default mode, and "Write the spec
-  as…" in its "⋯", or "Open the spec" once it has one. **Specs** lists each spec with its status,
-  its tickets and its open questions, with "New spec"; a spec's page shows the spec, its
-  questions each answered in one click, Ready and Back to draft, and the sessions that worked on
-  it (`docs/extensions.md`, "Specs");
+  reviews and comments, an agent's marked "posted by an agent", and Open in browser;
   the project's Settings, a modal over the window as Settings is (#1145), titled with the
   project's name, its folder under it, opened from the page's Settings, from **Settings…** first in
   the menu of the project's row in the sidebar (a project of this machine or another's, the same
@@ -1967,7 +1960,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   edited, removed); its **Skills** (a count; a path picked in the project folder, or a text; New
   skill, edited, removed); its **Commit and pull request checks** and its **Pull request template**
   (`projects.md`). **Features** holds the same list as Settings', of the features that touch a
-  project (Specs, Review, later the handbook): each row opens its page, with the project's switch
+  project (Review, later the handbook): each row opens its page, with the project's switch
   and the values a project may set, each offering As in Settings first (`reference/gpui.md`, rule
   14); a feature off in Settings is a faded row whose line, Off in Settings, is a link. **Vault**
   (the last of the six, Usage later) lists the entries the project sees, its own first, then every
@@ -2056,7 +2049,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   which always ask before anything destructive."): its editor, Reset to default and Save once it
   changed; a link to the guidance opens this tab with the guidance in view.
   **Features** is the list of the parts of Flottille the user turns on or off (`Subpage`, rule
-  13): Specs, Review, Compaction, then Connections, Web (the web tool: its search's Brave Search
+  13): Review, Compaction, then Connections, Web (the web tool: its search's Brave Search
   key, `vault.md`, "Feature keys") and later the handbook, one row each with its icon, its state
   as a tag (`On`, `Off`, `2 on`, the web's provider asked first) and one line saying what it is
   for; a click opens
@@ -2774,7 +2767,7 @@ The plan is cut into GitHub milestones; each ends on something the user can use.
 5. **Remote**: network transport, phone, other machines.
 
 Flottille's own features beyond its core (the Auto judge, the compaction, the agent's own handoff
-included, built in today (§7.1, §5.8), later specs, review and a handbook) are proposed to become extensions, declared and turned on by the user: a proposal,
+included, built in today (§7.1, §5.8), later review and a handbook) are proposed to become extensions, declared and turned on by the user: a proposal,
 nothing built, in [`extensions.md`](extensions.md).
 The memory of the work (what was done in a project, when and why), part of the core and not an
 extension, is proposed in [`memory.md`](memory.md).
