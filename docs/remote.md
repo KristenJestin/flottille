@@ -2203,6 +2203,9 @@ recreated.
   the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
   result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the
   pin after its words.
+- **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Paused`, `Bot saved`) is
+  said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
+  and everything the core says by itself (`said`), is a failure.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.
   That is the app's half: **the machine refuses a viewer's write too** (`Roles`, `read` and

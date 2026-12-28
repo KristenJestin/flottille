@@ -300,7 +300,9 @@ fun SessionPage(
     pictures: PictureSource,
     carried: List<Picture>,
     onCarried: () -> Unit,
+    /** Says what failed, in red; [onDone] what went well, quietly. */
     onToast: (String) -> Unit,
+    onDone: (String) -> Unit,
     onBack: () -> Unit,
     tunnels: TunnelHost = TunnelHost.None,
     now: () -> Long = { System.currentTimeMillis() },
@@ -412,7 +414,7 @@ fun SessionPage(
         scope.launch {
             try {
                 phone.pin(key.machine, key.agent, pinned)
-                onToast(if (pinned) PINNED else UNPINNED)
+                onDone(if (pinned) PINNED else UNPINNED)
             } catch (refused: PhoneException) {
                 onToast(refused.why)
             }
@@ -603,7 +605,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, bot?.showWork == true, zone, now(), opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -691,7 +693,7 @@ fun SessionPage(
                 view.asks.filter { it.machine == key.machine }.map { it.agent }).toSet()
             TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting)
         }
-        val listening = rememberListening(phone, key, page, bot?.name.orEmpty(), readOnly, zone, now, onToast)
+        val listening = rememberListening(phone, key, page, bot?.name.orEmpty(), readOnly, zone, now, onToast, onDone)
         Sheet(visible = railOpen && bot != null, title = "Tasks and agents", tag = "bot-rail-sheet", onClose = { railOpen = false }) {
             BotRail(
                 page?.tasks.orEmpty(),
@@ -723,6 +725,7 @@ fun SessionPage(
                 open = botMenuOpen,
                 onClose = { botMenuOpen = false },
                 onToast = onToast,
+                onDone = onDone,
                 onPage = { underSettings = it },
                 // Its page gives way, as the window's does.
                 onRemoved = onBack,

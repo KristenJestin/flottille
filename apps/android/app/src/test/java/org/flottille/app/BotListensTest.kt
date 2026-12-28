@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import java.time.Instant
 import java.time.ZoneOffset
+import org.flottille.app.ui.Palette
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
@@ -169,9 +170,11 @@ class BotListensTest {
         tap("listen-pause:1")
         assertEquals(listOf("server:1" to true), phone.listenPauses)
         tagged(1, "Paused")
+        rule.assertToast("Paused", Palette.Light, failed = false)
         rule.onNodeWithTag("listen-pause:1").assertContentDescriptionEquals("Resume Practice under 60")
         tap("listen-pause:1")
         assertEquals("server:1" to false, phone.listenPauses.last())
+        rule.assertToast("Listening again", Palette.Light, failed = false)
         says("listen-sign:1", "2 h ago")
 
         // Remove asks first, and Cancel removes nothing.
@@ -189,6 +192,7 @@ class BotListensTest {
         tap("listen-remove:1")
         tap("confirm")
         rule.onNodeWithText("Not removed: server is not reachable", useUnmergedTree = true).assertExists()
+        rule.assertToast("Not removed: server is not reachable", Palette.Light, failed = true)
         rule.onNodeWithTag("listen-line:1").assertExists()
 
         // Removed, the last one takes the part with it.
@@ -196,6 +200,7 @@ class BotListensTest {
         tap("listen-remove:1")
         tap("confirm")
         assertEquals(listOf("server:1"), phone.listensRemoved)
+        rule.assertToast("Removed", Palette.Light, failed = false)
         rule.onNodeWithTag("listen-line:1").assertDoesNotExist()
         rule.onNodeWithTag("rail-listens").assertDoesNotExist()
         rule.onNodeWithTag("bot-rail-sheet").assertIsDisplayed()
