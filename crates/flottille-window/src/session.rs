@@ -2526,7 +2526,8 @@ impl SessionPage {
                 known.then_some(id)
             });
         let Some(id) = found else {
-            let gone = Toast::failure("That document is no longer here").detail(from.title.clone());
+            let gone =
+                Toast::failure(flottille_protocol::quote::DOCUMENT_GONE).detail(from.title.clone());
             return toast(gone, cx);
         };
         self.drawer.update(cx, |drawer, cx| drawer.close(cx));

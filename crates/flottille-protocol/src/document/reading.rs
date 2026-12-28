@@ -2,6 +2,7 @@
 //! another. Pure functions of its Markdown.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use markdown::ParseOptions;
 use markdown::mdast::Node;
@@ -87,6 +88,24 @@ fn plain_of(text: &str, options: &ParseOptions) -> String {
         walk(&root, &mut said);
     }
     said.trim().to_owned()
+}
+
+/// Where the passages `quoted` are among `said`, all by their words: the first of them that holds
+/// its words (a part of a passage may have been selected), with the most of the others after it.
+pub fn quoted_at(said: &[&str], quoted: &[&str]) -> Option<Range<usize>> {
+    let quoted: Vec<&str> = (quoted.iter().map(|words| words.trim()))
+        .filter(|words| !words.is_empty())
+        .collect();
+    let first = quoted.first()?;
+    let follows = |at: usize| {
+        let there = said[at..].iter().zip(&quoted);
+        there.take_while(|(words, quoted)| words.contains(*quoted))
+    };
+    let starts = (0..said.len()).filter(|at| said[*at].contains(first));
+    let whole = |at: usize| said[at].trim() == *first;
+    let best =
+        starts.max_by_key(|at| (follows(*at).count(), whole(*at), std::cmp::Reverse(*at)))?;
+    Some(best..best + follows(best).count())
 }
 
 /// What a document is about, in one line: its first paragraph; none for one that has none.

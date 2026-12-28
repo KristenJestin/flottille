@@ -61,6 +61,12 @@ const FROM_DOCUMENT: &str = "From the document «";
 const VERSION: &str = "», version ";
 const CORRECTED: &str = ", which I corrected since";
 
+/// What is said when the document a passage was quoted from is gone, and when the passage is no
+/// longer there as it was quoted.
+pub const DOCUMENT_GONE: &str = "That document is no longer here";
+pub const PASSAGE_CHANGED: &str = "That passage changed since";
+pub const PASSAGE_CHANGED_SAYS: &str = "The document says something else there now.";
+
 /// The document a passage was quoted from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FromDocument {

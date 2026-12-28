@@ -6,6 +6,7 @@ pub mod attached;
 mod catalogue;
 pub mod condition;
 pub mod document;
+pub mod document_send;
 pub mod hidden;
 pub mod last_copy;
 pub mod limit_bar;

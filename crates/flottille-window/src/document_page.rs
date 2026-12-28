@@ -728,8 +728,7 @@ impl DocumentPage {
                 self.go_to(at, cx);
             }
             None => toast(
-                Toast::notice("That passage changed since")
-                    .detail("The document says something else there now."),
+                Toast::notice(quote::PASSAGE_CHANGED).detail(quote::PASSAGE_CHANGED_SAYS),
                 cx,
             ),
         }

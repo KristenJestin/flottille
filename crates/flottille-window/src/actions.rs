@@ -2323,10 +2323,9 @@ impl Actions {
                 let answer = connected(&connect).and_then(|mut conn| {
                     match conn.ask_within_coded(method, params, bounds.quick) {
                         Ok(Ok(answer)) => Ok(answer),
-                        Ok(Err(refused)) if refused.code == "unknown-method" => Err(
-                            "that machine runs an older Flottille: update it to send from it"
-                                .to_owned(),
-                        ),
+                        Ok(Err(refused)) if refused.code == "unknown-method" => {
+                            Err(flottille_protocol::document_send::OLDER.to_owned())
+                        }
                         Ok(Err(refused)) => match Told::of(refused.code, refused.message) {
                             Told::Refused { why, .. } => Err(why),
                             Told::Unknown(why) => Ok(json!({"unknown": why})),

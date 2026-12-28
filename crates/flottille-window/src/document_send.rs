@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use flottille_protocol::document_send as words;
 use gpui_design_system::fuzzy;
 use gpui_design_system::{
     Button, EmptyLine, Field, Icon, Item, ListRow, Listing, Modal, Skeleton, Toast, Type as _,
@@ -42,10 +43,6 @@ pub const POST: &str = "document-send-post";
 pub const LOOK: &str = "document-send-look";
 pub const SAVE: &str = "document-send-save";
 
-const WHERE: &str = "Send to a ticket or a pull request";
-/// The most rows of a group, with nothing typed and with something.
-const LISTED: usize = 8;
-const FOUND: usize = 20;
 /// How tall the text is at most: it scrolls inside.
 const TALL: gpui_kit::Pixels = px(320.);
 
@@ -119,14 +116,6 @@ struct Draft {
 }
 
 impl Draft {
-    /// `the pull request #12`.
-    fn named(&self) -> String {
-        match self.kind.as_str() {
-            "pull" => format!("the pull request {}", self.label),
-            _ => format!("the ticket {}", self.label),
-        }
-    }
-
     fn params(&self, text: &str, post: bool) -> Value {
         let repository = (self.kind == "pull").then_some(&self.repository);
         json!({"project": self.at.project, "kind": self.kind, "id": self.key,
@@ -175,7 +164,7 @@ pub struct DocumentSend {
 
 impl DocumentSend {
     pub fn new(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| styled_input("A number or a few words", window, cx));
+        let field = cx.new(|cx| styled_input(words::TYPED, window, cx));
         let typed = cx.subscribe_in(
             &field,
             window,
@@ -298,7 +287,11 @@ impl DocumentSend {
     /// the last changed first, and the best match once something is typed.
     fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.query.trim().to_owned();
-        let most = if query.is_empty() { LISTED } else { FOUND };
+        let most = if query.is_empty() {
+            words::LISTED
+        } else {
+            words::FOUND
+        };
         let mut entries = Vec::new();
         if self.at.is_none() {
             let mut found: Vec<(u32, Entry)> = (self.projects.iter())
@@ -310,12 +303,12 @@ impl DocumentSend {
                 .collect();
             found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
             if !found.is_empty() {
-                entries.push(Entry::Heading("Projects"));
+                entries.push(Entry::Heading(words::PROJECTS));
             }
             entries.extend(found.into_iter().map(|(_, entry)| entry));
         }
         let rows = self.items.as_ref().and_then(|read| read.as_ref().ok());
-        for (kind, heading) in [("ticket", "Tickets"), ("pull", "Pull requests")] {
+        for (kind, heading) in [("ticket", words::TICKETS), ("pull", words::PULLS)] {
             let mut found: Vec<((bool, bool, u32), Entry)> = rows
                 .into_iter()
                 .flatten()
@@ -425,7 +418,7 @@ impl DocumentSend {
         };
         draft.problem = None;
         let (machine, params) = (draft.at.machine.clone(), draft.params(&exact.text, true));
-        let of = format!("{}, version {}", quoted_title(&about.title), about.version);
+        let of = words::of(&quoted_title(&about.title), about.version);
         let then = Then::Posted(self.confirming.ask((draft.label.clone(), of)));
         self.ask(machine, "items.comment", params, then, window, cx);
         cx.notify();
@@ -491,16 +484,10 @@ impl DocumentSend {
                 let shown = self.confirming.answered(&asked, sent);
                 let failed = match (unknown, answer) {
                     (None, Ok(_)) => {
-                        toast(Toast::success(format!("Sent to {label}")).detail(of), cx);
+                        toast(Toast::success(words::sent(&label)).detail(of), cx);
                         return cx.notify();
                     }
-                    (Some(_), _) => (
-                        true,
-                        format!(
-                            "It may have been sent: its answer was lost. Look at {label} before \
-                             you send it again."
-                        ),
-                    ),
+                    (Some(_), _) => (true, words::lost(&label)),
                     (None, Err(why)) => (false, crate::documents::capital(&why)),
                 };
                 let (unknown, why) = failed;
@@ -512,7 +499,7 @@ impl DocumentSend {
                     None => {
                         let title = match unknown {
                             true => format!("Look at {label}"),
-                            false => format!("Not sent to {label}"),
+                            false => words::not_sent(&label),
                         };
                         toast(Toast::failure(title).detail(why), cx);
                     }
@@ -605,20 +592,11 @@ impl DocumentSend {
             _ => None,
         };
         let nothing = self.entries.is_empty() && !reading && refused.is_none();
-        let nothing_said = match (&self.at, self.query.trim().is_empty()) {
-            (_, false) => "Nothing matches what is typed.".to_owned(),
-            (None, true) => "No project has a ticket or a pull request to send it to.".to_owned(),
-            (Some(at), true) => {
-                format!("No ticket nor pull request of {} was read yet.", at.title)
-            }
-        };
+        let project = self.at.as_ref().map(|at| at.title.as_str());
+        let nothing_said = words::nothing(project, !self.query.trim().is_empty());
         let (closed, keyed) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let label = match (&self.at, self.projects.len()) {
-            (Some(at), 2..) => format!("{WHERE} of {}", at.title),
-            (None, 2..) => format!("{WHERE}: which project?"),
-            _ => WHERE.to_owned(),
-        };
-        crate::dialogs::modal(PICK, WHERE, self.picking.is_open(), cx)
+        let label = words::asked(project, self.projects.len() > 1);
+        crate::dialogs::modal(PICK, words::WHERE, self.picking.is_open(), cx)
             .search()
             .on_close(move |_, cx| {
                 closed.update(cx, |this, cx| this.close(cx)).ok();
@@ -682,14 +660,11 @@ impl DocumentSend {
         let draft = self.draft.as_ref();
         let waiting = self.confirming.is_waiting();
         let question = draft.map_or(String::new(), |draft| {
-            format!("Comment on {}?", draft.named())
+            words::question(&draft.kind, &draft.label)
         });
-        let sentence = draft.zip(self.about.as_ref()).map(|(draft, about)| {
-            format!(
-                "{}, version {}. Everyone who reads {} will see it.",
-                about.title, about.version, draft.label
-            )
-        });
+        let sentence = draft
+            .zip(self.about.as_ref())
+            .map(|(draft, about)| words::sentence(&about.title, about.version, &draft.label));
         let exact = draft.and_then(|draft| draft.exact.as_ref());
         let lines = exact.map(|exact| {
             div()
@@ -713,8 +688,9 @@ impl DocumentSend {
         let long = exact.is_some_and(|exact| exact.long);
         let problem = draft.and_then(|draft| draft.problem.clone());
         let problem = problem.map(|why| match long {
-            true => SharedString::from(format!(
-                "{why} Save it as Markdown to attach it there, or copy the part that matters."
+            true => SharedString::from(words::too_long(
+                &why,
+                "Save it as Markdown to attach it there",
             )),
             false => why,
         });
@@ -724,7 +700,7 @@ impl DocumentSend {
         let ready = exact.is_some_and(|exact| !exact.held) && !waiting;
         let action = match (unknown, long) {
             (true, _) => linked.then(|| {
-                Button::primary(LOOK, format!("Open {label}"))
+                Button::primary(LOOK, words::open(label))
                     .on_click(cx.listener(|this, _, _, cx| this.look(cx)))
             }),
             (false, true) => Some(Button::primary(SAVE, "Save as Markdown…").on_click(
@@ -738,11 +714,7 @@ impl DocumentSend {
             )),
             (false, false) => {
                 let sending = waiting && exact.is_some();
-                let label = if sending {
-                    "Sending…"
-                } else {
-                    "Send the comment"
-                };
+                let label = if sending { words::SENDING } else { words::SEND };
                 Some(
                     Button::primary(POST, label)
                         .disabled(!ready)
