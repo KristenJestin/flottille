@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneOffset
+import org.flottille.core.Blocked
 import org.flottille.core.Bot
 import org.flottille.core.Child
 import org.flottille.core.Conversation
@@ -116,6 +117,31 @@ class BotRailTest {
         rule.onNodeWithText("Read the open pull requests", useUnmergedTree = true).assertIsDisplayed()
         // An agent that ended has left the list.
         rule.onNodeWithTag("rail-agent:c2").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_task_that_waits_for_someone_says_whom_and_not_in_progress() {
+        val waits = Task(
+            8, "Draw the logo", "in_progress", "Waits for Maya · review of #12", open = true,
+            waitsFor = Blocked(listOf("Maya"), "review of #12", now),
+        )
+        // The user comes first when it waits for them too.
+        val both = Task(
+            9, "Pick the font", "waiting_for_you", "Waiting for you", open = true,
+            waitsFor = Blocked(listOf("Noor"), "an answer", now),
+        )
+        start(phone(page(listOf(login, waits, export, both)).copy(entries = listOf(Entry(5, "task", "Draw the logo", task = 8)))))
+        rule.onNodeWithTag("task-card-waits:8", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("task-card-state:8", useUnmergedTree = true).assertDoesNotExist()
+
+        tap("open-rail")
+        rule.onNodeWithTag("task-waits:8", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("task-person:8", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("task-state:8", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("task-waits:9", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("task-state:9", useUnmergedTree = true).assertTextContains("Waiting for you")
+        val tops = listOf(9, 3, 8, 6).map { rule.onNodeWithTag("task:$it").getBoundsInRoot().top }
+        assertEquals(tops.sorted(), tops)
     }
 
     @Test

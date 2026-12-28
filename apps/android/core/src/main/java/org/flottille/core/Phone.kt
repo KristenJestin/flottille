@@ -36,7 +36,7 @@ data class SessionRow(
 )
 
 /**
- * Whom a session blocked by someone else waits on ([by], the names the forge gives them), what for
+ * Whom a session blocked by someone else, or a bot's task, waits on ([by], the names the forge gives them), what for
  * ([why], `review of #12`) and [since] when (milliseconds since the epoch).
  */
 data class Blocked(val by: List<String>, val why: String, val since: Long)
@@ -173,6 +173,8 @@ data class Task(
     val stuckDays: Long? = null,
     /** The file kept of a [proof] that is no link, opened as a path of a message is. */
     val proofFile: FileLink? = null,
+    /** Whom it waits for, other than the user, [said] then unless it waits for the user too. */
+    val waitsFor: Blocked? = null,
 )
 
 /**

@@ -189,7 +189,7 @@ pub struct SessionView {
     pub pinned: bool,
 }
 
-/// Whom a session blocked by someone else waits on, what for and since when.
+/// Whom a session blocked by someone else, or a bot's task, waits on, what for and since when.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct BlockedView {
     /// The people, by the names the forge or the tracker gives them.
@@ -261,7 +261,8 @@ pub struct TaskView {
     pub title: String,
     /// `to_do`, `in_progress`, `waiting_for_you`, `done` or `dropped`.
     pub state: String,
-    /// The state as the window says it (`In progress`).
+    /// The state as the window says it (`In progress`), or whom it waits for in its place (`Waits
+    /// for Maya · review of #12`), unless it waits for the user, who comes first.
     pub said: String,
     /// Not done nor dropped: in the bot's rail.
     pub open: bool,
@@ -283,6 +284,9 @@ pub struct TaskView {
     /// How many days it had not moved when its bot was last woken for it, while it still has
     /// not: its line in the rail says `Stuck 4 days`. `None` once it moved.
     pub stuck_days: Option<u64>,
+    /// Whom it waits for, other than the user (#2614); none from a daemon of before.
+    #[uniffi(default = None)]
+    pub waits_for: Option<BlockedView>,
 }
 
 /// A session attached to a task, as its machine last said it: its page opens on [`machine`].
@@ -2467,10 +2471,14 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
             }
         })
         .collect();
+    let waits_for = blocked_view(&task["waits_for"]);
     TaskView {
         id: task["id"].as_u64().unwrap_or_default(),
         title: text(&task["title"]),
-        said: words::task_state_said(&state).to_owned(),
+        said: match &waits_for {
+            Some(wait) if state != "waiting_for_you" => words::task_waits_said(&wait.by, &wait.why),
+            _ => words::task_state_said(&state).to_owned(),
+        },
         open: !matches!(state.as_str(), "done" | "dropped"),
         state,
         line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
@@ -2496,6 +2504,7 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         }),
         reason: text(&task["reason"]),
         stuck_days: task["stuck_days"].as_u64(),
+        waits_for,
     }
 }
 
@@ -5144,6 +5153,29 @@ mod tests {
             (line.kind.as_str(), line.task, line.text.as_str()),
             ("dropped", 2, "Dropped \"Add the export\": a duplicate")
         );
+    }
+
+    #[test]
+    fn a_task_that_waits_for_someone_says_whom_and_not_in_progress() {
+        let mut waits = task(1, "Ship the export", "in_progress", serde_json::json!([]));
+        waits["waits_for"] =
+            serde_json::json!({"by": ["Maya", "Noor"], "why": "review of #12", "since": 7});
+        let view = task_view("server", &waits);
+        assert_eq!(view.said, "Waits for Maya and Noor · review of #12");
+        assert_eq!(view.state, "in_progress");
+        let wait = view.waits_for.unwrap();
+        assert_eq!((wait.by.len(), wait.since), (2, 7));
+
+        // The user comes first when it waits for them too.
+        waits["state"] = "waiting_for_you".into();
+        let view = task_view("server", &waits);
+        assert_eq!(view.said, "Waiting for you");
+        assert!(view.waits_for.is_some());
+
+        // A daemon of before says nothing of it.
+        let before = task(2, "Fix the login", "in_progress", serde_json::json!([]));
+        let view = task_view("server", &before);
+        assert_eq!((view.said.as_str(), view.waits_for), ("In progress", None));
     }
 
     #[test]

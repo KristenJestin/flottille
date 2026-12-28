@@ -2293,7 +2293,7 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   (`agent.show`, `agent.tree`) and its tasks (`bot.tasks`), which `bot_task.changed` keeps: the
   conversation carries `bot`, `tasks` (the open ones the oldest first, then the history; each
   with its state said, its sessions and what each line says, `Sessions · 2 launched · 2 running`,
-  and `stuck_days` while it has not moved)
+  `stuck_days` while it has not moved, and `waits_for`, whom it waits for, which `said` says then)
   and `tasks_read`; its entries gain `task` (`bot.task_card`, drawn from the task as it is now) and
   `dropped` (`bot.task_dropped`'s line), what it told (`agent.told`, an `agent` entry of its own)
   and `work` (#2087): whether the entry is the bot's work, by the window's own rule
