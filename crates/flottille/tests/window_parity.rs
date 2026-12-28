@@ -214,6 +214,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("bot send", Window(&["bot.send"])),
     ("bot set", Window(&["bot.set"])),
     ("bot remove", Window(&["bot.remove"])),
+    // The section Tasks of its page's rail.
+    ("bot tasks", Window(&["bot.tasks"])),
     // The section Listens to of its page's rail, and the buttons of each row there.
     ("bot listens", Window(&["bot.listens"])),
     ("bot listen pause", Window(&["bot.listen_pause"])),
