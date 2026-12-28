@@ -341,6 +341,12 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
         );
         assert!(!added.error, "{}", added.text);
     }
+    // What is to do is unfolded.
+    user.call(
+        "window.set",
+        json!({"key": format!("rail-section:{bot}:tasks-to-do"), "value": true}),
+    )
+    .unwrap();
     // The first holds a ticket and a pull request, a row each on its card.
     let linked = mcp.call(
         "bot_task",

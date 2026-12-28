@@ -72,6 +72,12 @@ fn bot(user: &User) -> (String, Mcp) {
     eventually("the bot's answer", || {
         user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
     });
+    // What is to do is folded at first (#2622): unfolded here, as a user keeps it.
+    user.call(
+        "window.set",
+        json!({"key": format!("rail-section:{id}:tasks-to-do"), "value": true}),
+    )
+    .unwrap();
     (id, Mcp::initialize(&url, &authorization))
 }
 
@@ -247,13 +253,14 @@ fn a_task_s_line_unfolds_as_it_comes_and_its_state_cross_fades(cx: &mut TestAppC
     update(&mcp, id, json!({"state": "in_progress"}));
 
     until(&shell, cx, "the new state", |cx| {
-        label(cx, task_state_id(id)).as_deref() == Some("In progress")
+        label(cx, task_line_id(id)).as_deref() == Some("Fix the login · In progress")
     });
-    // It fades in from part of the way: drawn halfway between, then whole.
-    let mut fades = vec![gpui_design_system::seen::seen(task_state_fade_id(id))];
+    // Its mark fades in from part of the way: drawn halfway between, then whole.
+    let mark = gpui_kit::ElementId::Name(format!("bot-task-{id}-mark").into());
+    let mut fades = vec![gpui_design_system::seen::seen(mark.clone())];
     for _ in 0..30 {
         step(&shell, cx);
-        fades.push(gpui_design_system::seen::seen(task_state_fade_id(id)));
+        fades.push(gpui_design_system::seen::seen(mark.clone()));
     }
     assert!(
         fades.iter().any(|f| f.is_some_and(|f| 0.0 < f && f < 1.0)),
@@ -658,7 +665,8 @@ fn a_task_that_has_not_moved_says_stuck_n_days_cross_fades_and_says_its_state_wh
         present(cx, task_line_id(id))
     });
     settle(&shell, cx);
-    assert_eq!(label(cx, task_state_id(id)).as_deref(), Some("In progress"));
+    // Its group says that it is in progress.
+    assert!(!present(cx, task_state_id(id)));
 
     user.call("test.advance", json!({"ms": 3 * DAY})).unwrap();
 
@@ -682,9 +690,13 @@ fn a_task_that_has_not_moved_says_stuck_n_days_cross_fades_and_says_its_state_wh
 
     // The bot carries it on: it is in progress again.
     update(&mcp, id, json!({"ticket": "APP-12"}));
-    until(&shell, cx, "its state", |cx| {
-        label(cx, task_state_id(id)).as_deref() == Some("In progress")
+    until(&shell, cx, "no days said", |cx| {
+        !present(cx, task_state_id(id))
     });
+    assert_eq!(
+        label(cx, task_line_id(id)).as_deref(),
+        Some("Add the export · In progress")
+    );
 }
 
 #[gpui_kit::test]
@@ -1108,11 +1120,7 @@ fn a_task_s_card_shows_its_tickets_pull_requests_and_watches(cx: &mut TestAppCon
     assert!(said.contains("#5"), "{said}");
 
     // A pull request given by its link opens it.
-    click(
-        &shell,
-        cx,
-        card_pull_id(id, "https://github.com/acme/api/pull/13"),
-    );
+    click(&shell, cx, card_pull_id(id, "#13"));
     assert_eq!(
         opened.lock().unwrap().as_slice(),
         ["https://github.com/acme/api/pull/13"]

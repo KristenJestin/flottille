@@ -12,7 +12,10 @@ use std::sync::Arc;
 use flottille_core::agent::AgentState;
 use flottille_core::approval;
 use flottille_core::bot::{BotTask, TaskState, TaskWait};
+use flottille_core::declared::ProjectTracker;
+use flottille_core::project::Project;
 use flottille_core::store::now_ms;
+use flottille_protocol::refs::{Ref, Reference};
 use flottille_protocol::words;
 use serde_json::{Value, json};
 
@@ -330,22 +333,41 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         task.title = title;
     }
     if let Some(pull) = mask(asked.pull) {
-        held(&mut task.pulls, pull);
+        hold(daemon, &mut task, false, pull);
     }
     if let Some(ticket) = mask(asked.ticket) {
-        held(&mut task.tickets, ticket);
+        hold(daemon, &mut task, true, ticket);
     }
     if let Some(gone) = line(asked.remove) {
-        let before = task.pulls.len() + task.tickets.len();
-        task.pulls.retain(|pull| !same(pull, &gone));
-        task.tickets.retain(|ticket| !same(ticket, &gone));
-        if task.pulls.len() + task.tickets.len() == before {
+        let reader = Reader::of(daemon, &task, &mut Drawn::default());
+        let (pull, ticket) = (reader.read(&gone, false), reader.read(&gone, true));
+        let named = |held: &Held| match held.ticket {
+            true => held.read.same(&ticket.read),
+            false => held.read.same(&pull.read),
+        };
+        let mut found = reader.all(&task);
+        found.retain(named);
+        if found.is_empty() {
             return Outcome::Refused(format!(
                 "refused: task {} holds no {gone}: its tickets and pull requests are {}",
                 task.id,
                 links_said(&task)
             ));
         }
+        // A number of two repositories names neither.
+        if found.iter().any(|one| {
+            found
+                .iter()
+                .any(|other| one.ticket == other.ticket && !one.read.same(&other.read))
+        }) {
+            return Outcome::Refused(format!(
+                "refused: task {} holds {gone} of several repositories: name it by its address",
+                task.id
+            ));
+        }
+        task.pulls.retain(|pull| !named(&reader.read(pull, false)));
+        task.tickets
+            .retain(|ticket| !named(&reader.read(ticket, true)));
     }
     if let Some(reason) = mask(asked.reason) {
         task.reason = Some(reason);
@@ -370,12 +392,7 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         }
     }
     if task.state.is_open()
-        && let Some(refused) = held_elsewhere(daemon, &task)
-    {
-        return refused;
-    }
-    if task.state.is_open()
-        && let Some(refused) = held_elsewhere(daemon, &task)
+        && let Some(refused) = held_elsewhere(daemon, &task, &was)
     {
         return refused;
     }
@@ -598,15 +615,154 @@ fn let_go(daemon: &Arc<Daemon>, bot: &str, session: &str) {
     }
 }
 
-/// Whether two names of a ticket or a pull request are the same one (`abc-12` is `ABC-12`).
-fn same(one: &str, other: &str) -> bool {
-    one.trim().eq_ignore_ascii_case(other.trim())
+/// A ticket or a pull request a task holds, as its bot gave it and as it reads.
+struct Held {
+    ticket: bool,
+    given: String,
+    read: Reference,
+    /// Its repository is what Flottille knows of its number, not what the bot gave.
+    found: bool,
 }
 
-/// Adds `link` to `links` unless they hold it already.
-fn held(links: &mut Vec<String>, link: String) {
-    if !links.iter().any(|kept| same(kept, &link)) {
-        links.push(link);
+impl Held {
+    /// Whether its bot gave its page.
+    fn addressed(&self) -> bool {
+        self.read.url.as_deref() == Some(self.given.as_str())
+    }
+}
+
+/// What a task's tickets and pull requests are read with: a number alone is of the repository its
+/// session or its project says.
+struct Reader {
+    /// The task's sessions, as `bot.tasks` gives them.
+    sessions: Vec<Value>,
+    /// The projects of its bot's scope.
+    projects: Vec<Project>,
+    /// The project the task is of, by its place in `projects`: its sessions', else the only one.
+    own: Option<usize>,
+}
+
+impl Reader {
+    fn of(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Reader {
+        let sessions = task
+            .sessions
+            .iter()
+            .map(|id| session_of(daemon, id, drawn))
+            .collect();
+        Reader::with(daemon, task, sessions, drawn)
+    }
+
+    fn with(daemon: &Daemon, task: &BotTask, sessions: Vec<Value>, drawn: &mut Drawn) -> Reader {
+        let scope = daemon
+            .read(|store| store.bot(&task.bot))
+            .ok()
+            .flatten()
+            .map(|bot| bot.scope);
+        let covered = |project: &&Project| scope.as_ref().is_some_and(|s| s.covers(&project.name));
+        let projects: Vec<Project> = drawn
+            .projects(daemon)
+            .iter()
+            .filter(covered)
+            .cloned()
+            .collect();
+        let mut named: Vec<&str> = sessions
+            .iter()
+            .filter_map(|session| session["project"].as_str())
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let own = match named[..] {
+            [] => (projects.len() == 1).then_some(0),
+            [name] => projects.iter().position(|project| project.name == name),
+            _ => None,
+        };
+        Reader {
+            sessions,
+            projects,
+            own,
+        }
+    }
+
+    /// The repository a number alone is of in the task's project: its tracker's for a ticket, its
+    /// only one for a pull request.
+    fn repository(&self, ticket: bool) -> Option<String> {
+        let project = &self.projects[self.own?];
+        let repository = match (ticket, &project.tracker, &project.repositories[..]) {
+            (true, Some(ProjectTracker::Github { repository }), all) => {
+                all.iter().find(|one| one.path == *repository)?
+            }
+            (false, _, [one]) => one,
+            _ => return None,
+        };
+        let forge = repository.forge.as_ref()?;
+        Some(format!("{}/{}", forge.host(), forge.repository()))
+    }
+
+    fn read(&self, given: &str, ticket: bool) -> Held {
+        let mut read = Reference::of(given);
+        let bare = read.repository.is_none();
+        if !ticket {
+            read = read.completed(&self.sessions);
+        }
+        if read.repository.is_none() && read.key.starts_with('#') {
+            read.repository = self.repository(ticket);
+        }
+        Held {
+            ticket,
+            given: given.to_owned(),
+            found: bare && read.repository.is_some(),
+            read,
+        }
+    }
+
+    fn all(&self, task: &BotTask) -> Vec<Held> {
+        let tickets = task.tickets.iter().map(|ticket| self.read(ticket, true));
+        let pulls = task.pulls.iter().map(|pull| self.read(pull, false));
+        tickets.chain(pulls).collect()
+    }
+
+    /// Whether the project of `one` has other repositories: its own is then said.
+    fn several(&self, one: &Reference) -> bool {
+        self.projects.iter().any(|project| {
+            project.repositories.len() > 1
+                && project.repositories.iter().any(|repository| {
+                    repository.forge.as_ref().is_some_and(|forge| {
+                        one.is_of(&format!("{}/{}", forge.host(), forge.repository()))
+                    })
+                })
+        })
+    }
+}
+
+/// Whether two tasks hold the same one: a number whose repository nothing says is that of no
+/// address.
+fn one_of_both(one: &Held, other: &Held) -> bool {
+    one.read.same(&other.read)
+        && match (&one.read.repository, &other.read.repository) {
+            (Some(_), None) => one.found,
+            (None, Some(_)) => other.found,
+            _ => true,
+        }
+}
+
+/// Adds `link` to the task's tickets or pull requests unless they hold it already, under whatever
+/// name; its address is kept rather than its number, for the click.
+fn hold(daemon: &Daemon, task: &mut BotTask, ticket: bool, link: String) {
+    let reader = Reader::of(daemon, task, &mut Drawn::default());
+    let new = reader.read(&link, ticket);
+    let links = match ticket {
+        true => &mut task.tickets,
+        false => &mut task.pulls,
+    };
+    let known = links
+        .iter()
+        .position(|kept| reader.read(kept, ticket).read.same(&new.read));
+    match known {
+        Some(at) if new.addressed() && !reader.read(&links[at], ticket).addressed() => {
+            links[at] = link;
+        }
+        Some(_) => {}
+        None => links.push(link),
     }
 }
 
@@ -625,25 +781,41 @@ fn links_said(task: &BotTask) -> String {
 }
 
 /// A ticket or a pull request is in at most one open task of its bot (#2126): the refusal that
-/// names the task holding one of the task's, if any.
-fn held_elsewhere(daemon: &Daemon, task: &BotTask) -> Option<Outcome> {
+/// names the task holding one the task takes, if any. What it held already (`was`) stays: two tasks
+/// could each hold one under another name before both names were one (#2622).
+fn held_elsewhere(daemon: &Daemon, task: &BotTask, was: &BotTask) -> Option<Outcome> {
+    if task.tickets.is_empty() && task.pulls.is_empty() {
+        return None;
+    }
+    let drawn = &mut Drawn::default();
+    let reader = Reader::of(daemon, task, drawn);
+    let mut taken = reader.all(task);
+    if was.state.is_open() {
+        let had = reader.all(was);
+        taken.retain(|one| !had.iter().any(|kept| one.read.same(&kept.read)));
+    }
+    if taken.is_empty() {
+        return None;
+    }
     let others = match daemon.read(|store| store.bot_tasks(&task.bot)) {
         Ok(tasks) => tasks,
         Err(error) => return Some(Outcome::Failed(error.to_string())),
     };
-    task.tickets.iter().chain(&task.pulls).find_map(|link| {
-        let other = others.iter().find(|other| {
-            other.id != task.id
-                && other.state.is_open()
-                && other
-                    .tickets
-                    .iter()
-                    .chain(&other.pulls)
-                    .any(|kept| same(kept, link))
-        })?;
+    let others: Vec<(String, Vec<Held>)> = others
+        .into_iter()
+        .filter(|other| other.id != task.id && other.state.is_open())
+        .map(|other| {
+            let held = Reader::of(daemon, &other, drawn).all(&other);
+            (other.title, held)
+        })
+        .collect();
+    taken.iter().find_map(|link| {
+        let (title, _) = others
+            .iter()
+            .find(|(_, held)| held.iter().any(|kept| one_of_both(kept, link)))?;
         Some(Outcome::Refused(format!(
-            "refused: {link} is in \"{}\": add to it",
-            other.title
+            "refused: {} is in \"{title}\": add to it",
+            link.given
         )))
     })
 }
@@ -1039,6 +1211,8 @@ struct Drawn {
     elsewhere: Option<Vec<crate::across::Away>>,
     /// The roots of the trees a request held for the user waits in.
     held: Option<std::collections::HashSet<String>>,
+    /// The projects of this machine.
+    projects: Option<Vec<Project>>,
 }
 
 impl Drawn {
@@ -1056,6 +1230,11 @@ impl Drawn {
                 .map(|request| crate::tree::root_of(daemon, &request.agent))
                 .collect()
         })
+    }
+
+    fn projects(&mut self, daemon: &Daemon) -> &[Project] {
+        self.projects
+            .get_or_insert_with(|| crate::projects::usable(daemon).unwrap_or_default())
     }
 }
 
@@ -1138,6 +1317,19 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         .iter()
         .map(|id| session_of(daemon, id, drawn))
         .collect();
+    let refs: Vec<Value> = match task.tickets.is_empty() && task.pulls.is_empty() {
+        true => Vec::new(),
+        false => {
+            let reader = Reader::with(daemon, task, sessions.clone(), drawn);
+            let held = reader.all(task).into_iter();
+            Ref::gathered(held.map(|one| (one.ticket, one.read)), |one| {
+                reader.several(one)
+            })
+            .iter()
+            .map(Ref::to_json)
+            .collect()
+        }
+    };
     json!({
         "id": task.id,
         "bot": task.bot,
@@ -1146,6 +1338,8 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         "sessions": sessions,
         "pulls": task.pulls,
         "tickets": task.tickets,
+        // The same ready to be shown, each once.
+        "refs": refs,
         "watches": watches(daemon, &task.bot, task.id)
             .iter()
             .map(|watch| {

@@ -1854,8 +1854,8 @@ which holds the tasks done and dropped too.
 ```
 $ flottille bot tasks Ada
 4  Pick the colours: Waiting for you
-7  Fix the login (ABC-12): In progress
 3  Ship the export (#12): Waits for Maya · review of #12, since 2026-12-26T14:05:00Z
+7  Fix the login (ABC-12): In progress
 ```
 
 ### `flottille bot listens [<bot>]`

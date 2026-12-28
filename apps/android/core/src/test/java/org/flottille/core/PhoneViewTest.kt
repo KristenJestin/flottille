@@ -316,6 +316,7 @@ class PhoneViewTest {
                             org.flottille.core.ffi.TaskSessionView(machine = "server", agent = "s1", title = "Export", state = "working", facts = "working"),
                         ),
                         line = "Sessions · 1 launched · 1 running", tickets = listOf("ABC-12"), pulls = listOf("#7"),
+                        pages = mapOf("#7" to "https://github.com/acme/app/pull/7"),
                         watches = listOf("ticket ABC-12 of api"), proof = "logo.svg", reason = "",
                         stuckDays = 4uL,
                         proofFile = org.flottille.core.ffi.FileLink(src = "logo.svg", shown = 12uL, name = "logo.svg", folder = false, program = false, refused = "", machine = ""),
@@ -352,6 +353,7 @@ class PhoneViewTest {
                 tickets = listOf("ABC-12"), pulls = listOf("#7"), watches = listOf("ticket ABC-12 of api"),
                 proof = "logo.svg", stuckDays = 4, proofFile = FileLink("logo.svg", 12, "logo.svg", false),
                 waitsFor = Blocked(listOf("Maya"), "review of #12", 1_700L),
+                pages = mapOf("#7" to "https://github.com/acme/app/pull/7"),
             ),
             page.tasks.single(),
         )

@@ -16,6 +16,7 @@ use flottille_protocol::memory_given;
 use flottille_protocol::pictures::{self, by_section};
 use flottille_protocol::prompt::{is_replay, same_message, sections};
 use flottille_protocol::quote;
+use flottille_protocol::refs::Ref;
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::words::{self, THE_CONVERSATION, announced_by, woken_by};
@@ -269,9 +270,11 @@ pub struct TaskView {
     pub sessions: Vec<TaskSessionView>,
     /// The card's count of its sessions: `Sessions · 2 launched · 2 running`.
     pub line: String,
-    /// Its tickets and its pull requests, as the bot gave them (#2126).
+    /// Its tickets and its pull requests, ready to be shown (`ABC-12`, `#12`; #2126, #2622).
     pub tickets: Vec<String>,
     pub pulls: Vec<String>,
+    /// The page of each of them that is known, by its words.
+    pub pages: HashMap<String, String>,
     /// What it watches, each as the daemon names it (`ticket #5 of api`).
     pub watches: Vec<String>,
     /// What proves it done, a link or the name of what `proof_file` opens; empty until it is given.
@@ -2489,6 +2492,11 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         })
         .collect();
     let waits_for = blocked_view(&task["waits_for"]);
+    let refs = Ref::of_task(task);
+    let said = |ticket: bool| -> Vec<String> {
+        let those = refs.iter().filter(|one| one.ticket == ticket);
+        those.map(|one| one.said.clone()).collect()
+    };
     TaskView {
         id: task["id"].as_u64().unwrap_or_default(),
         title: text(&task["title"]),
@@ -2500,8 +2508,12 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         state,
         line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
         sessions,
-        tickets: texts(&task["tickets"]),
-        pulls: texts(&task["pulls"]),
+        tickets: said(true),
+        pulls: said(false),
+        pages: refs
+            .iter()
+            .filter_map(|one| Some((one.said.clone(), one.url.clone()?)))
+            .collect(),
         watches: task["watches"]
             .as_array()
             .into_iter()
@@ -3164,17 +3176,6 @@ fn now_millis() -> u64 {
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
-}
-
-/// The texts of an array, the empty ones left out.
-fn texts(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(text)
-        .filter(|text| !text.is_empty())
-        .collect()
 }
 
 /// What a launch on another machine is doing, in the words of the window's rail (`running`,
@@ -4934,6 +4935,22 @@ mod tests {
         assert_eq!(view.tickets, ["ABC-12"]);
         assert_eq!(view.pulls, ["#7", "#9"]);
         assert_eq!(view.watches, ["ticket ABC-12 of api"]);
+        assert!(view.pages.is_empty());
+    }
+
+    #[test]
+    fn a_task_s_pull_request_reads_as_its_number_whatever_was_given() {
+        // As the daemon says it, then as one of before does: what the bot gave alone.
+        let page = "https://github.com/acme/app/pull/12";
+        let said = serde_json::json!({"id": 3, "title": "Ship", "pulls": [page, "#12"],
+            "refs": [{"kind": "pull", "said": "app #12", "key": "#12", "url": page}]});
+        let mut before = said.clone();
+        before.as_object_mut().unwrap().remove("refs");
+        for (task, short) in [(said, "app #12"), (before, "#12")] {
+            let view = task_view("server", &task);
+            assert_eq!(view.pulls, [short]);
+            assert_eq!(view.pages.get(short).map(String::as_str), Some(page));
+        }
     }
 
     #[test]

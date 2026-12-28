@@ -457,7 +457,14 @@ task, but a note, a memory or a routine.
 - **Few tasks, one per subject the user would name** (#2126): a task holds one or more tickets and
   pull requests (`bot_task` `pull` and `ticket` add one, `remove` takes one off), and its watches.
   **A ticket or a pull request is in one open task at most**: adding it to a second is refused,
-  naming the task that has it (`refused: ABC-12 is in "Admin dashboards": add to it`). The bot's
+  naming the task that has it (`refused: ABC-12 is in "Admin dashboards": add to it`).
+  **The address, the number and the key of one are one** (#2622), in a task and between two: a
+  number alone is of the repository its session's pull request says, else of the only repository of
+  the task's project (its tracker's for a ticket); when nothing says it, two tasks may hold it, once
+  by its number and once by its address. Two tasks that held one under two names before keep it;
+  only the next one is refused. **Every client says it short**, whatever the bot gave: `#12`,
+  `ABC-12`, or `api #12` when its project has several repositories (or the task holds the same number of
+  another one), its address for the click (`refs`, `bot.tasks`). What the bot gave is kept as it gave it. The bot's
   instructions say it: reuse the task of a subject before creating one.
 - **A bot's watch belongs to a task**: its `forge` or `tickets` `subscribe` names `task`, one of its
   open tasks; without one it is refused (`refused: a watch of yours belongs to a task: name it, or
@@ -1434,16 +1441,18 @@ what waits for it waits there; it comes back by itself with its machine.
   that needs the user, or on the line of a request in the conversation, brings the card in sight: a
   closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The
   sections:
-  - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
-    progress, what waits for someone else, what is to do (the oldest first among equals): its line
-    says its state's mark (the
+  - **Tasks**: the open tasks in four groups (#2622), each a heading with its count that a click
+    folds, the oldest first in each: **Waiting for you**, **Waiting for someone**, **In progress**,
+    **To do**. A group with nothing is not there. To do is folded at first; what the user folds or
+    unfolds is kept for the bot as a section is (`rail-section:<bot>:tasks-waiting-for-you`,
+    `tasks-waiting-for-someone`, `tasks-in-progress`, `tasks-to-do`). A task's line says its state's mark (the
     spinner while it is in progress, the pulsing dot while it waits for the user, a person's
     silhouette while it waits for someone else, a filled dot when it does not move, a hollow one to
-    do), its title, its tickets and pull requests (`ABC-12,
-    #409`) and its state in the prototype's small tinted pill, uppercase (`WAITING FOR YOU`, `STUCK 3
-    DAYS`, `IN PROGRESS` in blue, `TO DO`), or, on a line of its own in its place, whom it waits for
-    (`Waits for Maya · review of #12`, what for cut in the rail's width, since when in a tooltip), a
-    chevron; every mark in one box, so that every title
+    do), its title, whole, on as many lines as it takes, without the key of a ticket it holds at its
+    head (`SHOP-12 – `), how long ago it changed (`3h`), and a chevron. Under the title, on one line
+    that wraps when it must: whom it waits for (`Maya · review of #12`, what for cut in the rail's width,
+    since when in a tooltip), `Stuck 3 days`, its tickets and pull requests (`ABC-12, #409`). Its
+    state is its group's to say. Every mark is in one box, so that every title
     starts on one line. A ticket or a pull request is a link: its page when
     known, else its detail in its project's lists, whatever their filters and search hide (a
     colleague's merged pull request); one not read yet opens once its list is, unless the user
@@ -1476,7 +1485,8 @@ what waits for it waits there; it comes back by itself with its machine.
     says that it hears no program itself. Of a bot of another machine, the same, done there.
 
   A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
-  fold and unfold under it, its order slides, a task done folds away.
+  fold and unfold under it, it slides to its group as its state changes, a
+  group folds, unfolds, comes and goes with its tasks, a task done folds away.
 - **Its tasks' cards**: the task's card in the
   conversation says its title (wrapped on words at the card's width), its state, or under the title,
   with the person's silhouette, whom it waits for,
@@ -1491,7 +1501,7 @@ what waits for it waits there; it comes back by itself with its machine.
   watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
   leaves, its proof or its reason; it updates in place; until the task is read, its state and its
   count are skeletons. The card's changed lines cross-fade. While its task is open its header says
-  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks unfold and
+  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks and the task's group unfold and
   scroll to the task, which unfolds and rings its line. A task done or dropped is no longer in
   the rail: a click on its card opens its last session.
 - **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:
