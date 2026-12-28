@@ -68,6 +68,39 @@ internal fun SemanticsNodeInteractionsProvider.assertToast(words: String, palett
     assertEquals("the fill of “$words”", if (failed) palette.failBg else palette.card, fill)
 }
 
+/** Has a screen reader on, before the app starts. */
+internal fun readerOn() {
+    val reader = shadowOf(RuntimeEnvironment.getApplication().getSystemService(AccessibilityManager::class.java))
+    reader.setEnabled(true)
+    reader.setEnabledAccessibilityServiceList(listOf(AccessibilityServiceInfo()))
+}
+
+/**
+ * The words the app, whose view this is, asks a screen reader to say from now on, in order: those that
+ * are [ours], as another element may change its description too. Compose finds what is in sight with a
+ * real `Region`: `GraphicsMode.NATIVE`, or nothing is said.
+ */
+internal fun View.heard(ours: (String) -> Boolean): List<String> {
+    val said = mutableListOf<String>()
+    (parent as View).accessibilityDelegate = object : View.AccessibilityDelegate() {
+        override fun onRequestSendAccessibilityEvent(host: ViewGroup, child: View, event: AccessibilityEvent): Boolean {
+            if (event.contentChangeTypes == AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION) {
+                event.contentDescription?.toString()?.let { if (ours(it)) said += it }
+            }
+            return super.onRequestSendAccessibilityEvent(host, child, event)
+        }
+    }
+    return said
+}
+
+/** What a screen reader is to say now, and how: by the app's one region, there before any words. */
+internal fun SemanticsNodeInteractionsProvider.assertSaid(words: String?, mode: LiveRegionMode) {
+    val region = onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).fetchSemanticsNode()
+    assertEquals(words, region.config.getOrNull(SemanticsProperties.ContentDescription)?.single())
+    assertEquals("how “$words” is said", mode, region.config[SemanticsProperties.LiveRegion])
+    assertTrue("it has a size", region.size.width > 0 && region.size.height > 0)
+}
+
 /**
  * The phone's toasts: a failure alone is red, in both themes (#2570), and none covers a control nor
  * says what a control in sight says (#2576); a screen reader says each as it comes (#2594). What each
@@ -344,34 +377,14 @@ class ToastTest {
         assertEquals(resting, down.last(), 1f)
     }
 
-    /**
-     * Has a screen reader on, and returns the words the app then asks it to say of a toast, in order.
-     * Compose finds what is in sight with a real `Region`: `GraphicsMode.NATIVE`, or nothing is said.
-     */
+    /** [start] with a screen reader on, and what the app has it say of a toast. */
     private fun listening(at: SessionKey?): Pair<FakePhone, List<String>> {
-        val reader = RuntimeEnvironment.getApplication().getSystemService(AccessibilityManager::class.java)
-        shadowOf(reader).setEnabled(true)
-        shadowOf(reader).setEnabledAccessibilityServiceList(listOf(AccessibilityServiceInfo()))
+        readerOn()
         val phone = start(at)
-        val said = mutableListOf<String>()
-        (view.parent as View).accessibilityDelegate = object : View.AccessibilityDelegate() {
-            override fun onRequestSendAccessibilityEvent(host: ViewGroup, child: View, event: AccessibilityEvent): Boolean {
-                if (event.contentChangeTypes == AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION) {
-                    event.contentDescription?.toString()?.let { if (it in listOf(refusal, unshown, "Bot saved")) said += it }
-                }
-                return super.onRequestSendAccessibilityEvent(host, child, event)
-            }
-        }
-        return phone to said
+        return phone to view.heard { it in listOf(refusal, unshown, "Bot saved") }
     }
 
-    /** What the toast has a screen reader say, and how: the region is there before any toast. */
-    private fun assertSaid(words: String?, mode: LiveRegionMode) {
-        val region = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).fetchSemanticsNode()
-        assertEquals(words, region.config.getOrNull(SemanticsProperties.ContentDescription)?.single())
-        assertEquals("how “$words” is said", mode, region.config[SemanticsProperties.LiveRegion])
-        assertTrue("it has a size", region.size.width > 0 && region.size.height > 0)
-    }
+    private fun assertSaid(words: String?, mode: LiveRegionMode) = rule.assertSaid(words, mode)
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)

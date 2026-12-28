@@ -140,6 +140,7 @@ import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.SwitchRow
@@ -384,6 +385,8 @@ fun SessionPage(
     // What the machine refused of an answer stays on its card until it folds.
     val refusedRequests = remember(key) { mutableStateMapOf<Long, Pair<Request, String>>() }
     val refusedAsks = remember(key) { mutableStateMapOf<Long, Pair<Ask, String>>() }
+    refusedRequests.forEach { (number, why) -> androidx.compose.runtime.key("request", number) { Said(why.second) } }
+    refusedAsks.forEach { (asked, why) -> androidx.compose.runtime.key("ask", asked) { Said(why.second) } }
     val folded = remember(key) { mutableStateListOf<String>() }
     val answering = remember(key) { mutableStateListOf<String>() }
 

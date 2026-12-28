@@ -37,6 +37,7 @@ import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.HubCard
@@ -64,6 +65,8 @@ fun JoinScreen(
     onContinue: () -> Unit,
 ) {
     var step by remember { mutableStateOf<Step>(Step.Scan) }
+    // Not in the step that shows it: Back to that one would say it again.
+    Said(said)
     AnimatedContent(
         targetState = step,
         modifier = Modifier.fillMaxWidth(),
@@ -111,6 +114,7 @@ private fun ScanStep(
             problem = refused.why
         }
     }
+    Said(problem)
     Entrance(1) {
         Label(
             "On your hub's host, run flottille-hub pair, then scan the code it shows, or paste it.",
@@ -169,14 +173,15 @@ private fun CardStep(phone: Phone, step: Step.Card, deviceName: String, back: ()
         }
     }
     // Over http, what the phone and the hub say can be read, and changed, on the network.
-    Message(
-        if (step.card.url.trim().startsWith("http://", ignoreCase = true)) {
-            "This hub's link is in clear (http): anyone on the network can read what the phone and the hub say. Join only on a network you trust."
-        } else {
-            null
-        },
-        tag = "clear-warning",
-    )
+    val clear = if (step.card.url.trim().startsWith("http://", ignoreCase = true)) {
+        "This hub's link is in clear (http): anyone on the network can read what the phone and the hub say. Join only on a network you trust."
+    } else {
+        null
+    }
+    // It comes with its page and refuses nothing.
+    Said(clear, atOnce = false)
+    Said(problem)
+    Message(clear, tag = "clear-warning")
     Entrance(2) {
         Field("This device is", name, { name = it }, tag = "device-name")
     }

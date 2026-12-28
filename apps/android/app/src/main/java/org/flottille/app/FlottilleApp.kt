@@ -68,12 +68,16 @@ import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.LocalToastPlace
+import org.flottille.app.ui.LocalVoice
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
+import org.flottille.app.ui.SaidRegion
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.ToastOver
 import org.flottille.app.ui.ToastPlace
 import org.flottille.app.ui.Type
+import org.flottille.app.ui.Voice
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.Picture
@@ -338,6 +342,7 @@ fun FlottilleApp(
             AsideSheet(phone, view.asides, onToast = { toast = Toast(it) }, onDone = { toast = Toast(it, failed = false) })
             // A result, as a toast: it comes in and goes out, and goes by itself.
             ToastOver(toast?.words, failed = toast?.failed != false)
+            SaidRegion()
         }
         // Over the whole window, the system's bars included, where the page keeps clear of them.
         PictureLayer(viewer)
@@ -357,13 +362,14 @@ internal fun covered(open: Boolean): Boolean {
     return open && whole
 }
 
-/** The app's theme, what the screens hold the app's own update with, what a picture opens in, and where its toast stands. */
+/** The app's theme, what the screens hold the app's own update with, what a picture opens in, where its toast stands, and its voice. */
 @Composable
 private fun Themed(updates: UpdateModel?, viewer: PictureViewer, content: @Composable () -> Unit) {
     CompositionLocalProvider(
         LocalUncut provides (updates?.uncut ?: LocalUncut.current),
         LocalPictureViewer provides viewer,
         LocalToastPlace provides remember { ToastPlace() },
+        LocalVoice provides remember { Voice() },
     ) { FlottilleTheme(content = content) }
 }
 
@@ -385,6 +391,8 @@ private fun Main(
     onUpdate: () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val banner = if (sharing) "Pick a session for the picture" else null
+    Said(banner, atOnce = false)
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = Space.Lg, vertical = Space.Sm),
@@ -400,7 +408,7 @@ private fun Main(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Message(
-                if (sharing) "Pick a session for the picture" else null,
+                banner,
                 modifier = Modifier.weight(1f),
                 tag = "share-banner",
                 failed = false,

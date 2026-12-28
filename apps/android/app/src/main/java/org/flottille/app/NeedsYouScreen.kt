@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,7 @@ import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
@@ -114,6 +116,7 @@ fun NeedsYouScreen(
     val uncut = LocalUncut.current
     // What the machine refused as gone stays on its card until it folds.
     val refused = remember { mutableStateMapOf<String, Pair<Waiting, String>>() }
+    refused.forEach { (card, why) -> key(card) { Said(why.second) } }
     val folded = remember { mutableStateListOf<String>() }
     val answering = remember { mutableStateListOf<String>() }
     // A session is named as its page's header names it, as the window's (#1661): never by its key.

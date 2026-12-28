@@ -2255,6 +2255,10 @@ recreated.
   bot's `Show its work`, what it listens to paused or resumed): only its refusal is a toast.
 - **A screen reader says a toast as it comes** (#2594): a failure at once, over what is being said, a
   success after it. It says its words once, and nothing as the toast moves or folds away.
+  **What a card or a form refuses is said the same way** (#2601, `Said`): at once, once, by the app's one
+  region, and by no toast too. A machine that goes while a session is being started, a warning and the
+  banner of a shared picture wait their turn; what moves often (`Working`, how many wait for the user,
+  whom a session waits for, `Offline since`, `Reconnecting to your hub…`) is not said.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.
   That is the app's half: **the machine refuses a viewer's write too** (`Roles`, `read` and
