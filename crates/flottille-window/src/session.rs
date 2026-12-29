@@ -393,14 +393,10 @@ pub fn since_at_offset(ms: u64, now: u64, offset: i64) -> String {
 
 /// How far east of UTC the machine's clock was at `ms`, in seconds.
 pub(crate) fn local_offset(ms: u64) -> i64 {
-    let time = (ms / 1000) as libc::time_t;
-    // SAFETY: `localtime_r` writes only into `tm`, which outlives the call; a zeroed `tm` is a
-    // valid one.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    match unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
-        true => 0,
-        false => tm.tm_gmtoff,
-    }
+    jiff::Timestamp::from_second((ms / 1000) as i64).map_or(0, |at| {
+        let offset = jiff::tz::TimeZone::system().to_offset(at);
+        i64::from(offset.seconds())
+    })
 }
 
 /// What the page needs of the shell to follow a session.

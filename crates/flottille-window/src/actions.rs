@@ -2737,7 +2737,10 @@ pub fn hold_update(local: &Connect) -> UpdateHold {
             let held = || -> std::io::Result<()> {
                 let mut stream = local()?;
                 // Bounded from the start: a daemon that never answers holds no thread for ever.
-                stream.set_read_timeout(Some(Duration::from_millis(250)))?;
+                flottille_system::socket::set_read_timeout(
+                    &stream,
+                    Some(Duration::from_millis(250)),
+                )?;
                 let asked = json!({"id": "hold", "method": "update.hold", "params": {}});
                 stream.write_all(format!("{asked}\n").as_bytes())?;
                 let mut answer = String::new();
@@ -6150,8 +6153,8 @@ fn details(
 
 #[cfg(test)]
 mod tests {
+    use flottille_system::socket::UnixStream;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
     use std::sync::Arc;
 
     use futures::channel::mpsc::{UnboundedReceiver, unbounded};

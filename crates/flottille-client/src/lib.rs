@@ -5,10 +5,10 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, ErrorKind};
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use flottille_protocol::{ErrorBody, Event, Message, Request, WatchParams};
+use flottille_system::socket::UnixStream;
 use serde_json::Value;
 
 /// A stream the daemon is read through.
@@ -19,7 +19,7 @@ pub trait Stream: io::Read + io::Write {
 
 impl Stream for UnixStream {
     fn set_read_timeout(&self, wait: Option<Duration>) -> io::Result<()> {
-        UnixStream::set_read_timeout(self, wait)
+        flottille_system::socket::set_read_timeout(self, wait)
     }
 }
 

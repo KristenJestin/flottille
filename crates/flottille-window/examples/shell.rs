@@ -26,7 +26,7 @@
 //! rail's Workspace "⋯" menu, `--project-settings` a project's settings page (`--repository` and `--tracker` open its dialogs, `--section` chooses the n-th tab of the project's settings or of Settings, `--use-forge` uses the forge offered for a repository, `--remove-repository` and `--remove-project` ask their confirmation), `--size` the window's size. The daemon is found on
 //! `$XDG_RUNTIME_DIR/flottille/daemon.sock`; it is not started.
 
-use std::os::unix::net::UnixStream;
+use flottille_system::socket::UnixStream;
 use std::sync::Arc;
 use std::time::Duration;
 

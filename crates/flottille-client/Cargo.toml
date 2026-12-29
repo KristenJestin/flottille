@@ -6,8 +6,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
-# The protocol and std only: the command line, the window, the mobile core and the link read the
+# The protocol, the local socket and std only: the command line, the window, the mobile core and the link read the
 # daemon through it without the store, the daemon or an async runtime.
 [dependencies]
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
+flottille-system = { version = "0.1.0", path = "../flottille-system" }
 serde_json = "1.0.154"

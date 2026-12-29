@@ -118,6 +118,7 @@ mod tests {
         assert_eq!(found(&dir), ["shown"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_is_not_followed() {
         let outside = folder(&[".git"]);

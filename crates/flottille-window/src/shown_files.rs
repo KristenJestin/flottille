@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flottille_core::protocol::attached;
+use flottille_system::{files, processes};
 use gpui_kit::{App, WeakEntity};
 use serde_json::{Value, json};
 
@@ -66,9 +67,9 @@ impl ShownFiles {
         let temp = std::env::temp_dir();
         // What earlier runs left, in every place a window of Flottille ever wrote: its own
         // naming only, and only what is the user's.
-        let base = temp.join(format!("flottille-{}", unsafe { libc::geteuid() }));
-        for parent in runtime.iter().chain([&base, &temp]) {
-            sweep(parent, running);
+        let base = base_of(&temp).ok();
+        for parent in runtime.iter().chain(&base).chain([&temp]) {
+            sweep(parent, processes::alive);
         }
         let folder = private_folder(runtime.as_deref(), &temp, std::process::id(), stamp).ok();
         ShownFiles {
@@ -230,16 +231,22 @@ struct Begun {
 }
 
 /// Writes the first chunk of `served` into `path`, a new file made for the user alone: one that is
-/// there already, or a link in its place, is an error, never written through.
+/// there already, or a link in its place, is an error, never written through nor removed. The one it
+/// made goes with its failure.
 fn begin(connect: &Connect, served: &Served, path: &Path) -> Result<Begun, String> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .mode(0o600)
-        .open(path)
-        .map_err(|error| error.to_string())?;
+    let file = files::create_new(path).map_err(|error| error.to_string())?;
+    let begun = first_chunk(connect, served, file);
+    if begun.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    begun
+}
+
+fn first_chunk(
+    connect: &Connect,
+    served: &Served,
+    mut file: std::fs::File,
+) -> Result<Begun, String> {
     let mut conn = Conn::new(connect().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
     let mut size = 0;
@@ -327,15 +334,29 @@ pub fn open_kept(bot: &str, shown: u64, name: &str, cx: &mut App) {
     open_served(served, false, cx, |_| {});
 }
 
-/// The name a copy of an attached file ends with: the user's, never a path, and its end alone
-/// when it is too long for a file's name.
+/// The name a copy ends with: the one the file is known by, never a path, and its end alone when
+/// it is too long for a file's name. It is a plain one on every system, since the machine that
+/// named it may be of another: no separator of any, no `:` (another stream of a file on Windows),
+/// nothing else Windows refuses, and no dot or space at its end, which Windows drops.
 fn copy_name(named: &str) -> String {
-    let name: String = attached::shown_name(named)
-        .chars()
-        .map(|c| if c == '/' || c.is_control() { '_' } else { c })
-        .collect();
+    // The quote by its number: the tests that read the words of the window take one for a string's.
+    let refused = |c: char| {
+        c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '<' | '>' | '|' | '\u{22}')
+    };
+    let name = attached::shown_name(named);
+    let name = match name.trim_end_matches(['.', ' ']) {
+        "" => "file".to_owned(),
+        name => name.replace(refused, "_"),
+    };
     let start = name.ceil_char_boundary(name.len().saturating_sub(120));
     name[start..].to_owned()
+}
+
+/// Where in `folder` the copy of `served` is written. What comes before the name keeps it from
+/// being one Windows takes for a device (`NUL`, `COM1.txt`).
+fn copy_path(folder: &Path, served: &Served) -> PathBuf {
+    let (key, name) = (copy_name(&served.key), copy_name(&served.name));
+    folder.join(format!("{}-{key}-{name}", served.agent))
 }
 
 fn open_served(served: Served, here: bool, cx: &mut App, opened: impl FnOnce(&mut App) + 'static) {
@@ -358,7 +379,7 @@ fn open_served(served: Served, here: bool, cx: &mut App, opened: impl FnOnce(&mu
         false => &files.connect,
     };
     let (connect, shell, copies) = (connect.clone(), files.shell.clone(), files.copies.clone());
-    let path = folder.join(format!("{}-{}-{}", served.agent, served.key, served.name));
+    let path = copy_path(&folder, &served);
     let claim = copies.lock().unwrap().claim(&path);
     match claim {
         Claim::Wait => {
@@ -389,7 +410,6 @@ fn open_served(served: Served, here: bool, cx: &mut App, opened: impl FnOnce(&mu
             Ok(begun) => begun,
             Err(why) => {
                 copies.lock().unwrap().failed(&path);
-                let _ = std::fs::remove_file(&path);
                 cx.update(|cx| {
                     crate::tunnels::failed(&why, cx);
                     opened(cx);
@@ -438,20 +458,19 @@ const FOLDER: &str = "flottille-shown-";
 
 /// A folder of `parent` made now, for the user alone: made one level only, never through a link.
 fn make_private(parent: &Path, name: &str) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt as _;
     let path = parent.join(name);
-    std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+    files::make_new_folder(&path)?;
     Ok(path)
 }
 
 /// Whether `path` is a real folder (no link) of the user, closed to everyone else.
 fn is_the_users_alone(path: &Path) -> bool {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-    std::fs::symlink_metadata(path).is_ok_and(|meta| {
-        meta.is_dir()
-            && meta.uid() == unsafe { libc::geteuid() }
-            && meta.permissions().mode() & 0o077 == 0
-    })
+    files::folder_fault(path).is_ok_and(|fault| fault.is_none())
+}
+
+/// The user's own folder of `temp`, which every user of the machine may share.
+fn base_of(temp: &Path) -> std::io::Result<PathBuf> {
+    Ok(temp.join(format!("flottille-{}", files::user()?)))
 }
 
 /// The folder this window writes its copies in, made now: in `runtime` (`$XDG_RUNTIME_DIR`) when
@@ -468,8 +487,8 @@ pub fn private_folder(
     if let Some(runtime) = runtime.filter(|runtime| is_the_users_alone(runtime)) {
         return make_private(runtime, &name);
     }
-    let base = temp.join(format!("flottille-{}", unsafe { libc::geteuid() }));
-    match make_private(temp, &format!("flottille-{}", unsafe { libc::geteuid() })) {
+    let base = base_of(temp)?;
+    match files::make_new_folder(&base) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
@@ -487,11 +506,9 @@ pub fn private_folder(
 /// of the user's, of a window that is not running any more (`alive` tells by its pid). A link, a
 /// file and everything of another name stay.
 pub fn sweep(parent: &Path, alive: impl Fn(u32) -> bool) {
-    use std::os::unix::fs::MetadataExt as _;
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
-    let me = unsafe { libc::geteuid() };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(FOLDER)) else {
@@ -506,16 +523,11 @@ pub fn sweep(parent: &Path, alive: impl Fn(u32) -> bool) {
         };
         let owned = entry
             .metadata()
-            .is_ok_and(|meta| meta.is_dir() && meta.uid() == me);
+            .is_ok_and(|meta| meta.is_dir() && files::owned_by_user(&entry.path()));
         if owned && !alive(pid) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
-}
-
-/// Whether a process of that pid runs.
-fn running(pid: u32) -> bool {
-    pid == std::process::id() || Path::new(&format!("/proc/{pid}")).exists()
 }
 
 /// What an Open of a link finds: its copy to fetch, being fetched, or there.
@@ -582,6 +594,47 @@ mod tests {
         assert!(long.len() <= 120 && long.ends_with("é.pdf"), "{long}");
     }
 
+    fn served(key: &str, name: &str) -> Served {
+        Served {
+            asked: json!({}),
+            agent: "a1".into(),
+            key: key.into(),
+            name: name.into(),
+            fragment: None,
+        }
+    }
+
+    #[test]
+    fn a_copy_never_leaves_its_folder_whatever_system_named_it() {
+        let folder = Path::new("shown");
+        for (key, name, copy) in [
+            ("7", r"x\..\..\notes.txt", "a1-7-x_.._.._notes.txt"),
+            ("7", "x/../../notes.txt", "a1-7-x_.._.._notes.txt"),
+            ("7", "report.hta::$DATA", "a1-7-report.hta__$DATA"),
+            ("7", "report.hta. .", "a1-7-report.hta"),
+            ("7", "NUL", "a1-7-NUL"),
+            ("7", "...", "a1-7-file"),
+            (r"..\7", "a.txt", "a1-.._7-a.txt"),
+        ] {
+            let path = copy_path(folder, &served(key, name));
+            assert_eq!(path, folder.join(copy), "{name}");
+            assert_eq!(path.components().count(), 2, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_copy_that_fails_removes_the_file_it_made_and_no_other() {
+        let folder = tempfile::tempdir().unwrap();
+        let nobody: Connect = Arc::new(|| Err(std::io::ErrorKind::ConnectionRefused.into()));
+        let there = folder.path().join("notes.txt");
+        std::fs::write(&there, "the user's").unwrap();
+        assert!(begin(&nobody, &served("7", "a"), &there).is_err());
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "the user's");
+        let made = folder.path().join("made.txt");
+        assert!(begin(&nobody, &served("7", "a"), &made).is_err());
+        assert!(!made.exists());
+    }
+
     #[test]
     fn an_agent_id_of_a_remote_goes_into_a_file_name_only_when_plain() {
         assert!(is_plain_agent("agent-7_B"));
@@ -597,34 +650,23 @@ mod tests {
 
     #[test]
     fn copies_go_in_the_runtime_folder_else_in_a_private_one_of_the_temp_folder() {
-        use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().unwrap();
         let runtime = root.path().join("run");
         let temp = root.path().join("tmp");
-        std::fs::create_dir_all(&runtime).unwrap();
         // As the system makes the user's runtime folder.
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        files::make_folder(&runtime).unwrap();
         std::fs::create_dir_all(&temp).unwrap();
 
         let folder = private_folder(Some(&runtime), &temp, 7, 1).unwrap();
         assert_eq!(folder.parent(), Some(runtime.as_path()));
-        assert_eq!(
-            std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(files::folder_fault(&folder).unwrap(), None);
 
         // No runtime folder: a folder of the user's, 0700, in the temp folder, then the window's.
         let folder = private_folder(None, &temp, 7, 1).unwrap();
         let base = folder.parent().unwrap();
         assert_eq!(base.parent(), Some(temp.as_path()));
-        assert_eq!(
-            std::fs::metadata(base).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        assert_eq!(
-            std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(files::folder_fault(base).unwrap(), None);
+        assert_eq!(files::folder_fault(&folder).unwrap(), None);
         // A second window shares the base.
         assert_eq!(
             private_folder(None, &temp, 8, 2).unwrap().parent(),
@@ -634,7 +676,6 @@ mod tests {
 
     #[test]
     fn a_folder_of_the_temp_folder_that_is_not_the_users_alone_is_refused() {
-        use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().unwrap();
         let temp = root.path().join("tmp");
         std::fs::create_dir_all(&temp).unwrap();
@@ -642,17 +683,18 @@ mod tests {
         let base = folder.parent().unwrap().to_owned();
 
         // Opened up to others since: not trusted.
-        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        flottille_system::testing::open_to_all(&base);
         assert!(private_folder(None, &temp, 8, 2).is_err());
-        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
         assert!(private_folder(None, &temp, 8, 2).is_ok());
 
         // A link put in its place by another user is not followed.
         let elsewhere = root.path().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &base).unwrap();
-        assert!(private_folder(None, &temp, 9, 3).is_err());
+        if flottille_system::testing::link(&elsewhere, &base) {
+            assert!(private_folder(None, &temp, 9, 3).is_err());
+        }
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
@@ -672,7 +714,7 @@ mod tests {
         let aside = parent.path().join("aside");
         std::fs::create_dir_all(&aside).unwrap();
         std::fs::write(aside.join("keep"), "x").unwrap();
-        std::os::unix::fs::symlink(&aside, at("flottille-shown-14-500")).unwrap();
+        flottille_system::testing::link(&aside, &at("flottille-shown-14-500"));
 
         sweep(parent.path(), |pid| pid == 99);
 

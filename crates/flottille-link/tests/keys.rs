@@ -3,11 +3,9 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
 use flottille_link::{DeviceKey, Keyring, KeyringError, MachineKey};
 use zeroize::Zeroizing;
@@ -19,7 +17,8 @@ fn state() -> (tempfile::TempDir, PathBuf) {
     (dir, folder)
 }
 
-fn mode(path: &Path) -> u32 {
+#[cfg(unix)]
+fn mode(path: &std::path::Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
@@ -147,6 +146,7 @@ fn a_device_key_kept_at_the_same_moment_as_another_is_never_taken_for_it() {
     assert_ne!(kept.public(), public);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_machine_key_is_made_once_then_read_back() {
     let (_dir, folder) = state();
@@ -203,6 +203,26 @@ fn a_fingerprint_is_short_and_printable() {
 }
 
 #[test]
+fn a_machine_key_others_may_read_is_refused_on_every_system() {
+    let (_dir, folder) = state();
+    MachineKey::load_or_make(&folder).unwrap();
+    let file = folder.join("machine.key");
+    let before = std::fs::read(&file).unwrap();
+    flottille_system::testing::open_to_all(&file);
+
+    let refused = MachineKey::load_or_make(&folder).unwrap_err().to_string();
+
+    let said = if cfg!(windows) {
+        "is open to other users"
+    } else {
+        "is readable by others"
+    };
+    assert!(refused.contains(said), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "replaced");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_machine_key_open_to_others_is_refused_and_left_as_it_is() {
     for (wide, said) in [
         (0o644, "readable"),
@@ -238,13 +258,15 @@ fn a_machine_key_open_to_others_is_refused_and_left_as_it_is() {
 fn a_key_folder_open_to_others_is_refused() {
     let (_dir, folder) = state();
     MachineKey::load_or_make(&folder).unwrap();
-    std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).unwrap();
+    flottille_system::testing::open_to_all(&folder);
 
     let refused = MachineKey::load_or_make(&folder).unwrap_err().to_string();
 
-    assert!(refused.contains("chmod 700"), "{refused}");
+    let command = if cfg!(windows) { "icacls" } else { "chmod 700" };
+    assert!(refused.contains(command), "{refused}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_machine_key_that_is_a_link_or_not_a_key_is_refused() {
     let (dir, folder) = state();
@@ -265,13 +287,14 @@ fn a_machine_key_that_is_a_link_or_not_a_key_is_refused() {
     assert!(!refused.contains("short"), "{refused}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_machine_key_that_is_a_pipe_is_refused_without_waiting() {
     let (_dir, folder) = state();
     MachineKey::load_or_make(&folder).unwrap();
     let file = folder.join("machine.key");
     std::fs::remove_file(&file).unwrap();
-    let path = CString::new(file.as_os_str().as_bytes()).unwrap();
+    let path = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `path` is a valid C string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
 
@@ -283,7 +306,7 @@ fn a_machine_key_that_is_a_pipe_is_refused_without_waiting() {
             .unwrap();
     });
     let refused = received
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the load waited on the pipe")
         .unwrap_err();
     assert!(refused.contains("not a file"), "{refused}");
@@ -307,11 +330,13 @@ fn a_temporary_name_a_crash_left_beside_a_key_is_removed() {
     MachineKey::load_or_make(&folder).unwrap();
 
     assert!(!left.exists(), "the key's second name is still there");
+    #[cfg(unix)]
     assert_eq!(std::fs::metadata(&file).unwrap().nlink(), 1);
     assert!(making.exists());
     assert!(other.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn the_device_key_goes_to_the_keyring_or_to_a_private_file_without_one() {
     // With a keyring: an item `Flottille: device`, and nothing on the disk.

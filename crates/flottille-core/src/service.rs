@@ -232,7 +232,8 @@ pub fn in_order(services: &BTreeMap<String, Service>, needs: &[String]) -> Vec<S
     order
 }
 
-#[cfg(test)]
+// The folders these name are absolute as a Unix system's are.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

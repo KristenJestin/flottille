@@ -3500,10 +3500,7 @@ impl Shell {
     /// [`Shell::open_local`], an HTML file at the anchor a link of a message named
     /// (`open::at_anchor`).
     pub fn open_local_at(&self, path: &std::path::Path, fragment: Option<&str>) {
-        match crate::open::at_anchor(path, fragment) {
-            Some(address) => (self.follow.opener)(std::path::Path::new(&address)),
-            None => (self.follow.opener)(path),
-        }
+        crate::open::copy(&self.follow.opener, &self.follow.reveal, path, fragment);
     }
 
     /// Opens a link (a pull request) with the system's default handler.

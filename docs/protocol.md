@@ -9,6 +9,16 @@ it (`docs/design.md` §3, §11).
 - One daemon per user listens on the Unix socket `$XDG_RUNTIME_DIR/flottille/daemon.sock`. The
   folder is the user's only (mode 700, owned by the user, checked at every start); a folder open
   to other users is refused.
+- The socket is a Unix socket on macOS and Windows too (Windows has them since 10 1809), through
+  `flottille_system::socket`; the daemon does not run there yet. **Who may connect** is held by the
+  rights of files on each: another user of the machine is refused. On Linux and macOS the folder
+  (mode 700) and the socket's mode refuse them. On Windows a user may cross a folder they cannot
+  read, and the access list the socket takes from its folder refuses them: it names the user, the
+  system and the machine's administrators only (`flottille_system::files`). **Who did connect** is
+  asked with `socket::peer`: Linux gives the user and the process as they connected
+  (`SO_PEERCRED`); macOS the user as they connected, and the last process to use that end
+  (`LOCAL_PEERPID`); Windows the process only (`SIO_AF_UNIX_GETPEERPID`), whose user is then read
+  from it, so one that is gone, or that may not be asked, counts as another user's.
 - The daemon holds an exclusive lock on `$XDG_RUNTIME_DIR/flottille/daemon.lock`, which holds its
   process id, for its whole life. A second daemon finds the lock taken and refuses to start.
 - A daemon whose socket is gone, or whose path now leads to another socket (its runtime folder was

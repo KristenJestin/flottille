@@ -1,7 +1,6 @@
 //! An agent: one agent session run over ACP, in a place, with what it was started with frozen
 //! (`docs/agents.md`). What the store keeps and the protocol shows.
 
-use std::io::Read;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -273,7 +272,7 @@ impl Agent {
 /// A new agent id: 12 hexadecimal digits from the system's random source.
 pub fn new_id() -> std::io::Result<String> {
     let mut bytes = [0u8; 6];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    getrandom::fill(&mut bytes).map_err(|error| std::io::Error::other(error.to_string()))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

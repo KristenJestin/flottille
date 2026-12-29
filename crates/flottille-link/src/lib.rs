@@ -26,13 +26,12 @@ mod tunnel;
 mod upload;
 
 use std::fmt;
-use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::{SECRET_KEY_LENGTH, SigningKey, VerifyingKey};
+use flottille_system::{files, processes};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -470,32 +469,14 @@ fn from_seed(seed: &[u8]) -> Option<SigningKey> {
 /// real folder, owned by the user and closed to everyone else.
 fn private_folder(folder: &Path) -> Result<(), KeyError> {
     let shown = folder.display();
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)
+    files::make_folder(folder)
         .map_err(|error| KeyError(format!("{shown} cannot be made: {error}")))?;
-    let metadata = std::fs::symlink_metadata(folder)
+    let fault = files::folder_fault(folder)
         .map_err(|error| KeyError(format!("{shown} cannot be read: {error}")))?;
-    if !metadata.is_dir() {
-        return Err(KeyError(format!("{shown} is not a folder")));
+    match fault {
+        Some(fault) => Err(KeyError(format!("{shown} {fault}"))),
+        None => Ok(()),
     }
-    if metadata.uid() != user() {
-        return Err(KeyError(format!("{shown} is not owned by you")));
-    }
-    let mode = metadata.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(KeyError(format!(
-            "{shown} is open to other users (mode {mode:o}): make it yours only with `chmod 700 \
-             {shown}`"
-        )));
-    }
-    Ok(())
-}
-
-fn user() -> u32 {
-    // SAFETY: getuid has no precondition and cannot fail.
-    unsafe { libc::getuid() }
 }
 
 /// The key in `file`, made there when there is none.
@@ -532,22 +513,15 @@ fn remove_left_behind(file: &Path) {
         let Some(pid) = rest
             .split_once('.')
             .filter(|(_, made)| !made.is_empty() && made.bytes().all(|byte| byte.is_ascii_digit()))
-            .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok())
+            .and_then(|(pid, _)| pid.parse::<i32>().ok())
         else {
             continue;
         };
-        if pid > 0 && pid as u32 != std::process::id() && gone(pid) {
+        if pid > 0 && pid as u32 != std::process::id() && !processes::alive(pid as u32) {
             // Not there any more, or not removable: the next start tries again.
             let _ = std::fs::remove_file(entry.path());
         }
     }
-}
-
-/// Whether no process has this id.
-fn gone(pid: libc::pid_t) -> bool {
-    // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
-    let alive = unsafe { libc::kill(pid, 0) } == 0;
-    !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 /// The key in `file`, `None` when there is no file. A link, a file of another user, or one others
@@ -555,41 +529,20 @@ fn gone(pid: libc::pid_t) -> bool {
 fn read_file(file: &Path) -> Result<Option<SigningKey>, KeyError> {
     let shown = file.display();
     // Without waiting: an open of a pipe named so would wait for a writer, and the daemon with it.
-    // On a file, `O_NONBLOCK` changes nothing.
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(file);
-    let opened = match opened {
+    let opened = match files::read_unfollowed(file) {
         Ok(opened) => opened,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+        Err(error) if files::is_link(&error) => {
             return Err(KeyError(format!(
                 "{shown} is a link: a key is a file of its own; remove the link"
             )));
         }
         Err(error) => return Err(KeyError(format!("{shown} cannot be read: {error}"))),
     };
-    let metadata = opened
-        .metadata()
+    let fault = files::file_fault(&opened, file)
         .map_err(|error| KeyError(format!("{shown} cannot be read: {error}")))?;
-    if !metadata.is_file() {
-        return Err(KeyError(format!("{shown} is not a file")));
-    }
-    if metadata.uid() != user() {
-        return Err(KeyError(format!("{shown} is not owned by you")));
-    }
-    let mode = metadata.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        let open = if mode & 0o044 != 0 {
-            "readable"
-        } else {
-            "writable"
-        };
-        return Err(KeyError(format!(
-            "{shown} is {open} by others (mode {mode:o}): a private key is yours only; make it so \
-             with `chmod 600 {shown}`"
-        )));
+    if let Some(fault) = fault {
+        return Err(KeyError(format!("{shown} {fault}")));
     }
     // One byte more than a key, so that a longer file is told; read into room made beforehand,
     // which no growth copies elsewhere before it is zeroized.
@@ -629,19 +582,12 @@ fn write_new(file: &Path, secret: &[u8]) -> Result<(), KeyError> {
     written.map_err(failed)?;
     removed.map_err(failed)?;
     // The folder's entries, durable as the file is.
-    File::open(folder)
-        .and_then(|folder| folder.sync_all())
-        .map_err(failed)
+    files::sync_folder(folder).map_err(failed)
 }
 
 /// `secret` in `temporary`, then linked as `file` unless a file is there already.
 fn link_new(temporary: &Path, file: &Path, secret: &[u8]) -> std::io::Result<()> {
-    let mut out = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(temporary)?;
+    let mut out = files::create_new(temporary)?;
     out.write_all(secret)?;
     out.sync_all()?;
     match std::fs::hard_link(temporary, file) {

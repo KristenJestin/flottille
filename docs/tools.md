@@ -3235,7 +3235,8 @@ agent never drives the user's desktop through a program (`run` has no graphical 
   without case, that a desktop runs or installs (`.desktop`, `.sh`, `.bash`, `.zsh`, `.fish`,
   `.py`, `.pl`, `.rb`, `.js`, `.AppImage`, `.run`, `.bin`, `.jar`, `.exe`, `.msi`, `.bat`, `.cmd`,
   `.ps1`, `.command`, `.app`, `.deb`, `.rpm`, `.flatpakref`, `.flatpak`, `.snap`, `.jnlp`, `.php`,
-  `.lua`, `.vbs`, `.scr`, `.com`, `.lnk`, `.pkg`, `.dmg`), and a folder with one of them (a macOS
+  `.lua`, `.vbs`, `.scr`, `.com`, `.lnk`, `.pkg`, `.dmg`, and on macOS and Windows those each
+  system runs besides, `flottille_system::files::runs_by_name`), and a folder with one of them (a macOS
   `.app`, which `open` launches), is shown, and its Open shows it
   selected in its folder in the file manager instead (the desktop's `FileManager1`, asked for its
   reply, `open -R` on macOS; the folder alone when neither answers); the answer tells the agent
