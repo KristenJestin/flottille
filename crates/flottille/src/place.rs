@@ -41,6 +41,9 @@ pub enum Unfollowed {
     /// It goes through a process's folder in `/proc` that leads elsewhere (`LEADS_ELSEWHERE`),
     /// under whatever name it was reached.
     Through(PathBuf),
+    /// The disk finds it by a number, or by a name that is not its own for a reason the gate does not
+    /// know (macOS): it may be any file, a login or a startup file.
+    Misnamed,
     /// The disk would not let it be followed: more than `LINKS_MAX` links, a folder it may not
     /// look into.
     Failed(String),
@@ -58,6 +61,9 @@ impl std::fmt::Display for Unfollowed {
                 "goes through {}, which leads anywhere on the disk",
                 process.display()
             ),
+            Unfollowed::Misnamed => {
+                f.write_str("is found on the disk under another name, which may be any file's")
+            }
             Unfollowed::Failed(why) => write!(f, "could not be followed on the disk ({why})"),
             Unfollowed::UpFromMissing => {
                 f.write_str("names a folder that does not exist and then goes up out of it")
@@ -272,7 +278,8 @@ impl Place {
     /// An absolute path, resolved.
     pub fn at(&self, joined: &Path) -> Resolved {
         let written = lexical(joined);
-        let real_root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let real_root =
+            flottille_system::files::canonical(&self.root).unwrap_or_else(|_| self.root.clone());
         let unfollowed = |why: Unfollowed| Resolved {
             shown: self.shown_outside(&written),
             path: written.clone(),
@@ -435,7 +442,8 @@ impl Place {
 
     /// How a path inside the place is shown.
     pub fn shown(&self, path: &Path) -> String {
-        let real_root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let real_root =
+            flottille_system::files::canonical(&self.root).unwrap_or_else(|_| self.root.clone());
         match path.strip_prefix(&real_root) {
             Ok(relative) => shown_inside(relative),
             Err(_) => self.shown_outside(path),
@@ -621,6 +629,7 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
                     folders.pop();
                 }
                 real.pop();
+                real = one_path(&folders).unwrap_or(real);
                 continue;
             }
             _ => {}
@@ -632,6 +641,9 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
                 through = Some(real.clone());
             }
             continue;
+        }
+        if flottille_system::files::by_number(&next) {
+            return Err(Unfollowed::Misnamed);
         }
         let name = part.as_os_str();
         if file || name.len() > NAME_MAX {
@@ -646,11 +658,6 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
             continue;
         }
         let folder = folders.last().expect("`/` is never left");
-        // By the name it has there: a disk that does not tell cases apart finds `.git` by `.GIT`.
-        let next = match flottille_system::files::name_on_disk(folder.as_fd(), name) {
-            Some(own) => real.join(own),
-            None => next,
-        };
         match rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
                 FileType::Symlink => {
@@ -672,7 +679,10 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
                     let opened = rustix::fs::openat(folder, name, nofollow::THROUGH, Mode::empty())
                         .map_err(failed)?;
                     folders.push(opened);
-                    real = next;
+                    real = one_path(&folders).unwrap_or(next);
+                }
+                _ if !flottille_system::files::is_named(folder.as_fd(), name) => {
+                    return Err(Unfollowed::Misnamed);
                 }
                 _ => {
                     file = true;
@@ -691,6 +701,11 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
         through,
         up_from_missing,
     })
+}
+
+/// The one path of the last of `folders`, on a system where a folder has several.
+fn one_path(folders: &[std::os::fd::OwnedFd]) -> Option<PathBuf> {
+    flottille_system::files::one_path(folders.last()?.as_fd())
 }
 
 /// Whether a path is a process's folder in `/proc` that leads elsewhere, or below one, or an open

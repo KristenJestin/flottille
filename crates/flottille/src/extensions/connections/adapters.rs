@@ -1332,7 +1332,7 @@ impl Adapter {
             if reached.refused.is_some() {
                 continue;
             }
-            reached.refused = if !RUNNERS.contains(&program) {
+            reached.refused = if !RUNNERS.contains(&&*program) {
                 Some(match at + set {
                     0 => format!("starts with {program}"),
                     _ => format!("runs {program}"),

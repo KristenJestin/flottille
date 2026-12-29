@@ -3509,7 +3509,12 @@ says who answers a call to judge (`docs/design.md` §7.1).
      `Library/Keychains`, `.local/share/opencode` wherever they sit along the path, `/etc/shadow`,
      `/etc/sudoers`, `/etc/sudoers.d` (on macOS those of `/private/etc`, with `master.passwd`), and
      the folders `remote/` (Flottille's keys) and `browsers/` (its browsers' profiles: their cookies and sign-ins) of Flottille's own folders,
-     in any case: `refused: X is in a login's place (the profiles of Flottille's browsers, its
+     in any case. **On macOS**, whose disk finds a file by its name in another case, every name of
+     these lists, programs included, is compared as the disk does (`SSH` is `ssh`, `.GIT` is `.git`),
+     whether it is there or not; a path is judged by the one path of its folder
+     (`/System/Volumes/Data/Users/x` is `/Users/x`), and one that names a file by a number
+     (`/.vol/…`), or finds it by a name the gate cannot tell is its own, is refused as a login's:
+     `refused: X is in a login's place (the profiles of Flottille's browsers, its
      browsers/ folder)`. Inside the place only what sits below it counts; a path
      outside is checked as written and where it leads, and without a leading `/proc/<process>/root`
      or `cwd`. The agents' own folders of the home (`~/.claude`, `~/.claude.json`, `~/.codex`)
@@ -3573,7 +3578,8 @@ says who answers a call to judge (`docs/design.md` §7.1).
      place or not (a home folder that is a repository);
    - a write of a startup file, or of a folder above one, the same ways: `~/.bashrc`,
      `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`,
-     `~/.zlogin`, `~/.config/fish`, `~/.gitconfig`, `~/.config/git`, `~/.config/autostart`, macOS's `~/Library/LaunchAgents`,
+     `~/.zlogin`, `~/.config/fish`, `~/.gitconfig`, `~/.config/git`, `~/.config/autostart`, on macOS
+     alone `~/Library/LaunchAgents`,
      `~/.config/systemd/user`, `~/.config/environment.d`, `~/.config/hypr`, `~/.config/sway`,
      `~/.config/niri`, and the same under `XDG_CONFIG_HOME`; `~/.local/share/systemd/user` and
      the same under `XDG_DATA_HOME`; `~/.local/bin` and `~/bin`: what they hold runs at the
@@ -3594,7 +3600,8 @@ says who answers a call to judge (`docs/design.md` §7.1).
      Flottille's wall; use git push`;
    - a launcher, which starts what it runs outside the daemon's tree of processes, later or on a
      host: `systemd-run`, `tmux`, `screen`, `zellij`, `dtach`, `abduco`, `setsid`, `at`,
-     `batch`, `crontab`, macOS's `launchctl`, `dbus-send`, `gdbus`, `busctl`, `ssh`, `scp`, `sftp`, `loginctl`,
+     `batch`, `crontab`, macOS's `launchctl` and `osascript`, `dbus-send`, `gdbus`,
+     `busctl`, `ssh`, `scp`, `sftp`, `loginctl`,
      `hyprctl`, `swaymsg`, `i3-msg`; `systemctl` but its reads (`status`, `show`, `cat`,
      `help`, `list-*`, `is-*`, `show-environment`, `get-default`, `whoami`); `niri msg`,
      `kitty @`, `kitten @`, `wezterm cli`; `rsync` with a host's path (`host:path`) or `-e`,

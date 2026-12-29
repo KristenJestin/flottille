@@ -506,18 +506,16 @@ fn real(path: &Path) -> PathBuf {
 
 /// Whether a name is an agent's folder, in any case: a file system may not tell them apart.
 fn agent_folder(name: &OsStr) -> bool {
-    AGENT_FOLDERS.iter().any(|folder| {
-        name.as_encoded_bytes()
-            .eq_ignore_ascii_case(folder.as_bytes())
-    })
+    AGENT_FOLDERS
+        .iter()
+        .any(|folder| crate::gate::one_name(name, folder))
 }
 
 /// Whether a name below an agent folder is a login's, never read.
 fn login(name: &OsStr) -> bool {
-    AGENT_LOGINS.iter().any(|file| {
-        name.as_encoded_bytes()
-            .eq_ignore_ascii_case(file.as_bytes())
-    })
+    AGENT_LOGINS
+        .iter()
+        .any(|file| crate::gate::one_name(name, file))
 }
 
 /// What the entry `name` of `folder` is, not followed.

@@ -30,11 +30,13 @@ locked. The device key of remote's clients is one more item,
 **On macOS**, it is the user's Keychain (the login one): each secret is a generic password of the
 service `Flottille`, its account made of the same attributes, with the same label. Nothing but the
 save from the window makes macOS ask the user for anything: a Keychain that is locked, or that would
-have to ask, is answered at once, as a locked keyring is. **What keeps it there is weaker than it
+have to ask, is answered at once, as a locked keyring is, and so is every other read while it asks.
+**What keeps it there is weaker than it
 sounds**: the Keychain gives an item to the program that saved it, and asks the user for another. As
 long as Flottille is not signed by a certificate of its own, each build is another program: after an
 update, the Keychain keeps the secrets the build before saved, and Flottille says to remove the entry
-and save it again. And a run in Full acts as the user: it can start Flottille's own program, or ask
+and save it again, or, for the device's key, to allow this program on the item in Keychain Access or
+to pair the device again. And a run in Full acts as the user: it can start Flottille's own program, or ask
 for the item, and only the user's answer to the system's dialog keeps it from it.
 
 Never a file of Flottille's and never its store: the store keeps only the entries' metadata
@@ -1299,7 +1301,10 @@ caller that asks for a confinement is given a command that has it, or an error a
 `flottille doctor` and the daemon's log say it. In Full, what "A run in Full is the exception" says
 holds there too, and one thing more is weaker: macOS gives what a process leaves behind to `launchd`,
 never to the daemon, and tells nobody the environment of its own programs (`/bin/sh`). A client that a
-run in Full started, whose parents all ended, is known by the environment it was given alone.
+run in Full started, whose parents all ended, is known by the environment it was given alone. **One
+that dropped it is taken for the user** (on Linux it stays the daemon's descendant, and is refused): on
+the daemon's socket it does what the user's own client does, approving a card, an agent's own
+included, and putting another session in Full. Only a session the user put in Full can start one.
 
 ## The browser's network
 

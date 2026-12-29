@@ -50,46 +50,115 @@ pub fn runtime_folder() -> Option<std::path::PathBuf> {
     None
 }
 
-/// The name the entry `name` of the open folder `folder` has on the disk, when it is not that one: a
-/// macOS disk finds `.git` by `.GIT` too, and what is judged by its name must be judged by the one it
-/// has. A link is not followed.
+/// The path of the open `file` as the system tells it (`F_GETPATH`).
 #[cfg(target_os = "macos")]
-pub fn name_on_disk(
-    folder: std::os::fd::BorrowedFd<'_>,
-    name: &std::ffi::OsStr,
-) -> Option<std::ffi::OsString> {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+fn told_path(file: std::os::fd::BorrowedFd<'_>) -> Option<std::path::PathBuf> {
+    use std::os::fd::AsRawFd as _;
     use std::os::unix::ffi::OsStrExt as _;
-    let asked = std::ffi::CString::new(name.as_bytes()).ok()?;
+    let mut buffer = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: the call writes a path of at most `PATH_MAX` bytes, its NUL included.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) } == -1 {
+        return None;
+    }
+    let path = std::ffi::CStr::from_bytes_until_nul(&buffer).ok()?;
+    let path = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+    path.is_absolute().then(|| path.to_owned())
+}
+
+/// The one path of the open folder `folder`, however it was reached: macOS has several to the same
+/// (`/System/Volumes/Data/Users` is `/Users`, `/.vol/<disk>/<number>` any), and what is judged by
+/// where it is must be judged by that one. `None` where a folder has no other path than those its
+/// links make.
+#[cfg(target_os = "macos")]
+pub fn one_path(folder: std::os::fd::BorrowedFd<'_>) -> Option<std::path::PathBuf> {
+    told_path(folder)
+}
+
+/// The one path of the open folder `folder`: none to tell here, where a folder has no other path than
+/// those its links make.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn one_path(_folder: std::os::fd::BorrowedFd<'_>) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// `path` with its links followed, by the one path of its folder ([`one_path`]).
+#[cfg(unix)]
+pub fn canonical(path: &Path) -> io::Result<std::path::PathBuf> {
+    use std::os::fd::AsFd as _;
+    let real = std::fs::canonicalize(path)?;
+    if cfg!(target_os = "macos") {
+        let folder = match (real.is_dir(), real.parent()) {
+            (false, Some(folder)) => folder,
+            _ => real.as_path(),
+        };
+        if let Some(one) = File::open(folder)
+            .ok()
+            .and_then(|open| one_path(open.as_fd()))
+        {
+            return Ok(match real.strip_prefix(folder) {
+                Ok(name) if !name.as_os_str().is_empty() => one.join(name),
+                _ => one,
+            });
+        }
+    }
+    Ok(real)
+}
+
+/// Whether `path` names what it finds by a number, whatever it is (`/.vol/<disk>/<number>` on macOS).
+pub fn by_number(path: &Path) -> bool {
+    cfg!(target_os = "macos") && crate::names::within(path, Path::new("/.vol"))
+}
+
+/// Whether what `name` finds in the open folder `folder` is there by that name, as the disk compares
+/// them (`names::same_name`). When it is not, for a reason not known here (two names the disk
+/// alone takes for one), the name says nothing of what it finds.
+#[cfg(target_os = "macos")]
+pub fn is_named(folder: std::os::fd::BorrowedFd<'_>, name: &std::ffi::OsStr) -> bool {
+    use std::os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
+    let Some(place) = told_path(folder) else {
+        return false;
+    };
+    let Ok(asked) = std::ffi::CString::new(name.as_bytes()) else {
+        return false;
+    };
     // Neither read nor written, and a link itself.
     let flags = libc::O_EVTONLY | libc::O_SYMLINK | libc::O_NONBLOCK | libc::O_CLOEXEC;
     // SAFETY: an open folder and a C string; the descriptor is owned at once.
     let entry = unsafe {
         match libc::openat(folder.as_raw_fd(), asked.as_ptr(), flags) {
-            -1 => return None,
-            entry => OwnedFd::from_raw_fd(entry),
+            -1 => None,
+            entry => Some(OwnedFd::from_raw_fd(entry)),
         }
     };
-    let mut buffer = [0u8; libc::PATH_MAX as usize];
-    // SAFETY: the call writes a path of at most `PATH_MAX` bytes, its NUL included.
-    if unsafe { libc::fcntl(entry.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) } == -1 {
-        return None;
+    let told = entry.as_ref().and_then(|entry| told_path(entry.as_fd()));
+    if let Some(told) = &told
+        && told.parent() == Some(&place)
+        && told
+            .file_name()
+            .is_some_and(|own| crate::names::same_name(own, name))
+    {
+        return true;
     }
-    let path = std::ffi::CStr::from_bytes_until_nul(&buffer).ok()?;
-    let found = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())).file_name()?;
-    // A file with several names may be told by another of them: only the same one, written otherwise.
-    let same = found.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase();
-    (same && found != name).then(|| found.to_owned())
+    // One that may not be opened, or that has several names and was told by another.
+    let Ok(found) = std::fs::symlink_metadata(place.join(name)) else {
+        return false;
+    };
+    std::fs::read_dir(&place)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            entry.ino() == found.ino() && crate::names::same_name(&entry.file_name(), name)
+        })
 }
 
-/// The name the entry `name` of the open folder `folder` has on the disk, when it is not that one:
-/// never here, where two names written otherwise are two entries.
+/// Whether what `name` finds in the open folder `folder` is there by that name: always here, where a
+/// name finds what has it, letter for letter.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn name_on_disk(
-    _folder: std::os::fd::BorrowedFd<'_>,
-    _name: &std::ffi::OsStr,
-) -> Option<std::ffi::OsString> {
-    None
+pub fn is_named(_folder: std::os::fd::BorrowedFd<'_>, _name: &std::ffi::OsStr) -> bool {
+    true
 }
 
 /// Why the folder at `path` is not one the user alone may enter, as the end of a sentence that

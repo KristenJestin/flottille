@@ -466,6 +466,10 @@ fn never_opened(path: &Resolved) -> Option<Outcome> {
              process's folder in /proc; nothing was done",
             path.shown
         ))),
+        misnamed @ Unfollowed::Misnamed => Some(Outcome::Refused(format!(
+            "refused: {} {misnamed}: nothing was done",
+            path.shown
+        ))),
         Unfollowed::Failed(_) => None,
     }
 }

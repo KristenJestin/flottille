@@ -1195,7 +1195,8 @@ line names, every program a wrapper or a runner runs included:
   of the disk. Reading through `cwd`, `root` or `exe` stays base;
 - **a write of a startup file**, or of a folder above one: `~/.bashrc`, `~/.bash_profile`,
   `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`,
-  `~/.config/fish`, `~/.gitconfig`, `~/.config/git`, `~/.config/autostart`, `~/Library/LaunchAgents`,
+  `~/.config/fish`, `~/.gitconfig`, `~/.config/git`, `~/.config/autostart`,
+  `~/Library/LaunchAgents` (on macOS alone),
   `~/.config/systemd/user`, `~/.config/environment.d`, the desktop's `~/.config/hypr`,
   `~/.config/sway`, `~/.config/niri` (and the same under `XDG_CONFIG_HOME`),
   `~/.local/share/systemd/user` (and under `XDG_DATA_HOME`), and the user's programs,
@@ -1214,7 +1215,7 @@ line names, every program a wrapper or a runner runs included:
   their click (`docs/tools.md`, "Showing a link");
 - **a launcher** that starts what it runs outside the daemon's tree, later or on a host:
   `systemd-run`, `tmux`, `screen`, `zellij`, `dtach`, `abduco`, `setsid`, `at`, `batch`,
-  `crontab`, `launchctl`, `dbus-send`, `gdbus`, `busctl`, `loginctl`, `systemctl` but for its reads (`status`,
+  `crontab`, `launchctl`, `osascript`, `dbus-send`, `gdbus`, `busctl`, `loginctl`, `systemctl` but for its reads (`status`,
   `show`, `cat`, `list-*`, `is-*`…), a desktop's or a terminal's remote control (`hyprctl`,
   `swaymsg`, `i3-msg`, `niri msg`, `kitty @`, `wezterm cli`; what drives the user's windows is
   refused in Ask and Auto and passes in Full, below), `ssh`, `scp`, `sftp` and `rsync`
