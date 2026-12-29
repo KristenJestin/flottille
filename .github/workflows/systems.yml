@@ -45,8 +45,9 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: 0
-      # Nobody debugs here, a panic says its line without it, and the cache is lighter.
-      CARGO_PROFILE_DEV_DEBUG: 0
+      # Nobody debugs here, and a panic says its line without it: with that of the dependencies, the
+      # two caches weigh 2.2 GB of the repository's 10. No variable sets a package's profile.
+      NO_DEBUG: --config profile.dev.debug=false --config profile.dev.package."*".debug=false
       CRATES: >-
         -p flottille-protocol -p flottille-system -p flottille-face -p flottille-core
         -p flottille-link -p flottille-client -p flottille-window
@@ -58,12 +59,13 @@ jobs:
       - run: rustup component add clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-systems
+          # The key does not follow NO_DEBUG: bump this one when it changes.
+          prefix-key: v2-systems
           shared-key: ${{ matrix.os }}
           # As in ci.yml: a pull request reads dev's cache and writes none.
           save-if: ${{ github.event_name != 'pull_request' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
-      - run: cargo clippy --locked --all-targets $CRATES -- -D warnings
-      - run: cargo nextest run --locked --profile systems $CRATES
+      - run: cargo clippy --locked $NO_DEBUG --all-targets $CRATES -- -D warnings
+      - run: cargo nextest run --locked $NO_DEBUG --profile systems $CRATES
