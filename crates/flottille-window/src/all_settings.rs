@@ -31,7 +31,7 @@ use crate::commands::{boxed, boxed_short, line_field, perform_later};
 use crate::shared_mark::{OnlyMark, SharedMark};
 
 /// The sections of All machines, top to bottom, after About you.
-pub const SECTIONS: [&str; 12] = [
+pub const SECTIONS: [&str; 11] = [
     "all-new-sessions",
     "all-models",
     "all-sessions",
@@ -43,7 +43,6 @@ pub const SECTIONS: [&str; 12] = [
     "all-review",
     "all-tool-results",
     "all-appearance",
-    "all-subscriptions",
 ];
 
 /// The guidance texts, each in a field of several lines.
@@ -82,20 +81,7 @@ fn words_of(name: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 /// The values that are some of a list, and the extension and the key whose options they are.
-const SUBSETS: [(&str, &str, &str); 4] = [
-    ("review.passes", "review", "passes"),
-    (
-        "autosubscriptions.created_pull",
-        "autosubscriptions",
-        "created_pull",
-    ),
-    (
-        "autosubscriptions.branch_pull",
-        "autosubscriptions",
-        "branch_pull",
-    ),
-    ("autosubscriptions.ticket", "autosubscriptions", "ticket"),
-];
+const SUBSETS: [(&str, &str, &str); 1] = [("review.passes", "review", "passes")];
 
 /// What All machines says under a value no machine shared yet: what it shows is the default.
 pub const DEFAULT_SAID: &str = "Flottille's default: nothing is shared yet.";
@@ -136,11 +122,6 @@ fn names_of(section: &str) -> &'static [&'static str] {
             "tool_results.filters",
         ],
         "all-appearance" => &["appearance.shade"],
-        "all-subscriptions" => &[
-            "autosubscriptions.created_pull",
-            "autosubscriptions.branch_pull",
-            "autosubscriptions.ticket",
-        ],
         _ => &[],
     }
 }
@@ -193,11 +174,6 @@ fn names_on_a_machine(part: &str) -> &'static [&'static str] {
             "tool_results.filters",
         ],
         "appearance" => &["appearance.shade"],
-        "autosubscriptions" => &[
-            "autosubscriptions.created_pull",
-            "autosubscriptions.branch_pull",
-            "autosubscriptions.ticket",
-        ],
         _ => &[],
     }
 }
@@ -1335,17 +1311,6 @@ impl AllSettings {
                     .child(s.words("appearance.shade", "Shade", this, cx))
                     .into_any_element(),
             ),
-            "all-subscriptions" => {
-                let mut body = card();
-                for name in names_of(section) {
-                    body = body.child(s.subset(name, offered, this, cx));
-                }
-                (
-                    "Automatic subscriptions",
-                    "What a session is subscribed to by itself.",
-                    body.into_any_element(),
-                )
-            }
             _ => (
                 "Connections",
                 "Reached over https:// and naming no vault entry. Each machine signs in for \

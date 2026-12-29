@@ -261,13 +261,14 @@ fn developer_on(user: &User) -> bool {
     user.call("developer.show", json!({})).unwrap()["log"] == true
 }
 
-fn watched_ticket(user: &User) -> Value {
+/// Whether the project's own settings let agents start a review; null where it says nothing.
+fn agents_review(user: &User) -> Value {
     user.call("extension.list", json!({})).unwrap()["extensions"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|e| e["name"] == "autosubscriptions")
-        .map(|part| part["projects"][0]["settings"]["ticket"].clone())
+        .find(|e| e["name"] == "review")
+        .map(|part| part["projects"][0]["settings"]["agents_start"].clone())
         .unwrap_or(Value::Null)
 }
 
@@ -736,11 +737,8 @@ fn id_text(id: gpui_kit::ElementId) -> String {
 fn a_project_setting_of_another_machine_is_changed_there(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     for user in [&pc.user, &server.user] {
-        user.call(
-            "extension.set",
-            json!({"name": "autosubscriptions", "enabled": true}),
-        )
-        .unwrap();
+        user.call("extension.set", json!({"name": "review", "enabled": true}))
+            .unwrap();
     }
     let (shell, cx) = window(&pc, cx);
     shell.update_in(cx, |s, window, cx| {
@@ -768,24 +766,20 @@ fn a_project_setting_of_another_machine_is_changed_there(cx: &mut TestAppContext
         "no path line (#1271)"
     );
     click(&shell, "project-settings-tabs-features", cx);
-    until(&shell, cx, "the subscriptions are a row", |cx| {
-        present(cx, "project-features-autosubscriptions")
+    until(&shell, cx, "Review is a row", |cx| {
+        present(cx, "project-features-review")
     });
-    click(&shell, "project-features-autosubscriptions", cx);
+    click(&shell, "project-features-review", cx);
     until(&shell, cx, "its page is in", |cx| {
-        present(cx, "project-autosubscriptions-setting-ticket-closed")
+        present(cx, "project-review-door-agents_start-switch")
     });
-    click(
-        &shell,
-        "project-autosubscriptions-setting-ticket-closed",
-        cx,
-    );
-    eventually("the server's app hears its ticket closed", || {
-        watched_ticket(&server.user) == json!(["closed"])
+    click(&shell, "project-review-door-agents_start-switch", cx);
+    eventually("the server's app lets no agent start a review", || {
+        agents_review(&server.user) == false
     });
-    assert_ne!(
-        watched_ticket(&pc.user),
-        json!(["closed"]),
+    assert_eq!(
+        agents_review(&pc.user),
+        Value::Null,
         "this machine's app is unchanged"
     );
 }

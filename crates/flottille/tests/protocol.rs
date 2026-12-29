@@ -106,9 +106,6 @@ const BESIDES: &[&str] = &[
     "tool_results.outline",
     "tool_results.filters",
     "appearance.shade",
-    "autosubscriptions.created_pull",
-    "autosubscriptions.branch_pull",
-    "autosubscriptions.ticket",
     // The agents' own settings file, beside the `settings.` methods.
     "settings.json",
     // A git setting a push the gate let through keeps of the repository's (`push_folder`).

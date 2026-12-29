@@ -461,7 +461,8 @@ const RING_NOBODY: [&str; 7] = [
     "browser",
     crate::subscriptions::REQUEST_ANSWERED,
     crate::bots::NOTEBOOK_KIND,
-    crate::extensions::automatic::EXTENSION.name,
+    // Queued so by a release that subscribed a session to its ticket as it started.
+    crate::automatic::KIND,
 ];
 
 /// The start of the id of what a session the user resumed is told, queued without a ring: any other

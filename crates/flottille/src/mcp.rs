@@ -1661,7 +1661,7 @@ const TICKETS_WHOLE: &str = "The tracker's tickets (GitHub #123, Jira ABC-123), 
     time_spent (this session's, to propose). \
     Assign only if asked. Jira create: parent, sprint (see sprints), fields. \
     Milestones (Jira: versions): milestones, progress; GitHub: milestone_create/_edit. \
-    subscribe: a ticket's events wake you until it closes (maybe already); unsubscribe. \
+    subscribe: a ticket's events wake you until it closes; unsubscribe. \
     {\"action\": \"show\", \"ticket\": \"ABC-123\"}";
 
 /// The families an agent rarely calls, listed short: their whole description, with each

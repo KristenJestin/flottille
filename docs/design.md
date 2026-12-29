@@ -497,11 +497,11 @@ review) subscribes to it instead of reading again and again. Four parts, each it
   deadline when the agent gave one), stored, so that it survives a restart of the daemon; nothing that happened meanwhile
   is lost, since the next round compares with what the store kept
   (`crates/flottille/src/subscriptions.rs`). What subscribes an agent is the agent itself
-  (`forge` `subscribe`, `tickets` `subscribe`, `wake`, `docs/tools.md`), or, for a session, the
-  automatic subscriptions the user set in Settings and per project (`docs/extensions.md`,
-  "Automatic subscriptions"): a pull request it opens, its own opened another way, the ticket it
-  works on, each with the events chosen, from people only, said where it starts; a `subscribe` of
-  its own replaces one. Nothing else subscribes it, and never a child nor an extension's agent.
+  (`forge` `subscribe`, `tickets` `subscribe`, `wake`, `docs/tools.md`), or, for a session, its own
+  pull request, always and with no setting (#2630): one it opens, or one opened on its branch
+  another way, with all its events, from people only, said where it starts (`docs/forges.md`,
+  "The session's own pull request"); a `subscribe` of its own replaces it. Nothing else subscribes
+  it, and never a child nor an extension's agent.
 - **Until the target ends.** Each read that holds events the subscription waits for is
   delivered, every such event of that read in one delivery, and the subscription goes on: the
   agent subscribes once, and never renews it nor adds a timed wake "as a safety net". Since it

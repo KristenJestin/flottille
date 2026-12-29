@@ -3542,17 +3542,32 @@ fn a_bitbucket_wake_says_each_failed_job_s_line() {
     );
 }
 
-// Automatic subscriptions (#793): what subscribes a session is the agent, or the subjects set in
-// Settings and per project (`extension.set {name: "subscriptions"}`), from people only.
+// What subscribes a session is the agent, or the pull request that is the session's own (#793): one
+// it opens, or one opened on its branch another way, from people only. It is always so, with no
+// setting (#2630).
 
-/// The automatic subscriptions set to `settings`, in Settings, or in `app` when `project` says so.
-fn automatic(user: &User, project: Option<&str>, settings: Value) {
-    let mut params = json!({"name": "autosubscriptions", "settings": settings});
-    if let Some(project) = project {
-        params["project"] = json!(project);
-    }
-    user.call("extension.set", params).unwrap();
+/// What a release that had settings for it left on this machine: `extensions.toml` with all of it
+/// off and an event no release knew; the project's file the same.
+fn left_by_a_release_with_settings(user: &User) {
+    let settings = "enabled = false\ncreated_pull = []\nbranch_pull = [\"nothing\"]\n";
+    std::fs::write(
+        user.path("config/flottille/extensions.toml"),
+        format!("[autosubscriptions]\n{settings}"),
+    )
+    .unwrap();
+    let file = user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        format!("{text}\n[extensions.autosubscriptions]\n{settings}"),
+    )
+    .unwrap();
 }
+
+/// Every event of a pull request.
+const PULL_EVENTS: [&str; 6] = [
+    "checks", "review", "approved", "comment", "merged", "closed",
+];
 
 /// The project `app`, no pull request yet, and an agent in `login` in Full, its branch pushed: its
 /// id and its MCP session.
@@ -3604,23 +3619,57 @@ fn opened_by_hand(user: &User) {
 }
 
 #[test]
-fn opening_a_pull_request_subscribes_its_agent_with_the_events_set() {
+fn a_session_that_opens_a_pull_request_is_subscribed_with_no_setting() {
     let user = user();
     let (id, mcp) = opener(&user);
-    automatic(&user, None, json!({"created_pull": ["checks", "comment"]}));
 
     let answer = create(&user, &mcp, json!({}));
     assert!(!answer.error, "{}", answer.text);
 
     let subscriptions = of_source(&user, &id, "forge");
     assert_eq!(subscriptions.len(), 1, "{subscriptions:?}");
-    assert_eq!(subscriptions[0]["events"], json!(["checks", "comment"]));
+    assert_eq!(subscriptions[0]["events"], json!(PULL_EVENTS));
     assert_eq!(subscriptions[0]["from"], "people");
     assert_eq!(subscriptions[0]["target"]["number"], 12);
     // Opened by the agent: no word of a pull request opened another way.
     a_round(&user);
     assert!(told_automatically(&user).is_empty(), "{:?}", prompts(&user));
     assert_eq!(of_source(&user, &id, "forge").len(), 1);
+}
+
+#[test]
+fn a_session_is_subscribed_to_the_pull_request_it_opens_whatever_the_files_still_say() {
+    let user = user();
+    let (id, mcp) = opener(&user);
+    left_by_a_release_with_settings(&user);
+
+    let answer = create(&user, &mcp, json!({}));
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("You are subscribed to it"),
+        "{}",
+        answer.text
+    );
+    let subscriptions = of_source(&user, &id, "forge");
+    assert_eq!(subscriptions.len(), 1, "{subscriptions:?}");
+    assert_eq!(subscriptions[0]["events"], json!(PULL_EVENTS));
+}
+
+#[test]
+fn a_pull_request_opened_by_hand_subscribes_its_session_whatever_the_files_still_say() {
+    let user = user();
+    fixture(&user);
+    user.gh_script(json!({"pulls": {}}));
+    let (id, _) = agent(&user);
+    left_by_a_release_with_settings(&user);
+
+    opened_by_hand(&user);
+    eventually("the automatic subscription", || {
+        !of_source(&user, &id, "forge").is_empty()
+    });
+    let subscriptions = of_source(&user, &id, "forge");
+    assert_eq!(subscriptions[0]["events"], json!(PULL_EVENTS));
+    eventually("it is said", || !told_automatically(&user).is_empty());
 }
 
 #[test]
@@ -3668,12 +3717,7 @@ fn a_pull_request_opened_on_the_session_s_branch_by_hand_subscribes_it_and_says_
     });
     let subscriptions = of_source(&user, &id, "forge");
     assert_eq!(subscriptions.len(), 1, "{subscriptions:?}");
-    assert_eq!(
-        subscriptions[0]["events"],
-        json!([
-            "checks", "review", "approved", "comment", "merged", "closed"
-        ])
-    );
+    assert_eq!(subscriptions[0]["events"], json!(PULL_EVENTS));
     assert_eq!(subscriptions[0]["from"], "people");
     eventually("it is said", || !told_automatically(&user).is_empty());
     let told = told_automatically(&user).remove(0);
@@ -3686,48 +3730,6 @@ fn a_pull_request_opened_on_the_session_s_branch_by_hand_subscribes_it_and_says_
     }
 }
 
-#[test]
-fn a_project_s_own_value_wins_over_the_settings() {
-    let user = user();
-    fixture(&user);
-    user.gh_script(json!({"pulls": {}}));
-    automatic(&user, None, json!({"branch_pull": ["checks"]}));
-    automatic(&user, Some("app"), json!({"branch_pull": ["review"]}));
-    let (id, _) = agent(&user);
-
-    opened_by_hand(&user);
-    eventually("the automatic subscription", || {
-        !of_source(&user, &id, "forge").is_empty()
-    });
-    assert_eq!(
-        of_source(&user, &id, "forge")[0]["events"],
-        json!(["review"])
-    );
-}
-
-#[test]
-fn a_subject_set_to_none_subscribes_to_nothing() {
-    let user = user();
-    let (id, mcp) = opener(&user);
-    automatic(&user, None, json!({"created_pull": [], "branch_pull": []}));
-
-    let answer = create(&user, &mcp, json!({}));
-    assert!(!answer.error, "{}", answer.text);
-    assert!(!answer.text.contains("subscribed"), "{}", answer.text);
-    a_round(&user);
-    assert!(of_source(&user, &id, "forge").is_empty());
-
-    // Nor a pull request opened another way: closed, then a new one by hand.
-    let mut other = pull();
-    other["number"] = 13.into();
-    other["url"] = "https://github.com/acme/api/pull/13".into();
-    script(&user, other);
-    a_round(&user);
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(of_source(&user, &id, "forge").is_empty());
-    assert!(told_automatically(&user).is_empty(), "{:?}", prompts(&user));
-}
-
 /// The workspace `login` linked to the ticket `ticket`.
 fn link_ticket(user: &User, ticket: &str) {
     user.call(
@@ -3738,11 +3740,16 @@ fn link_ticket(user: &User, ticket: &str) {
 }
 
 #[test]
-fn by_default_the_ticket_subscribes_to_nothing() {
+fn the_ticket_of_a_session_subscribes_it_to_nothing_even_where_it_was_asked_for() {
     let user = user();
     fixture(&user);
     track(&user, json!({"kind": "github", "repository": "api"}));
     script_issue(&user, issue(json!([])));
+    std::fs::write(
+        user.path("config/flottille/extensions.toml"),
+        "[autosubscriptions]\nticket = [\"commented\", \"status\"]\n",
+    )
+    .unwrap();
     link_ticket(&user, "#5");
     let (id, _) = agent(&user);
 
@@ -3754,59 +3761,62 @@ fn by_default_the_ticket_subscribes_to_nothing() {
 }
 
 #[test]
-fn with_ticket_events_set_the_session_s_ticket_subscribes_it() {
+fn an_automatic_subscription_to_a_ticket_of_before_goes_on_until_its_ticket_is_closed() {
     let user = user();
     fixture(&user);
     track(&user, json!({"kind": "github", "repository": "api"}));
     script_issue(&user, issue(json!([])));
-    automatic(&user, None, json!({"ticket": ["commented", "status"]}));
-    let (id, _) = agent(&user);
-    assert!(of_source(&user, &id, "tickets").is_empty(), "no ticket yet");
-
-    // The ticket it takes: linked to its workspace while it runs.
-    link_ticket(&user, "#5");
-    eventually("the ticket's subscription", || {
-        !of_source(&user, &id, "tickets").is_empty()
-    });
-    let subscriptions = of_source(&user, &id, "tickets");
-    assert_eq!(subscriptions.len(), 1, "{subscriptions:?}");
-    assert_eq!(subscriptions[0]["events"], json!(["commented", "status"]));
-    assert_eq!(subscriptions[0]["from"], "people");
-    assert_eq!(subscriptions[0]["named"], "ticket #5 of api");
-    eventually("it is said", || !told_automatically(&user).is_empty());
-    let told = told_automatically(&user).remove(0);
-    assert!(told.contains("ticket #5 of api"), "{told}");
-    assert!(told.contains("until it is closed"), "{told}");
-
-    // A person's comment wakes it.
-    script_issue(
-        &user,
-        issue(json!([{"author": {"login": "alice"}, "body": "I can reproduce"}])),
+    let (id, mcp) = agent(&user);
+    subscribe_ticket(
+        &mcp,
+        json!({"ticket": "#5", "events": ["commented"], "from": "people"}),
     );
+    // As a release that subscribed a session to its ticket stored it.
+    let marked = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    marked.busy_timeout(Duration::from_secs(10)).unwrap();
+    let changed = marked
+        .execute(
+            "UPDATE subscriptions SET seen = '{\"automatic\":true}' WHERE source = 'tickets'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    drop(marked);
+
+    // Its workspace linked to a ticket, then to none, ends nothing.
+    link_ticket(&user, "#5");
+    user.call(
+        "workspace.link_ticket",
+        json!({"project": "app", "name": "login"}),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(of_source(&user, &id, "tickets").len(), 1);
+
+    let comment = json!([{"author": {"login": "alice"}, "body": "I can reproduce"}]);
+    script_issue(&user, issue(comment.clone()));
     a_round(&user);
     assert!(the_delivery(&user).contains("comment by alice: I can reproduce"));
 
-    // A session started where the ticket is already linked is subscribed from its start.
-    let (other, _) = agent(&user);
-    eventually("the new session's subscription", || {
-        !of_source(&user, &other, "tickets").is_empty()
-    });
+    let mut closed = issue(comment);
+    closed["state"] = "CLOSED".into();
+    script_issue(&user, closed);
+    a_round(&user);
+    eventually("its end", || of_source(&user, &id, "tickets").is_empty());
 }
 
 #[test]
 fn a_child_and_a_review_s_agents_are_never_subscribed_automatically() {
     let user = user();
     // The review's agents and the child hang in their turn: they are running when the pull
-    // request opens and when the ticket is linked.
+    // request opens.
     user.fake_script(json!({"turns": [
         {"when": "of the change of workspace", "do": [{"hang": true}]},
         {"when": "The change, in each repository", "do": [{"hang": true}]},
         {"when": "HANG", "do": [{"hang": true}]}
     ]}));
     fixture(&user);
-    track(&user, json!({"kind": "github", "repository": "api"}));
-    user.gh_script(json!({"pulls": {}, "issues": {"acme/api": {"5": issue(json!([]))}}}));
-    automatic(&user, None, json!({"ticket": ["commented"]}));
+    user.gh_script(json!({"pulls": {}}));
     user.call("extension.set", json!({"name": "review", "enabled": true}))
         .unwrap();
     // A change for the review to read.
@@ -3835,11 +3845,9 @@ fn a_child_and_a_review_s_agents_are_never_subscribed_automatically() {
     };
     eventually("the child and the review's pilot", || others().len() >= 2);
 
-    link_ticket(&user, "#5");
-    script_issue(&user, issue(json!([])));
-    a_round(&user);
-    eventually("the session's own subscriptions", || {
-        of_source(&user, &root, "forge").len() == 1 && of_source(&user, &root, "tickets").len() == 1
+    opened_by_hand(&user);
+    eventually("the session's own subscription", || {
+        of_source(&user, &root, "forge").len() == 1
     });
     std::thread::sleep(Duration::from_millis(300));
     for other in others() {
@@ -4016,94 +4024,6 @@ fn a_marker_left_by_a_failed_create_does_not_hide_a_pull_request_opened_by_hand(
         !of_source(&user, &id, "forge").is_empty()
     });
     eventually("it is said", || !told_automatically(&user).is_empty());
-}
-
-/// The issues #5 and #6 of `acme/api`, without comments.
-fn two_issues(user: &User) {
-    let mut six = issue(json!([]));
-    six["number"] = 6.into();
-    six["title"] = "Users cannot sign out".into();
-    six["url"] = "https://github.com/acme/api/issues/6".into();
-    user.gh_script(json!({
-        "pulls": {"acme/api": {"app/login": changed(pull())}},
-        "issues": {"acme/api": {"5": issue(json!([])), "6": six}}
-    }));
-}
-
-/// A session of `login`, the tickets #5 and #6 of its tracker, and the ticket events set.
-fn ticketed(user: &User) -> (String, Mcp) {
-    fixture(user);
-    track(user, json!({"kind": "github", "repository": "api"}));
-    two_issues(user);
-    automatic(user, None, json!({"ticket": ["commented", "status"]}));
-    agent(user)
-}
-
-#[test]
-fn linking_a_ticket_the_agent_subscribed_to_keeps_its_own_subscription() {
-    let user = user();
-    let (id, mcp) = ticketed(&user);
-    subscribe_ticket(&mcp, json!({"ticket": "#5", "events": ["commented"]}));
-    let own = of_source(&user, &id, "tickets");
-    assert_eq!(own.len(), 1, "{own:?}");
-
-    link_ticket(&user, "#5");
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(of_source(&user, &id, "tickets"), own);
-    assert!(told_automatically(&user).is_empty(), "{:?}", prompts(&user));
-
-    // Nor does moving to another ticket end what the agent subscribed to itself.
-    link_ticket(&user, "#6");
-    eventually("the other ticket's subscription", || {
-        of_source(&user, &id, "tickets").len() == 2
-    });
-    assert!(of_source(&user, &id, "tickets").contains(&own[0]));
-}
-
-#[test]
-fn linking_the_same_ticket_again_says_nothing() {
-    let user = user();
-    let (id, _) = ticketed(&user);
-    link_ticket(&user, "#5");
-    eventually("the first one said", || {
-        !told_automatically(&user).is_empty()
-    });
-    let first = of_source(&user, &id, "tickets");
-    assert_eq!(first.len(), 1, "{first:?}");
-
-    link_ticket(&user, "#5");
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(of_source(&user, &id, "tickets"), first);
-    assert_eq!(told_automatically(&user).len(), 1, "{:?}", prompts(&user));
-}
-
-#[test]
-fn linking_another_ticket_ends_the_automatic_one_to_the_first() {
-    let user = user();
-    let (id, _) = ticketed(&user);
-    link_ticket(&user, "#5");
-    eventually("the first ticket's subscription", || {
-        !of_source(&user, &id, "tickets").is_empty()
-    });
-
-    link_ticket(&user, "#6");
-    eventually("the second ticket's subscription", || {
-        of_source(&user, &id, "tickets")
-            .iter()
-            .any(|s| s["named"] == "ticket #6 of api")
-    });
-    let open = of_source(&user, &id, "tickets");
-    assert_eq!(open.len(), 1, "{open:?}");
-
-    // Unlinked, it ends too.
-    user.call(
-        "workspace.link_ticket",
-        json!({"project": "app", "name": "login"}),
-    )
-    .unwrap();
-    eventually("the end of the last one", || {
-        of_source(&user, &id, "tickets").is_empty()
-    });
 }
 
 // Who made a change (#1547): GitHub's events name the actor of an assignment and of a closing,

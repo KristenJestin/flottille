@@ -110,7 +110,6 @@ pub const METHODS: &[(&str, Class)] = &[
     ("review.show", Read),
     ("review.set", Drive),
     ("review.reset", Drive),
-    ("autosubscriptions.events", Read),
     ("appearance.show", Read),
     ("appearance.set", Drive),
     ("tool_results.show", Read),
@@ -383,12 +382,21 @@ pub fn launches(method: &str) -> bool {
     LAUNCHES.contains(&method)
 }
 
-/// Why `method`, one of the specs' (removed, #2624), is not answered any more: what a machine or a
-/// client of a release that had them is told. `None` for any other method.
+/// Why `method`, one of the specs' (removed, #2624) or of the settings of the automatic
+/// subscriptions (#2630), is not answered any more: what a machine or a client of a release that had
+/// them is told. `None` for any other method.
 pub fn gone(method: &str) -> Option<&'static str> {
-    method.starts_with("spec.").then_some(
-        "Flottille has no specs any more on this machine: those it held stay in its store, unread",
-    )
+    match method.split_once('.')?.0 {
+        "spec" => Some(
+            "Flottille has no specs any more on this machine: those it held stay in its store, \
+             unread",
+        ),
+        "autosubscriptions" => Some(
+            "Flottille has no setting for the automatic subscriptions any more on this machine: a \
+             session is always subscribed to its own pull request",
+        ),
+        _ => None,
+    }
 }
 
 /// The class of `method`; none for a method the daemon does not answer.

@@ -882,6 +882,7 @@ fn flush(
         .map_err(|error| format!("the items could not be stored: {error}"))?;
     crate::subscriptions::items(daemon, project, &items, &events);
     crate::extensions::heard(daemon, &events);
+    crate::automatic::heard(daemon, &events);
     crate::routines::events::heard(daemon, project, std::mem::take(heard));
     daemon.items.stored.notify_one();
     Ok(true)

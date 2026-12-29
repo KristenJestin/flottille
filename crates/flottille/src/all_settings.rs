@@ -3,7 +3,7 @@
 //! models, Sessions, the workspaces folder when it is a `~/…` template, the check for updates and
 //! the `https://` connections), then the guidance and the rest of "Shared, personal" (the rules
 //! for every project, the judge's, the compaction's and Review's guidance, long tool results,
-//! the automatic subscriptions, Review's passes and the shade). Each is a value of all machines as
+//! Review's passes and the shade). Each is a value of all machines as
 //! About you is (`crate::shared`), text under its name, changed by `settings.share`, which the user's device signs, and read by
 //! the setting's own loader while this machine chose none. `settings.shared` says what all
 //! machines hold, what this machine overrides and what it lacks; `settings.use_all` drops its own.
@@ -47,16 +47,11 @@ const TEXTS: [&str; 7] = [
 
 /// The settings of an extension among these values, `<extension>.<key>`, each the JSON text of
 /// what `extension.set` takes.
-const EXTENSION_SETTINGS: [&str; 4] = [
-    "autosubscriptions.created_pull",
-    "autosubscriptions.branch_pull",
-    "autosubscriptions.ticket",
-    "review.passes",
-];
+const EXTENSION_SETTINGS: [&str; 1] = ["review.passes"];
 
 /// The names of these values: each is also in `flottille_link::SHARED_NAMES`, which the hub keeps
 /// to.
-pub const NAMES: [&str; 30] = [
+pub const NAMES: [&str; 27] = [
     provider::NEW_SESSION,
     provider::TITLE_RULE,
     provider::JUDGE,
@@ -83,9 +78,6 @@ pub const NAMES: [&str; 30] = [
     results::SHARED_OUTLINE,
     results::SHARED_FILTERS,
     appearance::SHARED_SHADE,
-    "autosubscriptions.created_pull",
-    "autosubscriptions.branch_pull",
-    "autosubscriptions.ticket",
     "review.passes",
 ];
 
@@ -715,9 +707,6 @@ pub fn applied(daemon: &Arc<Daemon>, names: &[String]) {
                     _ => "review.changed",
                 }
             }
-            "autosubscriptions.created_pull"
-            | "autosubscriptions.branch_pull"
-            | "autosubscriptions.ticket" => "autosubscriptions",
             name if name.starts_with("review.") => "extension.changed",
             name if name.starts_with("about.") => "about.changed",
             _ => continue,
@@ -772,8 +761,6 @@ fn say(daemon: &Arc<Daemon>, event: &str) -> Result<(), Failure> {
             Ok(())
         }
         "extension.changed" => emit(event, json!({"name": "review", "project": null})),
-        // An extension's setting: `extension.changed` with the extension's name.
-        "autosubscriptions" => emit("extension.changed", json!({"name": event, "project": null})),
         "rules.changed" => emit(event, json!({"project": null})),
         event if event.starts_with(REVIEW_PART) => emit(
             "review.changed",
