@@ -566,12 +566,12 @@ fn the_descriptions_say_where_a_question_goes() {
     }
     let tools = second.tools();
     let ask = description(&tools, "ask");
-    assert!(ask.contains("goes to the agent that leads"), "{ask}");
+    assert!(ask.contains("goes to your session's parent"), "{ask}");
     assert!(ask.contains("session_send"), "{ask}");
     let launched = delivered(&user, &session, "launched").remove(0);
     assert!(launched.contains("ask"), "{launched}");
     assert!(
-        launched.contains(&format!("reports to agent {lead}")),
+        launched.contains(&format!("the parent of this session is agent {lead}")),
         "{launched}"
     );
     assert!(launched.contains("follow-up"), "{launched}");

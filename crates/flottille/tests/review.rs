@@ -499,7 +499,7 @@ fn the_review_s_agents_count_in_the_children_cap() {
 
     let refusal = refused(pilot.call("review", json!({"action": "run_pass", "pass": "standards"})));
 
-    assert!(refusal.contains("cap of 2 children"), "{refusal}");
+    assert!(refusal.contains("cap of 2 helpers"), "{refusal}");
     // Refused, never queued: nothing starts once a slot frees.
     assert_eq!(
         reviews(&user, &session)[0]["agents"]
@@ -1759,7 +1759,10 @@ fn a_lead_cannot_start_the_review_of_a_session_it_does_not_lead() {
 
     for agent in [&other, &theirs] {
         let refusal = refused(mcp.call("review", json!({"action": "start", "agent": agent})));
-        assert!(refusal.contains("you do not lead"), "{refusal}");
+        assert!(
+            refusal.contains("is not a child session of yours"),
+            "{refusal}"
+        );
         assert!(reviews(&user, agent).is_empty());
     }
     let refusal = refused(mcp.call(
@@ -1863,7 +1866,7 @@ fn the_passes_of_a_child_s_review_count_in_the_children_cap() {
 
     let refusal = refused(pilot.call("review", json!({"action": "run_pass", "pass": "standards"})));
 
-    assert!(refusal.contains("cap of 2 children"), "{refusal}");
+    assert!(refusal.contains("cap of 2 helpers"), "{refusal}");
     assert_eq!(
         reviews(&user, &led)[0]["agents"].as_array().unwrap().len(),
         2
@@ -2958,7 +2961,10 @@ fn its_lead_and_the_user_stop_it() {
     all_stopped(&user, &b.led, [&b.pilot, &b.bugs], &b.run);
     let told = prompted(
         &user,
-        &["[flottille:review]", "stopped by the session that leads"],
+        &[
+            "[flottille:review]",
+            "stopped by the parent of this session",
+        ],
     );
     assert!(told.contains("The review of your change"), "{told}");
 
@@ -3001,7 +3007,10 @@ fn its_lead_and_the_user_stop_it() {
     let (_, _, run) = building_review(&user, &b.led);
     let (_, stranger) = lead(&user);
     let refusal = refused(stranger.call("review", json!({"action": "stop", "agent": b.led})));
-    assert!(refusal.contains("you do not lead"), "{refusal}");
+    assert!(
+        refusal.contains("is not a child session of yours"),
+        "{refusal}"
+    );
     assert!(running(&user, &run));
 }
 

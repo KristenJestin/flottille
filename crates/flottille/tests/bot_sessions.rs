@@ -486,7 +486,7 @@ fn an_idle_turn_is_reminded_once_after_ten_minutes_and_a_second_wakes_the_bot() 
         reminder.contains("the bot Ada hears of your work only then"),
         "{reminder}"
     );
-    assert!(!reminder.contains("the agent that leads"), "{reminder}");
+    assert!(!reminder.contains("this session's parent"), "{reminder}");
     eventually("the reminded turn", || turns(&user, &session) == 3);
     eventually("the bot woken", || !wakes(&user, &bot).is_empty());
     let woken = wakes(&user, &bot);
@@ -1172,7 +1172,7 @@ fn a_report_that_waits_for_a_bot_is_refused_where_no_bot_leads() {
 
     assert!(refused.error, "{}", refused.text);
     assert!(
-        refused.text.contains("a session a bot leads"),
+        refused.text.contains("a bot's child session"),
         "{}",
         refused.text
     );

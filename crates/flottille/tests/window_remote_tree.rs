@@ -1759,7 +1759,7 @@ fn a_child_launched_from_another_machine_is_not_a_root_in_the_window(cx: &mut Te
     });
     let said = label(cx, "read-only".into()).unwrap_or_default();
     assert!(
-        said.contains(&format!("a child of agent {pilot} of pc")),
+        said.contains(&format!("a helper of agent {pilot} of pc")),
         "{said}"
     );
     assert!(!present(cx, "composer-field".into()), "no composer");

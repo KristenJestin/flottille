@@ -238,7 +238,11 @@ fn a_child_refuses_a_workspace_as_before() {
     );
 
     assert!(answer.error, "{}", answer.text);
-    assert!(answer.text.contains("\"kind\": \"led\""), "{}", answer.text);
+    assert!(
+        answer.text.contains("\"kind\": \"session\""),
+        "{}",
+        answer.text
+    );
 }
 
 #[test]
@@ -401,7 +405,7 @@ fn a_led_session_s_question_wakes_its_pilot_not_the_user() {
         description
             .as_str()
             .unwrap()
-            .contains("goes to the agent that leads"),
+            .contains("goes to your session's parent"),
         "{description}"
     );
 
@@ -994,7 +998,10 @@ fn ending_a_pilot_ends_the_sessions_it_leads() {
         .last_agent_events(&login, "agent.ended", 1)
         .unwrap()[0]
         .data["reason"];
-    assert!(reason.as_str().unwrap().contains("pilot"), "{reason}");
+    assert!(
+        reason.as_str().unwrap().contains("its parent ended"),
+        "{reason}"
+    );
 }
 
 #[test]

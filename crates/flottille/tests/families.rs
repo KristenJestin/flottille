@@ -5216,7 +5216,7 @@ fn a_child_with_a_workspace_is_refused_naming_led() {
             refused
                 .text
                 .starts_with("refused: a helper works where you work")
-                && refused.text.contains("\"kind\": \"led\""),
+                && refused.text.contains("\"kind\": \"session\""),
             "{place}: {}",
             refused.text
         );

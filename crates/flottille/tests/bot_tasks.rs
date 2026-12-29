@@ -259,7 +259,7 @@ fn a_bot_s_launch_without_a_task_is_refused() {
         .find(|tool| tool["name"] == "agent_launch")
         .unwrap();
     let said = launch["description"].as_str().unwrap();
-    assert!(said.contains("task (required for led)"), "{launch}");
+    assert!(said.contains("task (required for session)"), "{launch}");
 }
 
 #[test]

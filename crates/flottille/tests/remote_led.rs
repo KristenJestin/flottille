@@ -936,7 +936,7 @@ fn the_losses_of_a_child_are_not_read_by_its_parent() {
 
     let refused = answers[0].clone().unwrap_err();
     assert!(
-        refused.contains("only a session the caller leads"),
+        refused.contains("only a child session of the caller"),
         "{refused}"
     );
 }
@@ -1197,7 +1197,7 @@ fn a_lead_stops_the_review_of_its_led_session_on_another_machine() {
     assert_eq!(review["state"], "stopped", "{review:#}");
     let pilot = server.agent(review["pilot"].as_str().unwrap());
     assert_eq!(pilot["state"], "ended", "{pilot:#}");
-    prompted(&server, "stopped by the session that leads");
+    prompted(&server, "stopped by the parent of this session");
 }
 
 #[test]

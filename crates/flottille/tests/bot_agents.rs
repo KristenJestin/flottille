@@ -225,7 +225,7 @@ fn the_helper_tool_is_gone_from_a_bots_tools() {
         .unwrap();
     let kinds = launch["inputSchema"]["properties"]["kind"]["enum"].clone();
     assert!(
-        kinds.as_array().unwrap().contains(&json!("child")),
+        kinds.as_array().unwrap().contains(&json!("helper")),
         "{launch:#}"
     );
     let called = mcp.call("helper", json!({"brief": BRIEF}));

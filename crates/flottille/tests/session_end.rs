@@ -323,7 +323,7 @@ fn a_lead_stops_a_led_session_it_started_without_asking_the_user() {
         ended(&user, &session);
         assert_eq!(
             shown(&user, &session)["state_reason"],
-            format!("ended by the session that led it, agent {a}"),
+            format!("ended by its parent, agent {a}"),
             "{mode}"
         );
         // Full lets it through; Auto has the judge decide it, as any call of the tree's.
