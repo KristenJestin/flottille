@@ -115,9 +115,8 @@ pub fn end_sentence(count: usize) -> String {
     match count {
         0 | 1 => format!("This ends {THE_CONVERSATION}. Its workspace stays."),
         n => format!(
-            "This ends {n} agents: {THE_CONVERSATION} and its {} helper{}. Workspaces stay.",
-            n - 1,
-            if n == 2 { "" } else { "s" }
+            "This ends {n} agents: {THE_CONVERSATION} and the {} it launched. Workspaces stay.",
+            n - 1
         ),
     }
 }
@@ -4901,6 +4900,7 @@ impl SessionPage {
                 doing: remote.state.clone(),
                 status: self.remote_status(&remote, cx),
                 asks: false,
+                session: false,
                 machine: Some(RemoteMark {
                     machine: remote.machine.clone(),
                     agent: remote.agent.clone(),
@@ -4925,6 +4925,7 @@ impl SessionPage {
                         r.agent == agent.id
                             && self.decision_of(&RequestKey::page(r.number)).is_none()
                     }),
+                    session: agent.lasting,
                     machine: None,
                 })
             })
@@ -8864,6 +8865,8 @@ pub struct SubAgent {
     /// A request of its own waits for the user: a child never needs them itself, but what it
     /// asked and its parent forwarded is theirs to answer.
     pub asks: bool,
+    /// A child session rather than a helper: the list holds both, and says each by its name.
+    pub session: bool,
     /// It runs on another machine: the one it runs on, drawn on its line.
     pub machine: Option<RemoteMark>,
 }
@@ -9992,20 +9995,39 @@ fn allowed_said(calls: &[Call]) -> String {
         .collect()
 }
 
+/// How many child sessions and helpers a session launched: `2 child sessions · 1 helper`, a kind
+/// it launched none of never said.
+fn launched_counts(sessions: usize, helpers: usize) -> String {
+    let helpers_said = match helpers {
+        1 => "1 helper".to_owned(),
+        n => format!("{n} helpers"),
+    };
+    match (sessions, helpers) {
+        (0, _) => helpers_said,
+        (n, 0) => flottille_core::leads::child_sessions(n),
+        (n, _) => format!(
+            "{} · {helpers_said}",
+            flottille_core::leads::child_sessions(n)
+        ),
+    }
+}
+
+/// The title of the open list, by what it holds.
+fn launched_title(sessions: usize, helpers: usize) -> &'static str {
+    match (sessions, helpers) {
+        (0, _) => "Helpers",
+        (_, 0) => "Child sessions",
+        _ => "Child sessions and helpers",
+    }
+}
+
 /// What the folded sub-agents card says: how many there are and in which state, as in
 /// `23 helpers · 21 completed · 2 running`, and how many wait for the user, who are counted
 /// there and not under their state.
 fn sub_agents_said(agents: &[SubAgent], cx: &App) -> (String, usize) {
     let asks = agents.iter().filter(|agent| agent.asks).count();
-    let mut line = format!(
-        "{} {}",
-        agents.len(),
-        if agents.len() == 1 {
-            "helper"
-        } else {
-            "helpers"
-        }
-    );
+    let sessions = agents.iter().filter(|agent| agent.session).count();
+    let mut line = launched_counts(sessions, agents.len() - sessions);
     for state in [
         AgentState::Completed,
         AgentState::Running,
@@ -11767,7 +11789,10 @@ impl Row {
                 };
                 let (open, needs_id) = (self.open, id("sub-agents-needs"));
                 let shown = SharedString::from(match open {
-                    true => "Helpers".to_owned(),
+                    true => {
+                        let sessions = self.sub_agents.iter().filter(|a| a.session).count();
+                        launched_title(sessions, self.sub_agents.len() - sessions).to_owned()
+                    }
                     false => line.clone(),
                 });
                 let (wait, _) = AgentState::NeedsYou.colors(&p);
@@ -18925,6 +18950,21 @@ mod tests {
             reason: None,
             memory: None,
         }
+    }
+
+    #[test]
+    fn a_list_of_child_sessions_and_helpers_says_each_by_its_name() {
+        assert_eq!(launched_counts(2, 1), "2 child sessions · 1 helper");
+        assert_eq!(launched_counts(1, 0), "1 child session");
+        assert_eq!(launched_counts(0, 3), "3 helpers");
+        assert_eq!(launched_title(2, 1), "Child sessions and helpers");
+        assert_eq!(launched_title(1, 0), "Child sessions");
+        assert_eq!(launched_title(0, 1), "Helpers");
+        // What ends with a session may be either.
+        assert_eq!(
+            end_sentence(3),
+            "This ends 3 agents: the conversation and the 2 it launched. Workspaces stay."
+        );
     }
 
     #[test]
