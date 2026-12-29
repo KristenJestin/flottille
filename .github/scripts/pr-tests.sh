@@ -15,9 +15,9 @@
 #   is a grouped file's, `window_conversation`, runs that file as above). A whole group is run too,
 #   with a warning in the run's summary: it is 1,000 to 3,000 tests on one runner, where the files
 #   that matter take minutes;
-# - for a changed file of the run sandbox (`mounts.rs`, `landlock.rs`, `ssh_owned.rs` and the run
-#   tool `runs.rs` of `crates/flottille/src/`), the file `real_programs` of the tests, which runs
-#   real programs through it (the fakes of the other tests read nothing as a real program does);
+# - for a changed file of the run sandbox (`confine.rs`, `confine/linux.rs`, `mounts.rs`,
+#   `landlock.rs`, `ssh_owned.rs` and the run tool `runs.rs` of `crates/flottille/src/`), the file
+#   `real_programs` of the tests, which runs real programs through it (the fakes of the other tests read nothing as a real program does);
 # - the unit tests (`--lib`) of the crates whose `src/` the pull request changes, when the crate
 #   has a library and is not `flottille`, a binary whose unit tests the job `guards` runs on every
 #   pull request (#1680: a change of the window's source broke one of its unit tests unseen).
@@ -225,7 +225,8 @@ while IFS= read -r path; do
   case "$path" in
     crates/*/tests/*) select_test_file "$path" ;;
     # The run sandbox: real programs run through it, a fake would not tell.
-    crates/flottille/src/mounts.rs | crates/flottille/src/landlock.rs | \
+    crates/flottille/src/confine.rs | crates/flottille/src/confine/linux.rs | \
+      crates/flottille/src/mounts.rs | crates/flottille/src/landlock.rs | \
       crates/flottille/src/ssh_owned.rs | crates/flottille/src/runs.rs)
       add_file flottille real_programs
       ;;&

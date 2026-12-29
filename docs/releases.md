@@ -242,7 +242,8 @@ about five minutes, not twenty.
   groups**: a group is 1,000 to 3,000 tests on one runner, 30 to 45 minutes where the files that
   matter take under ten. One that names a group is obeyed, with a warning in the run's summary that
   says the files to name instead when the changed files tell. A change of the run sandbox
-  (`mounts.rs`, `landlock.rs`, `ssh_owned.rs`, `runs.rs`) runs `real_programs`, which runs real
+  (`confine.rs`, `confine/linux.rs`, `mounts.rs`, `landlock.rs`, `ssh_owned.rs`, `runs.rs`) runs
+  `real_programs`, which runs real
   programs (`ssh`, `git`, `gh`, `cargo`, `node`, `pnpm`, `curl`) through it. Beside those binaries,
   it runs the **unit tests** of each crate whose `src/` it changes and that has a library (`-p
   <crate> --lib`, the window's included: #991 broke one of them unseen, #1680); each selected
@@ -272,15 +273,20 @@ about five minutes, not twenty.
 
 **macOS and Windows** have a workflow of their own, `.github/workflows/systems.yml`: on
 `macos-15` and `windows-2025` (images named by their version, as every job's), it runs clippy, then
-the unit tests, of all but the daemon's crate: `flottille-protocol`, `flottille-system`,
-`flottille-face`, `flottille-core`, `flottille-link`, `flottille-client` and `flottille-window`. It
-runs on each push to `dev`, and on a pull request that touches one of them, `Cargo.toml`,
+the unit tests, of every crate the window is made of: `flottille-protocol`, `flottille-system`,
+`flottille-face`, `flottille-core`, `flottille-link`, `flottille-client` and `flottille-window`. On
+macOS it takes the daemon's crate too: clippy, its unit tests, and the group of its integration tests
+that says what the daemon does on every system, `group_systems` (`tests/every_system.rs`). The other
+groups rest on Linux, each saying what for at its top. It
+runs on each push to `dev`, and on a pull request that touches one of them (of the daemon's crate,
+what a system does its own way alone: the macOS runners are few), `Cargo.toml`,
 `Cargo.lock`, `.gitattributes` or the workflow; another pull request has no run of it. It is no
 required check and nothing is published after it: red, it says that a change made the way to these
 systems longer, to be fixed before the merge, or by a pull request of its own when only `dev`'s run
 saw it. What a system does its own way goes in `crates/flottille-system`, one small module by
 subject; its callers never ask which system they run on. A test that holds on a Unix system only
-(modes, links, pipes) is marked `#[cfg(unix)]`.
+(modes, links, pipes) is marked `#[cfg(unix)]`; one that rests on Linux, `#[cfg(target_os =
+"linux")]`, with its reason.
 
 **A pull request writes no cache**: it reads those dev's pushes write (`save-if` on every
 `Swatinem/rust-cache`, and Gradle's downloads saved by a push only), which its own would evict from
@@ -536,7 +542,8 @@ that failed half-way), every six hours and by hand, with the same cap: it delete
 slug is no living branch's, and nothing when GitHub does not say which branches live. A branch
 whose name has no alpha (`feat/a_b`) deletes none when it goes: its slug may be another's.
 
-Flottille's own archive is x86_64 Linux only; its other targets (aarch64, macOS) come later. The hub's
+Flottille's own archive is x86_64 Linux only; its other targets (aarch64, macOS)
+come later, and `flottille update` is refused on macOS until then. The hub's
 are both Linux architectures ("The hub").
 
 ## The branches
