@@ -162,15 +162,19 @@ name).
 The user may have several accounts of a program (a personal one, work ones) and chooses which one
 its agents use (#1772). **Every program has its accounts by one rule and one code** (`accounts.rs`);
 what a program does its own way, it states of itself (`Provider`, its `accounts`): the variable that
-names its folder, that folder in the home, its sign-in file and the command that signs in.
+names its folder, that folder in the home, its sign-in file, the command that signs in and whether a key
+in the environment goes over it.
 
-| | Claude | Codex (#2652) |
-|---|---|---|
-| Its folder | `$CLAUDE_CONFIG_DIR`, else `~/.claude` | `$CODEX_HOME`, else `~/.codex` |
-| Its sign-in file | `.credentials.json` | `auth.json` |
-| To sign in | `CLAUDE_CONFIG_DIR=<folder> claude`, then `/login` | `CODEX_HOME=<folder> codex login` |
+| | Claude | Codex (#2652) | OpenCode (#2653) |
+|---|---|---|---|
+| Its folder | `$CLAUDE_CONFIG_DIR`, else `~/.claude` | `$CODEX_HOME`, else `~/.codex` | `$XDG_DATA_HOME`, else `~/.local/share` |
+| Its sign-in file | `.credentials.json` | `auth.json` | `opencode/auth.json` |
+| To sign in | `CLAUDE_CONFIG_DIR=<folder> claude`, then `/login` | `CODEX_HOME=<folder> codex login` | `XDG_DATA_HOME=<folder> opencode auth login` |
+| A key in the environment | goes over every account | goes over every account | serves its model provider alone, where the account is not signed in to it |
 
-OpenCode's are for later (#2653): Flottille knows a single account of it. Flottille never chooses an account by itself: there is no automatic switch, and
+One sign-in of OpenCode holds several model providers already: another account is for a second one of
+the **same** provider. Its first folder is every program's: what Flottille shows, and guards, as the first
+account's is the part that holds its sign-in, `~/.local/share/opencode`. Flottille never chooses an account by itself: there is no automatic switch, and
 no agent is told of the accounts nor can change one, its own or another's (bare mode does not move).
 
 - **An account is a folder** where the program keeps its sign-in, and a name. The first one,
@@ -191,8 +195,8 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   ```
 
   Two programs may each have an account of the same name: neither is ever taken for the other's. A
-  Flottille of 0.7.8 or before refuses a `[codex]` with accounts, and starts nothing until those lines
-  are taken away: going back to it, remove them first.
+  Flottille of 0.7.8 or before refuses a `[codex]` or an `[opencode]` with accounts, and starts nothing
+  until those lines are taken away: going back to it, remove them first.
 
   Within a program a name is said once (`Default` is taken), a folder is a full path (`~/…` is the daemon's home),
   kept where it leads (every link followed). A folder is refused when another account has it, or
@@ -218,14 +222,15 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
 - **At each start of an agent's process** its account is read again on the machine it runs
   on: Default runs as before, with nothing set; another account of Claude's runs with
   `CLAUDE_CONFIG_DIR` set to its folder there, one of Codex's in a folder of Flottille's that links its
-  sign-in ("Bare mode for Codex", "One folder for each account"). An account this machine does not have, or whose sign-in file is not
+  sign-in ("Bare mode for Codex", "One folder for each account"), one of OpenCode's with `XDG_DATA_HOME`
+  set to its folder ("Bare mode for OpenCode", "What it keeps"). An account this machine does not have, or whose sign-in file is not
   there, starts nothing: the agent fails, saying so (`this machine has no Claude account named
   Work 1: add it in Settings, Agents, and sign in to it`, or `this machine's Claude account Work 1
   is not signed in: sign in to it in a terminal, then start the session again`).
 - **Machines are one**: each machine has its own folders, and an account is known by its name. A
   session started on another machine runs there on the account of that name. A machine of 0.7.8 knows
   Claude's alone: it is sent a launch without the others' names, and one that is itself on an added
-  Codex account is refused, saying that the machine must be updated.
+  account of another program is refused, saying that the machine must be updated.
 - **An expired sign-in** on an added account names it and its own command (`Codex's login expired on the
   account Work: sign in again (run CODEX_HOME=… codex login)`); on the first one it is the program's line.
 - Each turn records its account (`docs/usage.md`); the usage page splits by it.
@@ -233,13 +238,17 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   limit: "A change of account") and the reading of the models run on the active account, and the
   sign-in a provider's row and `flottille doctor` look for is the active account's: a user signed
   in to work accounts only gets a judge that works.
-- **An API key overrides every account** of its program: `CODEX_ACCESS_TOKEN` for Codex, as
+- **An API key overrides every account** of Claude and of Codex: `CODEX_ACCESS_TOKEN` for Codex, as
   `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or
   `ANTHROPIC_AUTH_TOKEN` in the daemon's environment reaches every Claude agent ("The agent's
   environment"), and Claude Code signs in with it whatever the account's folder holds. The window
-  says so on the section while one is set.
+  says so on the section while one is set. **Not of OpenCode**: a key there (`OPENAI_API_KEY`…) signs it in
+  to that model provider alone, and the sign-in an account has for it goes over the key
+  (`opencode/src/provider/provider.ts:1632-1657`: the environment's first, then `auth.json`'s over them). It
+  is a sign-in for the first account, as before, never for an added one, and the window says that each account uses it
+  for what it is not signed in to.
 - **An account's folder is a login's place** for the gate, as `~/.claude` is, whatever its name: the
-  daemon's own `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME`, every account's folder and every removed one still there, as
+  daemon's own `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME` and `$XDG_DATA_HOME/opencode`, every account's folder and every removed one still there, as
   written and where it leads, from the moment it is added, sessions already running included. A
   `providers.toml` that cannot be read (a typo) leaves the settings last read (the daemon reads them
   at its start and again at once after each change of the accounts), with every folder the file
@@ -689,8 +698,17 @@ after.
   each start. Its home's `.opencode`, which would be another, is never made.
 - **What it keeps**: its configuration, state and cache folders, home, managed folder and
   database are in `<data>/agents/opencode`. Its data folder (`$XDG_DATA_HOME/opencode`) stays the
-  user's, since the login is there: OpenCode writes its log there (`core/src/global.ts:23`), and
-  the outputs of tools it cuts, which none of the agent's tools are.
+  user's, since the login is there, read and written back when it is refreshed
+  (`opencode/src/auth/index.ts:10`): the first account's as the daemon's environment names it, another's with
+  `XDG_DATA_HOME` set to its folder. OpenCode writes its log there (`core/src/global.ts:23`), and
+  the outputs of tools it cuts, which none of the agent's tools are; the sessions the user has there are
+  never read (`OPENCODE_DB`).
+- **One database for every account**: a session's row names its model and the model's provider, never a
+  sign-in (`core/src/session/sql.ts`), and `opencode auth login` writes `auth.json` alone
+  (`opencode/src/cli/cmd/providers.ts:28`). Measured on the real 1.19.0, without a prompt (temporary folders,
+  invented keys): two accounts at once on one database each list the models of their own sign-in and load
+  their sessions again after a restart, and the database holds no key, its tables `account` and
+  `credential` empty.
 - **An organisation's sign-in is full control.** A login of type `wellknown` in `auth.json` (an
   organisation's OpenCode server, `opencode auth login <url>`) makes OpenCode fetch that server's
   configuration at every start and merge it before every other one
@@ -1223,7 +1241,8 @@ For OpenCode: the same forge tokens, SSH agent and secret-looking names, except 
 (above), every `OPENCODE_*` variable of the user's (`OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`,
 `OPENCODE_PERMISSION`…), which would undo its bare mode (Flottille sets the ones it needs), and
 every `OTEL_*` one, which would send OpenCode's traces to the user's collector, its headers with
-them (`core/src/observability/otlp.ts`).
+them (`core/src/observability/otlp.ts`). `XDG_DATA_HOME` stays (the login lives there); an account other
+than the first one sets it.
 
 For Codex: the same forge tokens, SSH agent and secret-looking names, except `CODEX_ACCESS_TOKEN`, its
 sign-in, and every `CODEX_*` variable of the user's (`CODEX_HOME`, which Flottille sets,

@@ -2607,8 +2607,7 @@ says why). A final state is never left, but for an ended or failed root the user
 (`agent.resume`).
 `provider` is the provider it runs on, until the user gives it another (`agent.account`; `docs/agents.md`, "Providers"); `account` the
 account it runs on, by its name (`docs/agents.md`, "Accounts"; `null` for an agent of before, which
-runs on the first one; for a provider with a single account, the Claude account its Claude children
-take). `other_accounts`, when there is one, names those of its tree with the other providers. `chosen` is what
+runs on the first one). `other_accounts`, when there is one, names those of its tree with the other providers. `chosen` is what
 was asked, or the project's default model, `null` for the agent's default; `taken` what the agent reported
 at the last start of its process; `reopens` whether its agent offered to resume or load a session
 when it last opened one, `false` once Flottille forgot an ended root's session; `images` whether
@@ -3539,7 +3538,8 @@ when they name none:
         {"name": "Work 1", "folder": "/home/user/.claude-work", "signed_in": true, "active": true,
          "limits": [{"minutes": 10080, "used_percent": 22, "resets_at": 1798300000000}]}
       ],
-      "sign_in": {"variable": "CLAUDE_CONFIG_DIR", "command": "claude", "then": ", then /login"}
+      "sign_in": {"variable": "CLAUDE_CONFIG_DIR", "command": "claude", "then": ", then /login",
+                  "key_overrides": true}
     },
     {"name": "opencode", "title": "OpenCode", "enabled": false, "ready": false,
      "why": "is not enabled (`enabled = true` under [opencode] in providers.toml enables it)", "…": "…",
@@ -3584,13 +3584,14 @@ pickers, and the others only where the providers are looked at (Settings, `flott
 `accounts` lists the provider's accounts on this machine (`docs/agents.md`, "Accounts"), the first one
 first: its `name`, its `folder`, whether its sign-in file is there (`signed_in`, its presence only;
 a link to nothing is none)
-and whether it is the `active` one, which new sessions start on; `null` for a provider without
-accounts. An account whose limits a session said has them as `limits`, as the provider's below; it is
-left out until then. `sign_in` is how the user signs in to one of them, `null` for a provider without
-accounts: `variable`, the variable that names its folder (`<variable>=<folder> <command>`; the first
+and whether it is the `active` one, which new sessions start on. The first one's folder is the one that
+holds its sign-in file (`~/.local/share/opencode`). An account whose limits a session said has them as `limits`, as the provider's below; it is
+left out until then. `sign_in` is how the user signs in to one of them: `variable`, the variable that names its folder (`<variable>=<folder> <command>`; the first
 account's needs none), `command`, the command to run in a terminal, and `then`, what follows it in a
-sentence, empty when nothing does. A daemon of 0.7.8 or before says neither `sign_in` nor the limits
-of an account.
+sentence, empty when nothing does; `key_overrides`, whether a key in the environment (`login.api_key`)
+signs every account in, whatever its folder holds, or, `false`, only serves what an account is not signed
+in to. A daemon of 0.7.8 or before says neither `sign_in` nor the limits
+of an account, and `null` for the accounts of a provider it knows a single one of.
 `limits` lists the windows of the usage limits of its account (the active one), as the
 last session on it said them (`docs/agents.md`, "The Codex bridge", "The Claude bridge"): `minutes`, how long the window is (`300`, `10080`;
 `null` when not said), `used_percent`, the share used, and `resets_at`, when it resets in
@@ -3708,8 +3709,7 @@ rest of the file as `provider.enable` keeps it, and answers `{"accounts"}`, as `
 gives them. Removing the active account makes the first one active again; a session running on
 an account keeps it, whatever becomes of it, and the bots that name none follow the active one:
 `bots` of the answer says how many are to change. When this changes the file it emits
-`provider.accounts_changed` (`docs/events.md`). `refused` for a provider with a single account
-(OpenCode), a name that is empty or taken (`Default` is the first one's), a folder that is
+`provider.accounts_changed` (`docs/events.md`). `refused` for a name that is empty or taken (`Default` is the first one's), a folder that is
 not a full path (`~/…` is the daemon's home), that another account has, of any
 provider, or that is in or holds a
 project, a project's workspaces, a workspace or one of Flottille's own folders (a folder is kept
@@ -4486,7 +4486,7 @@ its agents ran at, sorted. Each of `groups`, in the order of its `key` (an empty
 not said, no tuning on, or no effort; `unknown` an effort or a purpose a turn recorded before them
 does not say), has the same parts as `total` and its own `tasks`. Split by `account`, a key is the
 name of the account the turn ran on (`Codex · Work` when another provider's turns have that name
-too), empty for a provider with a single account, `unknown` for a turn
+too), `unknown` for a turn
 recorded before the account was. Split by `purpose`, a key is one
 of `session`, `review`, `judge`, `compaction`, `routine`, `memory` and `bot`. Split by `model`, a row of
 Claude recorded with an alias is counted under the model it stood for when its agent's rows say it, and

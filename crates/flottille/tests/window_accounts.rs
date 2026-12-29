@@ -279,7 +279,7 @@ fn each_program_has_its_own_list_and_adds_an_account_by_its_own_command(cx: &mut
     assert_eq!(label(cx, "accounts-codex-title").as_deref(), Some("Codex"));
     assert!(present(cx, "account-claude-Work"));
     assert!(!present(cx, "account-codex-Work"));
-    // OpenCode, which has a single account and is off, has no list.
+    // OpenCode, which is off, has no list.
     assert!(!present(cx, "accounts-opencode-title"));
 
     click(cx, "account-new-codex");
@@ -617,6 +617,50 @@ fn a_key_that_goes_before_the_accounts_is_said_under_its_own_program(cx: &mut Te
         ))
     );
     assert!(!present(cx, "accounts-api-key-claude"));
+}
+
+/// #2653: OpenCode's list, its command and its key come from the daemon.
+#[gpui_kit::test]
+fn opencode_has_its_list_as_the_others_and_a_key_goes_over_none_of_its_accounts(
+    cx: &mut TestAppContext,
+) {
+    let user = user().with_env("OPENAI_API_KEY", "not-a-real-key");
+    user.write_providers("[opencode]\nenabled = true\n");
+    let (shell, cx) = on_accounts(&user, cx);
+    assert_eq!(
+        label(cx, "accounts-opencode-title").as_deref(),
+        Some("OpenCode")
+    );
+    assert_eq!(
+        label(cx, "accounts-api-key-opencode").as_deref(),
+        Some(
+            "OPENAI_API_KEY is set where Flottille runs: each OpenCode account uses it for what it \
+             is not signed in to."
+        )
+    );
+    assert_eq!(
+        label(cx, "account-sign-in-opencode-Default").as_deref(),
+        Some("opencode auth login")
+    );
+
+    click(cx, "account-new-opencode");
+    until(&shell, cx, "the dialog is open", |cx| {
+        present(cx, "account-name")
+    });
+    let folder = user.path("opencode-work");
+    type_in(cx, "account-name", "Work");
+    type_in(cx, "account-folder", folder.to_str().unwrap());
+    let command = format!("XDG_DATA_HOME={} opencode auth login", folder.display());
+    assert_eq!(
+        label(cx, "account-new-sign-in").as_deref(),
+        Some(command.as_str())
+    );
+    click(cx, "account-add");
+    until(&shell, cx, "the account is listed", |cx| {
+        present(cx, "account-opencode-Work")
+    });
+    settle(cx);
+    assert!(present(cx, "account-default-opencode-Work"));
 }
 
 #[gpui_kit::test]

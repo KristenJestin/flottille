@@ -6,6 +6,7 @@
 //! of its bare mode is in the variables the daemon sets on its process. What each one shuts, with
 //! the place in OpenCode's source that shows it, is in `docs/agents.md`.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ use flottille_core::agent::Agent;
 use flottille_core::paths::{Paths, ensure_private_dir};
 use serde_json::{Value, json};
 
+use crate::accounts::Keeps;
 use crate::claude::BOUNDARY;
 use crate::providers::{self, Env, Program, Provider};
 
@@ -48,8 +50,16 @@ pub static PROVIDER: Provider = Provider {
     checked: Some(OPENCODE_VERSION),
     may_change: "its bare mode was qualified on that version, and may not hold on another",
     install: "install OpenCode and sign in with it first",
-    // Its accounts are for later (#2653).
-    accounts: None,
+    accounts: Keeps {
+        variable: "XDG_DATA_HOME",
+        folder: ".local/share",
+        sign_in: "opencode/auth.json",
+        command: "opencode auth login",
+        then: "",
+        // It reads the environment's keys first, then its own sign-ins over them, each for its model
+        // provider alone.
+        key_overrides: false,
+    },
     login_file,
     api_keys: &API_KEYS,
     sign_in: "run `opencode auth login` to sign in, or set the API key of a model provider \
@@ -100,17 +110,16 @@ fn command() -> Result<Program, String> {
     Ok((program, vec!["acp".into()]))
 }
 
-/// OpenCode's login file: `$XDG_DATA_HOME/opencode/auth.json`, or `~/.local/share/opencode`.
-pub(crate) fn login_file() -> Option<PathBuf> {
-    let data = match std::env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
-        Some(data) if data.is_absolute() => data,
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".local/share"),
-    };
-    Some(data.join("opencode/auth.json"))
+/// OpenCode's login file: the active account's, where Flottille's own questions run too
+/// (`docs/agents.md`, "Accounts"): in `$XDG_DATA_HOME/opencode`, or `~/.local/share/opencode`, for the
+/// first one.
+fn login_file() -> Option<PathBuf> {
+    crate::accounts::active_sign_in(PROVIDER.name)
 }
 
 /// Everything Flottille keeps for OpenCode: its own configuration, state and cache folders, an
-/// empty home and an empty folder of managed settings, and the database of its sessions.
+/// empty home and an empty folder of managed settings, and the database of its sessions, whatever their
+/// account: a session holds nothing of a sign-in (`docs/agents.md`, "Bare mode for OpenCode").
 fn folder(paths: &Paths) -> PathBuf {
     paths.data.join("agents/opencode")
 }
@@ -120,8 +129,11 @@ fn instructions_file(paths: &Paths, agent: &str) -> PathBuf {
     paths.runtime.join("opencode").join(format!("{agent}.md"))
 }
 
-/// The bare environment, the agent's instructions written where it names them.
+/// The bare environment, the agent's instructions written where it names them. The first account's
+/// data folder is the one OpenCode finds on its own; another's is named. OpenCode reads its sign-in
+/// there and writes it back when it refreshes it: Flottille never opens it.
 fn env(paths: &Paths, agent: &Agent) -> Result<Env, String> {
+    let account = crate::accounts::folder(paths, &PROVIDER, agent.account_on(PROVIDER.name))?;
     let root = folder(paths);
     for sub in ["config", "state", "cache", "home", "managed"] {
         ensure_private_dir(&root.join(sub)).map_err(|e| e.to_string())?;
@@ -147,9 +159,12 @@ fn env(paths: &Paths, agent: &Agent) -> Result<Env, String> {
         .map_err(|e| format!("cannot write the agent's instructions: {e}"))?;
     let password = password().map_err(|e| format!("cannot make OpenCode's password: {e}"))?;
     let compaction = !crate::compaction::hands_off(paths);
-    Ok(bare(paths, &file, &password, &agent.tools, compaction)?
-        .into_iter()
-        .map(|(name, value)| (name.into(), value.into()))
+    let bare = bare(paths, &file, &password, &agent.tools, compaction)?.into_iter();
+    let variable = OsString::from(PROVIDER.accounts.variable);
+    let account = account.map(|folder| (variable, folder.into_os_string()));
+    Ok(bare
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .chain(account)
         .collect())
 }
 

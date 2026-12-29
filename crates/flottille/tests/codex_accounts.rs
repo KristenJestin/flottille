@@ -163,8 +163,6 @@ fn a_codex_account_is_added_listed_and_removed_by_the_rule_of_claude_s() {
     let claude = user.path("claude-work");
     std::fs::create_dir_all(&claude).unwrap();
     add("claude", "Work", &claude).unwrap();
-    let (_, why) = add("opencode", "Work", &user.path("elsewhere")).unwrap_err();
-    assert!(why.contains("OpenCode has a single account"), "{why}");
 
     // Not signed in, it starts nothing, and the command to sign in is Codex's own.
     activate(&user, "codex", "Work");
@@ -267,7 +265,8 @@ fn each_account_is_given_with_its_own_limits_and_its_program_with_how_to_sign_in
     };
     assert_eq!(
         codex()["sign_in"],
-        json!({"variable": "CODEX_HOME", "command": "codex login", "then": ""})
+        json!({"variable": "CODEX_HOME", "command": "codex login", "then": "",
+            "key_overrides": true})
     );
     assert!(
         codex()["accounts"][0].get("limits").is_none(),
@@ -571,12 +570,12 @@ fn the_usage_of_two_programs_accounts_of_one_name_is_not_summed() {
     assert_eq!(
         said,
         [
-            ("", 100_000),
             ("Claude · Default", 1),
             ("Claude · Work", 10),
             ("Codex · Default", 10_000),
             ("Codex · Work", 100),
             ("Home", 1_000),
+            ("OpenCode · Default", 100_000),
         ]
     );
 }

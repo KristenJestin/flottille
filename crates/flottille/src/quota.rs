@@ -1033,7 +1033,7 @@ pub fn limits_read(daemon: &Daemon, provider: &str, account: &str, windows: &Val
 
 /// The user signed in to `provider` again, on its first account: what was refused to it is tried.
 pub fn signed_in(daemon: &Daemon, provider: &str) {
-    let account = crate::accounts::counted(provider, None);
+    let account = crate::accounts::counted(None);
     for limit in limits(daemon) {
         if limit.provider == provider && limit.account == account {
             over(daemon, &limit, "signed in again");

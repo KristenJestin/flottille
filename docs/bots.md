@@ -1008,7 +1008,7 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 
 ## Its account
 
-The user chooses the account of its provider a bot runs on (#2574; Claude and Codex may have several,
+The user chooses the account of its provider a bot runs on (#2574; each program may have several,
 `docs/agents.md`, "Accounts"): in its settings, beside its model, in the window, on the phone and with
 `flottille bot set --account <name>`. Each is offered with how much of it is used, once a session on
 it said it. With one account there is nothing to choose, and nothing is shown.

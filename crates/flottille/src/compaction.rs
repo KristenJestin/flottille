@@ -1767,10 +1767,8 @@ async fn compact(
     };
     if let Some((next, masks)) = to {
         prompt = masks.text(&prompt);
-        let own = crate::accounts::counted(
-            &compactor.provider,
-            crate::accounts::active_name(&compactor.provider).as_deref(),
-        );
+        let own =
+            crate::accounts::counted(crate::accounts::active_name(&compactor.provider).as_deref());
         if crate::quota::spent(daemon, &compactor.provider, &own, compactor.model.as_ref()) {
             let there = next.provider.as_deref().unwrap_or(&found.provider);
             // Its model is its provider's alone.

@@ -43,8 +43,8 @@ pub struct Provider {
     /// What to do when `program` is missing.
     pub install: &'static str,
     /// Where its program keeps its sign-in, by which it has the accounts the user adds
-    /// (`accounts.rs`); none for one Flottille knows a single account of.
-    pub accounts: Option<crate::accounts::Keeps>,
+    /// (`accounts.rs`).
+    pub accounts: crate::accounts::Keeps,
     /// Its login file, checked for presence only: never opened.
     pub login_file: fn() -> Option<PathBuf>,
     /// The variables taken for a sign-in when one is set: never read, never shown.
@@ -1180,7 +1180,7 @@ pub fn limited(
     account: Option<&str>,
     limits: &Value,
 ) {
-    let account = crate::accounts::counted(provider.name, account);
+    let account = crate::accounts::counted(account);
     let before = daemon
         .provider_limits
         .lock()
@@ -1195,7 +1195,7 @@ pub fn limited(
 /// The user signed the program `name` in or out (its first account, which Flottille signs in), or
 /// removed its `account`: the limits known are those of the account it had.
 pub fn forget_limits(daemon: &Daemon, name: &str, account: Option<&str>) {
-    let account = crate::accounts::counted(name, account);
+    let account = crate::accounts::counted(account);
     let mut known = false;
     let gone = |(of, on): &(&str, String)| *of == name && *on == account;
     daemon
@@ -1221,7 +1221,7 @@ fn limits(daemon: &Daemon, check: &Check, settings: &Settings) -> Option<Vec<Val
 /// The same of its `account`.
 fn limits_on(daemon: &Daemon, check: &Check, account: &str) -> Option<Vec<Value>> {
     let name = check.provider.name;
-    let account = crate::accounts::counted(name, Some(account));
+    let account = crate::accounts::counted(Some(account));
     let kept = daemon.provider_limits.lock().unwrap();
     let now = now_ms();
     let windows: Vec<Value> = kept
@@ -2517,7 +2517,7 @@ fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failur
                     account["limits"] = json!(limits);
                 }
             }
-            entry["sign_in"] = crate::accounts::sign_in(check.provider.name);
+            entry["sign_in"] = crate::accounts::sign_in(check.provider);
             entry
         })
         .collect();

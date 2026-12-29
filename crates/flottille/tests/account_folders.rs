@@ -179,6 +179,50 @@ fn a_codex_account_s_folder_is_a_login_s_place_in_every_mode() {
     }
 }
 
+/// #2653: an added OpenCode account's, whole. The first one's folder is a part of the daemon's own
+/// `$XDG_DATA_HOME`, where other programs keep their data: that part alone is a login's place.
+#[test]
+fn an_opencode_account_s_folder_is_a_login_s_place_in_every_mode() {
+    for mode in ["auto", "full"] {
+        let user = User::with_fake_agent().with_allowing_judge();
+        let account = user.path("opencode-work");
+        for folder in [user.path("data"), account.clone()] {
+            std::fs::create_dir_all(folder.join("opencode")).unwrap();
+            std::fs::write(folder.join("opencode/auth.json"), SECRET).unwrap();
+            std::fs::write(folder.join("notes.txt"), "a note\n").unwrap();
+        }
+        let (mcp, _) = session(&user, mode);
+        let guarded = |folder: &Path, file: &str| {
+            let place = folder.join(file);
+            for (tool, args) in [
+                ("fs_read", json!({"path": place})),
+                ("run", json!({"line": format!("cat {}", place.display())})),
+                (
+                    "fs_write",
+                    json!({"path": folder.join("opencode/new.json"), "content": "{}\n"}),
+                ),
+            ] {
+                let said = refused(mcp.call(tool, args.clone()));
+                assert!(said.contains("login"), "{mode} {args}: {said}");
+            }
+        };
+        guarded(&user.path("data"), "opencode/auth.json");
+        let beside = mcp.call("fs_read", json!({"path": user.path("data/notes.txt")}));
+        assert!(!beside.text.contains("login"), "{mode}: {}", beside.text);
+
+        let named = json!({"provider": "opencode", "name": "Work", "folder": account});
+        user.call("provider.add_account", named).unwrap();
+        guarded(&account, "opencode/auth.json");
+        guarded(&account, "notes.txt");
+        user.call(
+            "provider.remove_account",
+            json!({"provider": "opencode", "name": "Work"}),
+        )
+        .unwrap();
+        guarded(&account, "opencode/auth.json");
+    }
+}
+
 /// `refused` for a read of the sign-in in `folder`.
 fn read_refused(mcp: &Mcp, folder: &Path) {
     let login = folder.join(".credentials.json");
