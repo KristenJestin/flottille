@@ -835,14 +835,15 @@ impl Via {
         }
     }
 
-    /// The one that reaches a socket listening on `address`: the loopback or every address, an IPv4
-    /// one mapped in IPv6 included; none for any other.
+    /// The one that reaches a socket listening on `address`: `127.0.0.1` or `0.0.0.0`, mapped in IPv6
+    /// too, `::1` or `::`; none for any other, the rest of `127.0.0.0/8` included, which a connection
+    /// to `127.0.0.1` does not reach.
     fn of(address: IpAddr) -> Option<Via> {
-        let address = address.to_canonical();
-        (address.is_loopback() || address.is_unspecified()).then_some(match address {
-            IpAddr::V4(_) => Via::V4,
-            IpAddr::V6(_) => Via::V6,
-        })
+        match address.to_canonical() {
+            IpAddr::V4(Ipv4Addr::LOCALHOST | Ipv4Addr::UNSPECIFIED) => Some(Via::V4),
+            IpAddr::V6(Ipv6Addr::LOCALHOST | Ipv6Addr::UNSPECIFIED) => Some(Via::V6),
+            _ => None,
+        }
     }
 }
 
@@ -994,6 +995,7 @@ mod tests {
             at("0.0.0.0", 8080, 222),
             at("127.0.0.1", 22, 333),
             at("192.0.2.10", 9000, 111),
+            at("127.0.0.2", 9100, 111),
         ];
         let reach = reach_of(None, &[111, 222], &all);
         // 22 is another process's, and 9000 listens on a LAN address: no address of ours
@@ -1005,6 +1007,8 @@ mod tests {
         assert_eq!(reach.target(3000), Some(Ipv4Addr::LOCALHOST.into()));
         assert_eq!(reach.target(22), None);
         assert_eq!(reach.target(9000), None);
+        // Another address of the loopback, which 127.0.0.1 does not reach.
+        assert_eq!(reach.target(9100), None);
         let v6 = [
             at("::1", 9000, 444),
             at("::ffff:192.0.2.10", 9001, 444),
