@@ -43,13 +43,15 @@ pub static PROVIDER: Provider = Provider {
     checked: None,
     may_change: "",
     install: "install Codex and sign in with it first",
-    accounts: Some(Keeps {
+    accounts: Keeps {
         variable: "CODEX_HOME",
         folder: ".codex",
         sign_in: "auth.json",
         command: "codex login",
         then: "",
-    }),
+        key_overrides: true,
+        unknown_to_some: false,
+    },
     login_file,
     api_keys: &SIGN_IN,
     sign_in: "run `codex login` with its login kept in a file (Codex's default), or set \
@@ -229,12 +231,9 @@ fn env(paths: &Paths, agent: &Agent) -> Result<Env, String> {
     let account = crate::accounts::folder(paths, &PROVIDER, agent.account_on(PROVIDER.name))?;
     let folders = Folders::of(paths, account.as_deref());
     folders.make()?;
-    let keeps = PROVIDER.accounts.as_ref();
-    let login = keeps.and_then(|keeps| {
-        let folder = account.clone().or_else(|| keeps.first_folder())?;
-        Some(keeps.sign_in_file(&folder))
-    });
-    if let Some(login) = login {
+    let keeps = &PROVIDER.accounts;
+    if let Some(folder) = account.clone().or_else(|| keeps.first_folder()) {
+        let login = keeps.sign_in_file(&folder);
         link_login(&folders.home().join("auth.json"), &login)
             .map_err(|e| format!("cannot link Codex's login: {e}"))?;
     }
@@ -310,7 +309,7 @@ fn forget_session(paths: &Paths, account: Option<&str>, session: &str) {
     }
     let (paths, thread) = (paths.clone(), session.to_owned());
     let folders = Folders::on(&paths, account);
-    let account = crate::accounts::counted(PROVIDER.name, account);
+    let account = crate::accounts::counted(account);
     // Its version may be asked, which can take seconds: off the daemon's thread.
     std::thread::spawn(move || {
         let deleted = providers::startable(&paths, &PROVIDER, Some(&account))

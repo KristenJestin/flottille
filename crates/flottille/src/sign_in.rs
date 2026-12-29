@@ -340,9 +340,10 @@ async fn status(program: Program, path: &PathBuf, host: Option<&str>) -> Status 
     };
     let said = match program {
         // OpenCode's status is a list asked in a terminal: its login file is checked for its
-        // presence only, as the providers' check does.
+        // presence only, as the providers' check does; the first account's, as the others' status.
         Program::Opencode => {
-            let Some(file) = crate::opencode::login_file() else {
+            let keeps = &crate::opencode::PROVIDER.accounts;
+            let Some(file) = keeps.first_folder().map(|at| keeps.sign_in_file(&at)) else {
                 return Status {
                     signed_in: Some(false),
                     ..unknown_status()

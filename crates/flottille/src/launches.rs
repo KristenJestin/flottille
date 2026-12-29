@@ -286,6 +286,9 @@ pub async fn launch(
     };
     let (tree, mode) = mode_sent(daemon, caller);
     let accounts = agents::launches_on(daemon, caller);
+    let on_account = accounts.others.contains_key(&asked.provider)
+        && crate::providers::get(&asked.provider)
+            .is_some_and(|provider| provider.accounts.unknown_to_some);
     let mut message = LaunchAsk {
         launch: launch.clone(),
         caller: caller.id.clone(),
@@ -310,6 +313,7 @@ pub async fn launch(
         tools: crate::across::carried(daemon, caller),
         account: accounts.account,
         accounts: accounts.others,
+        on_account,
         bot: crate::bots::carried(daemon, &caller.id),
         task: asked.task,
         starts: crate::starts::bounded(&starts),

@@ -105,6 +105,8 @@ mod judge;
 mod models_left;
 #[path = "../models_listing.rs"]
 mod models_listing;
+#[path = "../opencode_accounts.rs"]
+mod opencode_accounts;
 #[path = "../private_mounts.rs"]
 mod private_mounts;
 #[path = "../providers.rs"]

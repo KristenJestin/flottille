@@ -745,9 +745,6 @@ fn account_checked(daemon: &Daemon, bot: &str, account: Option<&str>) -> Result<
         return Ok(());
     };
     let record = crate::agents::find(daemon, bot)?;
-    if !crate::accounts::has(&record.provider) {
-        return Err(crate::accounts::single(&record.provider));
-    }
     match crate::accounts::cannot_run(&daemon.paths, &record.provider, account) {
         None => Ok(()),
         Some(why) => Err(Failure::refused(
@@ -760,9 +757,6 @@ fn account_checked(daemon: &Daemon, bot: &str, account: Option<&str>) -> Result<
 /// to change.
 fn on_its_account(daemon: &Arc<Daemon>, bot: &Bot) -> Result<bool, Failure> {
     let record = crate::agents::find(daemon, &bot.id)?;
-    if !crate::accounts::has(&record.provider) {
-        return Ok(false);
-    }
     let account = match &bot.account {
         Some(account) => account.clone(),
         None => crate::accounts::active(&daemon.paths, &record.provider)?,
@@ -803,7 +797,7 @@ pub fn settle_accounts(daemon: &Arc<Daemon>) {
             return;
         };
         let on = crate::accounts::of(&record);
-        let named = (!on.is_empty() && on != active).then_some(on);
+        let named = (on != active).then_some(on);
         let _ = daemon.write(|store| {
             store.say_bot_account(&id, named.as_deref())?;
             Ok(((), None::<flottille_core::protocol::Event>))

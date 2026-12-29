@@ -40,25 +40,12 @@ pub struct Places {
     full: HashSet<(String, String)>,
 }
 
-/// Whether something signs `check`'s provider in.
-fn signs_in(check: &Check) -> bool {
-    check.overridden.is_some() || check.login_present || check.api_key.is_some()
-}
-
 /// Whether an agent can run on `account` of `provider` now: there, ready and signed in.
 pub fn can_run(paths: &Paths, provider: &'static Provider, account: &str) -> bool {
-    let ready = |signed_in: fn(&Check) -> bool| {
-        Settings::load(paths).is_ok_and(|settings| {
-            let check = Check::on(provider, paths, &settings, Version::Known, account);
-            check.ready() && signed_in(&check)
+    crate::accounts::cannot_run(paths, provider.name, account).is_none()
+        && Settings::load(paths).is_ok_and(|settings| {
+            Check::on(provider, paths, &settings, Version::Known, account).ready()
         })
-    };
-    match crate::accounts::has(provider.name) {
-        true => {
-            crate::accounts::cannot_run(paths, provider.name, account).is_none() && ready(|_| true)
-        }
-        false => ready(signs_in),
-    }
 }
 
 /// [`can_run`] looked at for real, its program asked, off the runtime's thread: why `agent` cannot
@@ -91,10 +78,10 @@ fn why_not(paths: &Paths, provider: &'static Provider, account: &str) -> Option<
     let check = Check::on(provider, paths, &settings, Version::Known, account);
     let added = settings.added_accounts(provider.name);
     let named = account == DEFAULT_ACCOUNT || added.iter().any(|a| a.name == account);
-    Some(match crate::accounts::has(provider.name) {
+    Some(match named {
         _ if !check.ready() => "not ready",
-        true if !named => "removed",
-        _ => "not signed in",
+        false => "removed",
+        true => "not signed in",
     })
 }
 
@@ -107,19 +94,11 @@ impl Places {
                 Check::on(provider, &daemon.paths, &settings, Version::Known, account)
             };
             // Each account is looked at: one's catalogue may be refused, and another's not.
-            let accounts = match crate::accounts::has(provider.name) {
-                true => crate::accounts::usable(&daemon.paths, provider.name, &settings)
-                    .into_iter()
-                    .filter(|account| on(account).ready())
-                    .collect(),
-                false => {
-                    let check = on("");
-                    let runs = check.ready() && signs_in(&check);
-                    runs.then(String::new).into_iter().collect::<Vec<_>>()
-                }
-            };
+            let accounts = crate::accounts::usable(&daemon.paths, provider, &settings)
+                .into_iter()
+                .filter(|account| on(account).ready());
             let provider = provider.name;
-            all.extend(accounts.into_iter().map(|account| Place {
+            all.extend(accounts.map(|account| Place {
                 used: providers::most_used(daemon, provider, &account),
                 provider,
                 account,
@@ -258,7 +237,7 @@ pub fn call(daemon: &Arc<Daemon>, params: Value) -> Result<Value, Failure> {
             asked.provider
         ));
     }
-    let account = crate::accounts::counted(&asked.provider, asked.account.as_deref());
+    let account = crate::accounts::counted(asked.account.as_deref());
     let on = crate::quota::account_said(&asked.provider, &account);
     let found = places
         .iter()

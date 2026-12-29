@@ -25,11 +25,17 @@ pub struct Keeps {
     pub variable: &'static str,
     /// Its folder in the home when nothing names one.
     pub folder: &'static str,
-    /// The file its folder holds once signed in.
+    /// The file its folder holds once signed in, by its path there.
     pub sign_in: &'static str,
     /// The command the user runs in a terminal to sign in, and what they do then.
     pub command: &'static str,
     pub then: &'static str,
+    /// Whether a key in the environment signs every account in, whatever its folder holds. When it does
+    /// not, it only serves what an account is not signed in to by itself.
+    pub key_overrides: bool,
+    /// Whether some builds read the accounts of a launch and know none of this program: they would run
+    /// it on the first one in silence, so it is sent in a way they refuse (`launches.rs`).
+    pub unknown_to_some: bool,
 }
 
 impl Keeps {
@@ -51,6 +57,13 @@ impl Keeps {
         folder.join(self.sign_in)
     }
 
+    /// The folder that holds the sign-in of the first account, whose own may be every program's
+    /// (`$XDG_DATA_HOME`).
+    fn first_place(&self, folder: &Path) -> PathBuf {
+        let file = self.sign_in_file(folder);
+        file.parent().unwrap_or(folder).to_owned()
+    }
+
     /// Whether the folder is signed in: its sign-in file is there, never opened. A link to nothing is
     /// no sign-in.
     fn signed_in(&self, folder: &Path) -> bool {
@@ -65,20 +78,9 @@ impl Keeps {
     }
 }
 
-/// What the program of `provider` says of its accounts; none for one that has a single account.
+/// What the program of `provider` says of its accounts.
 fn keeps(provider: &str) -> Option<&'static Keeps> {
-    providers::get(provider)?.accounts.as_ref()
-}
-
-/// Whether the user can add accounts of `provider`.
-pub fn has(provider: &str) -> bool {
-    keeps(provider).is_some()
-}
-
-/// Why nothing is done with an account of `provider`, which has a single one.
-pub fn single(provider: &str) -> Failure {
-    let title = providers::get(provider).map_or(provider, |provider| provider.title);
-    Failure::refused(format!("{title} has a single account in Flottille"))
+    Some(&providers::get(provider)?.accounts)
 }
 
 /// This machine's folders, set at the daemon's start: the gate reads the accounts from them
@@ -170,7 +172,10 @@ fn reread() {
 pub fn login_folders() -> Vec<PathBuf> {
     let programs = providers::PROVIDERS.iter();
     let mut folders: Vec<PathBuf> = programs
-        .filter_map(|provider| provider.accounts.as_ref()?.named_folder())
+        .filter_map(|provider| {
+            let keeps = &provider.accounts;
+            Some(keeps.first_place(&keeps.named_folder()?))
+        })
         .collect();
     if let Some(known) = known() {
         for accounts in known.settings.accounts.into_values() {
@@ -224,7 +229,7 @@ pub fn active_now() -> TreeAccounts {
 
 fn all_active(settings: &Settings) -> TreeAccounts {
     let mut accounts = TreeAccounts::default();
-    for provider in providers::PROVIDERS.iter().filter(|p| has(p.name)) {
+    for provider in providers::PROVIDERS {
         accounts.set(provider.name, settings.active_account(provider.name));
     }
     accounts
@@ -288,69 +293,82 @@ fn misplaced(daemon: &Daemon, folder: &Path) -> Option<String> {
     None
 }
 
-/// Every account of `provider` on this machine, the first one first: its name and its folder.
-fn all(provider: &str, settings: &Settings) -> Vec<(String, Option<PathBuf>)> {
-    let first = keeps(provider).and_then(Keeps::first_folder);
-    std::iter::once((DEFAULT_ACCOUNT.to_owned(), first))
-        .chain(
-            settings
-                .added_accounts(provider)
-                .iter()
-                .map(|account| (account.name.clone(), Some(account.folder.clone()))),
-        )
-        .collect()
+/// An account on this machine.
+struct Here {
+    name: String,
+    /// The folder of its sign-in, which the user knows it by.
+    folder: Option<PathBuf>,
+    signed_in: bool,
 }
 
-/// The accounts of `provider` an agent can run on now, by name. A key in the environment signs every
-/// one in as the same: one alone is then named.
-pub fn usable(paths: &Paths, provider: &str, settings: &Settings) -> Vec<String> {
-    let mut usable: Vec<String> = all(provider, settings)
+/// Every account of the program that `keeps` its sign-ins so, the first one first.
+fn all(provider: &str, keeps: &Keeps, settings: &Settings) -> Vec<Here> {
+    let first = keeps.first_folder();
+    let first = Here {
+        name: DEFAULT_ACCOUNT.to_owned(),
+        signed_in: first.as_deref().is_some_and(|at| keeps.signed_in(at)),
+        folder: first.map(|at| keeps.first_place(&at)),
+    };
+    let added = settings.added_accounts(provider).iter();
+    let added = added.map(|account| Here {
+        name: account.name.clone(),
+        signed_in: keeps.signed_in(&account.folder),
+        folder: Some(account.folder.clone()),
+    });
+    std::iter::once(first).chain(added).collect()
+}
+
+/// The accounts of `provider` an agent can run on now, by name. A key in the environment that signs
+/// every one in as the same leaves one alone to name.
+pub fn usable(paths: &Paths, provider: &Provider, settings: &Settings) -> Vec<String> {
+    let mut usable: Vec<String> = all(provider.name, &provider.accounts, settings)
         .into_iter()
-        .map(|(name, _)| name)
-        .filter(|name| cannot_run(paths, provider, name).is_none())
+        .map(|account| account.name)
+        .filter(|name| cannot_run(paths, provider.name, name).is_none())
         .collect();
-    if providers::get(provider).is_some_and(has_key) {
+    if provider.accounts.key_overrides && has_key(provider) {
         usable.truncate(1);
     }
     usable
 }
 
-/// Whether a variable of the daemon's environment signs `provider` in, whatever the account.
+/// Whether a variable of the daemon's environment signs `provider` in.
 fn has_key(provider: &Provider) -> bool {
     let set = |key: &&str| std::env::var_os(key).is_some_and(|value| !value.is_empty());
     provider.api_keys.iter().any(set)
 }
 
-/// The accounts of `provider` as `provider.list` gives them; `null` for one that has a single one.
+/// The accounts of `provider` as `provider.list` gives them.
 pub fn listed(provider: &str, settings: &Settings) -> Value {
     let Some(keeps) = keeps(provider) else {
         return Value::Null;
     };
     let active = settings.active_account(provider);
     json!(
-        all(provider, settings)
+        all(provider, keeps, settings)
             .into_iter()
-            .map(|(name, folder)| json!({
-                "signed_in": folder.as_deref().is_some_and(|folder| keeps.signed_in(folder)),
-                "active": name == active,
-                "name": name,
-                "folder": folder,
+            .map(|account| json!({
+                "signed_in": account.signed_in,
+                "active": account.name == active,
+                "name": account.name,
+                "folder": account.folder,
             }))
             .collect::<Vec<_>>()
     )
 }
 
 /// How the user signs in to an account of `provider`, as `provider.list` says it: the variable that
-/// names its folder, the command, and what they do then; `null` for one that has a single one.
-pub fn sign_in(provider: &str) -> Value {
-    let said = |keeps: &Keeps| json!({"variable": keeps.variable, "command": keeps.command, "then": keeps.then});
-    keeps(provider).map_or(Value::Null, said)
+/// names its folder, the command, and what they do then; and whether a key in the environment goes over
+/// every account.
+pub fn sign_in(provider: &Provider) -> Value {
+    let keeps = &provider.accounts;
+    json!({"variable": keeps.variable, "command": keeps.command, "then": keeps.then,
+        "key_overrides": keeps.key_overrides})
 }
 
 /// Whether `provider` has more than one account on this machine: something to choose.
 pub fn several(paths: &Paths, provider: &str) -> bool {
-    has(provider)
-        && Settings::load(paths).is_ok_and(|settings| !settings.added_accounts(provider).is_empty())
+    Settings::load(paths).is_ok_and(|settings| !settings.added_accounts(provider).is_empty())
 }
 
 /// The accounts of `provider` a bot may run on, as its settings offer them: each with how much of it
@@ -413,20 +431,19 @@ fn expired_on(provider: &Provider) -> String {
 /// account's; for another one, its name and its own command.
 pub fn expired(paths: &Paths, provider: &Provider, account: &str, said: &str) -> String {
     let folder = folder_of(paths, provider, Some(account)).ok().flatten();
-    match (&provider.accounts, folder) {
-        (Some(keeps), Some(folder)) => format!(
+    match folder {
+        Some(folder) => format!(
             "{}{account}: sign in again (run {})",
             expired_on(provider),
-            keeps.how(Some(&folder))
+            provider.accounts.how(Some(&folder))
         ),
-        _ => said.to_owned(),
+        None => said.to_owned(),
     }
 }
 
 /// Whether `reason` is one of those.
 pub fn is_reason(reason: &str) -> bool {
-    let programs = providers::PROVIDERS.iter().filter(|p| has(p.name));
-    programs.into_iter().any(|provider| {
+    providers::PROVIDERS.iter().any(|provider| {
         let starts = [
             not_there(provider),
             signed_out(provider),
@@ -450,14 +467,14 @@ pub fn folder(
     let Some(folder) = folder_of(paths, provider, account)? else {
         return Ok(None);
     };
-    match &provider.accounts {
-        Some(keeps) if !keeps.signed_in(&folder) => Err(format!(
+    match provider.accounts.signed_in(&folder) {
+        true => Ok(Some(folder)),
+        false => Err(format!(
             "{}{} is not signed in: sign in to it in a terminal ({}), {START_AGAIN}",
             signed_out(provider),
             account.unwrap_or_default(),
-            keeps.how(Some(&folder))
+            provider.accounts.how(Some(&folder))
         )),
-        _ => Ok(Some(folder)),
     }
 }
 
@@ -489,7 +506,7 @@ pub fn cannot_run(paths: &Paths, provider: &str, account: &str) -> Option<String
         Err(why) => return Some(why),
         Ok(folder) => folder.is_some(),
     };
-    let keeps = provider.accounts.as_ref()?;
+    let keeps = &provider.accounts;
     let runs = added
         || providers::overridden(provider).is_some()
         || has_key(provider)
@@ -503,28 +520,24 @@ pub fn cannot_run(paths: &Paths, provider: &str, account: &str) -> Option<String
     })
 }
 
-/// The account a turn of an agent on `provider` is counted on: `account`, the first one when nothing
-/// says it (an agent of before); none, empty, for a provider that has a single one.
-pub fn counted(provider: &str, account: Option<&str>) -> String {
-    match has(provider) {
-        true => account
-            .filter(|account| !account.is_empty())
-            .unwrap_or(DEFAULT_ACCOUNT)
-            .to_owned(),
-        false => String::new(),
-    }
+/// The account a turn is counted on: `account`, the first one when nothing says it (an agent of
+/// before).
+pub fn counted(account: Option<&str>) -> String {
+    account
+        .filter(|account| !account.is_empty())
+        .unwrap_or(DEFAULT_ACCOUNT)
+        .to_owned()
 }
 
 /// The account `agent` runs on, so counted.
 pub fn of(agent: &Agent) -> String {
-    counted(&agent.provider, agent.account_on(&agent.provider))
+    counted(agent.account_on(&agent.provider))
 }
 
-/// The account of `agent` as its line and its page give it: `null` for an agent of before. One of a
-/// provider that has a single account gives the one its tree has with the first provider that had
-/// some, as it always did.
+/// The account of `agent` as its line and its page give it: `null` for an agent of before the first
+/// provider that had some.
 pub fn shown(agent: &Agent) -> Value {
-    match agent.provider == FIRST_WITH_ACCOUNTS || !has(&agent.provider) {
+    match agent.provider == FIRST_WITH_ACCOUNTS {
         true => json!(agent.account),
         false => json!(of(agent)),
     }
@@ -539,13 +552,13 @@ pub fn to_json(agent: &Agent) -> Value {
 
 /// The one an agent ran on before its last change.
 pub fn of_former(former: &Former) -> String {
-    counted(&former.provider, former.account_there())
+    counted(former.account_there())
 }
 
 /// Names the first account of each provider in what a build from before it had any kept of it: the
 /// daemon's start.
 pub fn name_first(store: &flottille_core::store::Store) -> flottille_core::Result<()> {
-    for provider in providers::PROVIDERS.iter().filter(|p| has(p.name)) {
+    for provider in providers::PROVIDERS {
         store.name_first_account(provider.name, DEFAULT_ACCOUNT)?;
     }
     Ok(())
@@ -566,7 +579,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
         name,
         folder,
     } = serde_json::from_value(params)?;
-    if !provider::known(&provider) {
+    let Some(keeps) = keeps(&provider) else {
         return Err(Failure::new(
             "not-found",
             format!(
@@ -574,9 +587,6 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 provider::NAMES.join(", ")
             ),
         ));
-    }
-    let Some(keeps) = keeps(&provider) else {
-        return Err(single(&provider));
     };
     let changed = match method {
         "provider.add_account" => {
@@ -603,10 +613,9 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 .map_err(|error| Failure::new("invalid-config", error))?;
             let taken = providers::PROVIDERS
                 .iter()
-                .filter(|other| has(other.name))
                 .flat_map(|other| {
-                    let accounts = all(other.name, &settings).into_iter();
-                    accounts.map(move |(name, folder)| (other, name, folder))
+                    let accounts = all(other.name, &other.accounts, &settings).into_iter();
+                    accounts.map(move |account| (other, account.name, account.folder))
                 })
                 .find(|(_, _, other)| other.as_deref().is_some_and(|o| real(o) == folder));
             edit(&daemon.paths, &provider, |settings| {

@@ -610,11 +610,11 @@ struct Read {
     shared: HashSet<String>,
 }
 
-/// The account of a row by its name, empty for a provider that has a single one. One recorded before
-/// its provider had several ran on the first one. `None` before any was recorded.
+/// The account of a row by its name. One recorded before its provider had several ran on the first
+/// one. `None` before any was recorded.
 fn account_of(row: &TurnUsage) -> Option<String> {
     let account = row.account.as_deref()?;
-    Some(crate::accounts::counted(&row.provider, Some(account)))
+    Some(crate::accounts::counted(Some(account)))
 }
 
 /// The names of the accounts that the rows of several providers have.
@@ -622,7 +622,7 @@ fn shared_accounts(rows: &[TurnUsage]) -> HashSet<String> {
     let mut of: HashMap<String, &str> = HashMap::new();
     let mut shared = HashSet::new();
     for row in rows {
-        let Some(account) = account_of(row).filter(|account| !account.is_empty()) else {
+        let Some(account) = account_of(row) else {
             continue;
         };
         if *of.entry(account.clone()).or_insert(&row.provider) != row.provider {

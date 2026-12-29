@@ -81,8 +81,8 @@ from before Flottille recorded what a turn was for; a period that starts after h
 ## The account
 
 Each turn records the account it ran on, by its name (`agents.md`, "Accounts"): its tree's with its
-provider, `Default` for the first one, the judge and the compactor included. A turn of OpenCode, which
-has a single account, records none, empty; so did one of Codex before it had several (#2652), which is
+provider, `Default` for the first one, the judge and the compactor included. A turn of Codex or
+OpenCode of before it had several (#2652, #2653) recorded none, empty, which is
 read as `Default`. A name that several providers' turns have in the period is said with whose it is:
 `Claude · Work`, `Codex · Work`. Rows recorded before the account was read as `unknown`. The split by account
 says what each account spent, so that the user sees where a quota went.

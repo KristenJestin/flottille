@@ -1813,9 +1813,7 @@ pub(crate) fn launches_on(daemon: &Daemon, agent: &Agent) -> TreeAccounts {
     let Ok(mut accounts) = crate::accounts::active_tree(&daemon.paths) else {
         return own;
     };
-    if crate::accounts::has(&agent.provider) {
-        accounts.set(&agent.provider, &crate::accounts::of(agent));
-    }
+    accounts.set(&agent.provider, &crate::accounts::of(agent));
     accounts
 }
 

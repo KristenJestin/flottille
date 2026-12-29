@@ -2004,7 +2004,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   account, `Default` for the daemon and the command line, is shown as **First account** by the window
   and the phone wherever it is named, so that Default says one thing. While a sign-in variable is set
   where Flottille runs, one line above the list of its program says that every session of it signs in
-  with it, whichever account it starts on (its name, never its value). A program turned off takes its
+  with it, whichever account it starts on (its name, never its value); under OpenCode, whose accounts go
+  over it, it says that each uses it for what it is not signed in to. A program turned off takes its
   list away; with none on, a dashed line says so. A machine whose Flottille is too old to say how to
   sign in or the limits of each account has Claude's list alone, without bars. A session's root line
   in the rail says the account it keeps after its model (`codex · GPT · Work 1`) once there is one to

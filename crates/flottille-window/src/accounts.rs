@@ -60,6 +60,14 @@ pub fn api_key_line(name: &str, title: &str) -> String {
     )
 }
 
+/// The same for a program whose accounts go over the variable, which serves one model provider.
+pub fn api_key_beside_line(name: &str, title: &str) -> String {
+    format!(
+        "{name} is set where Flottille runs: each {title} account uses it for what it is not signed \
+         in to."
+    )
+}
+
 /// How the user signs in to a program, as `provider.list` says it (`sign_in`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SignIn {
@@ -69,6 +77,9 @@ pub struct SignIn {
     command: String,
     /// What they do then, after the sentence that gives the command.
     then: String,
+    /// A key in the environment goes over every account: so it is of the programs a daemon that does
+    /// not say it has accounts for.
+    key_overrides: bool,
 }
 
 impl SignIn {
@@ -79,6 +90,7 @@ impl SignIn {
             variable: text("variable", "CLAUDE_CONFIG_DIR"),
             command: text("command", "claude"),
             then: text("then", ", then /login"),
+            key_overrides: value["key_overrides"] != false,
         }
     }
 
@@ -162,7 +174,7 @@ pub struct Program {
     pub provider: String,
     pub title: String,
     pub accounts: Vec<Account>,
-    /// The sign-in variable set where the daemon runs, by its name: it overrides every account.
+    /// The sign-in variable set where the daemon runs, by its name.
     pub api_key: Option<String>,
     pub sign_in: SignIn,
 }
@@ -585,8 +597,13 @@ impl AccountsSection {
         let key_id = format!("accounts-api-key-{provider}");
         let api_key = presence_of(
             ElementId::Name(format!("{key_id}-block").into()),
-            (program.api_key.as_deref())
-                .map(|name| SharedString::from(api_key_line(name, &program.title))),
+            (program.api_key.as_deref()).map(|name| {
+                let line = match program.sign_in.key_overrides {
+                    true => api_key_line(name, &program.title),
+                    false => api_key_beside_line(name, &program.title),
+                };
+                SharedString::from(line)
+            }),
             move |said| {
                 div()
                     .id(ElementId::Name(key_id.into()))

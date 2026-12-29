@@ -174,6 +174,52 @@ fn a_machine_of_before_runs_the_launches_that_need_no_codex_account_and_refuses_
     );
 }
 
+/// #2653: a launch on an added OpenCode account starts on the one of that name there. A build that reads
+/// the accounts of a launch and has none of OpenCode's would run it on the first one: it refuses it.
+#[test]
+fn an_opencode_session_starts_there_on_its_account_and_never_on_another_in_silence() {
+    for before in [false, true] {
+        let mut there = server_user(allowing());
+        if before {
+            there = there.with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "launch.on_account");
+        }
+        let login = |user: &User, folder: &str| {
+            let folder = user.path(folder);
+            std::fs::create_dir_all(folder.join("opencode")).unwrap();
+            std::fs::write(folder.join("opencode/auth.json"), "invented").unwrap();
+            folder
+        };
+        let team = |user: &User| {
+            let folder = login(user, "opencode-team");
+            let named = json!({"provider": "opencode", "name": "Team", "folder": folder});
+            user.call("provider.add_account", named).unwrap();
+        };
+        login(&there, "data");
+        let (_hub, pc, server) = pc_and_server(there, Some(""));
+        team(&pc.user);
+        team(&server.user);
+        pc.wait_for_offer("server", 12);
+        let chosen = json!({"provider": "opencode", "name": "Team"});
+        pc.user.call("provider.set_account", chosen).unwrap();
+        let (_root, mcp) = pc.root("auto");
+
+        let answer = mcp.call(
+            "agent_launch",
+            json!({"kind": "led", "base": "as it is", "machine": "server", "title": "On team", "brief": "Team.", "provider": "opencode"}),
+        );
+
+        if before {
+            let why = "too old to run a session on OpenCode · Team: update it";
+            assert!(answer.text.contains(why), "{}", answer.text);
+        } else {
+            done(&answer);
+            let session = titled(&server, "On team");
+            assert_eq!(session["provider"], "opencode");
+            assert_eq!(session["account"], "Team");
+        }
+    }
+}
+
 #[test]
 fn a_session_on_another_machine_without_that_account_signed_in_says_so() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));

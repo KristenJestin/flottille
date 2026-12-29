@@ -208,7 +208,7 @@ async fn read(daemon: &Arc<Daemon>, provider: &'static Provider) -> Result<usize
                 true => crate::accounts::expired(
                     &daemon.paths,
                     provider,
-                    &crate::accounts::counted(provider.name, agent.account_on(provider.name)),
+                    &crate::accounts::counted(agent.account_on(provider.name)),
                     &error,
                 ),
                 false => error,

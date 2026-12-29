@@ -1206,7 +1206,6 @@ fn record(
             // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts"),
             // unless it was asked on another.
             account: Some(crate::accounts::counted(
-                model.provider,
                 model
                     .account
                     .map(str::to_owned)

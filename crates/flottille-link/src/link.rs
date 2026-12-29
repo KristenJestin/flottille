@@ -428,6 +428,10 @@ pub struct LaunchAsk {
     /// machine of before, which has a single one of them, reads every launch that names none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub accounts: std::collections::BTreeMap<String, String>,
+    /// The session itself runs on one of `accounts` that some builds which read them would not find
+    /// missing, and would run it on their first one in silence: they refuse the launch for this field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_account: bool,
     /// The caller is a bot (`docs/bots.md`, "The sessions it launches"): the session it leads
     /// wakes it as one of its machine's does. Left out for any other caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]

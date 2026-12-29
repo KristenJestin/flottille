@@ -36,13 +36,15 @@ pub static PROVIDER: Provider = Provider {
     checked: Some(CLAUDE_VERSION),
     may_change: "its stream-json mode may have changed",
     install: "install Claude Code and sign in with it first",
-    accounts: Some(Keeps {
+    accounts: Keeps {
         variable: "CLAUDE_CONFIG_DIR",
         folder: ".claude",
         sign_in: ".credentials.json",
         command: "claude",
         then: ", then /login",
-    }),
+        key_overrides: true,
+        unknown_to_some: false,
+    },
     login_file,
     api_keys: &SIGN_IN,
     sign_in: "run `claude` and sign in, or set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN; on \
