@@ -373,6 +373,19 @@ class LimitBarTest {
     }
 
     @Test
+    fun a_codex_session_chooses_among_the_accounts_of_codex() {
+        val phone = start()
+        val work = Room("codex", "work", "Codex · work", "22%", 22, "Continue on Codex · work", "With its next turn · 22% used")
+        update(phone) { it.copy(rooms = listOf(work), runsOn = "Codex") }
+        tagged("open-session-menu").performClick()
+        rule.waitForIdle()
+        tagged("session-runs-on").assertTextEquals("Runs on Codex")
+        rule.onNodeWithTag("session-room:codex:work").assertTextContains("Continue on Codex · work").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("server:a1" to "Codex · work"), phone.wentOn)
+    }
+
+    @Test
     fun what_waits_for_a_limited_session_unfolds() {
         val phone = start(bar(limited(waiting = 1)))
         phone.things = listOf(WaitingThing("d1", "Ada", "Rebase on main, please.", "10:12"))

@@ -182,14 +182,14 @@ class BotMenuTest {
 
         phone.botSettings["b1"] = settings.copy(
             accounts = listOf(
-                BotAccount("", "The active one", "Default · 100% used", chosen = true),
-                BotAccount("Default", "Default", "100% used"),
+                BotAccount("", "The default one", "First account · 100% used", chosen = true),
+                BotAccount("Default", "First account", "100% used"),
                 BotAccount("work", "work", "38% used"),
             ),
         )
         choose("settings")
         fun account(said: String) = rule.onNode(hasText(said) and hasAnyAncestor(hasTestTag("bot-settings-account")))
-        account("The active one · Default · 100% used").performScrollTo().assertIsDisplayed()
+        account("The default one · First account · 100% used").performScrollTo().assertIsDisplayed()
         account("work · 38% used").performScrollTo().performClick()
         rule.onNodeWithTag("bot-settings-save").performScrollTo().performClick()
         rule.waitForIdle()
