@@ -194,6 +194,9 @@ fn each_session_runs_with_the_sign_in_of_its_own_account_and_the_first_as_before
     let work = account(&user, "Work");
     let first = session(&user, "hello");
     assert_eq!(agent(&user, &first)["account"], "Default");
+    // The first one's folder is the one OpenCode finds on its own.
+    let one = environment(&user, "hello");
+    assert_eq!(one["XDG_DATA_HOME"], user.path("data").to_str().unwrap());
     activate(&user, "Work");
     let id = session(&user, "good morning");
     assert_eq!(agent(&user, &id)["account"], "Work");
@@ -206,15 +209,10 @@ fn each_session_runs_with_the_sign_in_of_its_own_account_and_the_first_as_before
         prompted(&user, "Name the columns.").is_some()
     });
 
-    // The first one's folder is the one OpenCode finds on its own.
-    assert_eq!(data(&user, "hello"), user.path("data"));
     assert_eq!(data(&user, "good morning"), work);
     assert_eq!(data(&user, "Name the columns."), work);
     // Nothing else of its bare mode changes, its sessions' database included.
-    let (one, other) = (
-        environment(&user, "hello"),
-        environment(&user, "good morning"),
-    );
+    let other = environment(&user, "good morning");
     let database = user.path("data/flottille/agents/opencode/opencode.db");
     assert_eq!(one["OPENCODE_DB"], database.to_str().unwrap());
     for (name, value) in one.as_object().unwrap() {
@@ -228,6 +226,22 @@ fn each_session_runs_with_the_sign_in_of_its_own_account_and_the_first_as_before
     user.call("agent.send", asked).unwrap();
     eventually("its turn", || prompted(&user, "good evening").is_some());
     assert_eq!(data(&user, "good evening"), user.path("data"));
+    // Every prompt of a session goes to its own account's process, none to the other's.
+    let received = user.provider_received("opencode");
+    for (id, folder) in [(&first, user.path("data")), (&id, work)] {
+        let native = agent(&user, id)["native_id"].clone();
+        let of_it = received.iter().filter(|entry| {
+            entry["received"]["method"] == "session/prompt"
+                && entry["received"]["params"]["sessionId"] == native
+        });
+        let pids: Vec<&Value> = of_it.map(|entry| &entry["pid"]).collect();
+        assert!(!pids.is_empty(), "{id} was sent nothing");
+        for started in received.iter().filter(|entry| entry["started"] == true) {
+            if pids.contains(&&started["pid"]) {
+                assert_eq!(started["env"]["XDG_DATA_HOME"], folder.to_str().unwrap());
+            }
+        }
+    }
     eventually("each account's turns", || {
         let stats = user.call("usage.stats", json!({"by": "account"})).unwrap();
         let groups = stats["groups"].as_array().unwrap().clone();
@@ -299,7 +313,8 @@ fn a_key_in_the_environment_takes_no_opencode_account_s_place() {
     let places = agent(&user, &id)["places"].clone();
     let titles = places.as_array().unwrap().iter();
     let titles: Vec<&Value> = titles.map(|place| &place["title"]).collect();
-    assert_eq!(titles, ["OpenCode", "OpenCode · Work"], "{places}");
+    // Its own first.
+    assert_eq!(titles, ["OpenCode · Work", "OpenCode"], "{places}");
 
     // It signs no added account in.
     activate(&user, "Home");
