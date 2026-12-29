@@ -247,6 +247,72 @@ fn a_codex_session_and_its_child_run_on_the_account_chosen_while_a_bot_runs_on_t
     assert_eq!(keys, ["Default", "Work"], "{stats}");
 }
 
+#[test]
+fn each_account_is_given_with_its_own_limits_and_its_program_with_how_to_sign_in() {
+    let user = user();
+    account(&user, "Work");
+    let resets = seconds_ahead(3600);
+    user.codex_script(json!({"accounts": {
+        "first": {"limits": limits(67, 300, resets)},
+        "Work": {"limits": limits(12, WEEK, resets)},
+    }}));
+    let codex = || {
+        let listed = user.call("provider.list", json!({})).unwrap();
+        let providers = listed["providers"].as_array().unwrap();
+        providers
+            .iter()
+            .find(|p| p["name"] == "codex")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        codex()["sign_in"],
+        json!({"variable": "CODEX_HOME", "command": "codex login", "then": ""})
+    );
+    assert!(
+        codex()["accounts"][0].get("limits").is_none(),
+        "not said yet"
+    );
+
+    session(&user, "hello");
+    activate(&user, "codex", "Work");
+    session(&user, "good morning");
+
+    let said = |at: usize| {
+        let window = &codex()["accounts"][at]["limits"][0];
+        (window["minutes"].clone(), window["used_percent"].clone())
+    };
+    eventually("each says its own", || {
+        said(0) == (json!(300), json!(67)) && said(1) == (json!(WEEK), json!(12))
+    });
+}
+
+#[test]
+fn the_folder_of_an_account_is_made_when_it_is_not_there() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let user = user();
+    // Codex signs in to no folder that is not there.
+    let folder = user.path("accounts/codex-work");
+    let add = |name: &str, folder: &PathBuf| {
+        user.call(
+            "provider.add_account",
+            json!({"provider": "codex", "name": name, "folder": folder}),
+        )
+    };
+    add("Work", &folder).unwrap();
+    let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+
+    // What cannot be made is refused, and what is refused makes nothing.
+    std::fs::write(user.path("a-file"), "").unwrap();
+    let (_, why) = add("Home", &user.path("a-file/codex")).unwrap_err();
+    assert!(why.contains("could not be made"), "{why}");
+    let elsewhere = user.path("elsewhere");
+    add("Work", &elsewhere).unwrap_err();
+    assert!(!elsewhere.exists());
+    assert_eq!(accounts(&user).as_array().unwrap().len(), 2);
+}
+
 /// The limits of an account as Codex says them, and the turn it refuses at its limit.
 fn limits(used: u64, minutes: u64, resets: u64) -> Value {
     json!({"limitId": "codex", "primary": {"usedPercent": used, "windowDurationMins": minutes,

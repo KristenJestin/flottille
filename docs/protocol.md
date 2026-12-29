@@ -3536,8 +3536,10 @@ when they name none:
       "images": true,
       "accounts": [
         {"name": "Default", "folder": "/home/user/.claude", "signed_in": true, "active": false},
-        {"name": "Work 1", "folder": "/home/user/.claude-work", "signed_in": true, "active": true}
-      ]
+        {"name": "Work 1", "folder": "/home/user/.claude-work", "signed_in": true, "active": true,
+         "limits": [{"minutes": 10080, "used_percent": 22, "resets_at": 1798300000000}]}
+      ],
+      "sign_in": {"variable": "CLAUDE_CONFIG_DIR", "command": "claude", "then": ", then /login"}
     },
     {"name": "opencode", "title": "OpenCode", "enabled": false, "ready": false,
      "why": "is not enabled (`enabled = true` under [opencode] in providers.toml enables it)", "…": "…",
@@ -3583,7 +3585,12 @@ pickers, and the others only where the providers are looked at (Settings, `flott
 first: its `name`, its `folder`, whether its sign-in file is there (`signed_in`, its presence only;
 a link to nothing is none)
 and whether it is the `active` one, which new sessions start on; `null` for a provider without
-accounts.
+accounts. An account whose limits a session said has them as `limits`, as the provider's below; it is
+left out until then. `sign_in` is how the user signs in to one of them, `null` for a provider without
+accounts: `variable`, the variable that names its folder (`<variable>=<folder> <command>`; the first
+account's needs none), `command`, the command to run in a terminal, and `then`, what follows it in a
+sentence, empty when nothing does. A daemon of 0.7.8 or before says neither `sign_in` nor the limits
+of an account.
 `limits` lists the windows of the usage limits of its account (the active one), as the
 last session on it said them (`docs/agents.md`, "The Codex bridge", "The Claude bridge"): `minutes`, how long the window is (`300`, `10080`;
 `null` when not said), `used_percent`, the share used, and `resets_at`, when it resets in
@@ -3694,7 +3701,8 @@ given after it. When this changes the file it emits `provider.new_session_title_
 
 `{"provider", "name", "folder"}`, `{"provider", "name"}`, `{"provider", "name"}`. Adds an account of
 the provider's program (its name and the full path of the folder it keeps its sign-in in), removes
-one, or chooses the active one, which new sessions start on (`docs/agents.md`, "Accounts"). The
+one, or chooses the active one, which new sessions start on (`docs/agents.md`, "Accounts"). The folder
+of an account added is made, for the user alone, when it is not there. The
 daemon writes `[[<provider>.accounts]]` and `account` under the provider's table in `providers.toml`, keeping the
 rest of the file as `provider.enable` keeps it, and answers `{"accounts"}`, as `provider.list`
 gives them. Removing the active account makes the first one active again; a session running on
