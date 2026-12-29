@@ -594,7 +594,7 @@ fn pilot(user: &User) -> Mcp {
             .find(|opened| {
                 opened["params"]["_meta"]["claudeCode"]["options"]["systemPrompt"]["prompt"][2]
                     .as_str()
-                    .is_some_and(|said| said.contains("You are the pilot of a review"))
+                    .is_some_and(|said| said.contains("You are the reviewer"))
             });
         found.is_some()
     });

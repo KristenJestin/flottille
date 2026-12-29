@@ -435,13 +435,13 @@ fn a_child_of_a_session_of_app_is_refused_by_session_read() {
 
     assert!(refused.error, "{}", refused.text);
     assert!(
-        refused.text.contains("is a child agent, not a session"),
+        refused.text.contains("is a helper agent, not a session"),
         "{}",
         refused.text
     );
     let refused = mcp.call("agent_stop", json!({"agent_id": child}));
     assert!(
-        refused.text.contains("is a child of another session"),
+        refused.text.contains("is a helper of another session"),
         "{}",
         refused.text
     );

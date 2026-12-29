@@ -519,7 +519,7 @@ fn a_child_cannot_be_renamed_by_the_user() {
     let (_, why) = user
         .call("agent.rename", json!({"agent": child, "title": "Other"}))
         .unwrap_err();
-    assert!(why.contains("is a child"), "{why}");
+    assert!(why.contains("is a helper"), "{why}");
     assert_eq!(title_of(&user, &child).0, "planner");
 }
 

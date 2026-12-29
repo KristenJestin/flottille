@@ -450,8 +450,8 @@ pub(crate) fn way_to_bot(daemon: &Daemon, caller: &Agent, bot: &str) -> String {
     match led {
         _ if crate::bots::is_bot(daemon, &caller.id) => "bot_send writes to it.".to_owned(),
         true => format!(
-            "{bot} leads this session: report your result with report, ask what you need with \
-             ask; each wakes {bot}."
+            "{bot} is this session's parent: report your result with report, ask what you need \
+             with ask; each wakes {bot}."
         ),
         false => format!(
             "Answer in your turn, where the user sees it and {bot} reads it with session_read."

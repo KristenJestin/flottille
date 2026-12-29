@@ -474,7 +474,7 @@ fn actioned(why: &str, machine: &str, provider: &str) -> String {
     } else if why.contains("it runs no agent") {
         format!("Settings › Machines says the role of each machine: {machine}'s is not a runner")
     } else if why.contains("has no slot free") {
-        format!("{machine} takes one once one of its children there ends")
+        format!("{machine} takes one once one of its helpers there ends")
     } else {
         return why.to_owned();
     };
@@ -509,7 +509,7 @@ fn answer_to_caller(
     };
     let back = format!(
         "Its commits come back to you on refs/flottille/machines/{machine}/{launch}/{there} of \
-         each repository, which you review and merge as you would a local child's work; nothing \
+         each repository, which you review and merge as you would a local helper's work; nothing \
          moves your branch."
     );
     let kept = match placed["kept"].as_str() {
@@ -554,14 +554,14 @@ fn answer_to_caller(
         );
         let follows = match kind {
             "led" => {
-                "it runs as a session led by you: each end of its turns wakes you as a local led \
-                 session's does, and session_send reaches it"
+                "it runs as your child session: each end of its turns wakes you as a local one's \
+                 does, and session_send reaches it"
             }
             "child" => {
-                "it runs as your child: its report, questions and failure come to you as a local \
-                 child's do, and agent_send reaches it"
+                "it runs as your helper: its report, questions and failure come to you as a local \
+                 helper's do, and agent_send reaches it"
             }
-            _ => "it runs as the user's session, handed over",
+            _ => "it runs as the user's own session",
         };
         return format!(
             "{waiting}\nIt will run as {named} on {machine} {place}, once allowed. {back} Once \
@@ -571,24 +571,24 @@ fn answer_to_caller(
     match kind {
         "child" => format!(
             "Launched {named} on {machine}, {place}. {back} Its report, questions and failure \
-             come to you as a local child's; agent_send, agent_status and agent_stop reach it \
-             while {machine} is on, and a message sent while it is off is kept and delivered \
-             when it is back."
+             come to you as a local helper's; agent_send, agent_status and agent_stop reach it \
+             while {machine} is on, and a message sent while it is off is kept and delivered when \
+             it is back."
         ),
         "led" => format!(
-            "Started a session led by you, {named}, on {machine}, {place}. It is a real session \
-             of {machine}, not your child: the user sees it there and may talk to it, and the \
-             agent_* tools do not reach it. It asks you its questions: a delivery \
+            "Started a session as your child, {named}, on {machine}, {place}. It is a real \
+             session of {machine}: the user sees it there and may talk to it, and the agent_* \
+             tools do not reach it. It asks you its questions: a delivery \
              [flottille:session-turn-ended] wakes you at each end of its turns, with its last \
              message, kept while this machine is off. Answer with session_send, relay to the user \
              with ask, or do nothing; session_read reads it, and forge unsubscribe with its \
              session stops the wakes. {back}"
         ),
         _ => format!(
-            "Started a session for the user, {named}, on {machine}, {place}, handed over. It is \
-             the user's, not your child: the user follows it in the window and the agent_* tools \
-             do not reach it. You hear nothing more of it unless it writes to you; you can write \
-             to it with session_send. {back}"
+            "Started a session for the user, {named}, on {machine}, {place}. It is the user's, \
+             not your child: the user follows it in the window and the agent_* tools do not reach \
+             it. You hear nothing more of it unless it writes to you; you can write to it with \
+             session_send. {back}"
         ),
     }
 }
@@ -1006,15 +1006,14 @@ async fn judged(
     // across machines. A caller that sends no depth is a root (`LaunchAsk::depth`).
     if kind == LaunchKind::Child && asked.depth >= DEPTH_LIMIT {
         return Err(format!(
-            "agent {} of {sender} is at the depth limit ({DEPTH_LIMIT}): it cannot launch \
-             children",
+            "agent {} of {sender} is at the depth limit ({DEPTH_LIMIT}): it cannot launch helpers",
             asked.caller
         ));
     }
     // Only a root starts a session, here as on its own machine.
     if kind != LaunchKind::Child && asked.depth > 0 {
         return Err(format!(
-            "agent {} of {sender} is a child: only a root starts a session, led or handed",
+            "agent {} of {sender} is a helper: only a root starts a session",
             asked.caller
         ));
     }
@@ -1229,15 +1228,16 @@ fn words(kind: LaunchKind, asked: &LaunchAsk, from: &str) -> Vec<String> {
     };
     let first = match kind {
         LaunchKind::Child => format!(
-            "Start a child of agent {caller} of {from} on this machine, {place}, a copy of its \
+            "Start a helper of agent {caller} of {from} on this machine, {place}, a copy of its \
              place: \"{title}\""
         ),
         LaunchKind::Led => format!(
-            "Start a session led by agent {caller} of {from} on this machine, {place}: \"{title}\""
+            "Start a child session of agent {caller} of {from} on this machine, {place}: \
+             \"{title}\""
         ),
         LaunchKind::Handed => format!(
-            "Start a session for the user, handed over by agent {caller} of {from}, on this \
-             machine, {place}: \"{title}\""
+            "Start a session for the user, asked by agent {caller} of {from}, on this machine, \
+             {place}: \"{title}\""
         ),
     };
     vec![first, format!("{}{}", approval::FIRST_MESSAGE, asked.brief)]

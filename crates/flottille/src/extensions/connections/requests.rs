@@ -858,7 +858,7 @@ pub fn says(
     }
     if writes("connections", args) && !root {
         return Err(refused(
-            "a child reads the connections; the agent the user talks to proposes a change of \
+            "a helper reads the connections; the agent the user talks to proposes a change of \
              them: ask your parent (ask)",
         ));
     }

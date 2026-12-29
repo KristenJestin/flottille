@@ -4094,9 +4094,8 @@ fn a_root_session_started_by_an_agent_appears_and_is_the_user_s() {
     assert_eq!(request["kind"], "action", "{request}");
     let says = request["says"].to_string();
     assert!(
-        says.contains(
-            "Start a session for the user, handed over, in the workspace login: \\\"Fix login\\\""
-        ) && says.contains("Its first message: The login fails: fix it."),
+        says.contains("Start a session for the user in the workspace login: \\\"Fix login\\\"")
+            && says.contains("Its first message: The login fails: fix it."),
         "{says}"
     );
     let done = allow(&user, number);
@@ -4404,7 +4403,7 @@ fn a_detached_session_may_start_a_session_in_its_mode() {
 
     // Auto lets the judge decide it, as for any session of the user's: no chain is left.
     assert!(
-        answer.text.contains("Started a session led by you"),
+        answer.text.contains("Started a session as your child"),
         "{}",
         answer.text
     );
@@ -5216,8 +5215,8 @@ fn a_child_with_a_workspace_is_refused_naming_led() {
         assert!(
             refused
                 .text
-                .starts_with("refused: a child works where you work")
-                && refused.text.contains("\"kind\": \"led\""),
+                .starts_with("refused: a helper works where you work")
+                && refused.text.contains("\"kind\": \"session\""),
             "{place}: {}",
             refused.text
         );
@@ -5260,16 +5259,19 @@ fn agent_launch_names_each_kind_with_a_call_of_each() {
     let description = launch["description"].as_str().unwrap();
     assert!(description.starts_with("kind (required)"), "{description}");
     for said in [
-        "child, a part of your own task",
-        "led, an autonomous job of its own that you pilot",
-        "handed, a session you start for the user and let go",
-        "{\"kind\": \"child\", \"title\": \"Write the tests\"",
-        "{\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}",
-        "{\"kind\": \"handed\", \"title\": \"Add API\"",
+        "helper, a part of your own task",
+        "session, your child session: an autonomous job of its own",
+        "{\"kind\": \"helper\", \"title\": \"Write the tests\"",
+        "{\"kind\": \"session\", \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}",
+        "{\"kind\": \"session\", \"title\": \"Add API\"",
     ] {
         assert!(description.contains(said), "{said}: {description}");
     }
     assert_eq!(launch["inputSchema"]["required"][0], "kind");
+    assert_eq!(
+        launch["inputSchema"]["properties"]["kind"]["enum"],
+        json!(["helper", "session"])
+    );
 }
 
 #[test]
@@ -5373,8 +5375,8 @@ fn session_send_to_a_child_or_to_itself_is_refused() {
     let judged = judge_prompts(&user).len();
 
     for (from, to, said) in [
-        (&mcp, &child, "is one of your children"),
-        (&second, &child, "is a child of another session"),
+        (&mcp, &child, "is one of your helpers"),
+        (&second, &child, "is a helper of another session"),
         (&mcp, &lead, "is your own session"),
         (&second, &session, "is your own session"),
     ] {
@@ -6336,9 +6338,7 @@ fn the_gate_is_told_the_session_starts_in_main() {
 
     let says = says_of_the_request(&user);
     assert!(
-        says.contains(
-            "Start a session for the user, handed over, in main, the project folder: \\\"Study\\\""
-        ),
+        says.contains("Start a session for the user in main, the project folder: \\\"Study\\\""),
         "{says}"
     );
     assert!(!says.contains("the workspace main"), "{says}");
@@ -6444,7 +6444,7 @@ fn a_child_still_cannot_be_launched_in_main_from_a_workspace() {
     assert!(
         refused
             .text
-            .starts_with("refused: a child works where you work"),
+            .starts_with("refused: a helper works where you work"),
         "{}",
         refused.text
     );

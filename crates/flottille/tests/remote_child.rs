@@ -216,7 +216,7 @@ fn the_user_writes_to_a_child_of_another_machine_s_agent_only_as_to_a_child() {
         )
         .unwrap_err()
         .1;
-    assert!(!answered.contains("is a child of"), "{answered}");
+    assert!(!answered.contains("is a helper of"), "{answered}");
     server
         .user
         .call("agent.stop", json!({"agent": child}))
@@ -356,7 +356,7 @@ fn working_child(pc: &Machine, server: &Machine) -> String {
 fn refused_as_a_child(server: &Machine, child: &str, method: &str, params: Value) -> String {
     let refused = server.user.call(method, params).unwrap_err().1;
     assert!(
-        refused.contains(&format!("agent {child} is a child of agent")),
+        refused.contains(&format!("agent {child} is a helper of agent")),
         "{refused}"
     );
     assert!(refused.contains("of pc"), "{refused}");
@@ -448,7 +448,7 @@ fn agent_mode_does_not_set_the_mode_of_a_child_of_another_machine_apart_from_its
         .1;
 
     assert!(
-        refused.contains(&format!("agent {child} is a child of agent")),
+        refused.contains(&format!("agent {child} is a helper of agent")),
         "{refused}"
     );
     assert!(refused.contains("of pc"), "{refused}");
@@ -538,7 +538,7 @@ fn a_child_of_another_machine_s_agent_gives_the_user_no_review() {
         .unwrap_err()
         .1;
 
-    assert!(refused.contains("this agent is a child"), "{refused}");
+    assert!(refused.contains("this agent is a helper"), "{refused}");
 }
 
 #[test]
@@ -675,7 +675,7 @@ fn a_local_child_of_a_child_of_another_machine_is_refused_naming_where_the_user_
         .1;
 
     assert!(
-        refused.contains(&format!("agent {grandchild} is a child of agent {child}")),
+        refused.contains(&format!("agent {grandchild} is a helper of agent {child}")),
         "{refused}"
     );
     // Not the remote child, which the user does not write to either: its root, on pc.
@@ -848,7 +848,7 @@ fn a_led_session_of_another_machine_ended_and_kept_survives_the_sweep() {
 
     on(&server);
 
-    eventually("the sweep forgot the old child's session", || {
+    eventually("the sweep forgot the old helper's session", || {
         !forgotten.exists()
     });
     assert!(kept.exists());

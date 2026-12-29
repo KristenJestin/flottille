@@ -614,7 +614,7 @@ fn show_text(project: &Value) -> String {
             text(project, "workspaces_root").to_owned(),
         ),
         ("workspaces take", takes),
-        ("children at once", project["max_children"].to_string()),
+        ("helpers at once", project["max_children"].to_string()),
     ] {
         shown.push_str(&format!("  {label}: {value}\n"));
     }

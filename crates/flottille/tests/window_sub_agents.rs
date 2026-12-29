@@ -304,7 +304,7 @@ fn the_sub_agents_card_starts_folded_with_its_counts(cx: &mut TestAppContext) {
     });
     let (shell, _page, at, cx) = card_of(&user, &lead, 3, cx);
     until(&shell, cx, "the counts are read", |cx| {
-        label(toggle(at), cx).as_deref() == Some("3 sub-agents · 2 completed · 1 running")
+        label(toggle(at), cx).as_deref() == Some("3 helpers · 2 completed · 1 running")
     });
 
     assert_eq!(
@@ -358,11 +358,11 @@ fn the_sub_agents_card_stays_as_the_user_left_it_when_a_sub_agent_changes(cx: &m
     // Folded by the user's choice (the start): a sub-agent arrives, another one ends.
     let (second, _other) = running(&user, &mcp, "write the docs");
     until(&shell, cx, "the new sub-agent is counted", |cx| {
-        label(toggle(at), cx).as_deref() == Some("2 sub-agents · 2 running")
+        label(toggle(at), cx).as_deref() == Some("2 helpers · 2 running")
     });
     held_number(worker.call("fs_read", json!({"path": ".env"})));
     until(&shell, cx, "the wait is counted", |cx| {
-        label(toggle(at), cx).as_deref() == Some("2 sub-agents · 1 running · 1 waiting")
+        label(toggle(at), cx).as_deref() == Some("2 helpers · 1 running · 1 waiting")
     });
     settle(cx);
     assert_eq!(
@@ -380,7 +380,7 @@ fn the_sub_agents_card_stays_as_the_user_left_it_when_a_sub_agent_changes(cx: &m
     until(&shell, cx, "the third is listed", |cx| listed(&third, cx));
     held_number(other.call("fs_read", json!({"path": ".env"})));
     until(&shell, cx, "the wait is counted", |cx| {
-        label(toggle(at), cx).as_deref() == Some("3 sub-agents · 1 running · 2 waiting")
+        label(toggle(at), cx).as_deref() == Some("3 helpers · 1 running · 2 waiting")
     });
     settle(cx);
     assert_eq!(
@@ -410,7 +410,7 @@ fn a_sub_agent_that_needs_the_user_is_said_on_the_folded_line(cx: &mut TestAppCo
     );
     assert!(!answer.error, "{}", answer.text);
     until(&shell, cx, "the folded line names it", |cx| {
-        label(toggle(at), cx).as_deref() == Some("2 sub-agents · 1 running · 1 needs you")
+        label(toggle(at), cx).as_deref() == Some("2 helpers · 1 running · 1 needs you")
     });
     settle(cx);
     assert!(
@@ -428,7 +428,7 @@ fn a_sub_agent_that_needs_the_user_is_said_on_the_folded_line(cx: &mut TestAppCo
     user.call("approval.deny", json!({"number": number}))
         .unwrap();
     until(&shell, cx, "the line no longer asks", |cx| {
-        label(toggle(at), cx).as_deref() == Some("2 sub-agents · 2 running")
+        label(toggle(at), cx).as_deref() == Some("2 helpers · 2 running")
     });
     settle(cx);
     assert!(!has(format!("row-{at}-sub-agents-needs"), cx));

@@ -235,7 +235,7 @@ class SessionsTabTest {
         // Folded: the pilot's row says how many it leads and how many of them wait, and its mark
         // is the most urgent of its own and theirs.
         assertEquals(listOf("session:server:u1", "session:server:p1"), rows())
-        rule.onNodeWithTag("session:server:p1").assertTextContains("leads 2 · 1 waiting")
+        rule.onNodeWithTag("session:server:p1").assertTextContains("2 child sessions · 1 waiting")
         rule.onNodeWithTag("mark:server:p1", useUnmergedTree = true).assert(hasContentDescription("Needs you", substring = true))
         assertTrue(!exists("session:server:l1"))
 
@@ -295,7 +295,7 @@ class SessionsTabTest {
 
         // One project group; the lead on the laptop says what it leads on the server, folded.
         assertEquals(listOf("session:server:u1", "session:laptop:r1"), rows())
-        rule.onNodeWithTag("session:laptop:r1").assertTextContains("leads 2 · 1 waiting")
+        rule.onNodeWithTag("session:laptop:r1").assertTextContains("2 child sessions · 1 waiting")
         rule.onNodeWithTag("mark:laptop:r1", useUnmergedTree = true).assert(hasContentDescription("Needs you", substring = true))
 
         // Unfolded: its sessions of the server under it, each with its machine's mark.
@@ -331,7 +331,7 @@ class SessionsTabTest {
 
         // r0 is the user's own: what it launched, and what that launched, is under it, never lost.
         assertEquals(listOf("session:server:r0"), rows())
-        rule.onNodeWithTag("session:server:r0").assertTextContains("leads 2")
+        rule.onNodeWithTag("session:server:r0").assertTextContains("2 child sessions")
         rule.onNodeWithTag("fold:server:r0").performClick()
         rule.waitForIdle()
         assertEquals(listOf("session:server:r0", "session:server:s1", "session:laptop:r1"), rows())
@@ -370,7 +370,7 @@ class SessionsTabTest {
         // As the window's Agents panel: the pilot of atlas launched it in docs, which lists nothing
         // of its own: it has no row but under its launcher.
         assertEquals(listOf("session:laptop:r1"), rows())
-        rule.onNodeWithTag("session:laptop:r1").assertTextContains("leads 1")
+        rule.onNodeWithTag("session:laptop:r1").assertTextContains("1 child session")
         assertTrue(!exists("project:docs"))
         rule.onNodeWithTag("fold:laptop:r1").performClick()
         rule.waitForIdle()
@@ -397,7 +397,7 @@ class SessionsTabTest {
         // The window's "Ended" holds nothing of it, so the phone's holds nothing either: its lead
         // says what it leads, the ended one among them.
         assertEquals(listOf("session:server:r1"), rows())
-        rule.onNodeWithTag("session:server:r1").assertTextContains("leads 2")
+        rule.onNodeWithTag("session:server:r1").assertTextContains("2 child sessions")
         assertTrue(!exists("ended"))
         rule.onNodeWithTag("fold:server:r1").performClick()
         rule.waitForIdle()
@@ -421,7 +421,7 @@ class SessionsTabTest {
         rule.onNodeWithTag("ended").performClick()
         rule.waitForIdle()
         assertEquals(listOf("session:laptop:r1"), rows())
-        rule.onNodeWithTag("session:laptop:r1").assertTextContains("leads 1")
+        rule.onNodeWithTag("session:laptop:r1").assertTextContains("1 child session")
     }
 
     @Test

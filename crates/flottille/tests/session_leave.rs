@@ -412,7 +412,7 @@ fn a_child_is_still_refused_and_another_project_s_session_asks_the_user() {
     assert!(to_child.error, "{}", to_child.text);
     assert!(
         to_child.text.starts_with(&format!(
-            "refused: {child} is a child of another session: it is written to by its parent"
+            "refused: {child} is a helper of another session: it is written to by its parent"
         )),
         "{}",
         to_child.text

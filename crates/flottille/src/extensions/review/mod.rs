@@ -255,32 +255,31 @@ const TOOL: Tool = Tool {
     definition: Definition {
         name: "review",
         title: "Review a change",
-        description: "A review of a change with fresh eyes: what a session built, or a pull request. Start one only when the user asks for one, \
-            or when the project's instructions say to, never on your own initiative: you may \
-            offer one, but never start one without the user's yes. Never review a diff by hand: \
-            this tool does it. The user's words and the \
-            project's instructions come first; once a review is asked for without saying which, \
-            choose in this order. A session you lead that is still alive: \
-            review it, its findings going to it. Otherwise, if you \
-            have a change of your own: review it. Otherwise (you are in the project folder, or \
-            the session's change ended): review the pull request. start has three forms. \
-            Your own change from its base, what the user's /review does: {\"action\": \"start\"}. The change of a session you \
-            lead (agent_launch led), in its workspace: {\"action\": \"start\", \"agent\": \
-            \"<session>\"}; two rounds at most. A \
-            pull request of the project's forge, a colleague's or one already pushed, read only: {\"action\": \"start\", \
-            \"pull_request\": 7}; with repository (its path in the project) when the project \
-            has several, and from, a commit of the pull request, to review only the commits \
-            after it: {\"action\": \"start\", \"pull_request\": 7, \"from\": \"<commit>\"}. The \
-            findings come later as a delivery [flottille:review]: to the session reviewed (and \
-            you are told of them for one you lead), or, for a pull request, to you. Nothing is \
-            posted on the forge: post what you choose with forge review. stop ends every review you \
-            asked for, a pull request's too, with their commands, and gives what they had found: \
-            {\"action\": \"stop\"}; with agent or pull_request, that one alone. run_pass, for the pilot of a review: \
-            run one pass as your child (pass bugs, standards, security or verifier; brief, \
-            what it should look at), each once. report, for the pilot: the findings, once \
-            (summary; findings [{severity high|medium|low|info, confidence confirmed|plausible|\
-            rejected, file, lines, text, case}]; \
-            previous [{id, status fixed|open}] in a second round).",
+        description: "A review of a change with fresh eyes: what a session built, or a pull \
+            request. Start one only when the user asks for one, or when the project's \
+            instructions say to, never on your own initiative: you may offer one, but never start \
+            one without the user's yes. Never review a diff by hand: this tool does it. The \
+            user's words and the project's instructions come first; once a review is asked for \
+            without saying which, choose in this order. A child session of yours still alive: \
+            review it, its findings going to it. Otherwise, if you have a change of your own: \
+            review it. Otherwise (you are in the project folder, or the session's change ended): \
+            review the pull request. start has three forms. Your own change from its base, what \
+            the user's /review does: {\"action\": \"start\"}. The change of a child session of \
+            yours, in its workspace: {\"action\": \"start\", \"agent\": \"<session>\"}; two \
+            rounds at most. A pull request of the project's forge, a colleague's or one already \
+            pushed, read only: {\"action\": \"start\", \"pull_request\": 7}; with repository (its \
+            path in the project) when the project has several, and from, a commit of the pull \
+            request, to review only the commits after it: {\"action\": \"start\", \
+            \"pull_request\": 7, \"from\": \"<commit>\"}. The findings come later as a delivery \
+            [flottille:review]: to the session reviewed (and you are told of them for a child \
+            session), or, for a pull request, to you. Nothing is posted on the forge: post what \
+            you choose with forge review. stop ends every review you asked for, a pull request's \
+            too, with their commands, and gives what they had found: {\"action\": \"stop\"}; with \
+            agent or pull_request, that one alone. run_pass, for the reviewer: run one pass as \
+            your helper (pass bugs, standards, security or verifier; brief, what it should look \
+            at), each once. report, for the reviewer: the findings, once (summary; findings \
+            [{severity high|medium|low|info, confidence confirmed|plausible|rejected, file, \
+            lines, text, case}]; previous [{id, status fixed|open}] in a second round).",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -701,7 +700,7 @@ fn fail_orphans(daemon: &Daemon, reviews: &[Review]) -> Result<Vec<PullRequest>>
             let changed = space.tables().execute(
                 "UPDATE ext_review_reviews SET state = 'failed', why = ?2, ended_at = ?3 \
                  WHERE id = ?1 AND state = 'running'",
-                params![review.id, "its lead is gone", now_ms()],
+                params![review.id, "its reviewer is gone", now_ms()],
             )?;
             if changed == 0 {
                 return Ok((false, None));
@@ -710,7 +709,7 @@ fn fail_orphans(daemon: &Daemon, reviews: &[Review]) -> Result<Vec<PullRequest>>
                 "review.failed",
                 json!({"review": review.id, "project": review.project,
                     "session": review.session, "agent": review.pilot,
-                    "why": "its lead is gone"}),
+                    "why": "its reviewer is gone"}),
             )?;
             Ok((true, Some(event)))
         })?;
@@ -726,7 +725,7 @@ async fn start(daemon: &Arc<Daemon>, session: &Agent) -> std::result::Result<Val
     let project = super::active(daemon, &EXTENSION, &session.project)?;
     if session.is_child() {
         return Err(Failure::refused(
-            "a review reads a session's change: this agent is a child, review its session",
+            "a review reads a session's change: this agent is a helper, review its session",
         ));
     }
     if session.state.is_final() {
@@ -1011,7 +1010,7 @@ async fn start_pull(
     }
     if caller.is_child() {
         return Err(Failure::refused(
-            "a review of a pull request is asked by a session: this agent is a child",
+            "a review of a pull request is asked by a session: this agent is a helper",
         ));
     }
     if caller.state.is_final() {
@@ -1827,7 +1826,7 @@ fn give_found(
     }
     tell_lead(daemon, review, asker, |session| {
         format!(
-            "The review of {session}, the session you lead (round {}), {ended}. It counts as no \
+            "The review of {session}, your child session (round {}), {ended}. It counts as no \
              round.{lead_again}{given}",
             review.round
         )
@@ -1983,7 +1982,7 @@ pub(super) fn stopped_said(answer: &Value, whose: &str) -> String {
         let agents = list(&review["agents"], &|agent| {
             format!(
                 "{} (agent {})",
-                agent["pass"].as_str().unwrap_or("its pilot"),
+                agent["pass"].as_str().unwrap_or("its reviewer"),
                 agent["agent"].as_str().unwrap_or_default()
             )
         });
@@ -2130,7 +2129,7 @@ fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> super::Called 
                 .await
                 .map(|started| {
                     format!(
-                        "Started the review of pull request #{number}: review {}, its pilot \
+                        "Started the review of pull request #{number}: review {}, its reviewer \
                          agent {}. It is not yours to steer: the agent_* tools do not reach it, \
                          and its findings come to you as [flottille:review] once it reports; \
                          nothing is posted on the forge, forge review posts what you choose. Go \
@@ -2144,7 +2143,7 @@ fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> super::Called 
             // A bot, which has no project.
             "start" if asked.agent.is_none() && caller.project.is_empty() => Err(
                 "you have no change of your own: start takes pull_request, with its project, or \
-                 agent, a session you lead"
+                 agent, a child session of yours"
                     .to_owned(),
             ),
             "start" => match asked.agent {
@@ -2153,8 +2152,8 @@ fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> super::Called 
                     .map(|started| {
                         format!(
                             "Started the review of your change, round {} of {ROUNDS}: review {}, \
-                             its pilot agent {}. It is not yours to steer: the agent_* tools do \
-                             not reach it, and its findings come to you as [flottille:review] \
+                             its reviewer agent {}. It is not yours to steer: the agent_* tools \
+                             do not reach it, and its findings come to you as [flottille:review] \
                              once it reports. Go on, or end your turn.",
                             started["round"],
                             started["review"],
@@ -2222,8 +2221,8 @@ fn session_led(daemon: &Daemon, lead: &Agent, id: &str) -> std::result::Result<A
         .ok_or_else(|| format!("there is no agent {id}"))?;
     if !crate::tree::leads(lead, &session) {
         return Err(format!(
-            "agent {id} is not a session you lead: you do not lead it (the sessions you lead are \
-             those you started with agent_launch led); leave agent out for your own change"
+            "agent {id} is not a child session of yours (those are the ones you started with \
+             agent_launch, kind session); leave agent out for your own change"
         ));
     }
     Ok(session)
@@ -2240,13 +2239,13 @@ async fn stop_led(
     stop(
         daemon,
         &session.id,
-        "stopped by the session that leads this one",
+        "stopped by the parent of this session",
         Some(&lead.id),
         |review| review.pull.is_none(),
     )
     .await
     .map(|answer| {
-        let whose = format!("{}, the session you lead", crate::tree::named(&session));
+        let whose = format!("{}, your child session", crate::tree::named(&session));
         stopped_said(&answer, &whose)
     })
     .map_err(|failure| failure.message)
@@ -2264,9 +2263,9 @@ async fn start_led(
         .await
         .map_err(|failure| failure.message)?;
     Ok(format!(
-        "Started the review of {}, the session you lead, round {} of {ROUNDS}: review {}, its \
-         pilot agent {}. Its findings go to that session as [flottille:review], and you are told \
-         of them. Go on, or end your turn.",
+        "Started the review of {}, your child session, round {} of {ROUNDS}: review {}, its \
+         reviewer agent {}. Its findings go to that session as [flottille:review], and you are \
+         told of them. Go on, or end your turn.",
         crate::tree::named(&session),
         started["round"],
         started["review"],
@@ -2282,9 +2281,9 @@ async fn run_pass(
     brief: Option<String>,
 ) -> std::result::Result<String, String> {
     let (review, kind, _) =
-        review_of_agent(daemon, &pilot.id).ok_or("you are not the pilot of a review")?;
+        review_of_agent(daemon, &pilot.id).ok_or("you are not the reviewer of a review")?;
     if kind != "pilot" {
-        return Err("only the pilot of a review runs its passes".into());
+        return Err("only the reviewer runs the passes of a review".into());
     }
     if review.state != "running" {
         return Err(format!(
@@ -2334,7 +2333,7 @@ async fn run_pass(
         .map_err(|failure| format!("the {pass} pass did not run: {}", failure.message))?;
     let mut text = diff_said(&review.diffs, &review.files);
     if let Some(brief) = brief.filter(|brief| !brief.trim().is_empty()) {
-        text.push_str(&format!("\n\nFrom the pilot of the review:\n\n{brief}"));
+        text.push_str(&format!("\n\nFrom the reviewer:\n\n{brief}"));
     }
     // A bot of another machine has none of its own here: its pilot runs on the one it asked.
     let own = match crate::across::is_stand_in(&session.id) {
@@ -2435,9 +2434,9 @@ async fn report(
     asked: ToolCall,
 ) -> std::result::Result<String, String> {
     let (review, kind, _) =
-        review_of_agent(daemon, &pilot.id).ok_or("you are not the pilot of a review")?;
+        review_of_agent(daemon, &pilot.id).ok_or("you are not the reviewer of a review")?;
     if kind != "pilot" {
-        return Err("only the pilot of a review reports its findings".into());
+        return Err("only the reviewer reports the findings of a review".into());
     }
     if review.state != "running" {
         return Err(format!(
@@ -2608,7 +2607,7 @@ async fn report(
     tell_lead(daemon, &review, None, |session| {
         let shown: Vec<&Finding> = kept.iter().filter(|f| delivered(f)).collect();
         let mut text = format!(
-            "The review of {session}, the session you lead, round {} of {ROUNDS}, is done: {} \
+            "The review of {session}, your child session, round {} of {ROUNDS}, is done: {} \
              finding{}, delivered to it, which fixes what it agrees with.",
             review.round,
             shown.len(),

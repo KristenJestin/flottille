@@ -605,7 +605,7 @@ fn a_launch_of_a_version_before_without_the_choice_is_taken() {
     // In a project only the server has: its call has no `base`, and does not say it knows one.
     let taken = answer(sent_by_bot(&ada, "before", json!({"id": "call-1"}))).unwrap();
     let text = taken["text"].as_str().unwrap();
-    assert!(text.contains("Started a session led by you"), "{taken}");
+    assert!(text.contains("Started a session as your child"), "{taken}");
     assert_eq!(titled(&server, "before")["workspace"], "before");
     // A machine that knows it is refused as one here is.
     let launch = json!({"id": "call-2", "chosen": true});

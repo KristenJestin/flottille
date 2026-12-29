@@ -218,7 +218,7 @@ fn children_status(
         return;
     }
     let mut body = format!(
-        "Nothing happened for {} min. Your children:",
+        "Nothing happened for {} min. Your helpers:",
         now.saturating_sub(since) / 60_000
     );
     for line in children
@@ -229,7 +229,7 @@ fn children_status(
         body.push_str(&format!("\n- {line}"));
     }
     body.push_str(
-        "\n\nDecide whether that is normal (a long command) or not (a child going in circles): \
+        "\n\nDecide whether that is normal (a long command) or not (a helper going in circles): \
          agent_send, agent_stop or a new launch; or nothing.",
     );
     deliveries::deliver(

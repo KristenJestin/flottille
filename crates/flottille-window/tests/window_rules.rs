@@ -867,8 +867,15 @@ fn no_switch_is_labelled_on_enabled_or_use() {
 // ── 8. Words ───────────────────────────────────────────────────────────────────────────────────
 
 /// The words of how Flottille is built, which the window never says (rule 8).
-const INTERNAL: [&str; 9] = [
+const INTERNAL: [&str; 15] = [
     "pilot",
+    // A session is a child session, or another session (#2631).
+    "led",
+    "leader",
+    "leads",
+    "detach",
+    "detached",
+    "handed",
     "pass",
     "verifier",
     "compactor",
@@ -909,7 +916,7 @@ fn an_internal_word_in_a_text_is_found() {
     let found = internal_words(sample);
     assert_eq!(found.len(), 5, "{found:?}");
     // Not the words: a key, a longer word, a comment, the tests of the file.
-    let right = "f(\"pilot\");\nf(\"The password is kept\");\nf(\"Its lead answers\");\n\
+    let right = "f(\"pilot\");\nf(\"The password is kept\");\nf(\"Its parent answers\");\n\
                  // Its pilot answers\n#[cfg(test)]\nmod tests { f(\"the daemon\"); }";
     assert!(
         internal_words(right).is_empty(),
@@ -1159,7 +1166,7 @@ fn a_label_with_no_role_is_found() {
     assert_eq!(
         found("div().aria_label(name).child(div().role(Role::Label))"),
         1,
-        "the role is the child's"
+        "the role is the helper's"
     );
     assert_eq!(found("div().aria_label(name).role(Role::Group)"), 0);
     assert_eq!(found("div().aria_label(name(a, b)).presses(f)"), 0);

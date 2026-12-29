@@ -547,7 +547,7 @@ fn a_child_launched_from_another_machine_is_not_read_as_a_session() {
     }
     let answer = local.call("session_read", json!({"session": child}));
     assert!(
-        refused(&answer).contains("is a child agent"),
+        refused(&answer).contains("is a helper agent"),
         "{}",
         answer.text
     );
@@ -562,7 +562,7 @@ fn a_child_launched_from_another_machine_is_not_written_to_as_a_session() {
         json!({"session": child, "text": "Stop the tests."}),
     );
     assert!(
-        refused(&answer).contains("is a child of another session"),
+        refused(&answer).contains("is a helper of another session"),
         "{}",
         answer.text
     );
@@ -586,7 +586,7 @@ fn a_child_launched_from_another_machine_is_not_stopped_as_a_session() {
 
     let answer = local.call("agent_stop", json!({"agent_id": child}));
     assert!(
-        refused(&answer).contains("is a child of another session"),
+        refused(&answer).contains("is a helper of another session"),
         "{}",
         answer.text
     );

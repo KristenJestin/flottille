@@ -8,7 +8,7 @@ Write these sections, in this order, each one short, and leave one out only when
 6. **Files**: the files read and the files changed, with their exact paths.
 7. **Errors and fixes**: each error met, its exact message, and how it was fixed or why it was not.
 8. **Critical context**: anything else the agent cannot go on without.
-9. **What Flottille holds**: the agent's brief, its children and their state, its subscriptions,
+9. **What Flottille holds**: the agent's brief, its helpers and their state, its subscriptions,
    its pending requests and deliveries, its workspace and the git state of its branches, as the
    Flottille state block says them.
 

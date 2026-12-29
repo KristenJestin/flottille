@@ -208,9 +208,7 @@ fn kinds(user: &User) -> Vec<Kind> {
     let (extended_worker, extended_worker_at) = child(&extended, "extended worker", None);
     user.call("review.start", json!({"agent": session}))
         .unwrap();
-    let (pilot, pilot_at) = session_of(user, |prompt| {
-        prompt.contains("You are the pilot of a review")
-    });
+    let (pilot, pilot_at) = session_of(user, |prompt| prompt.contains("You are the reviewer"));
     let text = pilot.call(
         "review",
         json!({"action": "run_pass", "pass": "bugs", "brief": "the login"}),

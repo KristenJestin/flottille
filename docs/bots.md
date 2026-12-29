@@ -1,18 +1,18 @@
 # Bots
 
 **A bot manages; its sessions do the work** (`docs/research/bot.md`, "Decided", 39). What a bot is
-for is its role's business: a lead of a project, a reviewer, a watcher of the forge. Whatever its
+for is its role's business: a manager of a project, a reviewer, a watcher of the forge. Whatever its
 role, a bot knows what its role needs (the tracker, what runs, what waits, the user's decisions,
 the memory), delegates the work to sessions and checks it, does little itself, and tells the user
-only what needs them. A lead, for example, orders the work, launches a session per piece of it,
+only what needs them. A manager, for example, orders the work, launches a session per piece of it,
 checks what comes back and merges it. **The sessions are the teams**: each gets one piece of work
-and has every tool to do it (its own workspace, its sub-agents for the code, the tests and the
+and has every tool to do it (its own workspace, its helpers for the code, the tests and the
 review, its pull request), reports to the bot, asks it its questions, and cleans up once its work
 is merged. The user can look into any session or write to it. **The user talks to the bot.**
 
 A bot is **its own object, not a session**: it has a name, a look, a role, a mode, default
 models, a scope and a machine, and a conversation; it has no project of its own. It is in no project's tree: it is
-nobody's parent and nobody's child, it counts in no children cap, and the inactivity sweep never
+nobody's parent and nobody's child, it counts in no helpers cap, and the inactivity sweep never
 looks at it. The design is `docs/research/bot.md`; this page says what is built.
 
 ## What it is made of
@@ -32,7 +32,7 @@ tools only, the gate on every call, judged in the bot's mode (Ask, Auto or Full)
 (`$XDG_DATA_HOME/flottille/bots/<id>/`, made with the bot and removed with it), never a project's
 checkout (`docs/research/bot.md`, "Decided": no home project). Any work in a project goes through
 the sessions it launches. Its tools are a root's, but those it has no use
-of: it follows no child (`agent_status`; `agent_launch` starts sessions, "The sessions it
+of: it follows no helper (`agent_status`; `agent_launch` starts sessions, "The sessions it
 launches", and its short reads, whose questions it answers with `agent_send`, "Its agents"), answers none of the gate's requests (they stay the user's), titles no
 session and reports to nobody. It has no project of its own, so what acts on the agent's own project
 is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`), and its `project` lists
@@ -114,8 +114,8 @@ as they are registered, on every machine of the user's, one added later included
 covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings narrow it.
 
 - **It works on the user's sessions**, those the sidebar holds: the roots the user opened, or a
-  bot launched for them, whoever opened them. A session another session launched, its child or a
-  session it leads, is that session's (its Agents panel), never the bot's: `sessions` does not
+  bot launched for them, whoever opened them. A session another session launched, its helper or its
+  child session, is that session's (its Agents panel), never the bot's: `sessions` does not
   list it, `bot_task` attaches none, and `session_read`, `session_send` and `agent_stop` refuse it
   (`refused: <id> is a session another session launched: …`).
 - **`sessions`** lists the open sessions of the user's of its scope: each one's title, id,
@@ -154,7 +154,7 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
 - **Outside it, refused before anything is asked**, with no request and nothing of that project
   listed: `refused: kit is not in this bot's scope (app, site): the user changes it in the bot's
   settings`.
-- A child of another session stays refused, as it is to any session: a bot works on root
+- A helper of another session stays refused, as it is to any session: a bot works on root
   sessions only. **Another bot is no session**: `session_read`, `session_send` and `agent_stop`
   refuse it (`refused: <id> is a bot, not a session: …`); a bot has no stop, and its conversation
   is the user's.
@@ -230,12 +230,12 @@ A tool that names a project only to find a session by its title (`sessions`, `se
 
 ## The sessions it launches
 
-A bot launches real root sessions, the user's own: `agent_launch {"kind": "led", "title",
+A bot launches real root sessions, the user's own: `agent_launch {"kind": "session", "title",
 "brief", project?, workspace? | new_workspace? + base, machine? + base}` (`docs/tools.md`, "Sessions an agent
-starts"), the bot as their pilot (`led_by`). **A bot leads every session it launches** (#2121):
-`handed` is refused, whatever its role or a reason says (`refused: a bot leads every session it
-launches; the user starts a session of their own from the window`), and neither its tool nor its
-instructions offer it; a session handed before stays the user's. `child` starts one of its agents,
+starts"), the bot as their parent (`led_by`). **Every session a bot launches is its child**
+(#2121): the kind of before that let a session go is refused, whatever its role or a
+reason says (`refused: every session a bot launches is its child; the user starts a session of their
+own from the window`). `helper` starts one of its agents,
 a short read, no session ("Its agents"). **It says where a session in a new
 workspace, or on another machine, starts** (`base`: `docs/tools.md`, "Where a
 session starts"), each time: the project's base branch, fetched, a branch it names, or the project's
@@ -258,18 +258,18 @@ launch names a model or a provider.
   report, made at the end of the turn or in the middle of it, a question or a message of the bot's
   starts it again.
 - **What it waits for** (#2231): a session that waits is not idle, so it is neither reminded nor
-  said idle. One rule (`going_on.rs`), the same for the session, its children and the sessions it
-  leads, whatever machine runs each: **an agent goes on while it is in a turn, or itself waits for
+  said idle. One rule (`going_on.rs`), the same for the session, its helpers and its child sessions,
+  whatever machine runs each: **an agent goes on while it is in a turn, or itself waits for
   something that will end and wake it**.
   - What ends: what it follows (a pull request, a ticket, a run, its own `wake`), watched here or by
     another machine for it; the answer to its question, to a request held (here or on another
     machine: `waiting for approval #12 on server`) or to a vault ask; a task
-    of its running, for six hours at most; its agents and the sessions it leads that go on by this same rule.
+    of its running, for six hours at most; its agents and its child sessions that go on by this same rule.
   - What never ends is no wait: a server (a task with `serve`, a run that is ready and stays). A
     free line, whose end nobody knows, counts for ten minutes from its start, the longest a call may
     wait for one. The bot is told what still runs: `went idle without reporting (its server `web`
     still running)`.
-  - A child at rest that waits for nothing, or for its own parent's answer, is no wait for that
+  - A helper at rest that waits for nothing, or for its own parent's answer, is no wait for that
     parent. Two agents that wait on each other wait for nothing.
   - What can no longer come is no wait: when what it follows cannot be read (its source failing for
     30 minutes, signed out for one; its repository no longer declared; the item removed), it is told once, and it counts again
@@ -284,14 +284,14 @@ launch names a model or a provider.
   `report {text, waits_for: "merge #12"}`. The wake says it once (`It is done and waits for you:
   merge #12.`), its line too, and nothing more is said of it, the user's messages to it included,
   until new work is delivered to it (the bot's `session_send`, the news of what it follows). A
-  compaction, a restart and a status of its children are no new work: it still waits.
+  compaction, a restart and a status of its helpers are no new work: it still waits.
 - **It never ends with the bot**: "The pilot ends" (`docs/tools.md`) does not apply, a bot never
   stops, and **removing the bot leaves its sessions as they are**, at rest: nothing is said to
   them, they record no bot and no launcher any more (plain sessions of the user's: no reminder,
-  nothing refused for a bot), and a question still open to it goes to the user. A session it led
-  on another machine is released there by the same code, once that machine is told (kept for it
+  nothing refused for a bot), and a question still open to it goes to the user. A child session of
+  it on another machine is released there by the same code, once that machine is told (kept for it
   while it is off).
-- **No detach**: `agent.detach` refuses a bot's session, which is the user's already; the relation
+- **Nothing to take**: `agent.detach` refuses a bot's session, which is the user's already; the relation
   is only who hears of its end.
 - **What stays**: the user writes to it directly, as to any session; "no chain without the user"
   (a session the bot launched starts one of its own only as base); the fifty-message pause between
@@ -301,7 +301,7 @@ launch names a model or a provider.
   look in or write to it but is not the one it addresses: the text of its turns is a short work
   log, since the bot reads only its `report`, its `ask`, its end and its failure. When the user
   writes to it, it answers them, as any session does. It is told how it works: the workspace made
-  with it is its own, it organises the work with its own sub-agents (the code, the tests, the
+  with it is its own, it organises the work with its own helpers (the code, the tests, the
   review), and it removes its workspace once its work is merged (the bot's side: "Its
   instructions", #2050).
 - **It is never given About you** (the user's name, how to refer to them, what every agent should
@@ -309,9 +309,9 @@ launch names a model or a provider.
   project's own rules and files) reach it as any session.
 - **The bot is named in it by its name alone**, as one names a colleague, never by an agent id:
   its first message, `Ada started this session for the user with this message:`, where its
-  questions go (`this session is led by the bot Ada`), and each of the bot's messages (`Ada wrote
+  questions go (`the parent of this session is the bot Ada`), and each of the bot's messages (`Ada wrote
   to this session:`), which the window shows `from Ada`. A session that does not work for the bot
-  (the user opened it, or another bot leads it) is told once, under the bot's first message to
+  (the user opened it, or it is another bot's child) is told once, under the bot's first message to
   it, who the bot is and how an answer reaches it: `Ada is the user's bot: it manages work for
   them. It is not written to (session_send does not reach a bot) and this session does not wake
   it: answer here, in your turn, where the user sees it and Ada reads it with session_read. What
@@ -319,7 +319,7 @@ launch names a model or a provider.
   message from that name ends with that line, whole, is not told again ("Bot" and "Release Bot"
   are each told; a bot renamed is told under its new name). The window, the phone, `session_read` and the judge
   show the bot's words without it. A `session_send` to a bot's name or id is refused as a bot's, never
-  as "no session", and says the way there is: `report` and `ask` for the session the bot leads. A bot of another machine is named as that machine lists it, in the same words.
+  as "no session", and says the way there is: `report` and `ask` for the bot's child session. A bot of another machine is named as that machine lists it, in the same words.
 - **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages
   queue as any message does, each delivered under the line naming its sender, and `session_read`
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
@@ -438,12 +438,12 @@ from one to the other. It does so for a reason, never to talk.
 
 The bot's own tracking of the work under way, and the user's view of where things stand
 (`docs/research/bot.md`, "Tasks"). **The bot alone makes and moves them**; the user never makes,
-edits or closes one. A task belongs to exactly one bot, is never shared nor handed over, and is
+edits or closes one. A task belongs to exactly one bot, is never shared nor given to another, and is
 ephemeral: work carried to its end, blocked a few days at most. What is meant to wait long is no
 task, but a note, a memory or a routine.
 
 - **Kept in the store with the bot** (`bot_tasks`): its title, its state (`to do`, `in progress`,
-  `waiting for you`, `done`, `dropped`), the sessions attached, its pull requests, its tickets, its
+  `waiting for you`, `done`, `dropped`), its sessions, its pull requests, its tickets, its
   proof, its reason when dropped, whom it waits for, its times. Removing the bot removes them.
 - **Whom it waits for** (#2614), other than the user: a review, a colleague's answer. The bot says it
   with `waits_for`, one or more names, and `why`, what for in a few words, and Flottille keeps since
@@ -499,33 +499,33 @@ task, but a note, a memory or a routine.
   The task's card says it (`Proof: logo.svg`, `Proof: Report of «Login»`), and so does its line in the
   rail once unfolded when it was given before the task is done: a click opens it.
 - **Its state is the bot's judgement**, no copy of its sessions': a session that ends changes
-  nothing of it. Flottille draws each attached session's state and pull request from what it
+  nothing of it. Flottille draws each session's state and pull request from what it
   knows of it now, on this machine or another (its ghost there), and reads them again as they
   change, a forge's change included (`bot.tasks`, `docs/protocol.md`). A session's link opens its
   page on the machine it runs on.
 - **Every session it launches serves a task**: `agent_launch` requires `task`, and the session is
-  attached to it; `attach` adds others it works with, `detach` takes them off. The answer of
+  given to it; `attach` adds others it works with, `detach` takes them off. The answer of
   `attach` lists the questions each session it names has open to the user, by their numbers, and how
   the bot passes the user's answer on (`session_send` with `answers`).
-- **A session attached works for the bot** (#2127): one it did not launch (the user's, or one
-  another session handed to the user) is led by the bot from then on, as if it had launched it: its
+- **A session added to a task works for the bot** (#2127): one it did not launch (the
+  user's, or one another session started for the user) is the bot's child from then on, as if it had launched it: its
   `report`, its `ask`, its end and its failure wake the bot, and its questions go to it. The
   session is told once that it works for the bot now (a `pilot` delivery), and its previous
   launcher in one line (`pilot-changed`), wherever it runs: an agent of this machine by a
   delivery, one of another machine through its launch, as a wake crosses, the user by a line of
-  the session's conversation (`bot.took`). What led it stops leading it until it is given back:
-  a pilot of another machine keeps its launch, held. **Detached, or once no open task of the bot
-  holds it** (the task done or dropped), it goes back to what led it before, told the same way
-  (`bot.gave_back`), that pilot leading it again (a pilot of another machine through its launch);
-  a question still open to the bot goes to whoever leads it again, the user when nobody does.
+  the session's conversation (`bot.took`). The parent it had is no longer its parent until it
+  is given back: one of another machine keeps its launch, held. **Taken off, or once no open task
+  of the bot holds it** (the task done or dropped), it goes back to the parent it had before, told the same way
+  (`bot.gave_back`), its child again (through its launch for a parent on another machine); a
+  question still open to the bot goes to that parent, the user when there is none.
   Bots that take it in turn stack: each gives it back to the one before; one that lets it go
-  while another leads it leaves the stack (`bot.let_go`), and is never given it back. A session
-  the bot launched stays led by it. **Machines are one**: a session of another machine is taken
+  while it is another's leaves the stack (`bot.let_go`), and is never given it back. A session
+  the bot launched stays its child. **Machines are one**: a session of another machine is taken
   there by the same code, the bot's machine recording a launch of it as for one it launched there
   (its following here, its wakes through the link), told by a call kept until that machine takes
-  it; detaching it gives it back there the same way.
+  it; taking it off gives it back there the same way.
 - **Its card**: the first change that starts work on it (a state past `to do`, a session
-  attached) posts the task's card in the bot's conversation (`bot.task_card`); the card is drawn
+  added) posts the task's card in the bot's conversation (`bot.task_card`); the card is drawn
   from the task as it is now, so it updates in place. **A drop is said** in the conversation, one
   quiet line (`bot.task_dropped`, #2642): `Removed from the tasks: Add the export`, the task's short
   title, which a click unfolds to the reason, the task's tickets and pull requests in their short
@@ -594,8 +594,8 @@ the bot role's fixed part (`crates/flottille/roles/bot.md`).
 
 No task stays stuck, and none gets lost (`docs/research/bot.md`, "Tasks"). The sweep that already
 runs (`crates/flottille/src/sweep.rs`) reads each open task's **last movement**: its last change
-by the bot (its state, its title, a session attached, a link), or the last turn of a session
-attached to it, on this machine or another (a session in a turn moves it now). Machines are one:
+by the bot (its state, its title, a session added, a link), or the last turn of a session
+of it, on this machine or another (a session in a turn moves it now). Machines are one:
 the task keeps the last turn it saw of each session (`seen`), so a session that ended and left
 every list still counts from its last turn, wherever it ran. A turn that a machine now off last
 said was running counts from that session's last known turn, as an ended one does.
@@ -631,7 +631,7 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
   `ask` or `auto` is the user's to decide (`docs/tools.md`, "Routines"). A routine it makes is **owned by it** (`bot`
   on the routine, `docs/protocol.md`, "The routine methods"); one it only edits stays its owner's.
 - **A run of one runs as every run does**: a new root session of its project, the routine's own,
-  in the routine's mode, never led by the bot. Its notification rings as the routine's `rings`
+  in the routine's mode, never the bot's child. Its notification rings as the routine's `rings`
   says, as today: nothing to say rings nothing.
 - **Its end wakes the bot** (`routine-ran`): the routine's name, its outcome (something, nothing,
   its work going on, or failed with why), its summary, the items new, how many are still listed,
@@ -922,13 +922,13 @@ session resumed after its cache expired**).
 ## Its agents
 
 Short agents of its own, for a short read: a lookup, a summary, reading many files
-(`docs/research/bot.md`, "Helpers"). They are **the bot's children, as a session's are, not
-sessions**, started through the same mechanism a session starts its children with (#2125; they were
+(`docs/research/bot.md`, "Helpers"). They are **the bot's helpers, as a session's are, not
+sessions**, started through the same mechanism a session starts its helpers with (#2125; they were
 helpers, with a tool of their own, until then).
 
-- **Started with `agent_launch {"kind": "child", "title", "brief", project?, model?, effort?,
+- **Started with `agent_launch {"kind": "helper", "title", "brief", project?, model?, effort?,
   machine?}`** (`docs/tools.md`, "A bot's sessions"), answered at once, through the very code a
-  session's child is launched by: the depth, the provider, the title and the place are checked
+  session's helper is launched by: the depth, the provider, the title and the place are checked
   alike, and `machine` starts it on another machine, in a copy of main of the project, where it is
   the same agent ("Machines are one"). **`title` is required**: its short name,
   one line, given by the bot (`Read the open pull requests`), never the first words of its brief;
@@ -940,36 +940,36 @@ helpers, with a tool of their own, until then).
   given, else the bot's helpers' model (its settings), else the smallest of its provider when this
   machine's provider offers it, else the provider's default; its effort the one given, else the
   helpers' effort of its settings with their model, else its provider's default.
-- **Judged as any agent** (#2223): it has the tools of a session's sub-agent and the mode of the
+- **Judged as any agent** (#2223): it has the tools of a session's helper and the mode of the
   bot that launched it, through the same gate. What the gate knows as a read passes in every mode
   (`git show origin/<branch>:<file>` reads a branch), and a write is judged, or asked, as for
   everyone. No list says what it may call: a command that should pass and does not is the gate's to
   mend, for all. Its role says, in a sentence, that it reads and reports and that work is a
   session's.
-- **Its question goes to the bot** (`ask`), as a session's child's goes to its parent: the bot
+- **Its question goes to the bot** (`ask`), as a session's helper's goes to its parent: the bot
   answers it with `agent_send`, and the agent waits for the answer. A bot at rest is reminded of
-  its agents that run, those that wait for it included, as a session is of its children
+  its agents that run, those that wait for it included, as a session is of its helpers
   (`children-status`, `docs/design.md` §5.4), and its compaction lists them.
 - **The bot's mode changed while it runs** is its mode at once, and it is told of a change into
   Full or out of it, as every agent of a tree is, on another machine too (`docs/remote.md`,
   "Starting a session on another machine", #2262).
-- **Counted in that project's children cap**: above it, the launch is refused with the cap's
+- **Counted in that project's helpers cap**: above it, the launch is refused with the cap's
   sentence, never queued.
 - **Its held calls go to the user**, as an extension's agent's do: the bot answers none of the
   gate's requests, so it is never asked to.
 - **Ended by its `report`**: the report is delivered to the bot as its next message ("Your
-  child … reported"), and the agent ends with its turn. **A turn that ends without a report
+  helper … reported"), and the agent ends with its turn. **A turn that ends without a report
   ends it too** (once it waits for nothing: a request held for the user, its question to the bot, a message queued), and
   the bot is told that it ended without a report, with its last message whole (past 40,000
   characters its beginning, and the `session_read` of that agent that reads the rest, which the bot
   alone may call): it is never reminded.
-- **No session**: it is its bot's child, in no list of sessions (`agent.list`, `agent.trees`, the
+- **No session**: it is its bot's helper, in no list of sessions (`agent.list`, `agent.trees`, the
   sidebar, the lists other machines read). The bot's tree (`agent.tree`) has it, with its title,
   while it runs; one that ended leaves the list.
 - **Removing the bot ends its agents**: they stop first, and their records go with the bot's.
 
-In the window, its agents show where a session's children show: the bot's page lists them, each
-by its title, in the list of its sub-agents in its conversation (its work, with **Show its work**),
+In the window, its agents show where a session's helpers show: the bot's page lists them, each
+by its title, in the list of its helpers in its conversation (its work, with **Show its work**),
 and in the Agents section of the bot's rail once the page has one (#2124). No line over the
 composer says them.
 
@@ -1073,7 +1073,7 @@ of them, as it did. A machine of 0.7.3 or before, which has no face for a bot th
 nor for a message not seen, is told busy and awake, and so is a phone or a window of then served over a
 link. Faces kept from a machine are forgotten each
 time it links again, so that one gone back to an older version shows no face of before; and when a
-machine goes off, the faces of the bots that lead sessions there are said again. A change of the
+machine goes off, the faces of the bots with child sessions there are said again. A change of the
 face alone is said to the other machines by that message alone, and a window changes that face
 alone, with no read of the rest; a read begun before it does not undo it. Which sessions work is
 read only for a bot at rest, once for all the bots. `unread_since` says when the newest message not
@@ -1088,7 +1088,7 @@ never said.
 
 - **done**: its turn ended well after a minute of work or more, a pull request it or a session it
   leads follows is merged, or its red checks are green again, a task of it is done;
-- **error**: the checks of such a pull request failed, a merge it or a session it leads asked was
+- **error**: the checks of such a pull request failed, a merge it or a child session of it asked was
   refused or failed (a conflict), a session it launched failed, a command it left in the background
   and waits for failed (never one inside a call: a search that finds nothing exits with 1 too).
 
@@ -1127,7 +1127,7 @@ built drawing when its pose did not change. A page with a composer is such a vie
 list is closed (the list is drawn over the page, deferred, only while it is open or folds away).
 With reduced motion an expression is a still, a reaction too, and a change jumps. A face is shown
 in the sidebar's rows (36 px), on its page's header (40 px) and beside a session's
-row it leads (14 px, the slot's own size). New bot and its settings show the face being
+row of its child sessions (14 px, the slot's own size). New bot and its settings show the face being
 chosen, large, over the grids that choose it ("Choosing a face").
 
 A colour of the palette is drawn in its own shade, the same in every theme. Any other colour
@@ -1392,7 +1392,7 @@ what waits for it waits there; it comes back by itself with its machine.
   phone's clock and in its hour format; **See its work** and **Hide its work** are in the menu of a
   long press on a message it told (`docs/remote.md`, "The session page, as built").
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
-  it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
+  it was told folded under it a click away: `woken · «Fix the login» asked a question` (a child session of it or
   one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
   not moved for 3 days`, `woken by app.timer, Finished` (another program it listens to, each event's
   name once), and `routine · PR digest` with the run's summary under it. A report
@@ -1477,7 +1477,7 @@ what waits for it waits there; it comes back by itself with its machine.
     lists. A task done or dropped leaves the rail, folding away: its card in the conversation is
     its history. `No open task.` when none.
   - **Agents**: its own agents (#2125), those it started on another machine included, never a
-    session it leads nor what is under one: each by the short name the bot gave it, wrapped whole,
+    child session of it nor what is under one: each by the short name the bot gave it, wrapped whole,
     then what it runs on and does, and its "⋯" (Open its conversation, Stop) on a right click and
     as a button at the row's right end on hover and while it is open, whose click is its own; one
     that ends leaves the list, folding away. **Machines are one**: one of another machine has the
@@ -1521,8 +1521,8 @@ what waits for it waits there; it comes back by itself with its machine.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
 - **A session it launches** has the same page as any session, in the sidebar among its project's.
   Nothing marks it: no avatar on its row, which would read as if the bot were the one working
-  (#2042); who launched it stays in the session itself. Its header says nothing of who leads it,
-  and its menus have no Detach.
+  (#2042); who launched it stays in the session itself. Its header says nothing of its parent, and
+  its menus have no "Keep it for me".
 - **The default bot opens at start**; with no bot, the window opens as it did.
 
 ## In the Usage tab

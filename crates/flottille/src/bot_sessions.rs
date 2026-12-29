@@ -296,7 +296,7 @@ pub fn remind_idle(daemon: &Arc<Daemon>) {
             .launched_by
             .as_deref()
             .and_then(|pilot| bot_named(daemon, pilot))
-            .unwrap_or_else(|| "that leads this session".to_owned());
+            .unwrap_or_else(|| "this session's parent".to_owned());
         deliveries::deliver(
             daemon,
             &session.id,
@@ -502,7 +502,7 @@ pub fn take(daemon: &Arc<Daemon>, session: &Agent, pilot: &str, task: &str) -> b
     if session.led && session.launched_by.as_deref() == Some(pilot) {
         return false;
     }
-    let bot = bot_named(daemon, pilot).unwrap_or_else(|| "that leads this session".to_owned());
+    let bot = bot_named(daemon, pilot).unwrap_or_else(|| "this session's parent".to_owned());
     let before = session.launched_by.clone();
     if session.led
         && let Some(before) = &before
@@ -521,7 +521,7 @@ pub fn take(daemon: &Arc<Daemon>, session: &Agent, pilot: &str, task: &str) -> b
         &session.id,
         TOOK,
         json!({"bot": pilot, "task": task, "before": before, "led": session.led,
-            "line": format!("{bot} leads this session now, for its task \"{task}\": its \
+            "line": format!("This session is the child of {bot} now, for its task \"{task}\": its \
                 reports and questions go to {bot}.")}),
         false,
     );
@@ -531,7 +531,7 @@ pub fn take(daemon: &Arc<Daemon>, session: &Agent, pilot: &str, task: &str) -> b
         before.as_deref(),
         &session.id,
         &format!(
-            "the bot {bot} leads the session \"{title}\" (agent {}) now, attached to its task \
+            "the session \"{title}\" (agent {}) is the child of the bot {bot} now, for its task \
              \"{task}\": you are no longer woken by it, and it comes back to you once {bot} lets \
              it go.",
             session.id
@@ -544,10 +544,10 @@ pub fn take(daemon: &Arc<Daemon>, session: &Agent, pilot: &str, task: &str) -> b
             PILOT_KIND,
             Some(format!("{PILOT_KIND}-{}-{}", session.id, now_ms())),
             &format!(
-                "You work for the bot {bot} now: it attached this session to its task \"{task}\". \
+                "You work for the bot {bot} now: it took this session for its task \"{task}\". \
                  Your result goes to {bot} with report, your questions to {bot} with ask, and \
-                 {bot} reads nothing else you write. The user may still look in or write to \
-                 you: when they do, answer them."
+                 {bot} reads nothing else you write. The user may still look in or write to you: \
+                 when they do, answer them."
             ),
             approval::BETWEEN_TURNS,
         );
@@ -573,7 +573,7 @@ pub fn give_back(daemon: &Arc<Daemon>, session: &Agent, pilot: &str) -> bool {
         return true;
     }
     let held = &stack[at];
-    let bot = bot_named(daemon, pilot).unwrap_or_else(|| "that led this session".to_owned());
+    let bot = bot_named(daemon, pilot).unwrap_or_else(|| "this session's parent before".to_owned());
     let before = held.before.clone();
     let led = held.led && before.is_some();
     unfollow(daemon, pilot, &session.id);
@@ -603,7 +603,7 @@ pub fn give_back(daemon: &Arc<Daemon>, session: &Agent, pilot: &str) -> bool {
         &session.id,
         GAVE_BACK,
         json!({"bot": pilot, "before": before,
-            "line": format!("{bot} no longer leads this session: it is {whose}'s again.")}),
+            "line": format!("This session is no longer the child of {bot}: it is {whose}'s again.")}),
         false,
     );
     let title = session.title.clone().unwrap_or_else(|| session.id.clone());

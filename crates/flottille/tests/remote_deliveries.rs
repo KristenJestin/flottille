@@ -299,7 +299,7 @@ fn a_call_from_an_agent_that_did_not_start_the_session_is_refused() {
     // Played as the same calls of an agent of the server: it has no such child.
     for answer in &answers[..2] {
         let refused = crate::remote_launch::refusal(answer);
-        assert!(refused.contains("child"), "{refused}");
+        assert!(refused.contains("helper"), "{refused}");
     }
     assert!(answers[2].is_ok(), "{:?}", answers[2]);
     a_while();
@@ -372,7 +372,10 @@ fn the_pilot_stops_its_led_session_on_the_other_machine() {
     });
     let reason = server.agent(&session)["state_reason"].clone();
     assert!(
-        reason.as_str().unwrap_or_default().contains("led it"),
+        reason
+            .as_str()
+            .unwrap_or_default()
+            .contains("ended by its parent"),
         "{reason}"
     );
 }
@@ -797,7 +800,7 @@ fn the_user_s_answer_to_a_request_over_a_child_s_launch_is_refused() {
 
     let refused = answers[0].clone().unwrap_err();
     assert!(
-        refused.contains("taken for a led session only"),
+        refused.contains("taken for a child session only"),
         "{refused}"
     );
     let stored = Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
@@ -858,7 +861,7 @@ fn a_call_from_a_third_machine_for_a_launch_it_did_not_make_is_refused() {
     // The same caller's id on another machine is another agent: not the child's parent.
     for answer in &answers {
         let refused = crate::remote_launch::refusal(answer);
-        assert!(refused.contains("child"), "{refused}");
+        assert!(refused.contains("helper"), "{refused}");
     }
     a_while();
     assert_eq!(prompts_with(&server, "Stop everything."), 0);

@@ -690,8 +690,8 @@ async fn written_says(
             let call: TasksCall = arguments(tool, args.clone())?;
             if family(tool, args).is_some() && !is_root(daemon, grant) {
                 return Err(Outcome::Refused(
-                    "refused: a child reads the project's tasks and runs them; the agent the user \
-                     talks to changes them: ask your parent (ask)"
+                    "refused: a helper reads the project's tasks and runs them; the agent the \
+                     user talks to changes them: ask your parent (ask)"
                         .into(),
                 ));
             }
@@ -2299,8 +2299,8 @@ async fn performed(
                     Ok(format!(
                         "Workspace {made} created in {}: its worktrees are made, and its setup \
                          goes on without you; workspace {{\"action\": \"show\", \"name\": \
-                         \"{made}\"}} follows it, agent_launch {{\"workspace\": \"{made}\"}} \
-                         starts a child there.{}",
+                         \"{made}\"}} follows it, agent_launch {{\"kind\": \"session\", \
+                         \"workspace\": \"{made}\"}} starts a session there.{}",
                         created["folder"].as_str().unwrap_or_default(),
                         crate::workspaces::notes(&created)
                     ))
@@ -3039,8 +3039,8 @@ pub fn plays_held(
 }
 
 /// What a child is told of `agent_launch` with `root`.
-pub const CHILD_ROOTS: &str = "refused: only the agent the user talks to starts a session for \
-    the user; a child's work stays in its tree, under its parent: ask your parent (ask)";
+pub const CHILD_ROOTS: &str = "refused: only the agent the user talks to starts a session; a \
+    helper's work stays in its tree, under its parent: ask your parent (ask)";
 
 /// What `agent_launch` does, in words, when it is judged: with `new_workspace`, as `workspace
 /// create` says it, since it creates the workspace the same way; with `root`, the session it
@@ -3109,9 +3109,9 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
             .await?;
             starts_said(&mut card, starts).await;
             let whose = match args["kind"].as_str() {
-                Some("led") => "a session led by this agent",
-                Some("handed") => "a session of the user's, handed over",
-                _ => "a child",
+                Some("led") => "a child session of this agent",
+                Some("handed") => "a session of the user's",
+                _ => "a helper",
             };
             card.says[0].push_str(&format!(", for {whose}: \"{title}\""));
             card
@@ -3128,12 +3128,12 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Car
             };
             vec![match args["kind"].as_str() {
                 Some("led") => format!(
-                    "Start a session led by this agent in {place}: \"{title}\", a session the user \
-                     sees under it and may talk to, not a child of this agent"
+                    "Start a child session of this agent in {place}: \"{title}\", which the user \
+                     sees and may talk to"
                 ),
                 _ => format!(
-                    "Start a session for the user, handed over, in {place}: \"{title}\", theirs, \
-                     not a child of this agent"
+                    "Start a session for the user in {place}: \"{title}\", theirs, not a child of \
+                     this agent"
                 ),
             }]
             .into()
@@ -3183,10 +3183,10 @@ async fn launch_elsewhere_says(
     let title = args["title"].as_str().unwrap_or_default();
     let whose = match args["kind"].as_str() {
         Some("led") => {
-            "led by it, a session of that project the user sees and may talk to, \
-            which asks it its questions and wakes it"
+            "its child, a session of that project the user sees and may talk to, which asks it \
+            its questions and wakes it"
         }
-        _ => "for the user, handed over, theirs",
+        _ => "for the user, theirs",
     };
     // A bot of another machine is stood in for here: named by its id there, and its machine.
     let asker =
@@ -3239,9 +3239,8 @@ async fn launch_elsewhere_says(
     card.says.insert(
         0,
         format!(
-            "{}'s session {} asks to start a session in {}: \"{title}\", {whose}, in {place}, a \
-             lead there with that project's own tools, settings and vault entries (asked by \
-             {asker})",
+            "{}'s session {} asks to start a session in {}: \"{title}\", {whose}, in {place}, \
+             with that project's own tools, settings and vault entries (asked by {asker})",
             grant.place.project,
             match &caller.title {
                 Some(title) => format!("\"{title}\""),
@@ -4097,7 +4096,7 @@ fn commands_text(project: &Project) -> String {
     }
     let mut text = format!(
         "The commands of project {} (commands {{\"action\": \"show\", \"name\": …}} gives one \
-         whole; /name at the start of agent_send's message sends one to a child):\n",
+         whole; /name at the start of agent_send's message sends one to a helper):\n",
         project.name
     );
     for (name, command) in &project.commands {

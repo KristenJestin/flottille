@@ -488,7 +488,7 @@ fn a_led_session_starts_on_another_machine_with_the_caller_s_work() {
     );
 
     let text = done(&answer);
-    assert!(text.contains("Started a session led by you"), "{text}");
+    assert!(text.contains("Started a session as your child"), "{text}");
     assert!(text.contains("on server"), "{text}");
     let session = titled(&server, "Finish the export");
     assert_eq!(id_in(text), session["id"].as_str().unwrap(), "{text}");
@@ -760,7 +760,7 @@ fn the_receiving_machine_s_gate_judges_the_launch_in_ask_and_auto() {
     let card = request.to_string();
     assert!(
         card.contains(&format!(
-            "Start a session led by agent {asking} of pc on this machine, in a new workspace on \
+            "Start a child session of agent {asking} of pc on this machine, in a new workspace on \
              feat/export with its uncommitted changes"
         )),
         "{card}"
@@ -1036,7 +1036,7 @@ fn a_child_above_either_cap_is_refused_not_queued() {
     );
     let text = refused(&answer);
     assert!(
-        text.contains("1 children already run in project app, its cap"),
+        text.contains("1 helpers already run in project app, its cap"),
         "{text}"
     );
     let local = launched(
@@ -2596,7 +2596,7 @@ fn a_held_launch_allowed_there_tells_its_caller() {
         )),
         "{told}"
     );
-    assert!(told.contains("Started a session led by you"), "{told}");
+    assert!(told.contains("Started a session as your child"), "{told}");
     assert!(
         told.contains("[flottille:session-turn-ended] wakes you at each end of its turns"),
         "{told}"
@@ -2701,7 +2701,7 @@ fn a_led_session_started_on_another_machine_says_what_follows() {
     ))
     .to_owned();
 
-    assert!(text.contains("Started a session led by you"), "{text}");
+    assert!(text.contains("Started a session as your child"), "{text}");
     assert!(text.contains("[flottille:session-turn-ended]"), "{text}");
     assert!(text.contains("at each end of its turns"), "{text}");
     assert!(text.contains("session_send"), "{text}");

@@ -1305,7 +1305,7 @@ fn start(daemon: &Arc<Daemon>, agent: &str) {
 /// What Flottille asks an agent for its handoff: its whole answer, in a fixed shape.
 const HANDOFF: &str = "Your context is nearly full. Flottille is about to start you again in a \
      new session of your program, the same agent in the same place, and gives that session your \
-     brief, this handoff and what Flottille holds of you (runs, subscriptions, children, messages \
+     brief, this handoff and what Flottille holds of you (runs, subscriptions, helpers, messages \
      waiting). Write your handoff now, for yourself to go on from: your whole answer, with no tool \
      call, in these sections:\n\n\
      ## Task\nWhat you were asked, in a few lines.\n\n\
@@ -2032,7 +2032,7 @@ fn state(daemon: &Daemon, agent: &flottille_core::agent::Agent, with_brief: bool
             })
             .collect();
         if !children.is_empty() {
-            lines.push(format!("Children:\n{}", children.join("\n")));
+            lines.push(format!("Helpers:\n{}", children.join("\n")));
         }
     }
     let mine: Vec<String> = crate::subscriptions::all(daemon)

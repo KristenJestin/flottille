@@ -1619,7 +1619,7 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
         else -> Icons.Spark
     }
     val what = when (entry.delivery) {
-        "report" -> "a child's report"
+        "report" -> "a helper's report"
         "woken by" -> "a subscription's news"
         "message" -> "a message from another session"
         "started by" -> "a session started for you"
@@ -1791,7 +1791,7 @@ private fun TreeRows(title: String, agent: String, working: Boolean, children: L
     val (ended, live) = children.partition(isEnded)
     var showEnded by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        Entrance(0) { TreeRow(title, if (working) "pilot · working" else "pilot", 0, agent in waiting, false, "tree-pilot") }
+        Entrance(0) { TreeRow(title, if (working) "this session · working" else "this session", 0, agent in waiting, false, "tree-pilot") }
         live.forEachIndexed { index, child ->
             Entrance(index + 1) {
                 TreeRow(child.title.ifEmpty { child.agent }, child.doing, child.depth.coerceIn(1, 2), child.agent in waiting, false, "child:${child.agent}")
@@ -2315,7 +2315,7 @@ private fun ModeChoices(mode: String, onChoose: (String) -> Unit) {
             }
         }
         Label(
-            "Applies to this session and the agents it leads. Full asks you to confirm it.",
+            "Applies to this session, its helpers and its child sessions. Full asks you to confirm it.",
             style = Type.Small,
             color = palette.faint,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = Space.Sm),

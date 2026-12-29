@@ -509,7 +509,7 @@ fn a_child_and_an_unknown_session_cannot_be_read() {
     let refused = mcp.call("session_read", json!({"session": child}));
     assert!(refused.error, "{}", refused.text);
     assert!(
-        refused.text.contains("is a child agent, not a session"),
+        refused.text.contains("is a helper agent, not a session"),
         "{}",
         refused.text
     );

@@ -171,7 +171,7 @@ fn while_the_pilot_s_machine_is_linked_the_ask_goes_to_the_pilot() {
     let (session, mcp) = led_on_server(&pc, &server, "Finish the export.", "full");
 
     let said = tool_answer(&server, "Your question went to agent");
-    assert!(said.contains("leads this session"), "{said}");
+    assert!(said.contains("this session's parent"), "{said}");
     let woken = prompt_with(&pc, QUESTION);
     assert!(woken.contains("it asked you a question"), "{woken}");
     assert!(woken.contains("session_send"), "{woken}");

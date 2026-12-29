@@ -524,7 +524,7 @@ fn a_launch_lists_its_rules_and_reads_its_arguments_on_demand() {
     let launch = tools.iter().find(|t| t["name"] == "agent_launch").unwrap();
     let description = launch["description"].as_str().unwrap();
     for said in [
-        "{\"kind\": \"child\"",
+        "{\"kind\": \"helper\"",
         "a copy of your place with your uncommitted changes",
         "held for the user",
         "the repository's convention",

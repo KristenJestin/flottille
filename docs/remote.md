@@ -1126,7 +1126,7 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   that reads it. On the session's machine the window reads it from the session itself (its
   `led_by`, the stand-in of its pilot, and its `launched_from`). A session whose pilot is no row
   (its machine's list not read yet) keeps a row among its own project's and says who leads it
-  (`led by agent r1 of pc`) until it is. A session detached is the user's: under
+  (`reports to agent r1 of pc`) until it is. A session detached is the user's: under
   no row. A member machine is not trusted to be right: when two machines' claims close a loop of
   any length (`s1` of server under `r1` of lab, `r1` under `s1`), the window drops the claim that
   would close it, and any row it still finds in no walk from a root it draws as a root, so a lying
@@ -1437,7 +1437,7 @@ local child's work; nothing moves your branch.*
   answered stays. Kept until the code follows.
 
   **Judged by the receiving machine's gate**, every time, child or led, as a session launch is
-  (`tools.md`, "Sessions an agent starts"): the words name the machine (`Start a session led by
+  (`tools.md`, "Sessions an agent starts"): the words name the machine (`Start a child session of
   agent … of pc on this machine, in a new workspace on feat/export with its uncommitted changes:
   "Finish the export"`), the brief whole. The receiving machine judges because its quota, its
   machine and its secrets are used, and because a machine alone must not be able to start anything
@@ -1943,7 +1943,7 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   row's mark (a spinner, a pulsing dot for what needs the user, the time of the last exchange at
   rest), so that a row never moves when its session reports; a session an agent launched under its
   launcher, on any machine, indented with the window's connector, **folded by default**, the
-  launcher's row saying `leads 3 · 1 waiting` of the sessions it launched and, folded,
+  launcher's row saying `3 child sessions · 1 waiting` of the sessions it launched and, folded,
   carrying the most urgent mark of its own and theirs; the ended sessions out of the list, in one
   **Ended** group pinned at the bottom, folded by default, by project, each row with its machine's
   mark, and the group saying once of a machine that is not online that its ended sessions are not

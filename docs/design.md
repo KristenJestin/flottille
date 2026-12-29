@@ -236,16 +236,16 @@ with the result sizes, descriptions and annotations of `reference/mcp.md` §4:
 Flottille's own tools:
 
 - `agent_launch {kind, title, brief, model?, role?, workspace? | new_workspace? + base + repositories?}`:
-  `kind` is required and never guessed. `child` starts a child in the caller's own place, never
-  another (a workspace named is refused, naming `led`), refused (never queued) above the caps.
-  `led` and `handed`, for a root only, start a session in a workspace (existing or new, which says
+  `kind` is required and never guessed. `helper` starts a helper in the caller's own place, never
+  another (a workspace named is refused, naming `session`), refused (never queued) above the caps.
+  `session`, for a root only, starts a child session in a workspace (existing or new, which says
   in `base` where it starts, never assumed: `tools.md`, "Where a session starts") or its own
   place, judged, in the tree's mode, its first message the agent's and never the user's, base when
-  that root was itself started by an agent (`tools.md`, "Sessions an agent starts"): a `led`
-  session is piloted by the caller, asks it its questions and wakes it at each end of its turns; a `handed` one is the user's, and the caller hears nothing more of it. It answers at once
-  with the id. With `project`, a `led` or `handed` session is started in another registered
-  project, held for the user every time, in every mode (§7.2): a full lead of that project, in its
-  places, with its tools, settings and vault entries; a child never is.
+  that root was itself started by an agent (`tools.md`, "Sessions an agent starts"): it asks
+  the caller its questions and wakes it at each end of its turns, until the user keeps it for themselves. It answers at once
+  with the id. With `project`, a session is started in another registered project, held for
+  the user every time, in every mode (§7.2), in its places, with its tools, settings and vault entries; a
+  helper never is.
 - `session_send {session, text}` (a root): a message to a session the caller started, to the
   agent that started it, or to any other session, of its project or another, once the user gave
   their leave for that pair (asked with the first message, in every mode, §7.2; across projects
@@ -1646,7 +1646,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   sidebar's foot holds the user's sessions only. A session handed to the user (detached from its
   lead) leaves its launcher's panel and arrives in its project's rows.
   **A pilot sums up** what it leads, while it leads at least one live session: its first line
-  keeps its own title, and its second line is its place then the summary, `main · leads 4 · 1
+  keeps its own title, and its second line is its place then the summary, `main · 4 child sessions · 1
   needs you · 1 red check · 1 blocked by Maya`, each part in the ink of what it says, in place of
   what it waits for (still said in the line's tooltip). The words are one function of
   `flottille-core` (`leads::summary`) over the lines of its tree, so that every client says the
@@ -1692,7 +1692,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   its own machine, its launcher hearing of it) and **Back**, no input. A session launched to last
   (a led session) is the user's to write to as well (#1696): its bar says "Launched by <launcher>,
   which talks to it. You can write to it, answer its questions or stop it.", and under it the note
-  of a led session's page ("Your messages go straight to this session; its lead is not asked.")
+  of a led session's page ("Your messages go straight to this session; its parent is not asked.")
   and its own composer unfold, folding away when the page shows another agent. What it asks the
   user (a call held, a connection, a vault entry, a write access) is a line of its conversation and
   a card of the page's "Waiting for you", named with it and answered there, as any request; the
@@ -1709,15 +1709,15 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   go to its machine, and New entry and Edit open that machine's vault form, whose secret is kept
   there (#1706, `docs/vault.md`). A question it asks its
   launcher is its card with its answers, the user able to answer it too (`agent.answer`), the bar
-  adding "Its launcher answers at the end of its turn; you can answer here too." A led session's page header says "led by <pilot>", and a line above its composer says
-  "Your messages go straight to this session; its lead is not asked." (it names no session: a
+  adding "Its launcher answers at the end of its turn; you can answer here too." A led session's page header says "reports to <parent>", and a line above its composer says
+  "Your messages go straight to this session; its parent is not asked." (it names no session: a
   sentence of the window that quotes a session's title shows it on one line at most, cut with an
   ellipsis, in emphasis, never wrapped into the sentence). The row's menu of a
-  session an agent started offers "Detach from its lead" (`agent.detach`, a toast says the
+  session an agent started offers "Keep it for me" (`agent.detach`, a toast says the
   result; the lead's title is a second, fainter line of the entry, cut to one line, never wrapped; the
   agent's menu in the session's rail offers the same action while the session is led): the row slides back among the project's sessions, its indent and mark fade, and the
   header's line and the note fold away. A led session's row says what it runs on, its model and its effort by name (`Sonnet 5.5 · medium`), after its place on its second line, its words fading in as they change (a model or an effort the user or its pilot changed). A question a led session asks its pilot shows in its
-  conversation as a card, "<session> asks its pilot <pilot>", with no answer box and, under it in
+  conversation as a card, "<session> asks its parent <parent>", with no answer box and, under it in
   small text, "Its pilot answers at the end of its turn; you can answer here too." (the user's
   messages reach the session, as the note above its composer says). The last one still waiting
   stays in sight under the steps while the session waits on its pilot; once the pilot no longer
@@ -1871,8 +1871,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   not name it), and the setup steps played. Under it, the sessions that work in this place and
   only they, each listed once, where it works: its title, then one mark only when it says
   something (running, needs you, waiting), else how long since it was active; a session that
-  leads others says `leads 2: export-csv, checkout-retry`, each place a link that scrolls to its
-  block; a led session says `↳ led by <pilot>`, a link to its pilot's session; a session that
+  leads others says `2 child sessions: export-csv, checkout-retry`, each place a link that scrolls to its
+  block; a led session says `↳ reports to <parent>`, a link to its pilot's session; a session that
   waits for the user has a second, faint line, the question or the request (the colour stays on
   the mark alone). A click on a session opens it. Then the task runs going on in this place, the
   user's and its agents': one row each, its task, its address as a link when it serves one, how
@@ -2782,7 +2782,7 @@ extension, is proposed in [`memory.md`](memory.md).
   the row's mark.
 - Ending a launch of another machine from this window (closed through this
   machine's daemon, kept while that machine is off) waits for the row menu of the panel (#1536):
-  opened in its launcher's page, Stop stops it on its machine. The "Detach from its lead" of a
+  opened in its launcher's page, Stop stops it on its machine. The "Keep it for me" of a
   led session is in its page's rail menu until that row menu comes (#1536). A child an agent of
   another machine launched here leaves the sidebar once its launcher's session is a row of the
   window (`launched_from.session`), and is a row of its launcher's panel, under that agent

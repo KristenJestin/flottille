@@ -5666,9 +5666,10 @@ impl Shell {
             Outcome::Detached { from, refused } => gpui_design_system::toast(
                 match refused {
                     None => {
-                        gpui_design_system::Toast::success("Detached from ").quoted_title(&from)
+                        gpui_design_system::Toast::success("Yours alone now, no longer tied to ")
+                            .quoted_title(&from)
                     }
-                    Some(why) => gpui_design_system::Toast::failure("Not detached from ")
+                    Some(why) => gpui_design_system::Toast::failure("Still tied to ")
                         .quoted_title(&from)
                         .detail(why),
                 },
@@ -10609,8 +10610,8 @@ fn described(
         // leads it there, with that project (`model`), before what it runs on.
         let runs = match session.led_by.as_deref() {
             Some(by) if session.led_from_elsewhere => match session.runs.is_empty() {
-                true => format!("led by {by}"),
-                false => format!("led by {by} · {}", session.runs),
+                true => format!("reports to {by}"),
+                false => format!("reports to {by} · {}", session.runs),
             },
             _ => String::new(),
         };

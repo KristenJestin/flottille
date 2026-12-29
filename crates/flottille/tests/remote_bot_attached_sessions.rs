@@ -387,10 +387,7 @@ fn a_session_another_machine_s_agent_handed_tells_that_agent_each_time_through_i
         delivered(&pc, &root, "pilot-changed").len() == 1
     });
     let told = delivered(&pc, &root, "pilot-changed").remove(0);
-    assert!(
-        told.contains("the bot Ada leads the session \"Logout\""),
-        "{told}"
-    );
+    assert!(told.contains("the session \"Logout\""), "{told}");
 
     let detached = mcp.call(
         "bot_task",

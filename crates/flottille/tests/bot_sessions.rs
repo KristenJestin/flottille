@@ -202,7 +202,7 @@ fn a_bot_launches_a_led_session_a_root_of_its_project_in_the_sidebar_the_user_s_
     eventually("its answer to the user", || turns(&user, &session) == 2);
 }
 
-const NO_HANDED: &str = "refused: a bot leads every session it launches; the user starts a \
+const NO_HANDED: &str = "refused: every session a bot launches is its child; the user starts a \
     session of their own from the window";
 
 #[test]
@@ -486,7 +486,7 @@ fn an_idle_turn_is_reminded_once_after_ten_minutes_and_a_second_wakes_the_bot() 
         reminder.contains("the bot Ada hears of your work only then"),
         "{reminder}"
     );
-    assert!(!reminder.contains("the agent that leads"), "{reminder}");
+    assert!(!reminder.contains("this session's parent"), "{reminder}");
     eventually("the reminded turn", || turns(&user, &session) == 3);
     eventually("the bot woken", || !wakes(&user, &bot).is_empty());
     let woken = wakes(&user, &bot);
@@ -1172,7 +1172,7 @@ fn a_report_that_waits_for_a_bot_is_refused_where_no_bot_leads() {
 
     assert!(refused.error, "{}", refused.text);
     assert!(
-        refused.text.contains("a session a bot leads"),
+        refused.text.contains("a bot's child session"),
         "{}",
         refused.text
     );
@@ -1424,7 +1424,7 @@ fn a_session_a_bot_launched_works_for_the_bot_and_is_never_told_about_the_user()
         "When the user writes to you, answer them",
         // It owns its workspace, its sub-agents and its cleanup.
         "The workspace login is yours",
-        "your own sub-agents",
+        "your own helpers",
         "once your work is merged, remove it",
     ] {
         assert!(told.contains(said), "lacks {said:?}: {told}");
@@ -1519,7 +1519,7 @@ fn a_session_led_by_another_session_not_a_bot_is_unchanged() {
         .find(|(kind, _)| kind == "launched")
         .unwrap();
     assert!(
-        first.contains(&format!("this session is led by agent {lead}")),
+        first.contains(&format!("the parent of this session is agent {lead}")),
         "{first}"
     );
     assert!(!first.contains("the bot"), "{first}");
@@ -1562,7 +1562,7 @@ fn the_bot_s_messages_in_its_session_name_the_bot() {
     );
     // Where its questions go names the bot too.
     assert!(
-        first[0].contains("this session is led by the bot Zephyrine"),
+        first[0].contains("the parent of this session is the bot Zephyrine"),
         "{first:?}"
     );
 }
@@ -1988,7 +1988,7 @@ fn a_bot_s_agent_launch_offers_sessions_that_wake_it_when_their_work_ends_and_it
     );
     assert_eq!(
         tool["inputSchema"]["properties"]["kind"]["enum"],
-        json!(["led", "child"])
+        json!(["session", "helper"])
     );
     // It leads every session it launches: nothing offers it to let one go.
     assert!(!tool.to_string().contains("handed"), "{tool}");

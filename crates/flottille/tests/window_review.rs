@@ -114,7 +114,7 @@ fn pilot(user: &User) -> Mcp {
                 opened["params"]["_meta"]["claudeCode"]["options"]["systemPrompt"]["prompt"][2]
                     .as_str()
                     .unwrap_or_default()
-                    .contains("You are the pilot of a review")
+                    .contains("You are the reviewer")
             });
         found.is_some()
     });

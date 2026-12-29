@@ -1081,6 +1081,11 @@ fn event_of(update: &Value) -> Option<(&'static str, Map<String, Value>)> {
                         call[to] = value.clone();
                     }
                 }
+                // A launch is kept under the kinds every window reads, one of before included.
+                let input = &call["raw_input"];
+                if input["title"].is_string() && input["brief"].is_string() {
+                    call["raw_input"] = crate::mcp::launch_kind(input.clone());
+                }
                 // A tool's image is a file of the agent's folder, never base64 in an event: the
                 // providers' own report of the call holds the bytes the tool answered.
                 for key in ["content", "raw_output"] {
@@ -1229,6 +1234,16 @@ mod tests {
                 .to_string()
                 .contains("kept")
         );
+    }
+
+    #[test]
+    fn a_launch_is_kept_under_the_kinds_a_window_of_before_reads() {
+        for (said, kept) in [("helper", "child"), ("session", "led"), ("led", "led")] {
+            let update = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c",
+                "rawInput": {"kind": said, "title": "Login", "brief": "Fix it."}});
+            let (_, data) = event_of(&update).unwrap();
+            assert_eq!(data["raw_input"]["kind"], kept);
+        }
     }
 
     #[test]

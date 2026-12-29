@@ -1693,7 +1693,7 @@ fn a_pilot_s_summary_says_who_blocks_a_session_it_leads(cx: &mut TestAppContext)
     // Its summary names who the session it leads waits on, in a part of its own.
     assert_eq!(
         label(cx, session_summary_id(&lead)).as_deref(),
-        Some("leads 1 · 1 blocked by Maya")
+        Some("1 child session · 1 blocked by Maya")
     );
     assert_eq!(
         label(cx, session_summary_part_id(&lead, "blocked")).as_deref(),

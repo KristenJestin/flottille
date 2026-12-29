@@ -3038,7 +3038,7 @@ impl Conversation {
                 });
                 (said(name), Some(opens))
             });
-        from_tree.unwrap_or_else(|| ("a sub-agent".into(), opens))
+        from_tree.unwrap_or_else(|| ("a helper".into(), opens))
     }
 
     /// What woke a bot, in words, from a delivery of `kind` (`woken · «Login» failed`); `None`

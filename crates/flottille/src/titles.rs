@@ -84,8 +84,8 @@ pub fn rule_in_force(
 /// What `agent_launch`'s guide says of the rule in force, after its text.
 pub fn launch_guidance(rule: &str) -> String {
     format!(
-        "The user's rule for titles, for the title you give (led, handed or a child), within its \
-         few words: {}.",
+        "The user's rule for titles, for the title you give (a session's or a helper's), within \
+         its few words: {}.",
         rule.trim_end_matches('.')
     )
 }
@@ -207,7 +207,7 @@ pub fn session_title(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcom
     };
     if agent.is_child() {
         return Outcome::Refused(
-            "refused: a child's title is the one its parent gave it with agent_launch".to_owned(),
+            "refused: a helper's title is the one its parent gave it with agent_launch".to_owned(),
         );
     }
     let by = match answers_the_user(daemon, &agent.id) {
@@ -320,8 +320,8 @@ mod tests {
         let outcome = session_title(&daemon, &grant, json!({"title": "Rework the login page"}));
 
         assert!(
-            matches!(&outcome, Outcome::Refused(why) if why.contains("a child's title")),
-            "refused as a child's"
+            matches!(&outcome, Outcome::Refused(why) if why.contains("a helper's title")),
+            "refused as a helper's"
         );
         let kept = daemon
             .read(|store| store.agent(&child.id))

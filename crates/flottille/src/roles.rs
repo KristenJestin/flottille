@@ -168,8 +168,8 @@ fn works_for_bot(title: &str, bot: &str, place: &str) -> String {
         ));
     }
     said.push_str(
-        " Organise the work with your own sub-agents (the code, the tests, the review), and \
-         check what they bring before you report.",
+        " Organise the work with your own helpers (the code, the tests, the review), and check \
+         what they bring before you report.",
     );
     said
 }
@@ -204,10 +204,9 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
     part.push(match session.title {
         None => {
             let mut said = "You are the root agent of this session: the user started you and \
-                            writes to you, and what your children's requests need from the user \
+                            writes to you, and what your helpers' requests need from the user \
                             reaches them through you. In your first turn, title the session with \
-                            session_title, in the user's language: 3 to 8 words that say the \
-                            work."
+                            session_title, in the user's language: 3 to 8 words that say the work."
                 .to_owned();
             // The rule says how, never how long: the limits stay as `session_title` checks them.
             if let Some(rule) = session.title_rule {
@@ -233,7 +232,7 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
     });
     if session.at_depth_limit {
         part.push(
-            "You are at the depth limit: you cannot launch children, so do all of your task \
+            "You are at the depth limit: you cannot launch helpers, so do all of your task \
              yourself."
                 .to_owned(),
         );
@@ -473,7 +472,10 @@ mod tests {
     fn a_bots_instructions_say_it_leads_every_session_it_launches_and_never_offer_handed() {
         let folder = Path::new("/data/bots/b1");
         let bot = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
-        assert!(bot.contains("You lead every session you launch"), "{bot}");
+        assert!(
+            bot.contains("Every session you launch is your child"),
+            "{bot}"
+        );
         assert!(!bot.contains("handed"), "{bot}");
     }
 
@@ -534,7 +536,7 @@ mod tests {
             "never one session per task all at once",
             "A new request more important than what runs is weighed against it",
             "answer it yourself with `session_send` when you can; ask the user only when the decision is theirs",
-            "its sub-agents for the code, the tests and the review",
+            "its helpers for the code, the tests and the review",
             "reports to you with `report`, asks you with `ask`",
             "removes its own workspace once its work is merged",
             "Check its result; never redo it.",
@@ -658,12 +660,12 @@ mod tests {
         let folder = Path::new("/data/bots/b1");
         let text = instructions(role(LEAD).unwrap(), &session(folder), &[]);
         assert!(
-            text.contains("ends the sessions it leads"),
-            "the lead is not told that ending it ends its led sessions"
+            text.contains("every child session of yours ends with you"),
+            "it is not told that its end ends its child sessions"
         );
         assert!(
-            text.contains("detached") && text.contains("keep"),
-            "the lead is not told to detach a session to keep"
+            text.contains("take first with \"Keep it for me\""),
+            "it is not told how the user keeps one"
         );
     }
 
@@ -690,7 +692,7 @@ mod tests {
         let text = instructions(role(LEAD).unwrap(), &session(folder), &[]);
         assert!(
             text.contains(
-                "A led session stays open after its report: once its work is integrated, stop it \
+                "A child session stays open after its report: once its work is integrated, stop it \
                  (`agent_stop`) and remove its workspace (`workspace remove`)"
             ),
             "{text}"

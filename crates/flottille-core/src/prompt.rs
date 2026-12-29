@@ -50,8 +50,8 @@ const CAME_BACK: &str = "Its commits came back to you on ";
 /// The daemon's line under a report: the commits of `path` came back into `reference`.
 pub fn came_back(reference: &str, path: &str) -> String {
     format!(
-        "{CAME_BACK}{reference} of {path}: review and merge them as a local child's work; nothing \
-         moved your branch."
+        "{CAME_BACK}{reference} of {path}: review and merge them as a local helper's work; \
+         nothing moved your branch."
     )
 }
 

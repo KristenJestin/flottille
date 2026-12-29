@@ -198,7 +198,7 @@ fn a_users_session_attached_to_a_bots_task_reports_to_the_bot_and_not_to_the_use
     let said = lines(&user, &session);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].contains("Ada leads this session now"),
+        said[0].contains("This session is the child of Ada now"),
         "{}",
         said[0]
     );
@@ -488,7 +488,7 @@ fn detaching_it_gives_it_back_to_the_user_told_the_same_way() {
     let said = lines(&user, &session);
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(
-        said[1].contains("Ada no longer leads this session"),
+        said[1].contains("This session is no longer the child of Ada"),
         "{}",
         said[1]
     );
@@ -595,7 +595,7 @@ fn detaching_a_session_the_task_does_not_hold_is_refused() {
 
     assert!(detached.error, "{}", detached.text);
     assert!(
-        detached.text.contains("is not attached to task"),
+        detached.text.contains("is not on task"),
         "{}",
         detached.text
     );
@@ -633,11 +633,7 @@ fn a_session_another_session_handed_goes_back_to_it_each_move_told_it_in_one_lin
     assert_eq!(shown(&user, &session)["led_by"], bot.as_str());
     let told = delivered(&user, &launcher, "pilot-changed");
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(
-        told[0].contains("the bot Ada leads the session \"Docs\""),
-        "{}",
-        told[0]
-    );
+    assert!(told[0].contains("the session \"Docs\""), "{}", told[0]);
 
     let detached = mcp.call(
         "bot_task",
@@ -683,7 +679,7 @@ fn a_second_bot_takes_it_and_gives_it_back_to_the_first_which_gives_it_back_to_t
     let told = delivered(&user, &ada, "pilot-changed");
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(
-        told[0].contains("the bot Bea leads the session"),
+        told[0].contains("is the child of the bot Bea now"),
         "{}",
         told[0]
     );

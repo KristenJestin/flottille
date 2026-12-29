@@ -670,9 +670,9 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 && kind == "child"
             {
                 let whose = if root == asked.agent {
-                    format!("a child of agent {caller} of {machine}")
+                    format!("a helper of agent {caller} of {machine}")
                 } else {
-                    format!("under agent {root}, a child of agent {caller} of {machine}")
+                    format!("under agent {root}, a helper of agent {caller} of {machine}")
                 };
                 return Err(Failure::refused(format!(
                     "agent {} is {whose}: its mode is its session's, set on {machine}",
@@ -994,7 +994,8 @@ fn refuse_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failur
         _ => format!("its root, agent {root}"),
     };
     Err(Failure::refused(format!(
-        "agent {} is a child of agent {parent}: only its parent {does}; the user writes to {theirs}",
+        "agent {} is a helper of agent {parent}: only its parent {does}; the user writes to \
+         {theirs}",
         agent.id
     )))
 }
@@ -1005,7 +1006,7 @@ fn refuse_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failur
 fn refuse_remote_child(daemon: &Daemon, agent: &Agent, does: &str) -> Result<(), Failure> {
     match crate::launches::launched_from(daemon, &agent.id) {
         Some((caller, machine, kind)) if kind == "child" => Err(Failure::refused(format!(
-            "agent {} is a child of agent {caller} of {machine}: only its parent {does}",
+            "agent {} is a helper of agent {caller} of {machine}: only its parent {does}",
             agent.id
         ))),
         _ => Ok(()),

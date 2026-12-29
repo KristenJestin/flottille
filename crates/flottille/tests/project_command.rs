@@ -251,7 +251,7 @@ check = true
         &format!("folder: {}", path(&app)),
         "branch prefix: rich",
         "workspaces take: all repositories",
-        "children at once: 12",
+        "helpers at once: 12",
         ".: remote origin, base develop then main",
         "lib: remote origin, base main, after .",
         "STORE = {workspace.path}/.store",

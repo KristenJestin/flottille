@@ -14,6 +14,7 @@ use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use crate::steps::{StepRow, StepTone};
 
+use flottille_core::leads::child_sessions;
 use flottille_core::workspace::StepState;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
@@ -1146,7 +1147,11 @@ impl PlaceBlock {
                     places.push(name);
                 }
             }
-            let said = format!("leads {}: {}", session.leads.len(), places.join(", "));
+            let said = format!(
+                "{}: {}",
+                child_sessions(session.leads.len()),
+                places.join(", ")
+            );
             let count = places.len();
             div()
                 .id(ElementId::Name(
@@ -1156,7 +1161,7 @@ impl PlaceBlock {
                 .flex()
                 .flex_wrap()
                 .gap_x(space::XS)
-                .child(format!("leads {}:", session.leads.len()))
+                .child(format!("{}:", child_sessions(session.leads.len())))
                 .children(places.into_iter().enumerate().map(|(i, name)| {
                     let page = self.page.clone();
                     let place = (name != "main").then(|| name.clone());
@@ -1182,7 +1187,7 @@ impl PlaceBlock {
         });
         let led = session.pilot.as_ref().map(|(pilot, title)| {
             let (shell, pilot) = (self.shell.clone(), pilot.clone());
-            let said = format!("led by {title}");
+            let said = format!("reports to {title}");
             hoverable(
                 div()
                     .id(ElementId::Name(
@@ -1192,7 +1197,7 @@ impl PlaceBlock {
                     .flex()
                     .gap(space::XS)
                     .cursor_pointer()
-                    .child("↳ led by")
+                    .child("↳ reports to")
                     .child(
                         div()
                             .min_w_0()

@@ -549,7 +549,7 @@ fn a_child_and_a_bot_choose_no_place_of_their_own() {
     let child = tree["agents"][1]["agent"].clone();
     assert!(child["places"].is_null());
     let (_, why) = go_on(&user, child["id"].as_str().unwrap(), "home").unwrap_err();
-    assert!(why.contains("is a child of agent"), "{why}");
+    assert!(why.contains("is a helper of agent"), "{why}");
     let look = json!({"colour": "#3b82f6"});
     let bot = user
         .call("bot.create", json!({"name": "Ada", "look": look}))

@@ -182,7 +182,7 @@ fn not_a_child(daemon: &Daemon, caller: &Agent, id: &str) -> Outcome {
         true => format!(
             "refused: {id} is not one of your agents: give the id agent_launch answered with"
         ),
-        false => format!("refused: {id} is not one of your children: agent_status lists them"),
+        false => format!("refused: {id} is not one of your helpers: agent_status lists them"),
     };
     refused(match crate::extensions::stops_with(daemon, caller, id) {
         Some(how) => format!("{why}. {how}"),
@@ -240,11 +240,10 @@ pub enum LaunchKind {
 }
 
 /// What each kind does, as a refusal names them.
-const KINDS: &str = "child: a part of your own task, in your place, that you direct and that \
-    reports to you; led: an autonomous job of its own (its own workspace or main) that you pilot, \
-    a real session the user sees under you and may talk to, which asks you its questions and wakes \
-    you at each end of its turns; handed: a session you start for the user and let go, \
-    which is theirs and of which you hear nothing more unless it writes to you";
+const KINDS: &str = "helper: a part of your own task, in your place, that you direct and that \
+    gives you its answer and goes; session: your child session, an autonomous job of its own (its \
+    own workspace or main), a real session the user sees and may talk to, which asks you its \
+    questions and wakes you at each end of its turns";
 
 /// What a launch without `kind` is told.
 fn kind_required() -> String {
@@ -280,11 +279,11 @@ enum WorkspaceChoice {
 
 /// What a child is told when it would work in another place than its parent's: a workspace is a
 /// session's (`docs/tools.md`, "Sessions an agent starts").
-pub const CHILD_PLACES: &str = "refused: a child works where you work: workspace and \
-    new_workspace are for a session for the user, which works there on its own, \
-    agent_launch {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \
-    \"workspace\": \"login\"} (or \"new_workspace\": \"login\", \"base\": \"base branch\"), judged; leave them out for a child in your own \
-    place";
+pub const CHILD_PLACES: &str = "refused: a helper works where you work: workspace and \
+    new_workspace are for a session, which works there on its own, agent_launch {\"kind\": \
+    \"session\", \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"} (or \
+    \"new_workspace\": \"login\", \"base\": \"base branch\"), judged; leave them out for a helper \
+    in your own place";
 
 /// Whether `name`, given as the workspace of a session for the user, is the project folder:
 /// `main`, unless the project holds a workspace of that name, made before it was reserved, which
@@ -406,8 +405,8 @@ impl Launch {
             .filter(|project| !project.is_empty() && *project != caller_project);
         match elsewhere {
             Some(project) if !self.session() => Err(refused(format!(
-                "refused: a child works in your project, never in another: project {project} is \
-                 for a session there, agent_launch {{\"kind\": \"led\", \"project\": \
+                "refused: a helper works in your project, never in another: project {project} is \
+                 for a session there, agent_launch {{\"kind\": \"session\", \"project\": \
                  \"{project}\", \"title\": \"...\", \"brief\": \"...\"}}, held for the user"
             ))),
             _ => Ok(()),
@@ -526,7 +525,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
     }
     if asked.task.is_some() && bot_child {
         return Err(refused(
-            "refused: task goes with a session (led or handed): an agent of yours serves none",
+            "refused: task goes with a session: an agent of yours serves none",
         ));
     }
     if bot_child && asked.role.is_some() {
@@ -553,13 +552,13 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
     let choice = asked.place(caller.workspace.as_deref())?;
     if !session && caller.depth + 1 > DEPTH_LIMIT {
         return Err(refused(format!(
-            "refused: this agent is at the depth limit ({DEPTH_LIMIT}): it cannot launch \
-             children; do the work yourself"
+            "refused: this agent is at the depth limit ({DEPTH_LIMIT}): it cannot launch helpers; \
+             do the work yourself"
         )));
     }
     if asked.title.trim().is_empty() || asked.brief.trim().is_empty() {
         return Err(refused(
-            "refused: a child needs a title and a brief: the brief is all it will know",
+            "refused: a helper needs a title and a brief: the brief is all it will know",
         ));
     }
     if bot_child && asked.title.trim().contains('\n') {
@@ -775,9 +774,9 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
         Some(name) => (
             format!("{place} of project {name}"),
             format!(
-                " It is a session of project {name}, a lead there with that project's tools: you \
-                 do not act in its places yourself, and your first message to it with \
-                 session_send asks the user once."
+                " It is a session of project {name}, with that project's tools: you do not act in \
+                 its places yourself, and your first message to it with session_send asks the \
+                 user once."
             ),
         ),
         None => (place, String::new()),
@@ -813,31 +812,31 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
     };
     if led && by_bot {
         return Ok(Outcome::Done(format!(
-            "Started a session led by you, {}, on {runs}, in {place}. It is a real session of the \
-             user's, not your child: the user sees it in the sidebar and may talk to it, and it \
-             does not end with you. A delivery [flottille:session-turn-ended] wakes you when it \
-             reports, asks you a question, ends or fails, or goes idle without reporting; not at \
-             each end of its turns. Answer with session_send, relay to the user with ask, or do \
+            "Started a session as your child, {}, on {runs}, in {place}. It is a real session of \
+             the user's: the user sees it in the sidebar and may talk to it, and it does not end \
+             with you. A delivery [flottille:session-turn-ended] wakes you when it reports, asks \
+             you a question, ends or fails, or goes idle without reporting; not at each end of \
+             its turns. Answer with session_send, relay to the user with ask, or do \
              nothing.{began}",
             named(&child)
         )));
     }
     if led {
         return Ok(Outcome::Done(format!(
-            "Started a session led by you, {}, on {runs}, in {place}. It is a real session, not your child: \
+            "Started a session as your child, {}, on {runs}, in {place}. It is a real session: \
              the user sees it under you and may talk to it, and the agent_* tools do not reach \
              it. It asks you its questions: a delivery [flottille:session-turn-ended] wakes you \
-             at each end of its turns, with its last message. Answer with session_send, \
-             relay to the user with ask, or do nothing; forge unsubscribe with its session stops \
-             the wakes.{leave}{began}",
+             at each end of its turns, with its last message. Answer with session_send, relay to \
+             the user with ask, or do nothing; forge unsubscribe with its session stops the \
+             wakes.{leave}{began}",
             named(&child)
         )));
     }
     if session {
         return Ok(Outcome::Done(format!(
-            "Started a session for the user, {}, on {runs}, in {place}, handed over. It is the \
-             user's, not your child: the user follows it in the window and the agent_* tools do not reach \
-             it. You hear nothing more of it unless it writes to you; you can write to it with \
+            "Started a session for the user, {}, on {runs}, in {place}. It is the user's, not \
+             your child: the user follows it in the window and the agent_* tools do not reach it. \
+             You hear nothing more of it unless it writes to you; you can write to it with \
              session_send.{leave}{began}",
             named(&child)
         )));
@@ -928,7 +927,7 @@ impl<'a> Slot<'a> {
             + taken;
         if running >= usize::from(cap) {
             return Err(refused(format!(
-                "refused: {running} children already run in project {project}, its cap: do the \
+                "refused: {running} helpers already run in project {project}, its cap: do the \
                  work yourself, or wait for one of them to end (agent_stop ends one of yours)"
             )));
         }
@@ -980,7 +979,7 @@ pub fn launch_for_extension(
     };
     if !allowed {
         return Err(Failure::refused(format!(
-            "{} cannot have children: only a session, or an agent {extension} launched, does",
+            "{} cannot have helpers: only a session, or an agent {extension} launched, does",
             named(parent)
         )));
     }
@@ -998,7 +997,7 @@ pub fn launch_for_extension(
             "unavailable",
             match refusal {
                 Outcome::Refused(_) | Outcome::Invalid(_) => format!(
-                    "the project {} runs its cap of {} children: wait for one of them to end",
+                    "the project {} runs its cap of {} helpers: wait for one of them to end",
                     project.name, project.max_children
                 ),
                 Outcome::Done(text)
@@ -1141,8 +1140,8 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
         };
         let guide = match agent.led {
             true => format!(
-                "\n\n{WHERE_QUESTIONS_GO} this session is led by {leads}: what you need answered \
-                 goes through ask, which reaches it, and its answer comes as \
+                "\n\n{WHERE_QUESTIONS_GO} the parent of this session is {leads}: what you need \
+                 answered goes through ask, which reaches it, and its answer comes as \
                  [flottille:session]; the user may also write to you directly. A question left in \
                  a report or in your last message is a follow-up, not a wait: nobody is told to \
                  answer it.\nWhile {machine} is not linked to this machine, ask reaches the \
@@ -1179,9 +1178,9 @@ fn where_questions_go(starter: &str, bot: Option<&str>, led: bool) -> String {
     };
     let goes = match led {
         true => format!(
-            "this session is led by {leads}: what you need answered goes through ask, which \
-             reaches it, and its answer comes as [flottille:session]; the user may also write to \
-             you directly."
+            "the parent of this session is {leads}: what you need answered goes through ask, \
+             which reaches it, and its answer comes as [flottille:session]; the user may also \
+             write to you directly."
         ),
         false => format!(
             "this session is the user's: what you need answered goes through ask, which reaches \
@@ -1258,7 +1257,7 @@ async fn send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         let child = child_of(daemon, caller, &asked.agent_id)?;
         if child.state.is_final() {
             return Err(refused(format!(
-                "refused: {} has {}: launch a new child whose brief names what it left",
+                "refused: {} has {}: launch a new helper whose brief names what it left",
                 named(&child),
                 child.state.as_str()
             )));
@@ -1385,7 +1384,7 @@ pub fn session_of(
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
         {
             return Err(refused(format!(
-                "refused: {id} is one of your children: they are written to with agent_send"
+                "refused: {id} is one of your helpers: they are written to with agent_send"
             )));
         }
         // A child an agent of another machine launched here has no parent here, and is one.
@@ -1393,7 +1392,7 @@ pub fn session_of(
             if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
         {
             return Err(refused(format!(
-                "refused: {id} is a child of another session: it is written to by its parent, \
+                "refused: {id} is a helper of another session: it is written to by its parent, \
                  never with session_send"
             )));
         }
@@ -1648,7 +1647,7 @@ async fn status(daemon: &Daemon, grant: &Grant, caller: &Agent, args: Value) -> 
         "status" => {
             if asked.after.is_some() {
                 return Err(refused(
-                    "refused: after is for action conversation: it pages a child's conversation",
+                    "refused: after is for action conversation: it pages a helper's conversation",
                 ));
             }
             // All the children at once are a line each; one child, which was asked for, is
@@ -1674,8 +1673,8 @@ async fn status(daemon: &Daemon, grant: &Grant, caller: &Agent, args: Value) -> 
             }
             let Some(id) = asked.agent_id else {
                 return Err(refused(
-                    "refused: action conversation needs agent_id, the child whose conversation \
-                     to read: agent_status without it lists your children",
+                    "refused: action conversation needs agent_id, the helper whose conversation \
+                     to read: agent_status without it lists your helpers",
                 ));
             };
             read(daemon, grant, caller, &id, asked.after).await
@@ -1795,8 +1794,8 @@ async fn states(
             .map(|child| format!("- agent {}: {}\n", child.id, child.state.as_str()))
             .collect();
         return Ok(Outcome::Done(format!(
-            "{}What they do and say, and the sessions you lead, cannot be shown yet, as the \
-             secrets of your place cannot be read ({why}); call agent_status again later.",
+            "{}What they do and say, and your child sessions, cannot be shown yet, as the secrets \
+             of your place cannot be read ({why}); call agent_status again later.",
             lines.concat()
         )));
     }
@@ -1812,7 +1811,7 @@ async fn states(
         ),
     };
     if children.is_empty() && elsewhere.is_empty() {
-        return Ok(Outcome::Done(format!("You have no children.{leading}")));
+        return Ok(Outcome::Done(format!("You have no helpers.{leading}")));
     }
     let mut shown = Shown::new(grant);
     let mut blocks = Vec::new();
@@ -1835,7 +1834,7 @@ async fn states(
     if !full {
         text.push_str(
             "\n\nTheir last messages: agent_status {\"detail\": \"full\"}, or {\"agent_id\": \
-             \"<id>\"} for one child; its conversation: {\"agent_id\": \"<id>\", \"action\": \
+             \"<id>\"} for one helper; its conversation: {\"agent_id\": \"<id>\", \"action\": \
              \"conversation\"}.",
         );
     }
@@ -1860,7 +1859,7 @@ fn leading(daemon: &Daemon, caller: &Agent) -> Result<String, Outcome> {
         return Ok(String::new());
     }
     Ok(format!(
-        "\n\nYou lead these sessions, each read with session_read {{\"session\": \"<id>\"}}:\n{}",
+        "\n\nYour child sessions, each read with session_read {{\"session\": \"<id>\"}}:\n{}",
         lines.join("\n")
     ))
 }
@@ -2019,7 +2018,7 @@ pub fn doing(daemon: &Daemon, agent: &Agent) -> String {
             "waiting for its parent's answer".into()
         }
         _ if agent.waiting_on_answer && waits_on_pilot(daemon, agent) => {
-            "waiting for its lead's answer".into()
+            "waiting for its parent's answer".into()
         }
         _ if agent.waiting_on_answer => "waiting for the user's answer".into(),
         _ if crate::quota::waits(daemon, &agent.id) => {
@@ -2726,7 +2725,7 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
         .filter(|agent| !crate::across::is_stand_in(&agent.id));
     match found {
         None => Err(refused(format!(
-            "refused: {id} names no agent: agent_stop ends one of your children or a session of \
+            "refused: {id} names no agent: agent_stop ends one of your helpers or a session of \
              your project, named by its agent id"
         ))),
         // The agents an extension launched under the caller are the extension's, not its children.
@@ -2751,7 +2750,7 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
             if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
         {
             let why = format!(
-                "refused: {id} is a child of another session: it is stopped by its parent, never \
+                "refused: {id} is a helper of another session: it is stopped by its parent, never \
                  by you"
             );
             Err(refused(
@@ -2802,8 +2801,8 @@ pub async fn stop_says(
         false => format!("{place} of project {}", session.project),
     };
     let starter = match session.launched_by.as_deref() {
-        Some(id) if id == caller.id && session.led => "this agent, which leads it".to_owned(),
-        Some(id) if id == caller.id => "this agent and handed to you: yours".to_owned(),
+        Some(id) if id == caller.id && session.led => "this agent, its parent".to_owned(),
+        Some(id) if id == caller.id => "this agent for you: yours".to_owned(),
         None => "you, not by this agent".to_owned(),
         Some(id) => match daemon.read(|store| store.agent(id)) {
             Ok(Some(agent)) => format!("{}, not by this agent", named(&agent)),
@@ -2944,7 +2943,7 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
                             .unwrap_or_else(|| named(caller))
                     });
             let reason = match (leads(caller, &session), bot) {
-                (true, _) => format!("ended by the session that led it, {}", named(caller)),
+                (true, _) => format!("ended by its parent, {}", named(caller)),
                 (false, Some(bot)) => format!("ended by the bot {bot}"),
                 (false, None) => format!(
                     "ended at the request of the session {}, allowed by you",
@@ -2967,7 +2966,7 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     }
     stop_tree(daemon, &child.id, "stopped by its parent");
     Ok(Outcome::Done(format!(
-        "Stopped {} and its own children. Its workspace stays.",
+        "Stopped {} and its own helpers. Its workspace stays.",
         named(&child)
     )))
 }
@@ -3025,7 +3024,7 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
     if let Some(act) = waits_for {
         if !crate::bot_sessions::led_by_bot(daemon, caller) {
             return Err(refused(
-                "refused: waits_for is for a session a bot leads: report without it",
+                "refused: waits_for is for a bot's child session: report without it",
             ));
         }
         if act.is_empty()
@@ -3161,9 +3160,9 @@ fn report_went(daemon: &Daemon, caller: &Agent) -> String {
     let whom = match bot {
         Some(name) => name,
         None if crate::bot_sessions::led_by_bot(daemon, caller) => {
-            "the bot that leads this session".to_owned()
+            "the bot, this session's parent".to_owned()
         }
-        None => "your pilot".to_owned(),
+        None => "your parent".to_owned(),
     };
     format!(
         "Your report went to {whom}, whole: it is read when this turn ends, or in a minute if it \
@@ -3347,7 +3346,7 @@ pub(crate) fn put_question(
         offline = Some(machine);
     } else if let Some(pilot) = pilot {
         return Ok(Outcome::Done(format!(
-            "Your question went to agent {pilot}, which leads this session: it is told when your \
+            "Your question went to agent {pilot}, this session's parent: it is told when your \
              turn ends, and its answer comes later as [flottille:session]. Go on with what does \
              not depend on it, or end your turn saying what you wait for."
         )));
@@ -3355,7 +3354,7 @@ pub(crate) fn put_question(
     if let Some(machine) = &offline {
         let whose = match crate::across::remote_child(daemon, caller) {
             true => "your parent",
-            false => "the agent that leads this session",
+            false => "the parent of this session",
         };
         return Ok(Outcome::Done(format!(
             "Your question was given to the user, as {machine} is offline, the machine of {whose}; \
@@ -3419,20 +3418,20 @@ pub fn detach(daemon: &Arc<Daemon>, id: &str) -> Result<Agent, Failure> {
     // A bot's session is the user's already, and the relation is only who hears of its end.
     if crate::bot_sessions::led_by_bot(daemon, &session) {
         return Err(Failure::refused(format!(
-            "{} was launched by a bot: there is no detach for a bot's session, which is already \
-             yours to talk to and never ends with the bot",
+            "{} was launched by a bot: there is nothing to take, a bot's session is already yours \
+             to talk to and never ends with the bot",
             named(&session)
         )));
     }
     let Some(starter) = session.launched_by.clone() else {
         let why = match &session.detached_from {
             Some(from) => format!(
-                "{} is already detached from agent {from}: it is the user's alone, and there is \
-                 no undo",
+                "{} is already the user's alone, no longer tied to agent {from}, and there is no \
+                 undo",
                 named(&session)
             ),
             None => format!(
-                "{}: no agent started it, so there is nothing to detach it from",
+                "{}: no agent started it, so it is already the user's alone",
                 named(&session)
             ),
         };
@@ -3496,8 +3495,9 @@ pub fn detach(daemon: &Arc<Daemon>, id: &str) -> Result<Agent, Failure> {
             "detached",
             Some(format!("detached-{starter}-from-{}", session.id)),
             &format!(
-                "the user detached the session \"{title}\" (agent {}) from you. It is theirs \
-                 alone: you are no longer woken by it, and writing to it now asks the user's leave.",
+                "the user took the session \"{title}\" (agent {}): it is theirs alone, no longer \
+                 your child. You are no longer woken by it, and writing to it now asks the user's \
+                 leave.",
                 session.id
             ),
             approval::BETWEEN_TURNS,
@@ -3510,7 +3510,7 @@ pub fn detach(daemon: &Arc<Daemon>, id: &str) -> Result<Agent, Failure> {
             "detached",
             Some(format!("detached-{}", session.id)),
             &format!(
-                "The user detached this session from {starter_named}: it is now the user's alone. \
+                "The user took this session from {starter_named}: it is now the user's alone. \
                  What you need answered goes through ask to the user, and writing to \
                  {starter_named} now asks the user's leave.{}",
                 moved_said(moved)
@@ -3616,7 +3616,7 @@ pub fn questions_to_pilot(daemon: &Arc<Daemon>, session: &Agent, from: &str, to:
         crate::subscriptions::wake_pilots(
             daemon,
             session,
-            "asked you: its question was open to the bot that led it, which let it go.",
+            "asked you: its question was open to the bot it was the child of, which let it go.",
             &said.join("\n"),
         );
     }
@@ -3661,7 +3661,7 @@ pub fn unfollowed(daemon: &Arc<Daemon>, following: &Subscription) {
         "unfollowed",
         Some(format!("unfollowed-{}-{}", session.id, following.id)),
         &format!(
-            "{name}, which leads this session, no longer follows it: what you need answered now \
+            "{name}, the parent of this session, no longer follows it: what you need answered now \
              goes through ask to the user.{}",
             moved_said(moved)
         ),
@@ -3684,7 +3684,7 @@ fn end_led(daemon: &Arc<Daemon>, pilot: &Agent) {
 }
 
 /// Why a led session ended with its pilot.
-pub const ITS_PILOT_ENDED: &str = "its pilot ended";
+pub const ITS_PILOT_ENDED: &str = "its parent ended";
 /// Why a child ended with its parent.
 pub const ITS_PARENT_STOPPED: &str = "its parent stopped";
 /// Why a child ended as its parent failed.
@@ -3826,8 +3826,8 @@ fn answer(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     // children runs on this one.
     if let Some(machine) = &asked.machine {
         return Err(refused(format!(
-            "refused: no child of yours runs on {}: request #{number} is not held by this \
-             agent there; leave machine out for a request of this machine",
+            "refused: no helper of yours runs on {}: request #{number} is not held by this agent \
+             there; leave machine out for a request of this machine",
             machine.chars().take(64).collect::<String>()
         )));
     }
@@ -3964,7 +3964,7 @@ pub fn tell_parent(daemon: &Arc<Daemon>, child: &Agent, kind: &str, text: &str, 
                 daemon,
                 &child.id,
                 kind,
-                &format!("Your child {} {text}", named(child)),
+                &format!("Your helper {} {text}", named(child)),
                 urgency,
                 // Its commits go back with its report or its failure: never left there.
                 matches!(kind, "child-report" | "child-failed"),
@@ -3983,7 +3983,7 @@ pub fn tell_parent(daemon: &Arc<Daemon>, child: &Agent, kind: &str, text: &str, 
         parent,
         kind,
         None,
-        &format!("Your child {} {text}", named(child)),
+        &format!("Your helper {} {text}", named(child)),
         urgency,
     );
 }
@@ -4186,7 +4186,7 @@ fn end(daemon: &Arc<Daemon>, id: &str, state: AgentState, reason: &str) -> bool 
             daemon,
             id,
             "child-ended",
-            &format!("Your child {} ended: {reason}.", named(&agent)),
+            &format!("Your helper {} ended: {reason}.", named(&agent)),
             approval::BETWEEN_TURNS,
             true,
             true,
@@ -5571,7 +5571,7 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert!(
-            piloted.message.contains("cannot have children"),
+            piloted.message.contains("cannot have helpers"),
             "{}",
             piloted.message
         );

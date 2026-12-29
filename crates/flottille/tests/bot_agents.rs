@@ -225,7 +225,7 @@ fn the_helper_tool_is_gone_from_a_bots_tools() {
         .unwrap();
     let kinds = launch["inputSchema"]["properties"]["kind"]["enum"].clone();
     assert!(
-        kinds.as_array().unwrap().contains(&json!("child")),
+        kinds.as_array().unwrap().contains(&json!("helper")),
         "{launch:#}"
     );
     let called = mcp.call("helper", json!({"brief": BRIEF}));
@@ -501,7 +501,7 @@ fn at_the_children_cap_its_child_is_refused_with_the_caps_sentence() {
     assert!(
         refused
             .text
-            .contains("1 children already run in project app, its cap"),
+            .contains("1 helpers already run in project app, its cap"),
         "{}",
         refused.text
     );

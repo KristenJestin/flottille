@@ -280,7 +280,7 @@ fn an_accepted_launch_starts_a_led_root_of_the_other_project_in_its_place() {
         .find(|d| d.kind == "approval")
         .unwrap()
         .body;
-    assert!(done.contains("Started a session led by you"), "{done}");
+    assert!(done.contains("Started a session as your child"), "{done}");
     assert!(done.contains("of project kit"), "{done}");
 }
 
@@ -512,7 +512,7 @@ fn a_child_is_never_launched_in_another_project() {
 
     assert!(refused.error, "{}", refused.text);
     assert!(
-        refused.text.starts_with("refused: a child"),
+        refused.text.starts_with("refused: a helper"),
         "{}",
         refused.text
     );
@@ -667,7 +667,7 @@ fn a_session_handed_over_in_another_project_is_the_users_and_asks_the_leave_for_
     ));
     let opened = user.received_requests("session/new").len();
     let done = answer(&user, number, "approval.approve");
-    assert!(done.contains("handed over"), "{done}");
+    assert!(done.contains("It is the user's, not your child"), "{done}");
     assert!(done.contains("of project kit"), "{done}");
     let (_url, _authorization) = server_of(&user, opened);
     let session = agents(&user)
