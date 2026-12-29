@@ -799,6 +799,32 @@ fn the_check_runs_again_only_when_the_program_the_catalogue_or_the_arguments_cha
     assert_eq!(checked(&user), 4);
 }
 
+/// An agent that starts during a check has the server's catalogue put in place of the one played.
+#[test]
+fn a_catalogue_replaced_during_the_check_is_not_what_it_plays() {
+    let user = user_with_codex();
+    std::fs::write(user.path("codex/hold-check"), "").unwrap();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| doctor(&user).0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while processes(&user).is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no check started");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The same model, with a tool of Codex's own.
+        let file = user.path("data/flottille/agents/codex/models.json");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let mut catalogue: Value = serde_json::from_str(&text).unwrap();
+        catalogue["models"][0]["apply_patch_tool_type"] = "freeform".into();
+        std::fs::write(&file, catalogue.to_string()).unwrap();
+        std::fs::remove_file(user.path("codex/hold-check")).unwrap();
+        assert_eq!(first.join().unwrap()["ready"], true);
+    });
+
+    // The one in its place was never played: it is, and refused.
+    assert!(why(&doctor(&user).0).contains("apply_patch"));
+}
+
 #[test]
 fn the_check_never_uses_the_users_login() {
     let user = user_with_codex()

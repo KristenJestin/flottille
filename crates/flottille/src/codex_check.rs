@@ -225,8 +225,12 @@ fn accepted(paths: &Paths) -> Accepted {
 /// user accepts. The catalogue by what it holds, not by its file: two accounts whose server gives
 /// them the same one share the check.
 fn made_of(folders: &Folders, program: &Path) -> Value {
-    let paths = &folders.paths;
     let catalogue = std::fs::read(codex_catalogue::file(folders)).ok();
+    made_of_catalogue(&folders.paths, program, catalogue.as_deref())
+}
+
+/// The same, of what a catalogue holds.
+fn made_of_catalogue(paths: &Paths, program: &Path, catalogue: Option<&[u8]>) -> Value {
     let catalogue = catalogue.map(|bytes| BASE64_STANDARD.encode(Sha256::digest(bytes)));
     json!({
         "check": REVISION,
@@ -413,7 +417,10 @@ fn made(folders: &Folders, on_path: &Path, version: &str, anew: bool) -> Result<
     if let Some(found) = already() {
         return Ok(found);
     }
-    let made_of = made_of(folders, program);
+    // Read once: an agent that starts meanwhile may have the server's put in its place, and what is
+    // found is of what was played.
+    let catalogue = std::fs::read(&catalogue).map_err(|e| format!("its catalogue: {e}"))?;
+    let made_of = made_of_catalogue(paths, program, Some(&catalogue));
     let home = Throwaway(root.join("check"));
     let verdict = run(paths, &home.0, program, &catalogue, accepted(paths))?;
     if !verdict.features.is_empty() {
@@ -505,7 +512,7 @@ fn run(
     paths: &Paths,
     home: &Path,
     program: &Path,
-    catalogue: &Path,
+    catalogue: &[u8],
     accepted: Accepted,
 ) -> Result<Found, String> {
     let failed = |e: std::io::Error| format!("its folder: {e}");
@@ -513,6 +520,9 @@ fn run(
         std::fs::remove_dir_all(home).map_err(failed)?;
     }
     ensure_private_dir(home).map_err(|e| e.to_string())?;
+    let copy = home.join("models.json");
+    std::fs::write(&copy, catalogue).map_err(failed)?;
+    let catalogue = copy.as_path();
     let bench = Bench {
         paths,
         home,
