@@ -620,7 +620,8 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
         model: asked.model.clone(),
         effort: asked.effort.clone(),
     };
-    providers::choose(daemon, &project, asked_provider)
+    let accounts = crate::agents::launches_on(daemon, caller);
+    providers::choose_on(daemon, &project, asked_provider, &accounts)
         .map_err(|f| refused(format!("refused: {}", f.message)))?;
     // The slot is taken before anything is made: a launch refused leaves nothing behind. A
     // session for the user is no child, and counts in no cap of children.

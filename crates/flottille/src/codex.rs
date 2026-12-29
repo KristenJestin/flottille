@@ -249,11 +249,23 @@ pub fn link_login(link: &Path, login: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(link) {
         Ok(metadata) if !metadata.file_type().is_symlink() => return Ok(()),
         Ok(_) if std::fs::read_link(link)? == login => return Ok(()),
-        Ok(_) => std::fs::remove_file(link)?,
+        Ok(_) => match std::fs::remove_file(link) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    symlink(login, link)
+    match symlink(login, link) {
+        // Another start of the same account made it meanwhile.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AlreadyExists
+                && std::fs::read_link(link).is_ok_and(|linked| linked == login) =>
+        {
+            Ok(())
+        }
+        linked => linked,
+    }
 }
 
 /// Not ready while the machine has Codex settings of its own.
@@ -298,9 +310,10 @@ fn forget_session(paths: &Paths, account: Option<&str>, session: &str) {
     }
     let (paths, thread) = (paths.clone(), session.to_owned());
     let folders = Folders::on(&paths, account);
+    let account = crate::accounts::counted(PROVIDER.name, account);
     // Its version may be asked, which can take seconds: off the daemon's thread.
     std::thread::spawn(move || {
-        let deleted = providers::startable(&paths, &PROVIDER)
+        let deleted = providers::startable(&paths, &PROVIDER, Some(&account))
             .and_then(|()| crate::codex_bridge::delete_thread(&folders?, &thread));
         if let Err(error) = deleted {
             eprintln!("flottille daemon: Codex's thread {thread} stays: {error}");
@@ -829,6 +842,26 @@ mod tests {
         std::fs::write(&link, "made here").unwrap();
         link_login(&link, &login).unwrap();
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "made here");
+    }
+
+    #[test]
+    fn two_starts_at_once_link_the_login_of_a_new_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let login = dir.path().join("user/auth.json");
+        for round in 0..100 {
+            let link = dir.path().join(format!("auth-{round}.json"));
+            let together = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let start = || {
+                    together.wait();
+                    link_login(&link, &login)
+                };
+                let other = scope.spawn(start);
+                start().unwrap();
+                other.join().unwrap().unwrap();
+            });
+            assert_eq!(std::fs::read_link(&link).unwrap(), login);
+        }
     }
 
     /// Two real Codexes that refresh at once stay signed in because they read one file

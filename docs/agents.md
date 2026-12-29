@@ -222,7 +222,11 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   Work 1: add it in Settings, Agents, and sign in to it`, or `this machine's Claude account Work 1
   is not signed in: sign in to it in a terminal, then start the session again`).
 - **Machines are one**: each machine has its own folders, and an account is known by its name. A
-  session started on another machine runs there on the account of that name.
+  session started on another machine runs there on the account of that name. A machine of 0.7.8 knows
+  Claude's alone: it is sent a launch without the others' names, and one that is itself on an added
+  Codex account is refused, saying that the machine must be updated.
+- **An expired sign-in** on an added account names it and its own command (`Codex's login expired on the
+  account Work: sign in again (run CODEX_HOME=… codex login)`); on the first one it is the program's line.
 - Each turn records its account (`docs/usage.md`); the usage page splits by it.
 - The Auto judge, the compactor (but for a session that changes account while the compactor's own is at its
   limit: "A change of account") and the reading of the models run on the active account, and the
@@ -355,7 +359,8 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   not signed in, over time) is one line in the developer log when developer mode is on
   (`docs/developer.md`) and changes nothing: the models stay as they were, and are not asked again
   before the state of the provider changes or it is enabled again. A read is announced by
-  `provider.models_read` (`docs/events.md`). Until a listing or a session said them, they are
+  `provider.models_read` (`docs/events.md`). They are those of the program's active account, and are read again when the user makes another one
+  active; a session on another account teaches none. Until a listing or a session said them, they are
   `null`, an agent may ask any model and effort, and one its session does not offer is replaced at
   its start (below), never a failure. Once they are known, a model or an effort they do not hold is refused
   at once, naming those the provider offers. A model asked as a listed model's id without its
@@ -982,7 +987,9 @@ made again after 10 minutes. However it ends, every process it started ends with
 given the same one share a check. When OpenAI's server gives them different ones, each catalogue is
 checked once and both results are kept (the last 8), so that no start in turn makes it again. It still
 proves what it did for one account: no session runs on a catalogue whose models were not all played.
-**Check again** forgets them all. The provider's row says what was found with the active account's.
+**Check again** forgets them all. The provider's row says what was found with the active account's; an
+agent starts, and an account is offered, by what was found of its own account's. A check plays a copy of
+the catalogue it read at its start.
 
 **What it does not see**:
 

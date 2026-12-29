@@ -1033,7 +1033,9 @@ it said it. With one account there is nothing to choose, and nothing is shown.
   another. Its settings show the account `not signed in` or `removed`: it never goes back to the
   active one by itself. An account a bot runs on is not removed: the refusal names the bot.
 - **Only the user chooses it**: no tool of a bot names an account, its own nor that of a bot it
-  creates. Its helpers and the sessions it launches start on the account it is on then.
+  creates. Its helpers and the sessions it launches start on the account it is on then, and those of another
+  provider on that provider's active account at each launch: its settings name the account of its own
+  alone, so it holds no other, and the removal of one names a bot only when it runs on it.
 - **On another machine**, the accounts are that machine's, asked of it. One too old to say them
   shows no choice.
 

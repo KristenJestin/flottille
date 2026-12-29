@@ -49,7 +49,7 @@ fn signs_in(check: &Check) -> bool {
 pub fn can_run(paths: &Paths, provider: &'static Provider, account: &str) -> bool {
     let ready = |signed_in: fn(&Check) -> bool| {
         Settings::load(paths).is_ok_and(|settings| {
-            let check = Check::of(provider, paths, &settings, Version::Known);
+            let check = Check::on(provider, paths, &settings, Version::Known, account);
             check.ready() && signed_in(&check)
         })
     };
@@ -68,7 +68,7 @@ pub async fn startable(daemon: &Daemon, agent: &Agent, next: &Next) -> Result<()
     let provider = providers::get(name).ok_or_else(|| format!("there is no provider {name}"))?;
     let (paths, account) = (daemon.paths.clone(), next.account.clone());
     crate::timings::spawn_blocking(move || {
-        providers::startable(&paths, provider)?;
+        providers::startable(&paths, provider, Some(&account))?;
         match why_not(&paths, provider, &account) {
             None => Ok(()),
             Some(why) => Err(format!(
@@ -88,7 +88,7 @@ fn why_not(paths: &Paths, provider: &'static Provider, account: &str) -> Option<
         return None;
     }
     let settings = Settings::load(paths).unwrap_or_default();
-    let check = Check::of(provider, paths, &settings, Version::Known);
+    let check = Check::on(provider, paths, &settings, Version::Known, account);
     let added = settings.added_accounts(provider.name);
     let named = account == DEFAULT_ACCOUNT || added.iter().any(|a| a.name == account);
     Some(match crate::accounts::has(provider.name) {
@@ -102,16 +102,23 @@ impl Places {
     pub fn read(daemon: &Daemon) -> Places {
         let settings = Settings::load(&daemon.paths).unwrap_or_default();
         let mut all = Vec::new();
-        for check in providers::checks(&daemon.paths, &settings, Version::Known) {
-            let provider = check.provider.name;
-            if !check.ready() {
-                continue;
-            }
-            let accounts = match crate::accounts::has(provider) {
-                true => crate::accounts::usable(&daemon.paths, provider, &settings),
-                false if signs_in(&check) => vec![String::new()],
-                false => Vec::new(),
+        for provider in providers::PROVIDERS {
+            let on = |account: &str| {
+                Check::on(provider, &daemon.paths, &settings, Version::Known, account)
             };
+            // Each account is looked at: one's catalogue may be refused, and another's not.
+            let accounts = match crate::accounts::has(provider.name) {
+                true => crate::accounts::usable(&daemon.paths, provider.name, &settings)
+                    .into_iter()
+                    .filter(|account| on(account).ready())
+                    .collect(),
+                false => {
+                    let check = on("");
+                    let runs = check.ready() && signs_in(&check);
+                    runs.then(String::new).into_iter().collect::<Vec<_>>()
+                }
+            };
+            let provider = provider.name;
             all.extend(accounts.into_iter().map(|account| Place {
                 used: providers::most_used(daemon, provider, &account),
                 provider,

@@ -14,10 +14,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use flottille_core::agent::{Agent, Choices, GateMode};
+use flottille_core::agent::{Agent, Choices, GateMode, TreeAccounts};
 use flottille_core::paths::Paths;
 use flottille_core::project::Project;
-use flottille_core::provider::{self, Judge, NewSession, Settings, says_default};
+use flottille_core::provider::{self, DEFAULT_ACCOUNT, Judge, NewSession, Settings, says_default};
 use flottille_core::store::now_ms;
 use serde_json::{Value, json};
 
@@ -219,10 +219,16 @@ pub fn launch(provider: &Provider, paths: &Paths, agent: &Agent) -> Result<Launc
     })
 }
 
-/// Whether an agent's process may start on the provider now: a sentence saying why not.
-pub fn startable(paths: &Paths, provider: &'static Provider) -> Result<(), String> {
+/// Whether an agent's process may start on `account` of the provider now, the active one when none is
+/// named: a sentence saying why not.
+pub fn startable(
+    paths: &Paths,
+    provider: &'static Provider,
+    account: Option<&str>,
+) -> Result<(), String> {
     let settings = Settings::load(paths)?;
-    match Check::of(provider, paths, &settings, Version::Ask).why_not() {
+    let account = account.unwrap_or_else(|| settings.active_account(provider.name));
+    match Check::on(provider, paths, &settings, Version::Ask, account).why_not() {
         Some(why) => Err(format!("provider {} {why}", provider.name)),
         None => Ok(()),
     }
@@ -340,15 +346,29 @@ pub struct Check {
     pub api_key: Option<&'static str>,
     /// Every sign-in variable found set, by name, in the provider's order.
     pub api_keys: Vec<&'static str>,
+    /// The account it was looked at on, which has a catalogue of its own for Codex.
+    pub account: String,
 }
 
 impl Check {
-    /// Checks the provider, looking at its program as `look` says.
+    /// Checks the provider on its active account, looking at its program as `look` says.
     pub fn of(
         provider: &'static Provider,
         paths: &Paths,
         settings: &Settings,
         look: Version,
+    ) -> Check {
+        let active = settings.active_account(provider.name);
+        Check::on(provider, paths, settings, look, active)
+    }
+
+    /// The same, for an agent that runs on `account`.
+    pub fn on(
+        provider: &'static Provider,
+        paths: &Paths,
+        settings: &Settings,
+        look: Version,
+        account: &str,
     ) -> Check {
         let overridden = overridden(provider);
         let program = find_program(provider.program);
@@ -390,18 +410,17 @@ impl Check {
             login_present,
             api_key,
             api_keys,
+            account: account.to_owned(),
         };
         if look != Version::Skip
             && let Some(program) = check.to_find()
         {
+            let folders = codex::Folders::on(paths, Some(account))
+                .unwrap_or_else(|_| codex::Folders::first(paths));
             check.found = match look {
-                Version::Ask => Some(codex_check::ask(
-                    &codex::Folders::active(paths),
-                    program,
-                    false,
-                )),
-                Version::Listed => codex_check::listed_as(&codex::Folders::active(paths), program),
-                _ => codex_check::known_behind(&codex::Folders::active(paths), program, None),
+                Version::Ask => Some(codex_check::ask(&folders, program, false)),
+                Version::Listed => codex_check::listed_as(&folders, program),
+                _ => codex_check::known_behind(&folders, program, None),
             };
             check.version = check
                 .found
@@ -743,7 +762,8 @@ pub fn first_version(text: &str) -> Option<String> {
 
 /// What a provider's models are kept under: its program file, by path and modification time,
 /// which a new version replaces (a test override for a test's), and the names of its API keys
-/// set, which decide some of the models it offers; never their values. Never `--version`: the
+/// set, which decide some of the models it offers; never their values; and the account they were read
+/// on, but for the first one, each having its own. Never `--version`: the
 /// daemon runs on one thread, and a program slow to answer would hold every client.
 pub(crate) fn models_version(check: &Check) -> Option<String> {
     let program = if check.overridden.is_some() {
@@ -754,7 +774,14 @@ pub(crate) fn models_version(check: &Check) -> Option<String> {
         let since = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?;
         format!("{} {}", program.display(), since.as_nanos())
     };
-    Some(format!("{program}; keys {}", check.api_keys.join(",")))
+    let account = match check.account.as_str() {
+        "" | DEFAULT_ACCOUNT => String::new(),
+        account => format!("; account {account}"),
+    };
+    Some(format!(
+        "{program}; keys {}{account}",
+        check.api_keys.join(",")
+    ))
 }
 
 /// The models a provider's agents last offered, each `{"id", "name", "efforts"}` (`efforts`
@@ -1455,9 +1482,24 @@ pub fn choose(
     project: &Project,
     asked: Asked,
 ) -> Result<(&'static Provider, Choices), Failure> {
+    let accounts = crate::accounts::active_tree(&daemon.paths)?;
+    choose_on(daemon, project, asked, &accounts)
+}
+
+/// The same, for an agent whose tree runs on `accounts`.
+pub fn choose_on(
+    daemon: &Daemon,
+    project: &Project,
+    asked: Asked,
+    accounts: &TreeAccounts,
+) -> Result<(&'static Provider, Choices), Failure> {
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
-    let checks = checks(&daemon.paths, &settings, Version::Known);
+    let known = |provider: &&'static Provider| {
+        let account = accounts.on(provider.name).unwrap_or(DEFAULT_ACCOUNT);
+        Check::on(provider, &daemon.paths, &settings, Version::Known, account)
+    };
+    let checks: Vec<Check> = PROVIDERS.iter().map(known).collect();
     // What the user chose for a new session (`[new_session]`) stands below the project's file and
     // above what the provider proposes: its provider only when the project names none, and only
     // while that provider is ready.
@@ -1821,6 +1863,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             // The user's choice only: no tool of an agent reaches these methods.
             let mut answer = crate::accounts::call(&daemon, method, params)?;
             answer["bots"] = crate::bots::follow_active_account(&daemon).into();
+            // Each account has its own: read again when the active one is another.
+            crate::models::check(&daemon);
             Ok(answer)
         }
         "provider.judge_noticed" => {

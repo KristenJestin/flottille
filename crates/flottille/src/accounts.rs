@@ -396,11 +396,35 @@ fn signed_out(provider: &Provider) -> String {
     format!("this machine's {} account ", provider.title)
 }
 
+/// How the line of an agent whose sign-in expired on an account the user added starts.
+fn expired_on(provider: &Provider) -> String {
+    format!("{}'s login expired on the account ", provider.title)
+}
+
+/// What says that the sign-in of `account` expired: `said`, the provider's own line, which is the first
+/// account's; for another one, its name and its own command.
+pub fn expired(paths: &Paths, provider: &Provider, account: &str, said: &str) -> String {
+    let folder = folder_of(paths, provider, Some(account)).ok().flatten();
+    match (&provider.accounts, folder) {
+        (Some(keeps), Some(folder)) => format!(
+            "{}{account}: sign in again (run {})",
+            expired_on(provider),
+            keeps.how(Some(&folder))
+        ),
+        _ => said.to_owned(),
+    }
+}
+
 /// Whether `reason` is one of those.
 pub fn is_reason(reason: &str) -> bool {
     let programs = providers::PROVIDERS.iter().filter(|p| has(p.name));
     programs.into_iter().any(|provider| {
-        reason.starts_with(&not_there(provider)) || reason.starts_with(&signed_out(provider))
+        let starts = [
+            not_there(provider),
+            signed_out(provider),
+            expired_on(provider),
+        ];
+        starts.iter().any(|start| reason.starts_with(start))
     })
 }
 
@@ -496,6 +520,13 @@ pub fn shown(agent: &Agent) -> Value {
         true => json!(agent.account),
         false => json!(of(agent)),
     }
+}
+
+/// `agent` as every answer that gives one gives it, its account the one it runs on ([`shown`]).
+pub fn to_json(agent: &Agent) -> Value {
+    let mut said = agent.to_json();
+    said["account"] = shown(agent);
+    said
 }
 
 /// The one an agent ran on before its last change.
@@ -645,11 +676,19 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     // A bot runs on its account as a session does, though no list of sessions
                     // holds it; nobody stops it, and it changes account.
                     let mut bots = Vec::new();
+                    // Of its own provider alone: with the others it follows the active one.
                     for bot in store.bot_records()? {
                         let next = store.next(&bot.id)?;
-                        if !bot.state.is_final() && uses(&bot, next.as_ref()) {
-                            let named = store.bot(&bot.id)?.map(|bot| bot.name);
-                            bots.push(format!("{} ({})", bot.id, named.unwrap_or_default()));
+                        let settings = store.bot(&bot.id)?;
+                        let named = settings
+                            .as_ref()
+                            .is_some_and(|bot| bot.account.as_deref() == Some(name.as_str()));
+                        if !bot.state.is_final()
+                            && bot.provider == provider
+                            && (named || uses(&bot, next.as_ref()))
+                        {
+                            let of = settings.map(|bot| bot.name).unwrap_or_default();
+                            bots.push(format!("{} ({of})", bot.id));
                         }
                     }
                     if !bots.is_empty() {

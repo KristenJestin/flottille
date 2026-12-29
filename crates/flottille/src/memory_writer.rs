@@ -232,7 +232,7 @@ async fn fingerprint(daemon: &Daemon, writer: &crate::memory::Writer) -> (String
         Some(provider) => {
             let paths = daemon.paths.clone();
             crate::timings::spawn_blocking(move || {
-                crate::providers::startable(&paths, provider).is_ok()
+                crate::providers::startable(&paths, provider, None).is_ok()
             })
             .await
             .unwrap_or(false)

@@ -1000,10 +1000,12 @@ pub async fn one_turn_served(
 ) -> Result<Turned, String> {
     let provider = providers::get(model.provider)
         .ok_or_else(|| format!("there is no provider {}", model.provider))?;
-    let paths = daemon.paths.clone();
-    crate::timings::spawn_blocking(move || providers::startable(&paths, provider))
-        .await
-        .map_err(|e| e.to_string())??;
+    let (paths, account) = (daemon.paths.clone(), model.account.map(str::to_owned));
+    crate::timings::spawn_blocking(move || {
+        providers::startable(&paths, provider, account.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let name = folder;
     let folder = daemon.paths.state.join(folder);
     std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make its folder: {e}"))?;

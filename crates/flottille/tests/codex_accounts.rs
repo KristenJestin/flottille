@@ -514,3 +514,153 @@ fn the_usage_of_two_programs_accounts_of_one_name_is_not_summed() {
         ]
     );
 }
+
+/// What the start check found of one account's catalogue is nothing of the other's.
+#[test]
+fn an_account_whose_catalogue_is_refused_stops_no_session_of_the_other() {
+    let user = user();
+    account(&user, "Work");
+    account(&user, "Home");
+    let served = |model: &str| json!({"models": [{"slug": model, "visibility": "list"}]});
+    user.codex_script(json!({
+        "accounts": {"Work": {"catalogue": served("gpt-bad")}},
+        "check": {"tools": ["shell_of_tomorrow"], "when": {"model": "gpt-bad"}},
+    }));
+    let id = session(&user, "hello");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    user.call("bot.set", json!({"bot": bot, "account": "Default"}))
+        .unwrap();
+    activate(&user, "codex", "Work");
+    let asked = json!({"project": "app", "message": "good morning"});
+    let started = user.call("agent.start", asked).unwrap();
+    assert_eq!(
+        started["agent"]["account"], "Work",
+        "as `agent.show` says it"
+    );
+    let refused = started["agent"]["id"].as_str().unwrap();
+    eventually("its catalogue is refused", || {
+        agent(&user, refused)["state"] == "failed"
+    });
+
+    user.call("bot.send", json!({"bot": bot, "message": "good evening"}))
+        .unwrap();
+    at_rest(&user, &bot);
+    ran(&user, "good evening");
+    let places = agent(&user, &id)["places"].clone();
+    let titles: Vec<&str> = places
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|place| place["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Codex", "Codex · Home"]);
+}
+
+#[test]
+fn an_expired_sign_in_names_its_account_and_its_own_command() {
+    let user = user();
+    let work = account(&user, "Work");
+    user.codex_script(json!({"accounts": {"Work": {"account": null}}}));
+    activate(&user, "codex", "Work");
+    let asked = json!({"project": "app", "message": "hello"});
+    let started = user.call("agent.start", asked).unwrap();
+    let id = started["agent"]["id"].as_str().unwrap().to_owned();
+
+    let line = format!(
+        "Codex's login expired on the account Work: sign in again (run CODEX_HOME={} codex login)",
+        work.display()
+    );
+    eventually("its line", || agent(&user, &id)["state_reason"] == *line);
+    assert_eq!(agent(&user, &id)["state"], "idle", "it waits for the user");
+}
+
+#[test]
+fn the_models_are_read_again_for_the_account_made_active() {
+    let user = of(User::with_fake_codex().with_env("FLOTTILLE_TEST_LIST_MODELS", "1"));
+    account(&user, "Work");
+    let model = |name: &str| {
+        json!([{"id": name, "model": name, "displayName": name, "description": "",
+            "hidden": false, "isDefault": true, "defaultReasoningEffort": "low",
+            "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""}]}])
+    };
+    user.codex_script(json!({"models": model("gpt-first"),
+        "accounts": {"Work": {"models": model("gpt-work")}}}));
+    let reads = |name: &str| {
+        let listed = user.call("provider.list", json!({})).unwrap();
+        let providers = listed["providers"].as_array().unwrap();
+        let codex = providers.iter().find(|p| p["name"] == "codex").unwrap();
+        codex["models"].to_string().contains(name) && codex["models_outdated"] == false
+    };
+    activate(&user, "codex", "Work");
+    eventually("Work's models", || reads("gpt-work"));
+
+    activate(&user, "codex", "Default");
+    eventually("the first one's models", || reads("gpt-first"));
+}
+
+/// A bot's settings name the account of its own program: with the others it follows the active one.
+#[test]
+fn a_bot_follows_the_active_account_of_the_programs_it_does_not_run_on() {
+    let user = User::with_fake_providers().with_allowing_judge();
+    let file = user.path("config/flottille/providers.toml");
+    let before = std::fs::read_to_string(&file).unwrap();
+    user.write_providers(&format!("{before}\n[codex]\nenabled = true\n"));
+    for folder in ["home/.claude", "claude-work"] {
+        std::fs::create_dir_all(user.path(folder)).unwrap();
+        std::fs::write(user.path(folder).join(".credentials.json"), "{}").unwrap();
+    }
+    login(&user, "home/.codex", "first");
+    account(&user, "Work");
+    account(&user, "Home");
+    activate(&user, "codex", "Work");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full"}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    activate(&user, "codex", "Home");
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+
+    // Of Codex's `Work`, active when it was made, it keeps nothing.
+    let removed = json!({"provider": "codex", "name": "Work"});
+    user.call("provider.remove_account", removed).unwrap();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    at_rest(&user, &bot);
+    let opened = user.provider_received("claude");
+    let opened = opened
+        .iter()
+        .rfind(|entry| entry["received"]["method"] == "session/new")
+        .unwrap();
+    let server = &opened["received"]["params"]["mcpServers"][0];
+    let headers = server["headers"].as_array().unwrap();
+    let authorization = headers.iter().find(|h| h["name"] == "Authorization");
+    let authorization = authorization.unwrap()["value"].as_str().unwrap();
+    let mcp = Mcp::initialize(server["url"].as_str().unwrap(), authorization);
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Columns", "brief": "Name the columns.",
+            "provider": "codex"}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let tree = user.call("agent.tree", json!({"agent": bot})).unwrap();
+    let child = &tree["agents"][1]["agent"];
+    assert_eq!(
+        (&child["provider"], &child["account"]),
+        (&json!("codex"), &json!("Home"))
+    );
+}
