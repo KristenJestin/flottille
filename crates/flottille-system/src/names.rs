@@ -1,7 +1,8 @@
 //! When two names are one for the disk. A Unix system tells every two names apart; the disk of macOS
 //! finds `.git` by `.GIT`, and `ß` by `SS`: what is judged by a name there is compared as the disk
 //! does, whether a file has it already or not. A disk formatted to tell cases apart is judged the
-//! same: what is refused too much there is only a name written in another case.
+//! same: what is refused too much there is only a name written in another case. Windows folds names
+//! too, in its own way: it is not written yet, the daemon, which judges by them, not being built there.
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -127,7 +128,9 @@ mod tests {
         assert_eq!(another, cfg!(target_os = "macos"));
     }
 
-    /// The disk itself says it: what is written under one name is looked for under the other.
+    /// The disk itself says it: what is written under one name is looked for under the other. Not on
+    /// Windows, whose folding is not written yet.
+    #[cfg(unix)]
     #[test]
     fn two_names_are_one_when_the_disk_finds_a_file_by_both() {
         let folder = tempfile::tempdir().unwrap();
