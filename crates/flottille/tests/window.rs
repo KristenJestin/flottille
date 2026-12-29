@@ -13514,6 +13514,9 @@ fn the_limit_of_tool_results_is_chosen_in_a_section_at_the_end_of_the_providers_
         page.read_with(cx, |page, _| page.tool_results_limit()),
         Some(8_000)
     );
+    // The accounts of each program made the tab taller than the window: the section is reached by
+    // scrolling, which fails when it cannot be.
+    scroll_settings_to(&shell, cx, "tool-results-limit");
     cx.update(|window, _| {
         assert!(window.find("tool-results-limit").visible());
     });
