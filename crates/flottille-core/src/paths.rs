@@ -1,4 +1,5 @@
-//! Where Flottille keeps its files, from the XDG base directories.
+//! Where Flottille keeps its files, from the XDG base directories, on every system: a variable that
+//! is set counts everywhere, and what is said without one is the same folders of the home.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,8 @@ use crate::{Error, Result};
 
 #[derive(Clone, Debug)]
 pub struct Paths {
-    /// `$XDG_RUNTIME_DIR/flottille`: the socket and the lock.
+    /// `$XDG_RUNTIME_DIR/flottille`: the socket and the lock. Without the variable, in the folder
+    /// macOS keeps for this user (`files::runtime_folder`).
     pub runtime: PathBuf,
     /// `$XDG_STATE_HOME/flottille`: the store and the daemon's log.
     pub state: PathBuf,
@@ -31,7 +33,8 @@ impl Paths {
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
-        let runtime = absolute("XDG_RUNTIME_DIR").ok_or_else(|| {
+        let own = absolute("XDG_RUNTIME_DIR").or_else(files::runtime_folder);
+        let runtime = own.ok_or_else(|| {
             Error::Refused(
                 "XDG_RUNTIME_DIR is not set to an absolute path: Flottille keeps its socket there"
                     .into(),
@@ -48,12 +51,19 @@ impl Paths {
                     ))
                 }),
         };
-        Ok(Paths {
+        let paths = Paths {
             runtime: runtime.join("flottille"),
             state: beside_home("XDG_STATE_HOME", ".local/state")?.join("flottille"),
             config: beside_home("XDG_CONFIG_HOME", ".config")?.join("flottille"),
             data: beside_home("XDG_DATA_HOME", ".local/share")?.join("flottille"),
-        })
+        };
+        match flottille_system::socket::path_fault(&paths.socket()) {
+            Some(fault) => Err(Error::Refused(format!(
+                "{} {fault}: set XDG_RUNTIME_DIR to a shorter folder of yours alone",
+                paths.socket().display()
+            ))),
+            None => Ok(paths),
+        }
     }
 
     /// The user's default place for workspaces (`docs/projects.md`, "Where the workspaces go").
@@ -255,6 +265,34 @@ mod tests {
         assert_eq!(paths.data, Path::new("/h/.local/share/flottille"));
     }
 
+    #[test]
+    fn a_runtime_folder_too_long_for_a_socket_is_refused_with_a_sentence() {
+        let long = format!("/run/{}", "u".repeat(100));
+        let error = Paths::from_vars(vars(&[("XDG_RUNTIME_DIR", &long), ("HOME", "/h")]));
+        let said = error.unwrap_err().to_string();
+        assert!(said.contains("too long for a socket"), "{said}");
+        assert!(said.contains("XDG_RUNTIME_DIR"), "{said}");
+    }
+
+    /// With no variable set, macOS has a folder of its own for the user, where the socket fits.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_runtime_folder_with_no_variable_is_the_systems_own_private_one() {
+        let paths = Paths::from_vars(vars(&[("HOME", "/h")])).unwrap();
+        assert_eq!(paths.config, Path::new("/h/.config/flottille"));
+        assert_eq!(paths.state, Path::new("/h/.local/state/flottille"));
+        assert_eq!(paths.data, Path::new("/h/.local/share/flottille"));
+        // The user's own, which others may cross but not write in; Flottille's folder in it is private.
+        let own = paths.runtime.parent().unwrap();
+        assert!(files::owned_by_user(own));
+        assert_eq!(
+            std::fs::metadata(own).unwrap().permissions().mode() & 0o022,
+            0
+        );
+        assert!(!own.starts_with(std::env::temp_dir()));
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_missing_runtime_folder_is_refused() {
         let error = Paths::from_vars(vars(&[("HOME", "/h")])).unwrap_err();

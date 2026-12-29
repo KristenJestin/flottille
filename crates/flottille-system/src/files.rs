@@ -22,6 +22,76 @@ pub use system::{
     read_unfollowed, runs_by_name, sync_folder, user,
 };
 
+/// The folder of this user the system keeps for what lasts as long as their session, a program's
+/// sockets first, where no variable names one. macOS has one by user (`/var/folders/…/0`), where
+/// nobody else writes, short, and not the temporary folder, which it empties of what is not read for
+/// a few days.
+#[cfg(target_os = "macos")]
+pub fn runtime_folder() -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut buffer = [0u8; 1024];
+    // SAFETY: the call writes at most the length it is given, its final NUL included.
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    let path = buffer.get(..length.checked_sub(1)?)?;
+    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+        .filter(|path| path.is_absolute())
+}
+
+/// The folder of this user the system keeps for what lasts as long as their session, where no
+/// variable names one: none that Flottille knows here.
+#[cfg(not(target_os = "macos"))]
+pub fn runtime_folder() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// The name the entry `name` of the open folder `folder` has on the disk, when it is not that one: a
+/// macOS disk finds `.git` by `.GIT` too, and what is judged by its name must be judged by the one it
+/// has. A link is not followed.
+#[cfg(target_os = "macos")]
+pub fn name_on_disk(
+    folder: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::OsStr,
+) -> Option<std::ffi::OsString> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    let asked = std::ffi::CString::new(name.as_bytes()).ok()?;
+    // Neither read nor written, and a link itself.
+    let flags = libc::O_EVTONLY | libc::O_SYMLINK | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: an open folder and a C string; the descriptor is owned at once.
+    let entry = unsafe {
+        match libc::openat(folder.as_raw_fd(), asked.as_ptr(), flags) {
+            -1 => return None,
+            entry => OwnedFd::from_raw_fd(entry),
+        }
+    };
+    let mut buffer = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: the call writes a path of at most `PATH_MAX` bytes, its NUL included.
+    if unsafe { libc::fcntl(entry.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) } == -1 {
+        return None;
+    }
+    let path = std::ffi::CStr::from_bytes_until_nul(&buffer).ok()?;
+    let found = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())).file_name()?;
+    // A file with several names may be told by another of them: only the same one, written otherwise.
+    let same = found.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase();
+    (same && found != name).then(|| found.to_owned())
+}
+
+/// The name the entry `name` of the open folder `folder` has on the disk, when it is not that one:
+/// never here, where two names written otherwise are two entries.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn name_on_disk(
+    _folder: std::os::fd::BorrowedFd<'_>,
+    _name: &std::ffi::OsStr,
+) -> Option<std::ffi::OsString> {
+    None
+}
+
 /// Why the folder at `path` is not one the user alone may enter, as the end of a sentence that
 /// begins with its path (`is not owned by you`); `None` when it is. A link is not followed.
 pub fn folder_fault(path: &Path) -> io::Result<Option<String>> {

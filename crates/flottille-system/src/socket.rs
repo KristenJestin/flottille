@@ -15,6 +15,18 @@ pub use windows::{UnixListener, UnixStream};
 #[cfg(windows)]
 mod windows;
 
+/// The most bytes the path of a socket may have, its final NUL left out: 107 on Linux and Windows,
+/// 103 on macOS.
+pub const LONGEST: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+
+/// Why no socket can be at `path`, as the end of a sentence that begins with it; `None` when one can.
+pub fn path_fault(path: &std::path::Path) -> Option<String> {
+    let length = path.as_os_str().len();
+    (length > LONGEST).then(|| {
+        format!("is too long for a socket: it has {length} bytes, and this system takes {LONGEST}")
+    })
+}
+
 /// Bounds the reads of `stream` that follow; `None`: they take as long as they take. macOS refuses
 /// it (`EINVAL`) once the other end is closed, when no read waits any more: what is left to read,
 /// then the end, comes at once, so that is no failure.
@@ -193,6 +205,18 @@ mod tests {
             same_user: true,
         };
         assert_eq!(peer(&served).unwrap(), me);
+    }
+
+    #[test]
+    fn a_path_as_long_as_a_socket_takes_is_served_and_a_longer_one_is_said() {
+        let folder = tempfile::tempdir().unwrap();
+        let room = LONGEST - folder.path().as_os_str().len() - 1;
+        let longest = folder.path().join("s".repeat(room));
+        assert_eq!(path_fault(&longest), None);
+        UnixListener::bind(&longest).unwrap();
+        let longer = folder.path().join("s".repeat(room + 1));
+        assert!(path_fault(&longer).unwrap().contains("too long"));
+        assert!(UnixListener::bind(&longer).is_err());
     }
 
     #[test]
