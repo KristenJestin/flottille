@@ -1560,8 +1560,8 @@ fn answer(answered: Result<Value, String>) -> Vec<u8> {
 }
 
 /// Whether a test makes this machine one of before for the machine messages it names: in a test
-/// build only, the kinds `FLOTTILLE_TEST_UNKNOWN_MESSAGES` lists (`faces,routines`) are refused as
-/// a machine that does not know them refuses them.
+/// build only, the kinds `FLOTTILLE_TEST_UNKNOWN_MESSAGES` lists (`faces,routines`), and those with a
+/// field it lists (`launch.accounts`), are refused as a machine that does not know them refuses them.
 fn refused_as_before(frame: &serde_json::Map<String, Value>) -> bool {
     if !cfg!(debug_assertions) {
         return false;
@@ -1572,8 +1572,15 @@ fn refused_as_before(frame: &serde_json::Map<String, Value>) -> bool {
     let kinds = kinds.to_string_lossy().into_owned();
     frame["machine"]
         .as_object()
-        .and_then(|message| message.keys().next())
-        .is_some_and(|kind| kinds.split(',').any(|refused| refused == kind))
+        .and_then(|message| message.iter().next())
+        .is_some_and(|(kind, said)| {
+            kinds
+                .split(',')
+                .any(|refused| match refused.split_once('.') {
+                    Some((of, field)) => of == kind && said.get(field).is_some(),
+                    None => refused == kind,
+                })
+        })
 }
 
 #[cfg(test)]

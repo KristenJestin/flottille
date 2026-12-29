@@ -123,6 +123,57 @@ fn a_codex_session_on_another_machine_starts_there_on_the_codex_account_of_that_
     assert_eq!(session["account"], "Team");
 }
 
+/// A machine of 0.7.8 knows no account but Claude's, and refuses a launch that names another one: it
+/// is given those of a launch it can run, where that starts kept, and says what to do of the other.
+#[test]
+fn a_machine_of_before_runs_the_launches_that_need_no_codex_account_and_refuses_the_others() {
+    let there =
+        server_user(allowing()).with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "launch.accounts");
+    let file = there.path("config/flottille/providers.toml");
+    let before = std::fs::read_to_string(&file).unwrap_or_default();
+    there.write_providers(&format!("{before}\n[codex]\nenabled = true\n"));
+    std::fs::create_dir_all(there.path("home/.codex")).unwrap();
+    std::fs::write(there.path("home/.codex/auth.json"), "invented").unwrap();
+    let (_hub, pc, server) = pc_and_server(there, Some(""));
+    pc.wait_for_offer("server", 12);
+    let folder = pc.user.path("codex-team");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("auth.json"), "invented").unwrap();
+    let named = json!({"provider": "codex", "name": "Team", "folder": folder});
+    pc.user.call("provider.add_account", named).unwrap();
+    let chosen = json!({"provider": "codex", "name": "Team"});
+    pc.user.call("provider.set_account", chosen).unwrap();
+    let (_root, mcp) = pc.root("auto");
+
+    done(&launched(
+        &mcp,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "On work", "brief": "Work."}),
+    ));
+    titled(&server, "On work");
+    let store = rusqlite::Connection::open(server.user.path("state/flottille/flottille.db"));
+    let asked: String = store
+        .unwrap()
+        .query_row("SELECT asked FROM launches WHERE way = 'in'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let asked: serde_json::Value = serde_json::from_str(&asked).unwrap();
+    let starts = asked["asked"]["starts"].as_array();
+    assert!(starts.is_some_and(|starts| !starts.is_empty()), "{asked}");
+
+    let refused = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "On team", "brief": "Team.", "provider": "codex"}),
+    );
+    assert!(
+        refused
+            .text
+            .contains("too old to run a session on Codex · Team: update it"),
+        "{}",
+        refused.text
+    );
+}
+
 #[test]
 fn a_session_on_another_machine_without_that_account_signed_in_says_so() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
