@@ -765,6 +765,29 @@ off its loop: a session stopped meanwhile ends at once.
 | `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM` | `/dev/null`, `1` | The user's and the machine's Git configuration, for the read-only `git` Codex runs on its own in a repository (`git-utils/src/info.rs:39-121`, its hooks already off). |
 | `CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED` | `1` | The remote control's outbound connection (`app-server-transport/src/transport/remote_control/mod.rs:87-97`). |
 
+**Which program is started** (`codex_program.rs`). The `codex` on `PATH` may be a version manager's
+shim, which looks for the program in its own folder of the home: in the empty home it finds nothing,
+and may even answer `--version` for itself, as if all was right. Flottille knows no version manager:
+it finds the program the user's own `codex` ends up starting, once, and starts that one by itself.
+
+1. `codex --version` is asked twice, with the user's real `HOME` and with the empty one. The same
+   answer: the file on `PATH` is started, as for any Codex installed without a version manager.
+2. Otherwise the file on `PATH` is started once as `app-server`, with the real `HOME`, and the program
+   files of its processes are read (`Group::programs`, the one part that is Linux's own: `/proc`). It
+   is ended as soon as one is found, after 15 s at most.
+3. The program is the one that, by itself and with the empty home, says the version the user's `codex`
+   says. That is the whole proof: a shim or an interpreter cannot pass it. When none does, Codex is
+   refused, and the refusal names the file on `PATH`.
+
+What was found is kept (`<data>/agents/codex/version.json`) as long as the file on `PATH`, the version it
+says and the program are the same: an update by the version manager is seen at the next start.
+
+**The bare mode does not move.** The real home is given to these short starts only: their
+`CODEX_HOME` is Flottille's own with no login (`<data>/agents/codex/unsigned`), `app-server` runs on the
+switches above, and there is no thread nor prompt. Every other start is the program itself with the
+environment above; as the shim is not there any more, a variable the version manager adds (a
+`CODEX_*` or `OPENAI_*` one of its configuration, which Flottille takes out of its own) never reaches it.
+
 **Each thread** (`codex::thread`, table-tested): `thread/start` (and `thread/resume`) with the
 session's folder as `cwd`, `approvalPolicy: "never"`, `sandbox: "read-only"`, the agent's
 instructions as `baseInstructions` (in place of Codex's own), `environments: []`, and
@@ -911,15 +934,16 @@ The features Codex says are on and that Flottille does not know are listed, for 
 the log, by `flottille doctor` and in `provider.list`: each release brings some.
 
 **When it runs**: not at each session. What it found is kept (`<data>/agents/codex/check.json`), a day at
-most, as long as these are the same: what `codex --version` says, asked anew each time; the `codex` file
-on `PATH` and the programs that ran behind it (a version manager's shim stays the same when what it
-starts changes); the catalogue; all that Flottille gives Codex; and what the user accepts. What
+most, as long as these are the same: what `codex --version` says, asked anew each time; the program
+Flottille starts ("Which program is started", above) and those that ran behind it; the catalogue; all that Flottille gives Codex; and what the user accepts. What
 `codex --version` said serves the 5 seconds after: the processes of one start ask one after another. One
-that does not say its version refuses Codex while it lasts, and takes away nothing that was found. Else it runs at the
+that does not say a version as Codex does (`codex-cli 1.2.3`, whichever it is) refuses Codex while it
+lasts, the refusal naming the file on `PATH` and what it said, and takes away nothing that was found. Else it runs at the
 next start of an agent or listing of the models, which wait for it, at `flottille doctor`, or behind
 `provider.list`, which does not wait and says `checking`. The bridge looks at what was found before it
 starts Codex, so that no session runs on a catalogue that was not checked, and refuses a session whose
-folder has `codex` be another version than the one checked. It runs again when the user asks: **Check
+folder has `codex` be another version than the one checked: a shim that works with the empty home is
+started itself, and may choose by the folder. It runs again when the user asks: **Check
 again** on Codex's row in Settings (`provider.check`), and `flottille doctor` for one that failed. One
 that could not be made to its end (Codex did not start, or did not answer) refuses Codex too, and is
 made again after 10 minutes. However it ends, every process it started ends with it.

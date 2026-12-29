@@ -191,7 +191,10 @@ fn the_old_override_no_longer_silences_the_check_and_says_so_once() {
 
 /// What `codex --version` just said no longer serves.
 fn some_seconds_later(user: &User) {
-    let _ = std::fs::remove_file(user.path("data/flottille/agents/codex/version.json"));
+    let file = user.path("data/flottille/agents/codex/version.json");
+    let mut said: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    said["at"] = (said["at"].as_u64().unwrap() - 10).into();
+    std::fs::write(file, said.to_string()).unwrap();
 }
 
 #[test]
@@ -547,6 +550,220 @@ fn a_codex_whose_runtime_a_version_manager_fetches_into_its_home_is_ready() {
     let codex = doctor(&user).0;
 
     assert_eq!(codex["ready"], true, "{codex}");
+}
+
+/// How a version manager's shim starts the program it chose.
+#[derive(Clone, Copy)]
+enum Shim {
+    /// In its place.
+    Execs,
+    /// Below it.
+    StaysTheParent,
+}
+
+/// `codex` as a version manager installs it: a shim that finds the program only from the home, sets
+/// a variable of the user's for it, and without a program answers for itself as if all was right.
+/// Each of its starts is a line of `shim.jsonl`.
+fn behind_a_shim(user: &User, shim: Shim) {
+    let start = match shim {
+        Shim::Execs => "exec \"$program\" \"$@\"",
+        Shim::StaysTheParent => "\"$program\" \"$@\"\n exit $?",
+    };
+    write_program(
+        &user.path("bin/codex"),
+        &format!(
+            r#"#!/bin/sh
+printf '{{"does":"%s","home":"%s","codex_home":"%s"}}\n' "$1" "$HOME" "$CODEX_HOME" >> '{log}'
+if [ -e "$HOME/.versions/chosen" ]; then
+ read -r program < "$HOME/.versions/chosen"
+ export CODEX_SQLITE_HOME=/invented
+ {start}
+fi
+[ "$1" = --version ] && {{ echo 'The invented version manager'; exit 0; }}
+echo "error: Command '$1' not found" >&2
+exit 2
+"#,
+            log = user.path("shim.jsonl").display()
+        ),
+    );
+}
+
+/// The version manager installs `program` as that version, in a folder of its own, and chooses it.
+fn installed(user: &User, version: &str, install: impl Fn(&std::path::Path)) -> std::path::PathBuf {
+    let root = user.path("home/.versions");
+    let program = root.join(version).join("codex");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    install(&program);
+    std::fs::write(root.join("chosen"), format!("{}\n", program.display())).unwrap();
+    program
+}
+
+fn codex_installed(user: &User, version: &str) -> std::path::PathBuf {
+    installed(user, version, |program| {
+        std::fs::copy(common::fake_codex(), program).unwrap();
+        std::fs::write(program.with_extension("version"), version).unwrap();
+    })
+}
+
+/// A turn of a new session of Codex, played to its end: how its `codex` was started.
+fn session_started(user: &User) -> Value {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let answer = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let agent = answer["agent"]["id"].clone();
+    let watch = user.watch(&["--after", &answer["after"].to_string()]);
+    let events = watch.until(|event| {
+        event["data"]["agent"] == agent
+            && (event["name"] == "agent.turn_ended" || event["name"] == "agent.failed")
+    });
+    let ended = events.last().unwrap();
+    assert_eq!(ended["name"], "agent.turn_ended", "{ended}");
+    let started = user
+        .codex_received()
+        .into_iter()
+        .map(|entry| entry["started"].clone())
+        .find(|started| started["cwd"] == folder.to_str().unwrap());
+    started.expect("no codex was started in the session's folder")
+}
+
+fn a_codex_behind_that_shim_runs_a_session(shim: Shim) {
+    let user = user_with_codex();
+    behind_a_shim(&user, shim);
+    codex_installed(&user, "1.2.3");
+
+    let codex = listed_checked(&user);
+    assert_eq!(codex["ready"], true, "{codex}");
+    assert_eq!(codex["program"]["version"], "1.2.3");
+    let searches = || {
+        let starts = records(&user, "shim.jsonl").into_iter();
+        starts.filter(|start| start["does"] == "app-server").count()
+    };
+    assert_eq!(searches(), 1);
+
+    let started = session_started(&user);
+
+    // The program itself, in Flottille's homes, and found once for all.
+    let ours = user.path("data/flottille/agents/codex");
+    let env = &started["env"];
+    assert_eq!(env["HOME"], ours.join("home").to_str().unwrap());
+    assert_eq!(env["CODEX_HOME"], ours.join("codex").to_str().unwrap());
+    assert_eq!(searches(), 1);
+    // The shim is never given the user's login: not the agents' folder, which links it.
+    let unsigned = ours.join("unsigned");
+    for start in records(&user, "shim.jsonl") {
+        assert_eq!(start["codex_home"], unsigned.to_str().unwrap(), "{start}");
+        assert_ne!(start["does"], "debug", "{start}");
+    }
+    assert!(!unsigned.join("auth.json").is_symlink());
+}
+
+#[test]
+fn a_codex_whose_shim_execs_it_is_ready_and_a_session_starts_on_it() {
+    a_codex_behind_that_shim_runs_a_session(Shim::Execs);
+}
+
+#[test]
+fn a_codex_whose_shim_stays_its_parent_is_ready_and_a_session_starts_on_it() {
+    a_codex_behind_that_shim_runs_a_session(Shim::StaysTheParent);
+}
+
+#[test]
+fn a_variable_the_version_manager_adds_never_reaches_the_codex_that_works() {
+    let user = user_with_codex();
+    behind_a_shim(&user, Shim::Execs);
+    codex_installed(&user, "1.2.3");
+    assert_eq!(listed_checked(&user)["ready"], true);
+
+    let started = session_started(&user);
+
+    assert_eq!(started["env"]["CODEX_SQLITE_HOME"], Value::Null);
+    let checked = processes(&user);
+    assert!(!checked.is_empty());
+    for process in checked {
+        assert_eq!(process["env"]["CODEX_SQLITE_HOME"], Value::Null);
+    }
+}
+
+#[test]
+fn a_codex_updated_by_its_version_manager_is_found_again() {
+    let user = user_with_codex();
+    behind_a_shim(&user, Shim::Execs);
+    let first = codex_installed(&user, "1.2.3");
+    assert_eq!(listed_checked(&user)["program"]["version"], "1.2.3");
+
+    codex_installed(&user, "1.3.0");
+    std::fs::remove_dir_all(first.parent().unwrap()).unwrap();
+    some_seconds_later(&user);
+
+    let codex = listed_checked(&user);
+    assert_eq!(codex["ready"], true, "{codex}");
+    assert_eq!(codex["program"]["version"], "1.3.0");
+    assert_eq!(checks(&user), 2);
+}
+
+#[test]
+fn a_codex_that_only_its_shim_can_start_is_refused_and_the_shim_is_named() {
+    let user = user_with_codex();
+    behind_a_shim(&user, Shim::Execs);
+    // A script: the program that runs is the shell, which says no version of Codex.
+    installed(&user, "1.2.3", |program| {
+        write_program(
+            program,
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'codex-cli 1.2.3'\n",
+        );
+    });
+
+    let said = why(&listed_checked(&user));
+
+    let file = user.path("bin/codex");
+    assert!(said.contains(file.to_str().unwrap()), "{said}");
+    assert!(said.contains("cannot start by itself"), "{said}");
+    // Kept a while: a list does not search again at once.
+    let codex = listed(&user);
+    assert_eq!(codex["checking"], false, "{codex}");
+    assert_eq!(why(&codex), said);
+}
+
+#[test]
+fn a_program_named_codex_that_is_not_codex_is_named_by_the_refusal() {
+    let user = user_with_codex();
+    // Nothing is installed: the shim answers for itself.
+    behind_a_shim(&user, Shim::Execs);
+
+    let said = why(&doctor(&user).0);
+
+    let file = user.path("bin/codex");
+    assert!(said.contains(file.to_str().unwrap()), "{said}");
+    assert!(said.contains("The invented version manager"), "{said}");
+    assert!(!said.contains("catalogue"), "{said}");
+
+    // One that fails is named too.
+    write_program(&file, "#!/bin/sh\nexit 1\n");
+    let said = why(&doctor(&user).0);
+    assert!(said.contains(file.to_str().unwrap()), "{said}");
+    assert!(said.contains("did not say its version"), "{said}");
+}
+
+#[test]
+fn a_codex_installed_without_a_version_manager_is_started_itself() {
+    let user = user_with_codex();
+
+    assert_eq!(listed_checked(&user)["ready"], true);
+
+    let kept = user.path("data/flottille/agents/codex/version.json");
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(kept).unwrap()).unwrap();
+    assert_eq!(kept["program"], user.path("bin/codex").to_str().unwrap());
+    // Never started as an app server to find anything.
+    assert!(user.codex_received().iter().all(|e| {
+        e["started"].is_null() || e["started"]["env"]["HOME"] != user.path("home").to_str().unwrap()
+    }));
 }
 
 #[test]

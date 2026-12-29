@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
@@ -29,9 +29,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::codex_bridge::{RESOURCE_TOOLS, Server};
+use crate::codex_catalogue::now;
 use crate::daemon::Daemon;
 use crate::providers::MCP_SERVER;
-use crate::{codex, codex_catalogue};
+use crate::{codex, codex_catalogue, codex_program};
 
 /// Raised when the check itself looks at something more: what an older one found is made again.
 const REVISION: u32 = 3;
@@ -42,8 +43,6 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const LIMIT: Duration = Duration::from_secs(60);
 /// How long a check that could not be made serves before it is made again.
 const AGAIN: Duration = Duration::from_secs(10 * 60);
-/// How long what `codex --version` said serves: the processes of one start ask it one after another.
-const JUST_SAID: Duration = Duration::from_secs(5);
 /// The most a compressed request may hold.
 const LARGEST: u64 = 64 * 1024 * 1024;
 
@@ -199,12 +198,6 @@ impl Found {
     }
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
-}
-
 fn kept_file(paths: &Paths) -> PathBuf {
     codex::folder(paths).join("check.json")
 }
@@ -239,36 +232,6 @@ fn made_of(paths: &Paths, program: &Path) -> Value {
         "thread": codex::thread("", "", codex::server("", &Value::Null, &[])),
         "accepted": accepted(paths),
     })
-}
-
-/// What `codex --version` says in the agents' home, asked again but for what it said just before, to
-/// this process or another; always when `anew`. An answer that cannot be had is not kept.
-fn version(paths: &Paths, program: &Path, anew: bool) -> Option<String> {
-    let file = codex::folder(paths).join("version.json");
-    let of = codex_catalogue::identity(program);
-    let said: Value = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    let just = said["at"].as_u64().and_then(|at| now().checked_sub(at));
-    if !anew && said["of"] == of && just.is_some_and(|age| age < JUST_SAID.as_secs()) {
-        return said["version"].as_str().map(str::to_owned);
-    }
-    let version = version_in(paths, program, &codex::folder(paths).join("home"))?;
-    let said = json!({"of": of, "at": now(), "version": version});
-    // Not kept, it is asked again.
-    let _ = codex::replace(&file, &said.to_string());
-    Some(version)
-}
-
-/// What `codex --version` says in `folder`: a version manager may choose another one there. Asked
-/// with no login.
-fn version_in(paths: &Paths, program: &Path, folder: &Path) -> Option<String> {
-    let mut command = codex::signed_out(paths, program, &codex_catalogue::unsigned_home(paths));
-    command.arg("--version").current_dir(folder);
-    let said = codex_catalogue::output(command, "`codex --version`").ok()?;
-    let said = String::from_utf8_lossy(&said).trim().to_owned();
-    (!said.is_empty()).then_some(said)
 }
 
 /// What the last check of this process found, by the file it is kept in: for one that could not be
@@ -315,19 +278,24 @@ pub fn known(paths: &Paths, program: &Path, version: Option<&str>) -> Option<Fou
     candidates.find(holds)
 }
 
-/// What a list says of `program`, with its version asked.
-pub fn listed_as(paths: &Paths, program: &Path) -> Option<Found> {
-    if let Err(why) = codex::make_folders(paths) {
-        return Some(failed(paths, program, &why));
-    }
-    match version(paths, program, false) {
-        Some(version) => known(paths, program, Some(&version)),
-        None => Some(failed(paths, program, NO_VERSION)),
-    }
+/// `known`, of the program behind the `codex` on `PATH`; or why it was not found, or not checked.
+pub fn known_behind(paths: &Paths, on_path: &Path, version: Option<&str>) -> Option<Found> {
+    codex_program::last(paths, on_path, version)
+        .and_then(|program| known(paths, &program, version))
+        .or_else(|| known(paths, on_path, version).filter(|found| !found.complete))
 }
 
-/// Said while it lasts, and never kept: what an earlier check found is still true once it answers.
-const NO_VERSION: &str = "`codex --version` did not say its version";
+/// What a list says of the `codex` on `PATH`, with its version asked.
+pub fn listed_as(paths: &Paths, on_path: &Path) -> Option<Found> {
+    let version =
+        codex::make_folders(paths).and_then(|()| codex_program::version(paths, on_path, false));
+    match version {
+        Ok(version) => known_behind(paths, on_path, Some(&version)),
+        // Said while it lasts, and never kept: what an earlier check found is still true once it
+        // answers.
+        Err(why) => Some(failed(paths, on_path, &why)),
+    }
+}
 
 /// A check that could not be made to its end.
 fn failed(paths: &Paths, program: &Path, why: &str) -> Found {
@@ -339,17 +307,17 @@ fn failed(paths: &Paths, program: &Path, why: &str) -> Found {
     }
 }
 
-/// What is known of `program`, else what a check made now finds, always when `anew`: some seconds, on
-/// a thread that may wait. One check at a time, whichever process of Flottille's asks. No Codex
+/// What is known of the program behind the `codex` on `PATH`, else what a check made now finds, always
+/// when `anew`: some seconds, on a thread that may wait. One check at a time, whichever process of Flottille's asks. No Codex
 /// it starts has the user's login.
-pub fn ask(paths: &Paths, program: &Path, anew: bool) -> Found {
-    let version = codex::make_folders(paths)
-        .and_then(|()| version(paths, program, anew).ok_or_else(|| NO_VERSION.to_owned()));
+pub fn ask(paths: &Paths, on_path: &Path, anew: bool) -> Found {
+    let version =
+        codex::make_folders(paths).and_then(|()| codex_program::version(paths, on_path, anew));
     let found = match version {
-        Ok(version) => unbroken(paths, program, || {
-            made(paths, program, &version, anew).unwrap_or_else(|why| failed(paths, program, &why))
+        Ok(version) => unbroken(paths, on_path, || {
+            made(paths, on_path, &version, anew).unwrap_or_else(|why| failed(paths, on_path, &why))
         }),
-        Err(why) => failed(paths, program, &why),
+        Err(why) => failed(paths, on_path, &why),
     };
     if let Some(why) = &found.why {
         eprintln!("flottille: Codex cannot run bare: {why}");
@@ -367,9 +335,8 @@ fn unbroken(paths: &Paths, program: &Path, make: impl FnOnce() -> Found) -> Foun
     found
 }
 
-fn made(paths: &Paths, program: &Path, version: &str, anew: bool) -> Result<Found, String> {
-    let catalogue = codex_catalogue::unsigned(paths, program)?;
-    let already = || known(paths, program, Some(version)).filter(|_| !anew);
+fn made(paths: &Paths, on_path: &Path, version: &str, anew: bool) -> Result<Found, String> {
+    let already = || known_behind(paths, on_path, Some(version)).filter(|_| !anew);
     if let Some(found) = already() {
         return Ok(found);
     }
@@ -381,6 +348,8 @@ fn made(paths: &Paths, program: &Path, version: &str, anew: bool) -> Result<Foun
     if let Some(found) = already() {
         return Ok(found);
     }
+    let program = &codex_program::behind(paths, on_path, version)?;
+    let catalogue = codex_catalogue::unsigned(paths, program)?;
     let made_of = made_of(paths, program);
     let home = Throwaway(root.join("check"));
     let verdict = run(paths, &home.0, program, &catalogue, accepted(paths))?;
@@ -410,14 +379,21 @@ impl Drop for Throwaway {
     }
 }
 
-/// Why no session of `program` may start, in `folder` when it is known.
+/// Why no session of `program`, the one behind the `codex` on `PATH`, may start, in `folder` when it
+/// is known.
 pub fn refusal(paths: &Paths, program: &Path, folder: Option<&Path>) -> Option<String> {
-    let found = ask(paths, program, false);
+    let on_path = match codex_program::on_path() {
+        Ok(on_path) => on_path,
+        Err(why) => return Some(why),
+    };
+    let found = ask(paths, &on_path, false);
     if let Some(why) = found.why {
         return Some(format!("Codex is not ready: {why}"));
     }
     let folder = folder?;
-    let here = version_in(paths, program, folder);
+    // The `codex` on `PATH` is started itself when it works with the empty home, and may be a shim
+    // that chooses by the folder all the same.
+    let here = codex_program::version_in(paths, program, folder);
     (here != found.version).then(|| {
         format!(
             "Codex is not ready: in {}, `codex` is {}, and the one that was checked is {}: take away \

@@ -49,6 +49,14 @@ pub fn unsigned_home(paths: &Paths) -> PathBuf {
     codex::folder(paths).join("unsigned")
 }
 
+/// That home made, with the switches of the bare mode.
+pub fn make_unsigned_home(paths: &Paths) -> Result<PathBuf, String> {
+    let home = unsigned_home(paths);
+    ensure_private_dir(&home).map_err(|e| e.to_string())?;
+    codex::replace(&home.join("config.toml"), &codex::configuration(None))?;
+    Ok(home)
+}
+
 /// The edited catalogue there is, for the start check, which gives no Codex the user's login: with
 /// none of this program's yet, the one it ships, until an agent that starts has the server's read
 /// (`refreshed`).
@@ -69,9 +77,7 @@ pub fn unsigned(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
     if fits() {
         return Ok(file);
     }
-    let home = unsigned_home(paths);
-    ensure_private_dir(&home).map_err(|e| e.to_string())?;
-    codex::replace(&home.join("config.toml"), &codex::configuration(None))?;
+    let home = make_unsigned_home(paths)?;
     let mut command = codex::signed_out(paths, program, &home);
     command
         .args(["debug", "models", "--bundled"])
@@ -197,7 +203,7 @@ pub fn refreshed(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

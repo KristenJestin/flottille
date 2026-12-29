@@ -200,12 +200,9 @@ async fn read(daemon: &Arc<Daemon>, provider: &'static Provider) -> Result<usize
         let agent = as_agent(provider, &paths.state.join("models"));
         // Codex's own folders, and the user's login linked in them, as for a session.
         (provider.env)(&paths, &agent)?;
-        let program = providers::find_program("codex").ok_or("`codex` is not on PATH")?;
-        crate::timings::spawn_blocking(move || {
-            crate::codex_bridge::list_models(&program, &paths, LIMIT)
-        })
-        .await
-        .map_err(|e| e.to_string())??
+        crate::timings::spawn_blocking(move || crate::codex_bridge::list_models(&paths, LIMIT))
+            .await
+            .map_err(|e| e.to_string())??
     } else {
         through_a_session(daemon, provider).await?
     };

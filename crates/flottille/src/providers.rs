@@ -393,7 +393,7 @@ impl Check {
             check.found = match look {
                 Version::Ask => Some(codex_check::ask(paths, program, false)),
                 Version::Listed => codex_check::listed_as(paths, program),
-                _ => codex_check::known(paths, program, None),
+                _ => codex_check::known_behind(paths, program, None),
             };
             check.version = check
                 .found
@@ -695,7 +695,7 @@ fn ask_version(program: &Path) -> Option<String> {
 }
 
 /// The first `N.N.N` of the text, with its pre-release part (`-beta.1`) when it has one.
-fn first_version(text: &str) -> Option<String> {
+pub fn first_version(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     (0..bytes.len()).find_map(|start| {
         if start > 0 && bytes[start - 1].is_ascii_digit() {
