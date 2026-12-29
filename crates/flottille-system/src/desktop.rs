@@ -33,13 +33,30 @@ pub fn open(path: &Path) {
 /// be is said on the standard error.
 #[cfg(windows)]
 pub fn open(path: &Path) {
-    let path = path.to_owned();
+    // Windows takes a name with no extension for that of a program beside it: `out` runs `out.exe`,
+    // even when `out` is there. A folder is told by its last separator; no ending tells a file.
+    let mut path = path.to_owned();
+    if path.is_dir() {
+        path.push("");
+    } else if path.is_file() && !has_an_extension(&path) {
+        return reveal(&path);
+    }
     // The handler may be a while to start, and may need COM, which is a thread's own.
     std::thread::spawn(move || {
         if let Err(error) = open_here(&path) {
             eprintln!("flottille: {} cannot be opened: {error}", path.display());
         }
     });
+}
+
+/// Whether the name of `path` has an extension as Windows reads one, without the dots and the
+/// spaces the name ends with.
+#[cfg(windows)]
+fn has_an_extension(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        name.trim_end_matches(['.', ' ']).contains('.')
+    })
 }
 
 #[cfg(windows)]
@@ -243,6 +260,20 @@ mod tests {
 #[cfg(all(test, windows))]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn a_folder_is_given_with_its_separator_and_a_name_without_an_extension_is_told() {
+        let mut folder = Path::new(r"C:\w\out").to_owned();
+        folder.push("");
+        assert_eq!(folder.as_os_str(), r"C:\w\out\");
+        for (path, has) in [
+            (r"C:\w.x\out", false),
+            (r"C:\w\out. .", false),
+            (r"C:\w\out.txt", true),
+        ] {
+            assert_eq!(super::has_an_extension(Path::new(path)), has, "{path}");
+        }
+    }
 
     #[test]
     fn a_file_address_names_its_drive_or_its_server() {

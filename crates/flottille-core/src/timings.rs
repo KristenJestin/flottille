@@ -89,7 +89,7 @@ fn append(file: &Path, limit: u64, text: &[u8]) -> std::io::Result<()> {
         std::fs::rename(file, previous(file))?;
     }
     if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
+        flottille_system::files::make_folder(folder)?;
     }
     flottille_system::files::options()
         .create(true)

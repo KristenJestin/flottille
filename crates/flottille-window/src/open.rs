@@ -46,6 +46,19 @@ pub fn shown(
     }
 }
 
+/// Opens the copy at `path` of a file of another machine, or of a message, as [`shown`] does a
+/// file of this one. The machine that sent it said what runs there, by its own system: what runs
+/// here by its name is shown in its folder, never opened.
+pub fn copy(opener: &Opener, reveal: &Opener, path: &Path, fragment: Option<&str>) {
+    if flottille_core::shown::runs_by_name(path).is_some() {
+        return reveal(path);
+    }
+    match at_anchor(path, fragment) {
+        Some(address) => opener(Path::new(&address)),
+        None => opener(path),
+    }
+}
+
 /// The `file://` address of the HTML file at `path` with `fragment` as its anchor, which the
 /// handler opens at it (`/w/mock.html#screen-2`); `None` for no anchor, or a file that is no HTML
 /// page, which takes none.
@@ -66,6 +79,38 @@ pub fn at_anchor(path: &Path, fragment: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use super::Opener;
+
+    #[test]
+    fn a_copy_of_what_runs_here_is_shown_in_its_folder_whatever_its_machine_said() {
+        let given = || -> (Arc<Mutex<Vec<PathBuf>>>, Opener) {
+            let paths = Arc::<Mutex<Vec<PathBuf>>>::default();
+            let to = paths.clone();
+            let opener = Arc::new(move |path: &Path| to.lock().unwrap().push(path.to_owned()));
+            (paths, opener)
+        };
+        let mut runs = vec!["a1-7-build.sh"];
+        if cfg!(windows) {
+            runs.extend(["a1-7-report.hta", "a1-7-report.HTA."]);
+        }
+        if cfg!(target_os = "macos") {
+            runs.push("a1-7-report.terminal");
+        }
+        for name in runs {
+            let ((opened, opener), (revealed, reveal)) = (given(), given());
+            super::copy(&opener, &reveal, Path::new(name), None);
+            assert!(opened.lock().unwrap().is_empty(), "{name}");
+            assert_eq!(*revealed.lock().unwrap(), [PathBuf::from(name)]);
+        }
+        let ((opened, opener), (revealed, reveal)) = (given(), given());
+        super::copy(&opener, &reveal, Path::new("a1-7-report.pdf"), None);
+        assert_eq!(*opened.lock().unwrap(), [PathBuf::from("a1-7-report.pdf")]);
+        assert!(revealed.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn an_html_file_opens_at_its_anchor_and_another_file_without_it() {
         assert_eq!(

@@ -45,7 +45,8 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Nobody debugs here, a panic says its line without it, and the cache is lighter.
+      CARGO_PROFILE_DEV_DEBUG: 0
       CRATES: >-
         -p flottille-protocol -p flottille-system -p flottille-face -p flottille-core
         -p flottille-link -p flottille-client -p flottille-window

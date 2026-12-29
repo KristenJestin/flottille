@@ -80,6 +80,7 @@ tree-sitter-html = "0.23.2"
 tree-sitter-diff = "0.1.0"
 
 [dev-dependencies]
+flottille-system = { version = "0.1.0", path = "../flottille-system", features = ["test-support"] }
 # Already built for the derive macros; the scan of `presence` gaps reads the window's sources
 # as a syntax tree (`tests/a_block_has_its_own_space.rs`).
 syn = { version = "2", features = ["full", "visit"] }

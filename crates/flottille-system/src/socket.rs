@@ -10,7 +10,10 @@
 #[cfg(unix)]
 pub use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
-pub use uds_windows::{UnixListener, UnixStream};
+pub use windows::{UnixListener, UnixStream};
+
+#[cfg(windows)]
+mod windows;
 
 /// Bounds the reads of `stream` that follow; `None`: they take as long as they take. macOS refuses
 /// it (`EINVAL`) once the other end is closed, when no read waits any more: what is left to read,
@@ -30,20 +33,11 @@ pub fn set_read_timeout(
 /// or a clone, ends at once, as does every one that follows. On Windows shutting a socket wakes
 /// none of its readers, so what waits is cancelled too.
 pub fn close(stream: &UnixStream) {
-    // Closed already, by the other end or by another thread.
-    let _ = stream.shutdown(std::net::Shutdown::Both);
     #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawSocket as _;
-        // SAFETY: the socket is open for the call; no request in particular is named, so every
-        // one that waits is cancelled.
-        unsafe {
-            windows_sys::Win32::System::IO::CancelIoEx(
-                stream.as_raw_socket() as _,
-                std::ptr::null(),
-            )
-        };
-    }
+    stream.close();
+    // Closed already, by the other end or by another thread.
+    #[cfg(unix)]
+    let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
 /// The process at the other end of a connection.
@@ -231,6 +225,52 @@ mod tests {
             matches!(late.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
             "{late:?}"
         );
+    }
+
+    #[test]
+    fn a_connection_whose_reads_time_out_loses_nothing() {
+        let (mut window, daemon) = UnixStream::pair().unwrap();
+        set_read_timeout(&window, Some(Duration::from_millis(2))).unwrap();
+        let writer = std::thread::spawn(move || {
+            for number in 0..500u32 {
+                (&daemon).write_all(&number.to_le_bytes()).unwrap();
+                if number % 5 == 0 {
+                    std::thread::sleep(Duration::from_millis(7));
+                }
+            }
+        });
+        let (mut said, mut late, mut some) = (Vec::new(), 0, [0; 7]);
+        loop {
+            match window.read(&mut some) {
+                Ok(0) => break,
+                Ok(read) => said.extend_from_slice(&some[..read]),
+                Err(error) => {
+                    assert!(
+                        matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+                        "{error:?}"
+                    );
+                    late += 1;
+                }
+            }
+        }
+        writer.join().unwrap();
+        assert!(late > 20, "{late}");
+        let all: Vec<u8> = (0..500u32).flat_map(u32::to_le_bytes).collect();
+        assert_eq!(said, all);
+    }
+
+    #[test]
+    fn a_reader_whose_wait_is_bounded_wakes_when_its_connection_is_closed() {
+        let (window, _daemon) = UnixStream::pair().unwrap();
+        set_read_timeout(&window, Some(Duration::from_secs(60))).unwrap();
+        let mut reading = window.try_clone().unwrap();
+        let start = std::time::Instant::now();
+        let reader = std::thread::spawn(move || reading.read(&mut [0; 1]));
+        std::thread::sleep(Duration::from_millis(100));
+        close(&window);
+        let woken = reader.join().unwrap();
+        assert!(matches!(woken, Ok(0) | Err(_)), "{woken:?}");
+        assert!(start.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

@@ -158,7 +158,7 @@ impl Written {
         }
         if file.is_none() {
             if let Some(folder) = self.path.parent() {
-                std::fs::create_dir_all(folder)?;
+                flottille_system::files::make_folder(folder)?;
             }
             *file = Some(
                 flottille_system::files::options()

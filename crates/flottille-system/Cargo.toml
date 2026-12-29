@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# What the tests of the other crates do to a file on each system (`testing.rs`).
+test-support = []
+
 # The system's own calls only: the link, the core, the client and the window all build on it, the
 # hub and the phone with them. Everything here was in the lock already.
 [target.'cfg(unix)'.dependencies]

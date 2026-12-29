@@ -154,11 +154,112 @@ mod unix {
         metadata.permissions().mode() & 0o111 != 0
     }
 
-    /// The extension by which this system alone runs the file at `path`: none is, a program is
-    /// told by its rights.
+    /// The extension by which this system runs the file at `path`, whatever its rights say.
+    #[cfg(not(target_os = "macos"))]
     pub fn runs_by_name(_path: &Path) -> Option<String> {
         None
     }
+
+    /// The extension by which this system runs the file at `path`, whatever its rights say.
+    #[cfg(target_os = "macos")]
+    pub fn runs_by_name(path: &Path) -> Option<String> {
+        let extension = path.extension()?.to_string_lossy().to_lowercase();
+        RUN.contains(&extension.as_str()).then_some(extension)
+    }
+
+    /// What macOS runs, installs, mounts or connects to when it opens it, with no execute bit: what
+    /// Chromium asks about before it opens a download there (`download_file_types.asciipb`, its
+    /// level `ALLOW_ON_USER_GESTURE`), and those it leaves out: a profile of the Terminal, which
+    /// holds a command (`terminal`), the other kinds of locations (`url`, `vncloc`…), and the
+    /// packages that are code (`app`, `prefPane`, `saver`…).
+    #[cfg(target_os = "macos")]
+    const RUN: &[&str] = &[
+        "action",
+        "afploc",
+        "app",
+        "appex",
+        "applescript",
+        "as",
+        "atloc",
+        "bash",
+        "bundle",
+        "caction",
+        "cdr",
+        "class",
+        "command",
+        "configprofile",
+        "cpgz",
+        "crx",
+        "csh",
+        "dart",
+        "dc42",
+        "definition",
+        "diskcopy42",
+        "dmg",
+        "dmgpart",
+        "dvdr",
+        "dylib",
+        "efi",
+        "fileloc",
+        "ftploc",
+        "img",
+        "imgpart",
+        "inetloc",
+        "internetconnect",
+        "iso",
+        "jar",
+        "jnlp",
+        "kext",
+        "ksh",
+        "mailloc",
+        "mobileconfig",
+        "mpkg",
+        "ndif",
+        "networkconnect",
+        "osas",
+        "osax",
+        "oxt",
+        "pax",
+        "pkg",
+        "pl",
+        "plugin",
+        "prefpane",
+        "py",
+        "pyc",
+        "pyd",
+        "pyo",
+        "pyw",
+        "pyz",
+        "pyzw",
+        "qlgenerator",
+        "rb",
+        "saver",
+        "scpt",
+        "scptd",
+        "seplugin",
+        "service",
+        "sh",
+        "shar",
+        "smi",
+        "sparsebundle",
+        "sparseimage",
+        "spl",
+        "swf",
+        "tcsh",
+        "terminal",
+        "toast",
+        "tool",
+        "udif",
+        "url",
+        "vncloc",
+        "wdgt",
+        "webloc",
+        "wflow",
+        "workflow",
+        "xip",
+        "xpc",
+        "zsh",
+    ];
 }
 
 #[cfg(windows)]
@@ -414,67 +515,208 @@ mod windows {
         false
     }
 
-    /// What Windows runs, or installs, when it opens it.
+    /// What Windows runs, installs or lets a file set, when it opens it: what Chromium asks about
+    /// before it opens a download there (`download_file_types.asciipb`, its levels
+    /// `ALLOW_ON_USER_GESTURE` and `DANGEROUS`), but its plain text (`cfg`, `ini`, `xml`, `xsd`,
+    /// `xsl`), and those it leaves out that Windows installs, mounts, connects to or takes its
+    /// settings from (`appinstaller`, `msu`, `ppkg`, `vsto`, `wsb`, `rdp`, a disk, a theme).
     const RUN: &[&str] = &[
+        "accda",
+        "accdb",
+        "accde",
+        "accdr",
+        "ad",
+        "ade",
+        "adp",
+        "app",
         "appinstaller",
         "application",
         "appref-ms",
         "appx",
         "appxbundle",
+        "asp",
+        "asx",
+        "bas",
+        "bash",
         "bat",
+        "bgi",
+        "cer",
+        "chi",
         "chm",
+        "class",
         "cmd",
         "com",
+        "cpi",
         "cpl",
+        "crt",
+        "crx",
+        "csh",
+        "der",
+        "deskthemepack",
         "diagcab",
+        "diagcfg",
+        "diagpkg",
+        "dll",
+        "drv",
+        "efi",
+        "eml",
         "exe",
+        "fon",
+        "fxp",
         "gadget",
+        "grp",
+        "hlp",
         "hta",
+        "htt",
+        "img",
         "inf",
+        "ins",
+        "inx",
+        "iqy",
+        "iso",
+        "isp",
+        "isu",
         "jar",
+        "jnlp",
+        "job",
         "js",
         "jse",
+        "ksh",
         "library-ms",
         "lnk",
+        "local",
+        "mad",
+        "maf",
+        "mag",
+        "mam",
+        "manifest",
+        "maq",
+        "mar",
+        "mas",
+        "mat",
+        "mau",
+        "mav",
+        "maw",
+        "mda",
+        "mdb",
+        "mde",
+        "mdt",
+        "mdw",
+        "mdz",
+        "mht",
+        "mhtml",
+        "mmc",
+        "mof",
         "msc",
+        "msg",
+        "msh",
+        "msh1",
+        "msh1xml",
+        "msh2",
+        "msh2xml",
+        "mshxml",
         "msi",
         "msix",
         "msixbundle",
         "msp",
         "mst",
+        "msu",
+        "ocx",
+        "ops",
+        "oxt",
+        "paf",
+        "partial",
+        "pcd",
         "pif",
+        "pl",
+        "plg",
+        "ppkg",
+        "prf",
+        "prg",
         "ps1",
+        "ps1xml",
+        "ps2",
+        "ps2xml",
         "psc1",
+        "psc2",
+        "psm1",
+        "pst",
         "py",
+        "pyc",
+        "pyd",
+        "pyo",
         "pyw",
         "pyz",
+        "pyzw",
+        "rb",
         "rdp",
         "reg",
+        "rels",
+        "rgs",
         "scf",
         "scr",
+        "sct",
         "search-ms",
         "settingcontent-ms",
-        "sct",
+        "sh",
+        "shar",
+        "shb",
+        "shs",
+        "slk",
+        "spl",
+        "swf",
+        "sys",
+        "tcsh",
         "theme",
+        "themepack",
+        "u3p",
         "url",
         "vb",
         "vbe",
         "vbs",
+        "vbscript",
+        "vdx",
+        "vhd",
+        "vhdx",
+        "vsd",
+        "vsdm",
+        "vsdx",
+        "vsmacros",
+        "vss",
+        "vssm",
+        "vssx",
+        "vst",
+        "vstm",
+        "vsto",
+        "vstx",
+        "vsw",
+        "vsx",
+        "vtx",
         "website",
         "ws",
+        "wsb",
         "wsc",
         "wsf",
         "wsh",
         "xbap",
         "xll",
+        "xnk",
+        "xrm-ms",
     ];
 
     /// The extension by which this system runs the file at `path`, read as Windows reads a name:
-    /// without the dots and the spaces it ends with.
+    /// without the dots and the spaces it ends with. A name with a `:` names another stream of a
+    /// file (`a.hta::$DATA` is `a.hta`): none is opened.
     pub fn runs_by_name(path: &Path) -> Option<String> {
         let name = path.file_name()?.to_string_lossy().to_lowercase();
-        let (_, extension) = name.trim_end_matches(['.', ' ']).rsplit_once('.')?;
-        RUN.contains(&extension).then(|| extension.to_owned())
+        let extension = |name: &str| {
+            let (_, extension) = name.trim_end_matches(['.', ' ']).rsplit_once('.')?;
+            Some(extension.to_owned())
+        };
+        if name.contains(':') {
+            return Some(extension(&name).unwrap_or(name));
+        }
+        extension(&name).filter(|extension| RUN.contains(&extension.as_str()))
     }
 }
 
@@ -483,37 +725,7 @@ mod tests {
     use std::io::{Read as _, Write as _};
 
     use super::*;
-
-    /// A link of the system's own at `at`; false when this user may make none (Windows without
-    /// its developer mode).
-    fn link(to: &Path, at: &Path) -> bool {
-        #[cfg(unix)]
-        return std::os::unix::fs::symlink(to, at).is_ok();
-        #[cfg(windows)]
-        return match to.is_dir() {
-            true => std::os::windows::fs::symlink_dir(to, at),
-            false => std::os::windows::fs::symlink_file(to, at),
-        }
-        .is_ok();
-    }
-
-    /// Opens the folder to everyone, as a user could.
-    fn open_to_all(path: &Path) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        #[cfg(windows)]
-        {
-            let opened = std::process::Command::new("icacls")
-                .arg(path)
-                .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
-                .output()
-                .unwrap();
-            assert!(opened.status.success(), "{opened:?}");
-        }
-    }
+    use crate::testing::{link, open_to_all};
 
     #[test]
     fn a_private_folder_is_made_and_found_private() {
@@ -616,10 +828,42 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_runs_a_file_by_its_name_whatever_ends_it() {
-        for name in ["a.exe", "b.HTA", "c.js. .", "notes.txt.lnk"] {
+        for name in [
+            "a.exe",
+            "b.HTA",
+            "c.js. .",
+            "notes.txt.lnk",
+            "d.pyc",
+            "e.pyzw",
+            "f.wsb",
+            "g.msu",
+            "h.vsto",
+            "i.ppkg",
+            "x.hta::$DATA",
+            "notes.txt:hidden",
+        ] {
             assert!(runs_by_name(Path::new(name)).is_some(), "{name}");
         }
         for name in ["a.txt", "exe", "report.pdf."] {
+            assert_eq!(runs_by_name(Path::new(name)), None, "{name}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_runs_a_file_by_its_name_with_no_execute_bit() {
+        for name in [
+            "a.terminal",
+            "b.Command",
+            "c.tool",
+            "d.workflow",
+            "e.inetloc",
+            "f.webloc",
+            "g.prefPane",
+        ] {
+            assert!(runs_by_name(Path::new(name)).is_some(), "{name}");
+        }
+        for name in ["a.txt", "terminal", "report.pdf"] {
             assert_eq!(runs_by_name(Path::new(name)), None, "{name}");
         }
     }

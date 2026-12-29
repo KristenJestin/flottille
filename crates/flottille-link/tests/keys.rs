@@ -202,6 +202,25 @@ fn a_fingerprint_is_short_and_printable() {
     assert_eq!(fingerprint.matches('-').count(), 3, "{fingerprint}");
 }
 
+#[test]
+fn a_machine_key_others_may_read_is_refused_on_every_system() {
+    let (_dir, folder) = state();
+    MachineKey::load_or_make(&folder).unwrap();
+    let file = folder.join("machine.key");
+    let before = std::fs::read(&file).unwrap();
+    flottille_system::testing::open_to_all(&file);
+
+    let refused = MachineKey::load_or_make(&folder).unwrap_err().to_string();
+
+    let said = if cfg!(windows) {
+        "is open to other users"
+    } else {
+        "is readable by others"
+    };
+    assert!(refused.contains(said), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "replaced");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_machine_key_open_to_others_is_refused_and_left_as_it_is() {
@@ -235,16 +254,16 @@ fn a_machine_key_open_to_others_is_refused_and_left_as_it_is() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_key_folder_open_to_others_is_refused() {
     let (_dir, folder) = state();
     MachineKey::load_or_make(&folder).unwrap();
-    std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).unwrap();
+    flottille_system::testing::open_to_all(&folder);
 
     let refused = MachineKey::load_or_make(&folder).unwrap_err().to_string();
 
-    assert!(refused.contains("chmod 700"), "{refused}");
+    let command = if cfg!(windows) { "icacls" } else { "chmod 700" };
+    assert!(refused.contains(command), "{refused}");
 }
 
 #[cfg(unix)]
