@@ -814,16 +814,15 @@ const SERVED: [Definition; 45] = [
         description: "kind (required): helper, a part of your own task, in your place, that gives \
             you its answer and goes; session, your child session: an autonomous job of its own \
             that the user sees, which asks you its questions and wakes you at each end of its \
-            turns, and which the user may keep for themselves. session: a root only, in workspace \
-            or new_workspace (its branch named by the repository's convention). Never poll. The \
-            brief is all it knows: task, reading, checks, deliverable. {\"kind\": \"helper\", \
-            \"title\": \"Write the tests\", \"brief\": \"...\"}; {\"kind\": \"session\", \
-            \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}; {\"kind\": \
-            \"session\", \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \
-            \"base\": \"base branch\"} base, required with new_workspace or a session's machine: \
-            \"base branch\" (fetched), \"as it is\" (a copy of your place with your uncommitted \
-            changes) or a branch. machine: one of project machines. project: another registered \
-            project, held for the user.",
+            turns. session: a root only, in workspace or new_workspace (its branch named by the \
+            repository's convention). Never poll. The brief is all it knows: task, reading, \
+            checks, deliverable. {\"kind\": \"helper\", \"title\": \"Write the tests\", \
+            \"brief\": \"...\"}; {\"kind\": \"session\", \"title\": \"Fix login\", \"brief\": \
+            \"...\", \"workspace\": \"login\"}; {\"kind\": \"session\", \"title\": \"Add API\", \
+            \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\"} base, \
+            required with new_workspace or a session's machine: \"base branch\" (fetched), \"as \
+            it is\" (a copy of your place with your uncommitted changes) or a branch. machine: \
+            one of project machines. project: another registered project, held for the user.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -6756,7 +6755,7 @@ mod tests {
             (
                 "agent_launch",
                 None,
-                "{\"kind\": \"handed\", \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\", \"repositories\": [\"api\"]}",
+                "{\"kind\": \"session\", \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\", \"repositories\": [\"api\"]}",
             ),
             (
                 "agent_launch",

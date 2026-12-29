@@ -536,7 +536,7 @@ mod tests {
             "never one session per task all at once",
             "A new request more important than what runs is weighed against it",
             "answer it yourself with `session_send` when you can; ask the user only when the decision is theirs",
-            "its sub-agents for the code, the tests and the review",
+            "its helpers for the code, the tests and the review",
             "reports to you with `report`, asks you with `ask`",
             "removes its own workspace once its work is merged",
             "Check its result; never redo it.",
@@ -692,7 +692,7 @@ mod tests {
         let text = instructions(role(LEAD).unwrap(), &session(folder), &[]);
         assert!(
             text.contains(
-                "A led session stays open after its report: once its work is integrated, stop it \
+                "A child session stays open after its report: once its work is integrated, stop it \
                  (`agent_stop`) and remove its workspace (`workspace remove`)"
             ),
             "{text}"
