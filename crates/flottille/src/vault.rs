@@ -263,7 +263,7 @@ impl Keyring {
                 let Some(found) = found else {
                     return Ok(None);
                 };
-                String::from_utf8(found.secret.to_vec())
+                String::from_utf8(found.to_vec())
                     .map(Some)
                     .map_err(|_| "the keyring holds a secret that is not text".to_owned())
             }
@@ -401,6 +401,10 @@ pub(crate) fn said(why: Trouble) -> String {
     match why {
         Trouble::Absent => NO_KEYRING.to_owned(),
         Trouble::Locked => LOCKED.to_owned(),
+        Trouble::Withheld => "the Keychain keeps this secret from this build of Flottille, since \
+                              another one saved it: remove the entry and save it again"
+            .to_owned(),
+        Trouble::Several(items) => format!("the keyring: {items} items are the same one"),
         Trouble::Other(why) => format!("the keyring: {why}"),
     }
 }

@@ -670,12 +670,7 @@ impl flottille_link::Keyring for SessionKeyring {
         attributes: &[(&str, &str)],
     ) -> std::result::Result<Option<zeroize::Zeroizing<Vec<u8>>>, flottille_link::KeyringError>
     {
-        self.with(async |keyring| match keyring.read(attributes).await {
-            // Two clients kept one at the same moment: which is the member's cannot be told.
-            Ok(Some(found)) if found.of > 1 => Err(flottille_link::KeyringError::Several(found.of)),
-            Ok(found) => Ok(found.map(|found| found.secret)),
-            Err(why) => Err(failed(why)),
-        })
+        self.with(async |keyring| keyring.read_alone(attributes).await.map_err(failed))
     }
 
     fn store(
@@ -702,5 +697,37 @@ impl flottille_link::Keyring for SessionKeyring {
 /// A failure of a keyring that is there, said: the device key is not made in a file instead, a
 /// second identity for a passing failure would be worse than a refusal.
 fn failed(why: Trouble) -> flottille_link::KeyringError {
-    flottille_link::KeyringError::Failed(crate::vault::said(why))
+    match why {
+        // Two clients kept one at the same moment: which is the member's cannot be told.
+        Trouble::Several(items) => flottille_link::KeyringError::Several(items),
+        Trouble::Withheld => flottille_link::KeyringError::Failed(WITHHELD.to_owned()),
+        why => flottille_link::KeyringError::Failed(crate::vault::said(why)),
+    }
+}
+
+/// What a device key that another build of Flottille's saved says: it is no entry of the vault, and
+/// this device is known by it.
+const WITHHELD: &str = "the Keychain keeps this device's key from this build of Flottille, since \
+                        another one saved it: in Keychain Access, open the item Flottille: device, \
+                        and allow this program under Access Control; or delete that item, and pair \
+                        this device again (flottille remote pair)";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_key_kept_from_this_build_says_what_to_do_with_it_and_not_with_a_vault_entry() {
+        let flottille_link::KeyringError::Failed(said) = failed(Trouble::Withheld) else {
+            panic!("a failure that is said");
+        };
+        assert!(said.contains("remote pair"), "{said}");
+        assert!(!said.contains("remove the entry"), "{said}");
+        assert_ne!(said, crate::vault::said(Trouble::Withheld));
+        // Two keys are said as two, whatever else is wrong with them.
+        assert!(matches!(
+            failed(Trouble::Several(2)),
+            flottille_link::KeyringError::Several(2)
+        ));
+    }
 }

@@ -22,13 +22,8 @@ pub enum Secret<'a> {
     Bytes(&'a [u8]),
 }
 
-/// What was found under attributes.
-pub struct Found {
-    /// The first item's.
-    pub secret: zeroize::Zeroizing<Vec<u8>>,
-    /// How many items have them.
-    pub of: usize,
-}
+/// A secret read, wiped when it is dropped.
+pub type Read = zeroize::Zeroizing<Vec<u8>>;
 
 /// Why the keyring did nothing. It names what failed, never a secret.
 #[derive(Debug)]
@@ -37,5 +32,12 @@ pub enum Trouble {
     Absent,
     /// It is locked, or the user dismissed its prompt.
     Locked,
+    /// It is unlocked, and keeps the item from this program: another build of Flottille's saved it
+    /// (the Keychain).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Withheld,
+    /// So many items have the attributes that only one may have.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Several(usize),
     Other(String),
 }

@@ -1,6 +1,6 @@
 //! The Secret Service of the session (`oo7`), over D-Bus.
 
-use super::{Attributes, Found, Secret, Trouble};
+use super::{Attributes, Read, Secret, Trouble};
 
 /// What a machine with no keyring says: the vault keeps no secret anywhere else.
 pub const NONE: &str = "this machine has no keyring: no Secret Service runs in its session (a \
@@ -32,8 +32,22 @@ impl Open {
 
     /// The secret under `attributes`, or [`Trouble::Locked`] at once: a locked item is never read,
     /// which would ask the user to unlock it and wait.
-    pub async fn read(&self, attributes: &Attributes<'_>) -> Result<Option<Found>, Trouble> {
+    pub async fn read(&self, attributes: &Attributes<'_>) -> Result<Option<Read>, Trouble> {
         let items = self.0.search_items(&attributes).await.map_err(trouble)?;
+        Self::first_of(&items).await
+    }
+
+    /// [`Open::read`] of what one item alone may have: [`Trouble::Several`] when more do, before any is
+    /// looked at.
+    pub async fn read_alone(&self, attributes: &Attributes<'_>) -> Result<Option<Read>, Trouble> {
+        let items = self.0.search_items(&attributes).await.map_err(trouble)?;
+        match items.len() {
+            0 | 1 => Self::first_of(&items).await,
+            several => Err(Trouble::Several(several)),
+        }
+    }
+
+    async fn first_of(items: &[oo7::Item]) -> Result<Option<Read>, Trouble> {
         let Some(item) = items.first() else {
             return Ok(None);
         };
@@ -41,10 +55,7 @@ impl Open {
             return Err(Trouble::Locked);
         }
         let secret = item.secret().await.map_err(trouble)?;
-        Ok(Some(Found {
-            secret: zeroize::Zeroizing::new(secret.as_bytes().to_vec()),
-            of: items.len(),
-        }))
+        Ok(Some(Read::new(secret.as_bytes().to_vec())))
     }
 
     pub async fn delete(&self, attributes: &Attributes<'_>) -> Result<(), Trouble> {
