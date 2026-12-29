@@ -26,8 +26,8 @@ that some agents give is kept in the store as it is, and is not shown here.
 ## One task: a workspace
 
 - A **task** is a workspace, named by its project and its name. Its cost is the sum of every turn
-  recorded in that workspace, whatever agent took it: the root of a session, its children, the
-  sessions it led.
+  recorded in that workspace, whatever agent took it: the root of a session, its helpers, the
+  its child sessions.
 - It **succeeded** when one of its pull requests was merged, as the forge reads them
   ([`forges.md`](forges.md), [`items.md`](items.md)): a pull request of the project whose head
   branch is the workspace's branch, in the state `merged`.
@@ -46,11 +46,11 @@ Each turn records what it was for, from what launched its agent: set by the laun
 from a title, and the same for the agents an agent launched. One closed list, its words the same in
 the store, `usage.stats`, `flottille usage` and the window:
 
-- `session`: the user's session and the agents it launched, the sessions it led included (each is
+- `session`: the user's session and the agents it launched, its child sessions included (each is
   a session of its own);
-- `review`: an agent of a review, its pilot or one of its passes, the agents Review launched
+- `review`: an agent of a review, its reviewer or one of its passes, the agents Review launched
   (`extensions.md`, "Review"). The pass's title says the review's dimension (`Review: bugs`,
-  `Review: security`), and each row keeps the review's pilot, which one review's agents share;
+  `Review: security`), and each row keeps the review's reviewer, which one review's agents share;
 - `judge`: the Auto judge's turn, judging a call of a session's agent (`design.md` §7);
 - `compaction`: Flottille's compactor summarising an agent (`design.md` §5.8);
 - `routine`: a routine's run; nothing launches one yet, the word is kept for it;
@@ -59,12 +59,12 @@ the store, `usage.stats`, `flottille usage` and the window:
 
 **`role` is not `purpose`.** The role is the kind of agent (`lead`, `worker`, the role a launch
 named), what it is told to be; the purpose is the work it was launched for. A review's passes and
-a session's child are both `worker`s; only the purpose tells the review apart.
+a session's helper are both `worker`s; only the purpose tells the review apart.
 
 The judge and the compactor are a model asked one question, not an agent of the tree: their turn
 is counted in the session of the agent they judged or summarised, in its place, under their own
 name (`judge`, `compactor`), and is none of the session's agents' turns (a ticket's time spent
-leaves it out). When the agent is one of a review's, the turn also keeps the review's pilot: it is
+leaves it out). When the agent is one of a review's, the turn also keeps the review's reviewer: it is
 part of that review's cost. A launch another machine asked for is judged here with no session of
 this machine: its turn has an empty session.
 
@@ -99,7 +99,7 @@ is one whose model is not known.
 
 Beside the cost of a task, the statistics give the cost of one review on average: the weighted
 tokens of a review's turns, its agents' and the judgements and compactions done for them, over the
-number of reviews they were (a review is its pilot), how many agents a review ran on average (its
+number of reviews they were (a review is its reviewer), how many agents a review ran on average (its
 own, the judge and the compactor not counted), the efforts they ran at, and its share of the cost
 per merged task, so that "a review costs X % of a task" is read directly. A review's turns are in
 its task's cost already: the share says how much of it. The share is a ratio of two averages, the
@@ -234,7 +234,7 @@ those whose answer the agent never reported, are counted under **No reason recor
 - **Days are the machine's own**: a turn's day is the day it started, in the machine's time zone.
 - **Each part of a split has its own tasks**: a task with turns in two parts is counted in both,
   with the cost it spent in each.
-- **A purpose is read from the launch records** when the turn ends: Review's record of its pilot
+- **A purpose is read from the launch records** when the turn ends: Review's record of its reviewer
   and passes, walking up from the agent to its root. Nothing launches a routine yet, so no turn is `routine` today.
 - **A turn recorded as `spec`**, by a release that had the specs (#2624), is counted as a `session`.
 - **The walk stops at a parent on another machine**: an agent launched here by an agent of another

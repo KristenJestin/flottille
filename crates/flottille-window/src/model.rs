@@ -5271,7 +5271,7 @@ mod tests {
         let summaries = crate::leads::summaries(snapshot.sessions.iter());
         assert_eq!(
             flottille_core::leads::words(&summaries["r1"]),
-            "leads 1 · 1 red check"
+            "1 child session · 1 red check"
         );
     }
 }

@@ -301,7 +301,11 @@ fn an_unfollowed_session_wakes_nobody() {
     let (answer, session) = launch(&user, &mcp, "Login", "Fix the login.", "handed");
 
     assert!(!answer.error, "{}", answer.text);
-    assert!(answer.text.contains("handed over"), "{}", answer.text);
+    assert!(
+        answer.text.contains("It is the user's, not your child"),
+        "{}",
+        answer.text
+    );
     let (session, _) = session.unwrap();
     eventually("the session's turn", || turns(&user, &session) == 1);
     settle();
@@ -567,7 +571,7 @@ fn the_descriptions_say_where_a_question_goes() {
     let launched = delivered(&user, &session, "launched").remove(0);
     assert!(launched.contains("ask"), "{launched}");
     assert!(
-        launched.contains(&format!("led by agent {lead}")),
+        launched.contains(&format!("reports to agent {lead}")),
         "{launched}"
     );
     assert!(launched.contains("follow-up"), "{launched}");
@@ -1395,7 +1399,7 @@ fn a_request_a_led_session_s_child_forwards_is_said_to_its_lead() {
     user.call("agent.send", json!({"agent": session, "message": "Go on."}))
         .unwrap();
 
-    eventually("a wake says the child's request", || {
+    eventually("a wake says the helper's request", || {
         !wakes_saying().is_empty()
     });
     let woken = wakes_saying().remove(0);
@@ -1527,7 +1531,7 @@ fn a_child_s_request_forwarded_during_a_turn_cancelled_for_a_delivery_is_said_in
     user.call("agent.cancel", json!({"agent": session}))
         .unwrap();
 
-    eventually("a wake says the child's request", || {
+    eventually("a wake says the helper's request", || {
         !wakes_saying(&user, &lead, number).is_empty()
     });
     let woken = wakes_saying(&user, &lead, number).remove(0);
@@ -1553,7 +1557,7 @@ fn a_child_s_request_forwarded_during_a_turn_its_process_died_in_is_said_in_the_
     user.call("agent.send", json!({"agent": session, "message": "Go on."}))
         .unwrap();
 
-    eventually("a wake says the child's request", || {
+    eventually("a wake says the helper's request", || {
         !wakes_saying(&user, &lead, number).is_empty()
     });
     let woken = wakes_saying(&user, &lead, number).remove(0);
@@ -1634,7 +1638,7 @@ fn a_child_s_call_held_before_the_previous_turn_end_and_forwarded_after_it_is_sa
     user.call("agent.send", json!({"agent": session, "message": "Go on."}))
         .unwrap();
 
-    eventually("a wake says the child's request", || {
+    eventually("a wake says the helper's request", || {
         !wakes_saying(&user, &lead, number).is_empty()
     });
 }
@@ -1683,7 +1687,7 @@ fn a_vault_entry_a_led_session_s_child_asks_is_said_to_its_lead_and_its_answer_t
     user.call("agent.send", json!({"agent": session, "message": "Go on."}))
         .unwrap();
 
-    eventually("a wake says the child's ask", || {
+    eventually("a wake says the helper's ask", || {
         !wakes_saying(&user, &lead, number).is_empty()
     });
     let woken = wakes_saying(&user, &lead, number).remove(0);
@@ -1709,7 +1713,7 @@ fn a_vault_entry_a_led_session_s_child_asks_is_said_to_its_lead_and_its_answer_t
     let told = delivered(&user, &lead, ANSWERED);
     assert_eq!(told.len(), 1, "{told:?}");
     for word in [
-        &format!("vault request #{number} of its child \"Reader\""),
+        &format!("vault request #{number} of its helper \"Reader\""),
         "staging-login",
         "dismissed it",
     ] {
@@ -1821,7 +1825,7 @@ fn an_ask_a_child_made_and_its_session_joined_later_is_said_once() {
     let (lead, session, _, number) = asked_by_a_child(&user, false);
     user.call("agent.send", json!({"agent": session, "message": "Go on."}))
         .unwrap();
-    eventually("a wake says the child's ask", || {
+    eventually("a wake says the helper's ask", || {
         !wakes_saying(&user, &lead, number).is_empty()
     });
     let before = wakes(&user, &lead).len();

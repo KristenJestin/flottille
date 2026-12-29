@@ -1134,7 +1134,7 @@ pub fn forget_stand_ins(daemon: &Daemon) {
 
 /// What a bot's launch of a `handed` session is refused with, whatever its role or reason says
 /// (#2121): a session handed over reports and asks to no one the bot hears.
-const NO_HANDED: &str = "refused: a bot leads every session it launches; the user starts a \
+const NO_HANDED: &str = "refused: every session a bot launches is its child; the user starts a \
     session of their own from the window";
 
 /// The refusal of a call outside the scope.

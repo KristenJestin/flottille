@@ -839,7 +839,7 @@ fn agent_detach_takes_a_session_from_its_pilot_and_refuses_a_second_time() {
     );
     assert!(detached["agent"]["launched_by"].is_null(), "{detached}");
     let again = failure_of(user.run(&["agent", "detach", &session]));
-    assert!(again.contains("already detached"), "{again}");
+    assert!(again.contains("already the user's alone"), "{again}");
     let root = failure_of(user.run(&["agent", "detach", &lead]));
     assert!(root.contains("no agent started it"), "{root}");
 }

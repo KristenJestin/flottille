@@ -420,7 +420,7 @@ fn a_child_on_another_machine_shows_its_browser_in_its_root_s_rail(cx: &mut Test
     });
     let shown = page(&shell, cx).unwrap();
     // Its rail lists the child's browser, read where it runs.
-    until(&shell, cx, "the rail has the child's card", |cx| {
+    until(&shell, cx, "the rail has the helper's card", |cx| {
         cards(&shown, cx)
             .iter()
             .any(|card| card.via.is_some() && card.title == "Delivery · Invented shop")
@@ -451,7 +451,7 @@ fn a_session_on_another_machine_shows_the_same_live_view(cx: &mut TestAppContext
         page(&shell, cx).is_some_and(|page| page.read_with(cx, |page, _| page.id() == id))
     });
     let shown = page(&shell, cx).unwrap();
-    until(&shell, cx, "the rail has the child's card", |cx| {
+    until(&shell, cx, "the rail has the helper's card", |cx| {
         cards(&shown, cx).iter().any(|card| card.via.is_some())
     });
     let card = cards(&shown, cx).into_iter().next().unwrap();
@@ -614,7 +614,7 @@ fn a_remote_child_s_ghost_keeps_its_line_not_its_conversation() {
     let session = child_id(&server);
     open_page(&child);
     second_browser(&child);
-    eventually("the root counts the child's browsers", || {
+    eventually("the root counts the helper's browsers", || {
         browsers_of(&pc, &id) == 2
     });
     // Its conversation moved (its brief, its calls): none of it crossed.
@@ -640,7 +640,7 @@ fn an_ended_child_leaves_its_root_s_count_when_the_machines_meet_again() {
     let child = child_on_server(&server, &mcp);
     let session = child_id(&server);
     open_page(&child);
-    eventually("the root counts the child's browser", || {
+    eventually("the root counts the helper's browser", || {
         browsers_of(&pc, &id) == 1
     });
     // The child ends while the root's machine is off.
@@ -669,7 +669,7 @@ fn a_live_child_s_count_catches_up_when_its_machine_is_back() {
     let child = child_on_server(&server, &mcp);
     let session = child_id(&server);
     open_page(&child);
-    eventually("the root counts the child's browser", || {
+    eventually("the root counts the helper's browser", || {
         browsers_of(&pc, &id) == 1
     });
     // The child's machine stops and starts again: the child lives on, as its browsers say there.
@@ -703,7 +703,9 @@ fn a_live_child_s_browsers_catch_up_when_its_root_s_machine_is_back() {
     let (id, mcp) = root(&pc);
     let child = child_on_server(&server, &mcp);
     let session = child_id(&server);
-    eventually("pc keeps the child's line", || ghost(&pc, &session).is_ok());
+    eventually("pc keeps the helper's line", || {
+        ghost(&pc, &session).is_ok()
+    });
     // The root's machine is off while the child opens its browser.
     off(&pc);
     server.wait_for("pc", "offline");

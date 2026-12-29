@@ -1321,7 +1321,7 @@ pub fn says(
     }
     if writes("services", args) && !root {
         return Err(Outcome::Refused(
-            "refused: a child reads the services of the machine and starts them; the agent the \
+            "refused: a helper reads the services of the machine and starts them; the agent the \
              user talks to changes them: ask your parent (ask)"
                 .into(),
         ));

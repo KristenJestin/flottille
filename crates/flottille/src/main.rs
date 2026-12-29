@@ -425,7 +425,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Serve the pilot MCP door on standard input and output, for an agent outside Flottille
+    /// Serve an MCP server on standard input and output, for an agent outside Flottille
     Mcp,
     /// Speak ACP on standard input and output in front of an agent CLI: what the daemon starts
     /// for each agent
@@ -632,7 +632,7 @@ enum DeveloperAction {
     Off,
     /// The findings agents filed about Flottille itself, with their occurrences
     Reports {
-        /// The findings as JSON: the export the lead agent reads
+        /// The findings as JSON: the export an agent reads
         #[arg(long)]
         json: bool,
         /// Write them to a file of the state folder, and say where

@@ -270,10 +270,10 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let was = task.clone();
     match asked.action {
         Action::Attach if sessions.is_empty() => {
-            return Outcome::Invalid("refused: attach takes the sessions to attach".into());
+            return Outcome::Invalid("refused: attach takes the sessions to add".into());
         }
         Action::Detach if sessions.is_empty() => {
-            return Outcome::Invalid("refused: detach takes the sessions to detach".into());
+            return Outcome::Invalid("refused: detach takes the sessions to take off".into());
         }
         Action::Reopen if task.state.is_open() => {
             return Outcome::Refused(format!(
@@ -375,7 +375,7 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     if asked.action == Action::Detach {
         if let Some(stray) = sessions.iter().find(|id| !task.sessions.contains(id)) {
             return Outcome::Refused(format!(
-                "refused: session {stray} is not attached to task {}: its sessions are {}",
+                "refused: session {stray} is not on task {}: its sessions are {}",
                 task.id,
                 match task.sessions.is_empty() {
                     true => "none".to_owned(),
@@ -458,8 +458,8 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             stands(&task)
         ),
         Action::Attach => format!(
-            "Task {} \"{}\" has {} session(s) attached: {}. One you did not launch works for \
-             you until you detach it or the task ends.{}",
+            "Task {} \"{}\" has {} session(s): {}. One you did not launch works for you until \
+             detach takes it off or the task ends.{}",
             task.id,
             task.title,
             task.sessions.len(),
@@ -467,8 +467,8 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             open
         ),
         Action::Detach => format!(
-            "Task {} \"{}\" has {} session(s) attached{}. One you did not launch that no other \
-             open task of yours holds is back with whoever had it before.",
+            "Task {} \"{}\" has {} session(s){}. One you did not launch that no other open task \
+             of yours holds is back with whoever had it before.",
             task.id,
             task.title,
             task.sessions.len(),

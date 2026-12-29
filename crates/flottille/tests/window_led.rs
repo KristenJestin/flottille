@@ -186,7 +186,7 @@ fn the_window_offers_detach_and_moves_the_session_under_its_workspace(cx: &mut T
     // Its page says who leads it, and that the user's messages go straight to it.
     common::open_here(&shell, &led, cx);
     until(&shell, cx, "the page says who leads it", |cx| {
-        label(cx, "session-led-by".into()).as_deref() == Some("led by begin the docs session")
+        label(cx, "session-led-by".into()).as_deref() == Some("reports to begin the docs session")
     });
     let note = label(cx, "session-led-note".into()).expect("the note");
     assert!(note.contains("straight to this session"), "{note}");
@@ -209,10 +209,9 @@ fn the_window_offers_detach_and_moves_the_session_under_its_workspace(cx: &mut T
     assert!(rows.contains(&led) && rows.contains(&lead), "{rows:?}");
     until(&shell, cx, "a toast says it was detached", |cx| {
         shell.read_with(cx, |s, cx| {
-            s.toasts()
-                .read(cx)
-                .toasts()
-                .any(|toast| toast.title() == "Detached from begin the docs session")
+            s.toasts().read(cx).toasts().any(|toast| {
+                toast.title() == "Yours alone now, no longer tied to begin the docs session"
+            })
         })
     });
     assert_eq!(
@@ -222,7 +221,7 @@ fn the_window_offers_detach_and_moves_the_session_under_its_workspace(cx: &mut T
             .toasts()
             .map(|toast| toast.title().to_owned())
             .collect::<Vec<_>>()),
-        ["Detached from begin the docs session"]
+        ["Yours alone now, no longer tied to begin the docs session"]
     );
     // The line that said who led it folds away, the note with it.
     settle(cx);
@@ -281,7 +280,7 @@ fn a_pilot_that_waits_for_its_led_session_sums_it_up_on_its_row(cx: &mut TestApp
     let (shell, cx) = window(&user, cx);
     // Its summary takes the place of what it waits for (#1452), which its tooltip still says.
     until(&shell, cx, "the pilot sums up what it leads", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
+        label(cx, session_summary_id(&lead)).as_deref() == Some("1 child session")
     });
     settle(cx);
     assert_eq!(label(cx, session_waits_id(&lead)), None);
@@ -483,7 +482,7 @@ fn a_long_summary_stays_inside_its_row_at_one_line_high(cx: &mut TestAppContext)
         .unwrap();
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's summary", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
+        label(cx, session_summary_id(&lead)).as_deref() == Some("1 child session")
     });
     settle(cx);
 
@@ -574,11 +573,11 @@ fn a_led_session_s_question_card_says_it_asks_its_pilot(cx: &mut TestAppContext)
     let at = seen.get().unwrap();
     assert_eq!(
         label(cx, format!("row-{at}-asked-title").into()).as_deref(),
-        Some("Write the docs asks its lead begin the docs session")
+        Some("Write the docs asks its parent begin the docs session")
     );
     assert_eq!(
         label(cx, format!("row-{at}-asked-note").into()).as_deref(),
-        Some("Its lead answers at the end of its turn; you can answer here too.")
+        Some("Its parent answers at the end of its turn; you can answer here too.")
     );
     // A card of the user's own would say it asks them, with a field.
     assert!(row_of(&page, |block| matches!(block, Block::Question { .. }), cx).is_none());

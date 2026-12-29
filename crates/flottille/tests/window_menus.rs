@@ -324,7 +324,7 @@ fn detach_in_the_sidebar_menu_of_a_handed_session_is_one_line_whatever_its_launc
     assert!(row.size.height < px(56.), "{row:?} is two lines at most");
     assert_eq!(
         said(cx, &format!("{detach}-label")).as_deref(),
-        Some("Detach from its lead")
+        Some("Keep it for me")
     );
     // The launcher's title is the fainter second line, one line high.
     let title = said(cx, &format!("{detach}-detail")).expect("the launcher's title");

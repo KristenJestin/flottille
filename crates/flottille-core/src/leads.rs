@@ -1,6 +1,6 @@
 //! What a pilot says of the sessions it leads (`docs/design.md` §10, "A pilot sums up"): one
-//! summary, the same words in every client, `leads 4 · 1 needs you · 1 red check · 1 blocked by
-//! Maya`, computed from the lines of its tree.
+//! summary, the same words in every client, `4 child sessions · 1 needs you · 1 red check ·
+//! 1 blocked by Maya`, computed from the lines of its tree.
 
 /// A session the pilot leads, as the summary counts it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -33,6 +33,14 @@ pub struct Part {
     pub words: String,
 }
 
+/// How many sessions a pilot leads, in words: `3 child sessions`.
+pub fn child_sessions(count: usize) -> String {
+    match count {
+        1 => "1 child session".to_owned(),
+        n => format!("{n} child sessions"),
+    }
+}
+
 /// The summary of a pilot that leads `led` (its live led sessions) and has `held` launches of
 /// its own held for the user's approval, which need the user too. `None` while it leads nothing:
 /// a part with a zero is never said, and neither is a summary of nothing.
@@ -41,7 +49,7 @@ pub fn summary(led: &[Led], held: usize) -> Option<Vec<Part>> {
         return None;
     }
     let part = |kind, words: String| Part { kind, words };
-    let mut parts = vec![part(Kind::Leads, format!("leads {}", led.len()))];
+    let mut parts = vec![part(Kind::Leads, child_sessions(led.len()))];
     let needs = led.iter().filter(|l| l.needs_you).count() + held;
     if needs > 0 {
         let verb = if needs == 1 { "needs" } else { "need" };
@@ -79,7 +87,7 @@ pub fn run_ended_red(result: &str) -> bool {
     )
 }
 
-/// The summary in words, its parts joined: `leads 4 · 1 needs you`.
+/// The summary in words, its parts joined: `4 child sessions · 1 needs you`.
 pub fn words(parts: &[Part]) -> String {
     parts
         .iter()
@@ -120,7 +128,7 @@ mod tests {
         };
         assert_eq!(
             said(std::slice::from_ref(&quiet), 0).as_deref(),
-            Some("leads 1")
+            Some("1 child session")
         );
         assert_eq!(
             said(
@@ -128,7 +136,7 @@ mod tests {
                 0
             )
             .as_deref(),
-            Some("leads 4 · 1 needs you · 1 red check · 1 blocked by Maya")
+            Some("4 child sessions · 1 needs you · 1 red check · 1 blocked by Maya")
         );
         let noor = Led {
             blocked_by: vec!["Noor".into(), "Maya".into()],
@@ -136,7 +144,7 @@ mod tests {
         };
         assert_eq!(
             said(&[needs.clone(), needs, red.clone(), red, maya, noor], 0).as_deref(),
-            Some("leads 6 · 2 need you · 2 red checks · 2 blocked by Maya, Noor")
+            Some("6 child sessions · 2 need you · 2 red checks · 2 blocked by Maya, Noor")
         );
         let parts = summary(&[quiet, Led::default()], 0).unwrap();
         assert_eq!(parts.len(), 1, "a part with a zero is not said: {parts:?}");
@@ -146,14 +154,20 @@ mod tests {
     #[test]
     fn a_held_launch_of_the_pilot_counts_as_needing_the_user() {
         let led = [Led::default()];
-        assert_eq!(said(&led, 1).as_deref(), Some("leads 1 · 1 needs you"));
+        assert_eq!(
+            said(&led, 1).as_deref(),
+            Some("1 child session · 1 needs you")
+        );
         let parts = summary(&led, 1).unwrap();
         assert_eq!(parts[1].kind, Kind::NeedsYou);
         let asking = [Led {
             needs_you: true,
             ..Led::default()
         }];
-        assert_eq!(said(&asking, 2).as_deref(), Some("leads 1 · 3 need you"));
+        assert_eq!(
+            said(&asking, 2).as_deref(),
+            Some("1 child session · 3 need you")
+        );
     }
 
     #[test]
@@ -164,7 +178,7 @@ mod tests {
         };
         assert_eq!(
             said(std::slice::from_ref(&run), 0).as_deref(),
-            Some("leads 1 · 1 red check")
+            Some("1 child session · 1 red check")
         );
         // A session whose pull request and followed run both ended red is one red session.
         let both = Led {
@@ -174,7 +188,7 @@ mod tests {
         };
         assert_eq!(
             said(&[run, both, Led::default()], 0).as_deref(),
-            Some("leads 3 · 2 red checks")
+            Some("3 child sessions · 2 red checks")
         );
     }
 

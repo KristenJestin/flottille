@@ -501,7 +501,7 @@ fn at_the_children_cap_its_child_is_refused_with_the_caps_sentence() {
     assert!(
         refused
             .text
-            .contains("1 children already run in project app, its cap"),
+            .contains("1 helpers already run in project app, its cap"),
         "{}",
         refused.text
     );

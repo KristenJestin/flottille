@@ -869,8 +869,8 @@ impl Remote {
             MachineMessage::Pilots,
             Some((
                 name.to_owned(),
-                "the pilots of this machine's led sessions: its sessions go on, those led from \
-                 another machine as roots",
+                "the parents of this machine's child sessions: its sessions go on, those with a \
+                 parent on another machine as roots",
             )),
         ));
         tokio::spawn(offer(
@@ -2830,9 +2830,11 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                     taking.took_pilots(&key, generation, list)
                 })
                 .await
-                .unwrap_or_else(|_| Err("the pilots could not be taken".to_owned()));
+                .unwrap_or_else(|_| {
+                    Err("the parents of its sessions could not be taken".to_owned())
+                });
                 if let Err(why) = &answer {
-                    eprintln!("flottille daemon: the pilots {name} lists were not kept: {why}");
+                    eprintln!("flottille daemon: the parents {name} lists were not kept: {why}");
                 }
                 received.answer(answer);
             }
@@ -3201,7 +3203,7 @@ impl Remote {
             .ok_or_else(|| "this machine is no member's".to_owned())?;
         if member.role != Role::Runner {
             return Err(format!(
-                "{} is a {}: only a runner lists pilots",
+                "{} is a {}: only a runner lists parents",
                 member.name,
                 member.role.word()
             ));

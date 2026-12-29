@@ -488,7 +488,7 @@ pub fn asked(tool: &str, call: &Value) -> String {
             _ => format!("web {}", one_line(call)),
         },
         ("agent_launch", _, _) if field("new_workspace").is_some() => format!(
-            "Launch a child in a new workspace {}",
+            "Launch a helper in a new workspace {}",
             field("new_workspace").unwrap_or_default()
         ),
         // Never its brief: its workspace's secrets may not be known yet.

@@ -441,7 +441,7 @@ fn a_users_session_attached_to_a_bot_s_task_says_in_one_line_that_the_bot_leads_
     );
     assert!(!attached.error, "{}", attached.text);
 
-    let line = "Ada leads this session now, for its task \"Fix the login\": its reports and \
+    let line = "This session is the child of Ada now, for its task \"Fix the login\": its reports and \
         questions go to Ada.";
     until(&shell, cx, "the line saying the bot leads it", |cx| {
         cx.update(|window, _| window.try_find_by_label(line).is_some())
@@ -456,7 +456,9 @@ fn a_users_session_attached_to_a_bot_s_task_says_in_one_line_that_the_bot_leads_
     until(&shell, cx, "the line saying it is back", |cx| {
         cx.update(|window, _| {
             window
-                .try_find_by_label("Ada no longer leads this session: it is the user's again.")
+                .try_find_by_label(
+                    "This session is no longer the child of Ada: it is the user's again.",
+                )
                 .is_some()
         })
     });

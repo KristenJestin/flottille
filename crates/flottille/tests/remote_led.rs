@@ -179,7 +179,7 @@ fn a_led_session_s_report_reaches_its_pilot_on_another_machine_with_its_text() {
     // A prompt is read as the JSON it was sent in.
     let said = Value::from(format!("Its report:\n\n{report}")).to_string();
     assert!(woken.contains(said.trim_matches('"')), "{woken}");
-    tool_answer(&server, "Your report went to your pilot");
+    tool_answer(&server, "Your report went to your parent");
 }
 
 #[test]
@@ -297,7 +297,7 @@ fn a_led_session_from_another_machine_is_told_where_its_questions_go() {
     let first = prompt_with(&server, "Finish the export.");
     assert!(first.contains("Where a question goes:"), "{first}");
     assert!(
-        first.contains(&format!("this session is led by agent {root} of pc")),
+        first.contains(&format!("the parent of this session is agent {root} of pc")),
         "{first}"
     );
 }
@@ -345,7 +345,7 @@ fn the_answer_of_a_led_launch_on_another_machine_says_it_wakes_its_pilot() {
 
     let (_session, _root, text, _mcp) = led_on_server(&pc, &server, "Finish the export.", "auto");
 
-    assert!(text.contains("Started a session led by you"), "{text}");
+    assert!(text.contains("Started a session as your child"), "{text}");
     assert!(text.contains("[flottille:session-turn-ended]"), "{text}");
     assert!(text.contains("session_send"), "{text}");
     assert!(text.contains("forge unsubscribe"), "{text}");
@@ -373,8 +373,8 @@ fn a_held_launch_on_another_machine_says_what_follows_once_allowed() {
     assert!(led.contains("Waiting for the user's approval"), "{led}");
     assert!(
         led.contains(
-            "Once the user allows it there, it runs as a session led by you: each end of its \
-             turns wakes you as a local led session's does, and session_send reaches it."
+            "Once the user allows it there, it runs as your child session: each end of its turns \
+             wakes you as a local one's does, and session_send reaches it."
         ),
         "{led}"
     );
@@ -382,8 +382,8 @@ fn a_held_launch_on_another_machine_says_what_follows_once_allowed() {
     let child = done(&child);
     assert!(
         child.contains(
-            "Once the user allows it there, it runs as your child: its report, questions and \
-             failure come to you as a local child's do, and agent_send reaches it."
+            "Once the user allows it there, it runs as your helper: its report, questions and \
+             failure come to you as a local helper's do, and agent_send reaches it."
         ),
         "{child}"
     );
@@ -406,7 +406,7 @@ fn the_pilot_reaches_its_led_session_on_another_machine_without_a_leave() {
     // As here, a session it leads is no child: agent_status reads its children only.
     let status = mcp.call("agent_status", json!({"agent_id": session}));
     assert!(
-        refused(&status).contains("not one of your children"),
+        refused(&status).contains("not one of your helpers"),
         "{}",
         status.text
     );
@@ -491,7 +491,7 @@ fn a_led_session_on_another_machine_ends_with_its_pilot() {
     });
     assert_eq!(
         server.agent(&session)["state_reason"],
-        "its pilot ended",
+        "its parent ended",
         "{:#}",
         server.agent(&session)
     );
@@ -520,7 +520,7 @@ fn detaching_a_led_session_from_another_machine_tells_its_pilot() {
         pilot.as_str(),
         "{detached:#}"
     );
-    let told = prompt_with(&pc, "the user detached the session");
+    let told = prompt_with(&pc, "the user took the session");
     assert!(told.contains("[flottille:detached]"), "{told}");
     assert!(told.contains(&session), "{told}");
     eventually("the pilot's following ended", || {
@@ -532,7 +532,7 @@ fn detaching_a_led_session_from_another_machine_tells_its_pilot() {
             .iter()
             .all(|launch| launch["agent"] != session.as_str())
     });
-    let session_told = prompt_with(&server, "detached this session");
+    let session_told = prompt_with(&server, "took this session");
     assert!(session_told.contains("the user's alone"), "{session_told}");
 }
 
@@ -557,7 +557,7 @@ fn detaching_a_handed_session_from_another_machine_stores_nothing_for_its_stand_
 
     // Its session is told it is the user's alone; the stand-in of its starter, which nobody reads
     // on this machine, is told nothing.
-    prompt_with(&server, "detached this session");
+    prompt_with(&server, "took this session");
     let stand_in = format!("{root}@{}", hex_of(&pc));
     let stored = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
         .unwrap()
@@ -714,7 +714,10 @@ fn a_following_of_a_handed_session_is_refused() {
     );
 
     let refused = answers[0].clone().unwrap_err();
-    assert!(refused.contains("handed to the user"), "{refused}");
+    assert!(
+        refused.contains("the session is the user's own"),
+        "{refused}"
+    );
     assert!(following_there(&server, &session).is_null());
 }
 
@@ -967,7 +970,10 @@ fn the_losses_of_a_handed_session_are_not_read_by_the_machine_that_handed_it() {
     );
 
     let refused = answers[0].clone().unwrap_err();
-    assert!(refused.contains("handed to the user"), "{refused}");
+    assert!(
+        refused.contains("the session is the user's own"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -992,7 +998,7 @@ fn a_pilot_ended_while_the_machine_is_off_ends_them_when_it_is_back() {
     });
     assert_eq!(
         server.agent(&session)["state_reason"],
-        "its pilot ended",
+        "its parent ended",
         "{:#}",
         server.agent(&session)
     );
@@ -1118,7 +1124,7 @@ fn pilot_there(machine: &Machine) -> Mcp {
             .find(|opened| {
                 opened["params"]["_meta"]["claudeCode"]["options"]["systemPrompt"]["prompt"][2]
                     .as_str()
-                    .is_some_and(|prompt| prompt.contains("You are the pilot of a review"))
+                    .is_some_and(|prompt| prompt.contains("You are the reviewer"))
             })
     };
     eventually("the pilot's session", || find().is_some());
@@ -1170,7 +1176,7 @@ fn the_findings_of_a_review_there_are_told_to_the_pilot_here() {
     // The findings go to the session reviewed, there.
     prompted(&server, "The review of your change");
     // Its pilot is told here, as of a session it leads on this machine.
-    let told = prompt_with(&pc, "the session you lead");
+    let told = prompt_with(&pc, "your child session");
     assert!(told.contains("[flottille:review]"), "{told}");
     assert!(told.contains(&session), "names it: {told}");
     assert!(told.contains("The export drops the last line."), "{told}");
@@ -1227,7 +1233,7 @@ fn what_a_review_there_without_its_report_found_shows_the_pilot_here_no_secret_o
     let stop = json!({"agent": session});
     server.user.call("review.stop", stop).unwrap();
 
-    let told = prompt_with(&pc, "the session you lead");
+    let told = prompt_with(&pc, "your child session");
     assert!(told.contains("The key is [masked]."), "{told}");
     assert!(!told.contains(SERVER_SECRET), "{told}");
 }
@@ -1778,7 +1784,7 @@ fn a_child_s_request_of_a_session_led_from_another_machine_is_said_and_answered_
     });
     let told = delivered_there(&pc, &root, ANSWERED).remove(0);
     for word in [
-        &format!("vault request #{number} of its child \"Reader\""),
+        &format!("vault request #{number} of its helper \"Reader\""),
         "dismissed it",
     ] {
         assert!(told.contains(word), "{word}: {told}");

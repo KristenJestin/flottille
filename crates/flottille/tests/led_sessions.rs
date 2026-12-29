@@ -125,7 +125,7 @@ fn agent_launch_refuses_a_call_without_kind_naming_each_kind() {
 
     assert!(answer.error, "{}", answer.text);
     assert!(started.is_none());
-    for word in ["refused", "kind", "child", "led", "handed"] {
+    for word in ["refused", "kind", "helper", "session"] {
         assert!(answer.text.contains(word), "{word}: {}", answer.text);
     }
     assert!(agents(&user).iter().all(|a| a["title"] != "worker"));
@@ -146,11 +146,64 @@ fn agent_launch_refuses_root_and_follow_naming_kind() {
 
         assert!(answer.error, "{arguments}: {}", answer.text);
         assert!(started.is_none());
-        for word in ["refused", "no longer", "kind", "child", "led", "handed"] {
+        for word in ["refused", "no longer", "kind", "helper", "session"] {
             assert!(answer.text.contains(word), "{word}: {}", answer.text);
         }
     }
     assert!(agents(&user).iter().all(|a| a["title"] != "Login"));
+}
+
+#[test]
+fn the_kinds_an_agent_is_shown_start_what_those_of_before_did() {
+    let user = User::with_fake_agent();
+    let (lead, mcp) = lead(&user);
+
+    // `child` is a helper, never a child session: an agent of before that says it means it so.
+    for kind in ["helper", "child"] {
+        let (answer, started) = launch(
+            &user,
+            &mcp,
+            json!({"kind": kind, "title": format!("a {kind}"), "brief": "Write the tests."}),
+        );
+        assert!(!answer.error, "{kind}: {}", answer.text);
+        let id = started.unwrap().0;
+        assert_eq!(shown(&user, &id)["parent"], lead.as_str(), "{kind}");
+        assert!(shown(&user, &id)["led_by"].is_null(), "{kind}");
+    }
+    for kind in ["session", "led"] {
+        let (answer, started) = launch(
+            &user,
+            &mcp,
+            json!({"kind": kind, "title": format!("a {kind}"), "brief": "Write the docs."}),
+        );
+        assert!(!answer.error, "{kind}: {}", answer.text);
+        assert!(
+            answer.text.contains("Started a session as your child"),
+            "{kind}: {}",
+            answer.text
+        );
+        let id = started.unwrap().0;
+        assert!(shown(&user, &id)["parent"].is_null(), "{kind}");
+        assert_eq!(shown(&user, &id)["led_by"], lead.as_str(), "{kind}");
+    }
+}
+
+#[test]
+fn an_agent_that_still_says_handed_starts_a_session_of_the_user_s() {
+    let user = User::with_fake_agent();
+    let (_, mcp) = lead(&user);
+
+    let (answer, started) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "handed", "title": "Docs", "brief": "Write the docs."}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(!answer.text.contains("handed"), "{}", answer.text);
+    let id = started.unwrap().0;
+    assert!(shown(&user, &id)["parent"].is_null());
+    assert!(shown(&user, &id)["led_by"].is_null());
 }
 
 #[test]
@@ -441,7 +494,7 @@ fn report_says_where_it_went() {
 
     for (from, whom) in [
         (&mcp, "Your report went to the user"),
-        (&session, "Your report went to your pilot"),
+        (&session, "Your report went to your parent"),
         (&worker, "Your report went to your parent"),
     ] {
         let answered = from.call("report", json!({"text": "Done."}));
@@ -872,14 +925,14 @@ fn agent_status_names_the_sessions_a_pilot_with_no_child_leads() {
     let user = User::with_fake_agent();
     let (_, mcp) = lead(&user);
     let status = || mcp.call("agent_status", json!({})).text;
-    assert_eq!(status(), "You have no children.");
+    assert_eq!(status(), "You have no helpers.");
     let (login, _) = led_titled(&user, &mcp, "Login");
     let (export, _) = led_titled(&user, &mcp, "Export");
 
     let said = status();
 
     assert!(
-        said.starts_with("You have no children.\n\nYou lead"),
+        said.starts_with("You have no helpers.\n\nYour child sessions"),
         "{said}"
     );
     for (title, id) in [("Login", &login), ("Export", &export)] {
@@ -907,7 +960,7 @@ fn agent_status_names_the_led_sessions_after_the_children() {
 
     let said = mcp.call("agent_status", json!({})).text;
 
-    let (children, led) = said.split_once("\n\nYou lead").expect(&said);
+    let (children, led) = said.split_once("\n\nYour child sessions").expect(&said);
     assert!(
         children.contains(&worker) && !children.contains(&login),
         "{said}"
@@ -1145,7 +1198,7 @@ fn the_user_detaches_a_led_session_from_its_pilot() {
     // No undo, nor a second time.
     let again = user.call("agent.detach", json!({"agent": session}));
     let refused = again.unwrap_err().1;
-    assert!(refused.contains("already detached"), "{refused}");
+    assert!(refused.contains("already the user's alone"), "{refused}");
 }
 
 #[test]
@@ -1165,7 +1218,7 @@ fn detaching_ends_the_pilot_s_subscription_and_tells_it_once() {
     });
     let told = delivered(&user, &lead, "detached").remove(0);
     assert!(
-        told.contains("the user detached the session \"Login\""),
+        told.contains("the user took the session \"Login\""),
         "{told}"
     );
     settle();

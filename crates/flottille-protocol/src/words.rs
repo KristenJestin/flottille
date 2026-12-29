@@ -24,7 +24,7 @@ pub const LEAVE_SAYS: &str = "Flottille always asks you this, in every mode: all
 /// it asks lasts the session, in every mode.
 pub const EXCEPTION_SAYS: &str = "Flottille always asks you this, in every mode: allowing it \
                                   lifts this rule for this session until it ends or you withdraw \
-                                  it. Other sessions and its sub-agents still ask.";
+                                  it. Other sessions and its helpers still ask.";
 
 /// What the card of a workspace's removal says before each thing it holds that is saved nowhere
 /// else: what would be lost, and the commits that stay on their branch alone.

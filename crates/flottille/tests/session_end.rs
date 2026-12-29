@@ -246,7 +246,7 @@ fn ending_itself_a_child_or_no_session_is_refused_before_asking() {
         ),
         (
             child.clone(),
-            format!("refused: {child} is a child of another session: it is stopped by its parent"),
+            format!("refused: {child} is a helper of another session: it is stopped by its parent"),
         ),
         (
             "000000000000".to_owned(),
@@ -437,7 +437,7 @@ fn an_agent_stopping_a_handed_session_is_held_for_the_user_every_time() {
         assert!(
             says.contains(&format!(
                 "End the session \\\"Login\\\" (agent {session}), in main, started by this agent \
-                 and handed to you: yours"
+                 for you: yours"
             )),
             "{mode}: {says}"
         );
@@ -478,7 +478,11 @@ fn a_session_handed_while_the_judge_decides_is_not_ended() {
     });
 
     assert!(stopped.error, "{}", stopped.text);
-    assert!(stopped.text.contains("no longer leads"), "{}", stopped.text);
+    assert!(
+        stopped.text.contains("no longer this agent's child"),
+        "{}",
+        stopped.text
+    );
     assert_eq!(shown(&user, &session)["state"], "idle");
     assert!(requests(&user).is_empty(), "{:?}", requests(&user));
 }

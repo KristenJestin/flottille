@@ -46,36 +46,18 @@ const LEFT_OUT: &str = " (its texts: agent_read, agent_status)";
 /// How long a list of tools may be cached: it never changes.
 const LIST_TTL_MS: u64 = 24 * 3600 * 1000;
 
-const INSTRUCTIONS: &str = "\
-Flottille runs coding agents on the user's own machine: a daemon owns their projects, their \
-workspaces (git worktrees) and their agents. These tools drive it from outside, as the user's \
-pilot. Reach for them to hand a piece of work to a Flottille agent and to follow it, rather \
-than doing it in this session.
+const INSTRUCTIONS: &str = "Flottille runs coding agents on the user's own machine: a daemon owns their projects, their workspaces (git worktrees) and their agents. These tools drive it from outside, for the user. Reach for them to hand a piece of work to a Flottille agent and to follow it, rather than doing it in this session.
 
 How the work goes:
-- projects_list and workspaces_list say where work can happen. workspace_create makes a new \
-workspace (its own branch in every repository it takes); its preparation goes on in the \
-background, so wait until workspaces_list says it is ready.
-- agent_start starts a root agent in a project (its folder, or a ready workspace) with its \
-first message. It answers at once, with the agent's id: the agent works on its own, and may \
-launch sub-agents of its own.
-- agent_send writes to a root agent, which plays the message after the turn that runs. A \
-sub-agent belongs to its parent: agent_send and agent_stop refuse it, and name its root.
-- agent_status says what an agent does now; agent_read pages the conversation of any agent of \
-a tree; agents_list shows the trees. Both list the live root agents, newest first, a page at a \
-time: ended: true adds the ended ones, and a page says how to read on.
+- projects_list and workspaces_list say where work can happen. workspace_create makes a new workspace (its own branch in every repository it takes); its preparation goes on in the background, so wait until workspaces_list says it is ready.
+- agent_start starts a root agent in a project (its folder, or a ready workspace) with its first message. It answers at once, with the agent's id: the agent works on its own, and may launch helpers of its own.
+- agent_send writes to a root agent, which plays the message after the turn that runs. A helper belongs to its parent: agent_send and agent_stop refuse it, and name its root.
+- agent_status says what an agent does now; agent_read pages the conversation of any agent of a tree; agents_list shows the trees. Both list the live root agents, newest first, a page at a time: ended: true adds the ended ones, and a page says how to read on.
 - agent_stop stops a root agent and its whole tree.
 
-Following without polling: events_since {after, wait_seconds} returns the events after an \
-event number, or waits up to wait_seconds (at most 90) for the next one, and always says the \
-number to ask next. agent_start and agent_send answer with a number to begin from. A root \
-agent's report and its questions to the user come as events (agent.reported, agent.asked), \
-and so does a failure (agent.failed).
+Following without polling: events_since {after, wait_seconds} returns the events after an event number, or waits up to wait_seconds (at most 90) for the next one, and always says the number to ask next. agent_start and agent_send answer with a number to begin from. A root agent's report and its questions to the user come as events (agent.reported, agent.asked), and so does a failure (agent.failed).
 
-What stays the user's: an agent's request to do something the gate holds (reading a secret \
-file, running a command that is not allowed) waits for the user's answer. approvals_list shows \
-what waits; the user answers with `flottille approve` or `flottille deny`. This door has no \
-way to answer one, and a refusal is not to be worked around: tell the user what waits.
+What stays the user's: an agent's request to do something the gate holds (reading a secret file, running a command that is not allowed) waits for the user's answer. approvals_list shows what waits; the user answers with `flottille approve` or `flottille deny`. This door has no way to answer one, and a refusal is not to be worked around: tell the user what waits.
 
 Agents are named by agent_id, twelve hexadecimal digits. A refusal says what to do next.";
 
@@ -135,10 +117,10 @@ const TOOLS: [Definition; 11] = [
         name: "agent_start",
         title: "Start a root agent",
         description: "Starts a root agent in a project (its folder, or a ready workspace) and \
-            gives it its first message; answers at once with its id and an event number to \
-            follow it from. The agent works on its own and may launch sub-agents. Write the \
-            message as a brief: the goal, the place, what done means. Refused when the \
-            workspace is not ready, the message is empty or the agent cannot run.",
+            gives it its first message; answers at once with its id and an event number to follow \
+            it from. The agent works on its own and may launch helpers. Write the message as a \
+            brief: the goal, the place, what done means. Refused when the workspace is not ready, \
+            the message is empty or the agent cannot run.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -157,10 +139,10 @@ const TOOLS: [Definition; 11] = [
     Definition {
         name: "agent_send",
         title: "Write to a root agent",
-        description: "Writes a message to a root agent: it plays after the turn that runs, if \
-            one does, and starts the agent's process again when it was let go. Only root \
-            agents: a sub-agent belongs to its parent and this is refused, naming its root. \
-            Refused too for an agent that ended or failed, and for an empty message.",
+        description: "Writes a message to a root agent: it plays after the turn that runs, if one \
+            does, and starts the agent's process again when it was let go. Only root agents: a \
+            helper belongs to its parent and this is refused, naming its root. Refused too for an \
+            agent that ended or failed, and for an empty message.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -194,8 +176,8 @@ const TOOLS: [Definition; 11] = [
         name: "agent_read",
         title: "Read an agent's conversation",
         description: "Reads a page of an agent's conversation: what it was sent, what it said, \
-            its tool calls, its reports. Any agent of a tree, a sub-agent too. A page ends \
-            with how to read on (after). Use agent_status for the state alone.",
+            its tool calls, its reports. Any agent of a tree, a helper too. A page ends with how \
+            to read on (after). Use agent_status for the state alone.",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -209,10 +191,10 @@ const TOOLS: [Definition; 11] = [
     Definition {
         name: "agent_stop",
         title: "Stop a root agent",
-        description: "Stops a root agent and its whole tree, the deepest first; their \
-            workspaces stay. An agent that ended cannot be started again: start a new one. \
-            Only root agents: a sub-agent is stopped by its parent, or with its root, and \
-            this is refused, naming the root.",
+        description: "Stops a root agent and its whole tree, the deepest first; their workspaces \
+            stay. An agent that ended cannot be started again: start a new one. Only root agents: \
+            a helper is stopped by its parent, or with its root, and this is refused, naming the \
+            root.",
         read_only: false,
         idempotent: false,
         destructive: true,
@@ -225,11 +207,10 @@ const TOOLS: [Definition; 11] = [
     Definition {
         name: "agents_list",
         title: "List the agents as trees",
-        description: "Lists the agents as trees, each root followed by the sub-agents it \
-            launched: id, title, role, project, and what it does now. The live roots, newest \
-            first, 20 at a time (ended adds the ended ones; the page says how to read on with \
-            before), one project's, or the tree of one agent's root. Use agent_status for \
-            detail.",
+        description: "Lists the agents as trees, each root followed by the helpers it launched: \
+            id, title, role, project, and what it does now. The live roots, newest first, 20 at a \
+            time (ended adds the ended ones; the page says how to read on with before), one \
+            project's, or the tree of one agent's root. Use agent_status for detail.",
         read_only: true,
         idempotent: true,
         destructive: false,

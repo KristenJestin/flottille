@@ -161,7 +161,7 @@ fn a_pilot_s_agent_launch_guidance_holds_the_rule_in_force() {
     let guide = app.call("agent_launch", json!({"action": "guide"})).text;
     assert!(
         guide.contains(&format!(
-            "The user's rule for titles, for the title you give (led, handed or a child), \
+            "The user's rule for titles, for the title you give (a session's or a helper's), \
              within its few words: {GLOBAL}."
         )),
         "{guide}"

@@ -548,7 +548,7 @@ fn the_new_sessions_settings_choose_the_mode(cx: &mut TestAppContext) {
     assert!(!present(cx, "new-sessions-full-note"));
     assert_eq!(
         label(cx, "new-sessions-mode-hint").as_deref(),
-        Some("Sessions agents start, and children, keep their own rules.")
+        Some("Sessions agents start, and helpers, keep their own rules.")
     );
 
     // Full: the daemon keeps it, and the page says once what Full lends.

@@ -259,7 +259,7 @@ fn the_led_row<'a>(
 ) -> (Entity<Shell>, &'a mut VisualTestContext, String) {
     let (shell, cx) = window(pc, cx);
     let row = elsewhere_id("server", agent);
-    until(&shell, cx, "its pilot", |cx| {
+    until(&shell, cx, "its parent", |cx| {
         pilot_of(&shell, &row, cx).is_some()
     });
     let pilot = pilot_of(&shell, &row, cx).unwrap();
@@ -2758,7 +2758,7 @@ fn a_led_session_on_another_machine_with_a_failing_pull_request_has_no_red_mark_
     // Agents says none, as one of this machine's does not (#1494).
     until(&shell, cx, "the summary counts its red check", |cx| {
         label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref()
-            == Some("leads 1 · 1 red check")
+            == Some("1 child session · 1 red check")
     });
     until(&shell, cx, "its row among the Agents", |cx| {
         led_row_drawn(cx, &row, &agent)
@@ -2843,7 +2843,11 @@ fn a_led_session_on_another_machine_whose_followed_run_ended_red_counts_as_a_red
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&pilot), cx));
     until(&shell, cx, "the pilot's summary", |cx| {
-        label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref() == Some("leads 1")
+        label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref()
+            == Some(
+                "1 child \
+            session",
+            )
     });
 
     // The run ends red on server: its pilot counts it, as one of this machine's, and its row
@@ -2851,7 +2855,7 @@ fn a_led_session_on_another_machine_whose_followed_run_ended_red_counts_as_a_red
     run_900_on(&server, &branch, "completed", "failure");
     until(&shell, cx, "the summary counts it", |cx| {
         label(cx, flottille_window::tree::session_summary_id(&pilot)).as_deref()
-            == Some("leads 1 · 1 red check")
+            == Some("1 child session · 1 red check")
     });
     assert!(led_row_drawn(cx, &row, &agent), "its row is still there");
     settle(&shell, cx);

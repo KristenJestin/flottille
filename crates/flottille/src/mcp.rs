@@ -104,7 +104,7 @@ pub const READ_LEAVE_WITHDRAWN: &str = "refused: the user withdrew your leave to
 
 /// An `agent_stop` allowed as the end of a session the caller leads, which it no longer leads:
 /// the user detached it, or it was handed, meanwhile.
-const NO_LONGER_LED: &str = "refused: this agent no longer leads that session, the user took it over while this call was decided; ask again and the user decides";
+const NO_LONGER_LED: &str = "refused: that session is no longer this agent's child, the user took it over while this call was decided; ask again and the user decides";
 
 /// What a call of a session that was replaced is answered.
 /// What a call is answered when its process ended while it was on its way.
@@ -512,8 +512,8 @@ const SERVED: [Definition; 45] = [
         name: "commands",
         title: "The project's commands",
         description: "The project's commands: named instructions sent as /name at the start of a \
-            message (agent_send sends one to a child). list and show read them; add (its own words \
-            or a template), edit and remove are judged. {\"action\": \"show\", \"name\": \
+            message (agent_send sends one to a helper). list and show read them; add (its own \
+            words or a template), edit and remove are judged. {\"action\": \"show\", \"name\": \
             \"open-prs\"}.",
         read_only: false,
         idempotent: false,
@@ -682,7 +682,7 @@ const SERVED: [Definition; 45] = [
                 "repository": {"type": "string", "description": "rename_branch: by path; every repository of the workspace when left out."},
                 "ticket": {"type": ["string", "null"], "description": "#123 or ABC-123."},
                 "steps": {"type": "array", "items": {"type": "string"}, "description": "create: the names of the setup steps to run (setup list says them); remove: the labels of the teardown steps. Those checked by default when left out, none when empty."},
-                "machine": {"type": "string", "description": "remove: the machine of a session or child you started on another machine, whose workspace there it removes, judged there; left out, this machine."}
+                "machine": {"type": "string", "description": "remove: the machine of a session or helper you started on another machine, whose workspace there it removes, judged there; left out, this machine."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -810,18 +810,18 @@ const SERVED: [Definition; 45] = [
     },
     Definition {
         name: "agent_launch",
-        title: "Launch a child, or start a session",
-        description: "kind (required): child, a part of your own task, in your place, that reports \
-            to you; led, an autonomous job of its own that you pilot, a session the user sees, \
-            which asks you its questions and wakes you at each end of its turns; handed, a \
-            session you start for the user and let go. led, handed: a root only, in workspace or \
-            new_workspace (its branch named by the repository's convention). Never poll. The \
-            brief is all it knows: task, reading, checks, deliverable. {\"kind\": \"child\", \
-            \"title\": \"Write the tests\", \"brief\": \"...\"}; {\"kind\": \"led\", \"title\": \
-            \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}; {\"kind\": \"handed\", \
-            \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \
-            \"base branch\"} base, required with new_workspace or a session's machine: \"base \
-            branch\" (fetched), \"as it is\" (a copy of your place with your uncommitted \
+        title: "Launch a helper, or start a session",
+        description: "kind (required): helper, a part of your own task, in your place, that gives \
+            you its answer and goes; session, your child session: an autonomous job of its own \
+            that the user sees, which asks you its questions and wakes you at each end of its \
+            turns, and which the user may keep for themselves. session: a root only, in workspace \
+            or new_workspace (its branch named by the repository's convention). Never poll. The \
+            brief is all it knows: task, reading, checks, deliverable. {\"kind\": \"helper\", \
+            \"title\": \"Write the tests\", \"brief\": \"...\"}; {\"kind\": \"session\", \
+            \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}; {\"kind\": \
+            \"session\", \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \
+            \"base\": \"base branch\"} base, required with new_workspace or a session's machine: \
+            \"base branch\" (fetched), \"as it is\" (a copy of your place with your uncommitted \
             changes) or a branch. machine: one of project machines. project: another registered \
             project, held for the user.",
         read_only: false,
@@ -829,17 +829,17 @@ const SERVED: [Definition; 45] = [
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "kind": {"type": "string", "enum": ["child", "led", "handed"], "description": "child: a part of your task, in your place, that reports to you. led: an autonomous session you pilot, which asks you and wakes you. handed: a session you start for the user and let go."},
-                "machine": {"type": "string", "description": "Another of the user's machines, by name (project machines lists them), to start it on, judged there: a child in a copy of your place (your branch and uncommitted changes are sent with it), a session in a new workspace that starts where base says; this machine when left out. Its commits come back to you on a branch of their own, refs/flottille/machines/<machine>/<launch>/<branch>, which you review and merge as you would a local child's work; nothing moves your branch."},
-                "project": {"type": "string", "description": "With led or handed: another registered project to start the session in, a full lead of its own there; yours when left out. Always held for the user."},
-                "title": {"type": "string", "description": "The task in a few words: how you and the user will name this session or child."},
-                "brief": {"type": "string", "description": "Everything the session or the child needs to know."},
+                "kind": {"type": "string", "enum": ["helper", "session"], "description": "helper: a part of your task, in your place, that gives you its answer and goes. session: your child session, an autonomous job of its own, which asks you and wakes you."},
+                "machine": {"type": "string", "description": "Another of the user's machines, by name (project machines lists them), to start it on, judged there: a helper in a copy of your place (your branch and uncommitted changes are sent with it), a session in a new workspace that starts where base says; this machine when left out. Its commits come back to you on a branch of their own, refs/flottille/machines/<machine>/<launch>/<branch>, which you review and merge as you would a local helper's work; nothing moves your branch."},
+                "project": {"type": "string", "description": "With session: another registered project to start it in, with that project's tools; yours when left out. Always held for the user."},
+                "title": {"type": "string", "description": "The task in a few words: how you and the user will name this session or helper."},
+                "brief": {"type": "string", "description": "Everything the session or the helper needs to know."},
                 "provider": {"type": "string", "description": "The provider it runs on: yours when left out."},
                 "model": {"type": "string", "description": "The model; the provider's default when left out."},
                 "effort": {"type": "string", "description": "The model's effort; its default when left out."},
                 "role": {"type": "string", "enum": ["worker", "lead"], "description": "worker by default."},
-                "workspace": {"type": "string", "description": "With led or handed: an existing workspace of the project, for the session to work in; main is the project folder. A child works in your place."},
-                "new_workspace": {"type": "string", "description": "With led or handed: the name of a new workspace to make for the session. Not with workspace."},
+                "workspace": {"type": "string", "description": "With session: an existing workspace of the project, for it to work in; main is the project folder. A helper works in your place."},
+                "new_workspace": {"type": "string", "description": "With session: the name of a new workspace to make for it. Not with workspace."},
                 "repositories": {"type": "array", "items": {"type": "string"}, "description": "With new_workspace: its repositories, by path; the project's when left out."},
                 "branch": {"type": "string", "description": "With new_workspace: its branch, as workspace create takes it; with machine, the session's branch there. Name it when the repository has a naming convention (its AGENTS.md, CONTRIBUTING, the branches it has, the project's branch format), with the ticket's key when there is one (feat/ABC-8-pickup-dashboard); the card shows it, and it is the branch made. Left out, <branch prefix>/<name>. An existing branch is resumed."},
                 "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "Required with new_workspace, and for a session with machine: where it starts, never assumed. \"base branch\": the project's base branch as its remote has it, fetched now, for work of its own. \"as it is\": your place, its commit and its uncommitted changes (never the ignored files), for work that goes on from yours; nothing of yours is touched. Or the name of a branch, as its remote has it, for work built on it. One for every repository, or each by its path ({\"api\": \"base branch\", \"web\": \"develop\"})."},
@@ -849,11 +849,11 @@ const SERVED: [Definition; 45] = [
     },
     Definition {
         name: "agent_send",
-        title: "Write to a child",
-        description: "Writes to one of your children, at once: on its next tool result when it is \
-            in a turn, as a new turn otherwise. Use it to answer its question, to steer it, or for \
-            a small follow-up. model or effort changes the child's between its turns (its provider \
-            never changes).",
+        title: "Write to a helper",
+        description: "Writes to one of your helpers, at once: on its next tool result when it is \
+            in a turn, as a new turn otherwise. Use it to answer its question, to steer it, or \
+            for a small follow-up. model or effort changes the helper's between its turns (its \
+            provider never changes).",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -868,15 +868,15 @@ const SERVED: [Definition; 45] = [
     },
     Definition {
         name: "agent_status",
-        title: "See how children are doing",
-        description: "How your children are doing. Without agent_id, a line per child: what it \
+        title: "See how helpers are doing",
+        description: "How your helpers are doing. Without agent_id, a line per helper: what it \
             does now (thinking, which command runs and for how long, waiting for approval #n, \
             waiting on the provider), the time since its last sign of activity and its context \
-            use; detail full adds their last messages. Then a line per session you lead, which \
-            session_read reads. With agent_id, that child in full. \
-            conversation: a page of its conversation, oldest first, ending with the after of the \
-            next; read the lines that matter rather than whole transcripts. {\"agent_id\": \
-            \"a1b2\", \"action\": \"conversation\"}.",
+            use; detail full adds their last messages. Then a line per child session, which \
+            session_read reads. With agent_id, that helper in full. conversation: a page of its \
+            conversation, oldest first, ending with the after of the next; read the lines that \
+            matter rather than whole transcripts. {\"agent_id\": \"a1b2\", \"action\": \
+            \"conversation\"}.",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -891,10 +891,10 @@ const SERVED: [Definition; 45] = [
     },
     Definition {
         name: "agent_stop",
-        title: "Stop a child or end a session",
-        description: "Stops one of your children with its own children; what was queued for them \
-            is dropped. Use it once its report is acted on, or to end a child going in circles. A \
-            session you lead is yours to end too, once its report is acted on and its work \
+        title: "Stop a helper or end a session",
+        description: "Stops one of your helpers with its own helpers; what was queued for them is \
+            dropped. Use it once its report is acted on, or to end a helper going in circles. A \
+            child session is yours to end too, once its report is acted on and its work \
             integrated. For any other session of your project, the user decides every time (a \
             bot's scope is its leave), and the result comes later. Workspaces stay.",
         read_only: false,
@@ -902,7 +902,7 @@ const SERVED: [Definition; 45] = [
         destructive: true,
         schema: || {
             json!({"type": "object", "properties": {
-                "agent_id": {"type": "string", "description": "A child's id, or a session's id or title, whole."}
+                "agent_id": {"type": "string", "description": "A helper's id, or a session's id or title, whole."}
             }, "required": ["agent_id"], "additionalProperties": false})
         },
     },
@@ -927,18 +927,18 @@ const SERVED: [Definition; 45] = [
     Definition {
         name: "report",
         title: "Report and end",
-        description: "Says you are done: your report goes at once to your parent (for a root, to \
-            the agent that leads it, else to the user), and a child's session ends with this turn. \
-            Give the result, each point done or skipped and why, what was not verified, open \
-            questions. Call it once, as your last action. A question left in it is a follow-up, \
-            not a wait: what you need answered goes through ask.",
+        description: "Says you are done: your report goes at once to your parent (the user when \
+            you have none), and a helper's session ends with this turn. Give the result, each \
+            point done or skipped and why, what was not verified, open questions. Call it once, \
+            as your last action. A question left in it is a follow-up, not a wait: what you need \
+            answered goes through ask.",
         read_only: false,
         idempotent: false,
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
                 "text": {"type": "string"},
-                "waits_for": {"type": "string", "description": "Only in a session a bot leads, done but for the bot's own act: that act, one line (merge #12)."}
+                "waits_for": {"type": "string", "description": "Only in a bot's child session, done but for the bot's own act: that act, one line (merge #12)."}
             }, "required": ["text"], "additionalProperties": false})
         },
     },
@@ -1176,8 +1176,8 @@ const SERVED: [Definition; 45] = [
     },
     Definition {
         name: "approval_answer",
-        title: "Answer a child's request",
-        description: "Answers a request held for you by a child's call ([flottille:child-asks]): \
+        title: "Answer a helper's request",
+        description: "Answers a request held for you by a helper's call ([flottille:child-asks]): \
             deny it, or forward it to your own parent (to the user when you are the root) when it \
             should decide. No agent can allow a request. why is passed on with it.",
         read_only: false,
@@ -1188,7 +1188,7 @@ const SERVED: [Definition; 45] = [
                 "request_id": {"type": "integer", "minimum": 1, "description": "#n."},
                 "decision": {"type": "string", "enum": ["forward", "deny"]},
                 "why": {"type": "string", "description": "One sentence."},
-                "machine": {"type": "string", "description": "The child's, as its [flottille:child-asks] names it when it is not this one; forwarded, the request goes to the user there."}
+                "machine": {"type": "string", "description": "The helper's, as its [flottille:child-asks] names it when it is not this one; forwarded, the request goes to the user there."}
             }, "required": ["request_id", "decision", "why"], "additionalProperties": false})
         },
     },
@@ -1196,13 +1196,13 @@ const SERVED: [Definition; 45] = [
         name: "session_send",
         title: "Write to a session",
         description: "Writes to a session you started, to the agent that started yours, or to any \
-            other session of your project, named by its id or its title (a child: agent_send). It \
-            does not wait: it reaches it on its next tool result, or as a new turn, labelled with \
-            your name; its answer comes later as [flottille:session]. Judged; the first message to \
-            a session you did not start asks the user's leave, in every mode, once for that \
-            session. A session of another project: {\"project\": \"kit\", \"session\": \"Release \
-            the fonts\", \"text\": \"...\"}. A question goes through ask, which says where it goes \
-            for you; one left in a last message is a follow-up, not a wait.",
+            other session of your project, named by its id or its title (a helper: agent_send). \
+            It does not wait: it reaches it on its next tool result, or as a new turn, labelled \
+            with your name; its answer comes later as [flottille:session]. Judged; the first \
+            message to a session you did not start asks the user's leave, in every mode, once for \
+            that session. A session of another project: {\"project\": \"kit\", \"session\": \
+            \"Release the fonts\", \"text\": \"...\"}. A question goes through ask, which says \
+            where it goes for you; one left in a last message is a follow-up, not a wait.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -1390,26 +1390,25 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     \"depends_on\": [\"lib\"]}]}.";
 
 /// The whole description of `agent_launch`, its guide (`docs/tools.md`, "Guides read on demand").
-const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own task, in your place, that you \
-    direct and that reports to you (no workspace; refused above the children cap); led, an \
-    autonomous job of its own that you pilot, a real session the user sees under you and \
-    may talk to, which asks you its questions and wakes you at each end of its turns; \
-    handed, a session you start for the user and let go, of which you hear nothing more \
-    unless it writes to you. led and handed: a root only, judged, in workspace (main is \
-    the project folder) or new_workspace; you and it write with session_send. Answered at \
-    once with its id; never poll. The brief is all it knows: the task, what to read, the \
-    checks, the deliverable. {\"kind\": \"child\", \"title\": \"Write the tests\", \
-    \"brief\": \"...\"}; {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \
-    \"...\", \"workspace\": \"login\"}; {\"kind\": \"handed\", \"title\": \"Add API\", \
-    \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\", \
-    \"repositories\": [\"api\"]} \
-    machine: another of the user's machines, judged there: a child in a copy of your place \
-    (your uncommitted changes go with it), a session in a new workspace. project: another \
-    registered project, always held for the user, where \"as it is\" is its main checkout. \
-    new_workspace: base says where it starts, each time (so for a session with machine), and the \
-    answer what it started from; name its branch by the repository's convention; steps chooses \
-    its setup steps, as workspace create does. \
-    provider, model and effort are yours when left out, and role is worker.";
+const AGENT_LAUNCH_WHOLE: &str = "kind (required): helper, a part of your own task, in your \
+    place, that you direct and that gives you its answer and goes (no workspace; refused above \
+    the helpers cap); session, your child session: an autonomous job of its own, a real session \
+    the user sees and may talk to, which asks you its questions and wakes you at each end of its \
+    turns. One you start for the user is your child session too: they take it with \"Keep it for \
+    me\" in its menu, and you hear nothing more of it. session: a root only, judged, in workspace \
+    (main is the project folder) or new_workspace; you and it write with session_send. Answered \
+    at once with its id; never poll. The brief is all it knows: the task, what to read, the \
+    checks, the deliverable. {\"kind\": \"helper\", \"title\": \"Write the tests\", \"brief\": \
+    \"...\"}; {\"kind\": \"session\", \"title\": \"Fix login\", \"brief\": \"...\", \
+    \"workspace\": \"login\"}; {\"kind\": \"session\", \"title\": \"Add API\", \"brief\": \
+    \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\", \"repositories\": [\"api\"]} \
+    machine: another of the user's machines, judged there: a helper in a copy of your place (your \
+    uncommitted changes go with it), a session in a new workspace. project: another registered \
+    project, always held for the user, where \"as it is\" is its main checkout. new_workspace: \
+    base says where it starts, each time (so for a session with machine), and the answer what it \
+    started from; name its branch by the repository's convention; steps chooses its setup steps, \
+    as workspace create does. provider, model and effort are yours when left out, and role is \
+    worker.";
 
 /// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches", "Its agents"):
 /// sessions, a led one waking it when its work ends, and its own agents for a short read, with
@@ -1417,13 +1416,14 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
 pub const BOT_LAUNCH: Definition = Definition {
     name: "agent_launch",
     title: "Start a session or an agent",
-    description: "kind (required): led, a session you pilot, which wakes you when it reports, asks, \
-        ends, fails or sits idle, never at each end of its turns; child, an agent of yours for a \
-        short read. task (required for led): its task's id. title: its short name, one line. \
-        Never poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \
-        \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: one of project \
-        machines, project brought there. base, required with new_workspace or machine: starts \
-        from \"base branch\", \"as it is\" (main checkout) or a branch. project: one of your scope.",
+    description: "kind (required): session, your child session, which wakes you when it reports, \
+        asks, ends, fails or sits idle, never at each end of its turns; helper, an agent of yours \
+        for a short read. task (required for session): its task's id. title: its short name, one \
+        line. Never poll. The brief is all it knows. {\"kind\": \"session\", \"task\": 3, \
+        \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: one of \
+        project machines, project brought there. base, required with new_workspace or machine: \
+        starts from \"base branch\", \"as it is\" (main checkout) or a branch. project: one of \
+        your scope.",
     read_only: false,
     idempotent: false,
     destructive: false,
@@ -1431,10 +1431,10 @@ pub const BOT_LAUNCH: Definition = Definition {
         let mut schema = (definition("agent_launch")
             .expect("agent_launch is served")
             .schema)();
-        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "child"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. child: an agent of yours for a short read."});
+        schema["properties"]["kind"] = json!({"type": "string", "enum": ["session", "helper"], "description": "session: your child session, which wakes you when it reports, asks, ends or fails. helper: an agent of yours for a short read."});
         schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
         schema["properties"]["machine"]["description"] = json!(
-            "Another of the user's machines, by name (project machines lists them), to start it on, judged there, a session in a new workspace that starts where base says, a child in a copy of the project's main checkout; the project need not be there, the launch brings it, code and settings. This machine when left out. In a project a launch brought, which has no remote there, it cannot push nor open a pull request: its commits come back here on refs/flottille/machines/<machine>/<launch>/<branch>, to be merged and pushed from here."
+            "Another of the user's machines, by name (project machines lists them), to start it on, judged there, a session in a new workspace that starts where base says, a helper in a copy of the project's main checkout; the project need not be there, the launch brings it, code and settings. This machine when left out. In a project a launch brought, which has no remote there, it cannot push nor open a pull request: its commits come back here on refs/flottille/machines/<machine>/<launch>/<branch>, to be merged and pushed from here."
         );
         schema["properties"]["workspace"]["description"] = json!(
             "An existing workspace of the project, for the session to work in; main is the project folder."
@@ -1444,7 +1444,7 @@ pub const BOT_LAUNCH: Definition = Definition {
         schema["properties"]["base"]["description"] = json!(
             "Required with new_workspace, and for a session with machine: where it starts, never assumed. \"base branch\": the project's base branch as its remote has it, fetched now, for work of its own. \"as it is\": the project's main checkout, its commit and its uncommitted changes (never the ignored files), for work that goes on from what is there; it may be far behind. Or the name of a branch, as its remote has it, for work built on it. One for every repository, or each by its path ({\"api\": \"base branch\", \"web\": \"develop\"})."
         );
-        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it. Required for led."});
+        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one). Required for session."});
         schema
     },
 };
@@ -1481,9 +1481,9 @@ const BOT_PROJECT: Definition = Definition {
 const BOT_SESSION_SEND: Definition = Definition {
     name: "session_send",
     title: "Write to a session",
-    description: "Writes to a session of your scope, in your name, without waiting. It never writes \
-        back: its ask and its report wake you when you lead it; else read its answer with \
-        session_read.",
+    description: "Writes to a session of your scope, in your name, without waiting. It never \
+        writes back: its ask and its report wake you when it is your child; else read its answer \
+        with session_read.",
     read_only: false,
     idempotent: false,
     destructive: false,
@@ -1498,31 +1498,31 @@ const BOT_SESSION_SEND: Definition = Definition {
 };
 
 /// The whole description of `agent_launch` for a bot, its guide.
-const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user's that you \
-    pilot: a root of its project, in the sidebar, that the user may talk to, which asks you its \
-    questions (answer with session_send, or ask the user) and wakes you when it reports, asks, \
-    ends or fails, never at each end of its turns; one that goes idle without reporting is \
-    reminded once, then wakes you. It never ends with you. task (required for led): the id of \
-    your task it serves (bot_task add makes one), which it is attached to; a launch without one \
-    is refused. child: an agent of yours for a short read (a lookup, a summary, many files): a \
-    title, its short name, one line (\"Read the open pull requests\"), and a brief; it reads and \
-    reports, judged in your mode, in main of project, on your helpers' model unless you name model \
-    and effort, counted in the project's children cap; its question comes to you (answer with \
-    agent_send) as its report does, and it ends with its report; anything long or that writes is a session. A session is judged in your \
-    mode, in workspace (main is the project \
-    folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
-    never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
-    {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
-    \"workspace\": \"login\"}; {\"kind\": \"led\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
-    \"new_workspace\": \"api\", \"base\": \"base branch\", \"repositories\": [\"api\"]} machine: \
-    another of the user's machines, judged there, a session in a new workspace, a child in a copy \
-    of the project's main checkout; the launch brings the project there when that machine lacks it; in a project only another machine has, the \
-    launch goes there by itself, in that project. project: a project of your scope, judged in \
-    your mode, required unless your scope has only one; one out of it is refused. new_workspace: base says \
-    where it starts, each time (so for a session with machine), and the answer what it started \
-    from; name its branch by the repository's convention; steps chooses its setup steps, as workspace create does. \
-    provider and effort are yours when left out, model is your settings' session model, and \
-    role is lead.";
+const BOT_LAUNCH_WHOLE: &str = "kind (required): session, your child session: a real session of \
+    the user's, a root of its project, in the sidebar, that the user may talk to, which asks you \
+    its questions (answer with session_send, or ask the user) and wakes you when it reports, \
+    asks, ends or fails, never at each end of its turns; one that goes idle without reporting is \
+    reminded once, then wakes you. It never ends with you. task (required for session): the id of \
+    your task it serves (bot_task add makes one); a launch without one is refused. helper: an \
+    agent of yours for a short read (a lookup, a summary, many files): a title, its short name, \
+    one line (\"Read the open pull requests\"), and a brief; it reads and reports, judged in your \
+    mode, in main of project, on your helpers' model unless you name model and effort, counted in \
+    the project's helpers cap; its question comes to you (answer with agent_send) as its report \
+    does, and it ends with its report; anything long or that writes is a session. A session is \
+    judged in your mode, in workspace (main is the project folder) or new_workspace; you and it \
+    write with session_send. Answered at once with its id; never poll. The brief is all it knows: \
+    the task, what to read, the checks, the deliverable. {\"kind\": \"session\", \"task\": 3, \
+    \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}; {\"kind\": \
+    \"session\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \
+    \"api\", \"base\": \"base branch\", \"repositories\": [\"api\"]} machine: another of the \
+    user's machines, judged there, a session in a new workspace, a helper in a copy of the \
+    project's main checkout; the launch brings the project there when that machine lacks it; in a \
+    project only another machine has, the launch goes there by itself, in that project. project: \
+    a project of your scope, judged in your mode, required unless your scope has only one; one \
+    out of it is refused. new_workspace: base says where it starts, each time (so for a session \
+    with machine), and the answer what it started from; name its branch by the repository's \
+    convention; steps chooses its setup steps, as workspace create does. provider and effort are \
+    yours when left out, model is your settings' session model, and role is lead.";
 
 /// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
 const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of types (decision, \
@@ -1760,7 +1760,7 @@ const BOT_ON_DEMAND: [(&str, &str); 13] = [
     ),
     (
         "agent_send",
-        "Writes to an agent of yours (kind child), to answer its question.",
+        "Writes to an agent of yours (kind helper), to answer its question.",
     ),
     (
         "agent_stop",
@@ -1975,16 +1975,16 @@ fn ask_goes(daemon: &Daemon, agent: &str) -> String {
              inbox."
         }
         Some(agent) if crate::across::remote_led(daemon, &agent) => {
-            "Yours goes to the agent that leads your session from another machine, which answers \
-             with session_send; while that machine is off, to the user, in their inbox."
+            "Yours goes to your session's parent, an agent on another machine, which answers with \
+             session_send; while that machine is off, to the user, in their inbox."
         }
         Some(agent) if agent.parent_here().is_some() => {
             "Yours goes to your parent, the agent that launched you, which answers with \
              [flottille:parent]: what you need from it goes here."
         }
         Some(agent) if crate::tree::pilot_of(daemon, &agent).is_some() => {
-            "Yours goes to the agent that leads your session, which answers with session_send; \
-             it relays to the user what is theirs. The user may also write to you directly."
+            "Yours goes to your session's parent, an agent, which answers with session_send; it \
+             relays to the user what is theirs. The user may also write to you directly."
         }
         _ => {
             "Yours goes to the user, in their inbox: a decision only they can take (commit, push, \
@@ -3574,8 +3574,22 @@ pub fn current(tool: &str, args: Value) -> (String, Value) {
             }
             ("workspace".into(), args)
         }
+        "agent_launch" => ("agent_launch".into(), launch_kind(args)),
         tool => (tool.to_owned(), args),
     }
+}
+
+/// The arguments of `agent_launch` with the kind an agent is shown (`helper`, `session`) under the
+/// name it is stored and sent between machines (`child`, `led`), which a machine and an agent of
+/// before say too: theirs are taken with their meaning, `handed` included, which is offered no more.
+pub fn launch_kind(mut args: Value) -> Value {
+    let stored = match args["kind"].as_str() {
+        Some("helper") => "child",
+        Some("session") => "led",
+        _ => return args,
+    };
+    args["kind"] = stored.into();
+    args
 }
 
 /// The arguments with `action` set, an object even when none were given.
@@ -6167,7 +6181,7 @@ mod tests {
         let schema = (BOT_LAUNCH.schema)();
         assert_eq!(
             schema["properties"]["kind"]["enum"],
-            json!(["led", "child"])
+            json!(["session", "helper"])
         );
         for text in [
             BOT_LAUNCH.description,
@@ -6477,6 +6491,22 @@ mod tests {
             current("fs_read", json!({"path": "a"})),
             ("fs_read".into(), json!({"path": "a"}))
         );
+        // Until #2631. `child` never takes a new meaning: a helper is what it always was.
+        for (said, kept) in [
+            ("helper", "child"),
+            ("session", "led"),
+            ("child", "child"),
+            ("led", "led"),
+            ("handed", "handed"),
+        ] {
+            assert_eq!(
+                current("agent_launch", json!({"kind": said, "title": "Login"})),
+                (
+                    "agent_launch".into(),
+                    json!({"kind": kept, "title": "Login"})
+                )
+            );
+        }
         // Until #141.
         assert_eq!(
             current("forge_read", Value::Null),
@@ -6731,7 +6761,7 @@ mod tests {
             (
                 "agent_launch",
                 Some("title"),
-                "how you and the user will name this session or child",
+                "how you and the user will name this session or helper",
             ),
             (
                 "agent_status",
@@ -6934,6 +6964,46 @@ mod tests {
     }
 
     #[test]
+    fn no_agent_is_told_of_leads_pilots_nor_handed_sessions() {
+        const GONE: [&str; 8] = [
+            "led", "leads", "leader", "pilot", "piloted", "handed", "detach", "detached",
+        ];
+        // What holds one of these words and speaks of something else than a session's parent.
+        const KEPT: [(&str, &str); 2] = [
+            ("until detach or", "an action of `bot_task`, by its name"),
+            ("handed on", "a task given to a helper"),
+        ];
+        let mut texts: Vec<(&str, String)> = SERVED
+            .iter()
+            .chain([&BOT_LAUNCH, &BOT_PROJECT, &BOT_SESSION_SEND])
+            .map(|tool| {
+                let said = format!("{} {} {:?}", tool.title, tool.description, guide_of(tool));
+                (tool.name, said)
+            })
+            .collect();
+        texts.push(("a bot's launch", BOT_LAUNCH_WHOLE.to_owned()));
+        for role in [
+            &crate::roles::ROLES[0],
+            &crate::roles::ROLES[1],
+            &crate::roles::BOT,
+            &crate::roles::BOT_CHILD,
+            &crate::roles::LAUNCHED,
+        ] {
+            texts.push((role.name, role.template.to_owned()));
+        }
+        for (name, mut text) in texts {
+            for (kept, _) in KEPT {
+                text = text.replace(kept, "");
+            }
+            let words = text.split(|c: char| !c.is_alphanumeric());
+            let gone: Vec<&str> = words
+                .filter(|word| GONE.contains(&word.to_lowercase().as_str()))
+                .collect();
+            assert!(gone.is_empty(), "{name} says {gone:?}: {text}");
+        }
+    }
+
+    #[test]
     fn a_bots_agent_launch_says_what_its_title_is() {
         assert!(
             BOT_LAUNCH
@@ -7027,7 +7097,7 @@ mod tests {
         let mut biggest = 0;
         for (role, root, at_depth_limit) in [
             ("a root", true, false),
-            ("a child", false, false),
+            ("a helper", false, false),
             ("a child at the depth limit", false, true),
         ] {
             let mut list = claude::PROVIDER.tools(root, at_depth_limit, true, true, true);

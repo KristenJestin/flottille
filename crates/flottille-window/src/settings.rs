@@ -265,8 +265,7 @@ pub const NEW_SESSIONS_SENTENCE: &str = "What a session starts on when its proje
      and you pick nothing: left alone, the provider's own recommendation.";
 
 /// What the mode's row says under its label: which sessions it is for.
-pub const NEW_SESSION_MODE_HINT: &str =
-    "Sessions agents start, and children, keep their own rules.";
+pub const NEW_SESSION_MODE_HINT: &str = "Sessions agents start, and helpers, keep their own rules.";
 
 /// What the page says once when Full is chosen for new sessions: what Full lends.
 pub const FULL_LENDS: &str = "In Full, a session's commands run as yours, as in your terminal: \

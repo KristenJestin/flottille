@@ -6362,7 +6362,7 @@ fn a_report_is_folded_until_clicked(cx: &mut TestAppContext) {
     );
     frame(cx);
 
-    assert_eq!(labels(&page, cx), ["Report from a sub-agent"]);
+    assert_eq!(labels(&page, cx), ["Report from a helper"]);
     unfold(&page, 0, cx);
     cx.update(|window, _| {
         assert!(window.try_find("row-0-report-toggle").is_some());

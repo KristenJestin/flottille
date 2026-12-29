@@ -105,7 +105,7 @@ fn a_bot_reviews_a_pull_request_of_a_project_of_another_machine() {
 
 /// The pilot the answer of a started review names.
 fn pilot_in(started: &Answer) -> String {
-    done(started).split("pilot agent ").nth(1).unwrap()[..12].to_owned()
+    done(started).split("reviewer agent ").nth(1).unwrap()[..12].to_owned()
 }
 
 #[test]

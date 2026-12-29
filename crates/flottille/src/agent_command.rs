@@ -149,8 +149,9 @@ pub enum AgentAction {
         #[arg(long)]
         json: bool,
     },
-    /// Take a session an agent started away from that agent: it becomes yours alone, its
-    /// questions come to you, and there is no undo
+    /// Keep for yourself a session an agent started: it becomes yours alone, its questions come
+    /// to you, and there is no undo
+    #[command(name = "keep", alias = "detach")]
     Detach {
         agent: String,
         #[arg(long)]
@@ -534,8 +535,8 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                 println!("{detached}");
             } else {
                 println!(
-                    "Detached agent {} from agent {}: it is yours alone now, and its questions \
-                     come to you.",
+                    "Agent {} is yours alone now, no longer tied to agent {}: its questions come \
+                     to you.",
                     text(&detached["agent"], "id"),
                     text(&detached["agent"], "detached_from")
                 );
@@ -1164,7 +1165,7 @@ fn parent_afar(agent: &Value) -> Option<String> {
     let from = &agent["launched_from"];
     (from["kind"] == "child").then(|| {
         format!(
-            "child of agent {} of {}",
+            "helper of agent {} of {}",
             text(from, "agent"),
             text(from, "machine")
         )
@@ -1365,10 +1366,10 @@ mod tests {
             "parent": null, "taken": {}, "chosen": {}, "pending": {},
             "launched_from": {"machine": "pc", "agent": "b1", "kind": "child"}});
         let listed = list_text(&serde_json::json!({"agents": [agent.clone()]}));
-        assert!(listed.contains("child of agent b1 of pc"), "{listed}");
+        assert!(listed.contains("helper of agent b1 of pc"), "{listed}");
         let shown = show_text(&serde_json::json!({"agent": agent, "events": []}));
         assert!(
-            shown.contains("child of agent b1 of pc: only its parent writes to it"),
+            shown.contains("helper of agent b1 of pc: only its parent writes to it"),
             "{shown}"
         );
         // A session another machine's agent leads is a session: nothing is said.

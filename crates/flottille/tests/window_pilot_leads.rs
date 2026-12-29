@@ -230,13 +230,13 @@ fn a_pilot_s_row_sums_up_the_sessions_it_leads(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, cx);
 
     until(&shell, cx, "the pilot's summary", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
+        label(cx, session_summary_id(&lead)).as_deref() == Some("1 child session")
     });
     // Its second line: where it works, then the summary, whose one part is the count.
     assert_eq!(label(cx, session_place_id(&lead)).as_deref(), Some("main"));
     assert_eq!(
         label(cx, session_summary_part_id(&lead, "leads")).as_deref(),
-        Some("leads 1")
+        Some("1 child session")
     );
     assert!(!present(cx, session_summary_part_id(&lead, "needs")));
     assert!(!present(cx, session_summary_part_id(&lead, "red")));
@@ -263,7 +263,7 @@ fn a_session_an_agent_launched_is_not_in_the_sidebar(cx: &mut TestAppContext) {
     let (lead, led) = docs(&user);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's summary says it needs you", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1 · 1 needs you")
+        label(cx, session_summary_id(&lead)).as_deref() == Some("1 child session · 1 needs you")
     });
     settle(cx);
 
@@ -604,7 +604,7 @@ fn the_summary_changes_when_a_led_session_needs_the_user(cx: &mut TestAppContext
     let (lead, led) = docs(&user);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's summary", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
+        label(cx, session_summary_id(&lead)).as_deref() == Some("1 child session")
     });
     settle(cx);
     assert_eq!(
@@ -620,7 +620,7 @@ fn the_summary_changes_when_a_led_session_needs_the_user(cx: &mut TestAppContext
     )
     .unwrap();
     until(&shell, cx, "the summary says it needs you", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1 · 1 needs you")
+        label(cx, session_summary_id(&lead)).as_deref() == Some("1 child session · 1 needs you")
     });
     assert_eq!(
         label(cx, session_summary_part_id(&lead, "needs")).as_deref(),
@@ -654,7 +654,7 @@ fn the_pilot_s_page_has_no_leads_section(cx: &mut TestAppContext) {
     let (lead, _led) = docs(&user);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's summary", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
+        label(cx, session_summary_id(&lead)).as_deref() == Some("1 child session")
     });
     open(&shell, &lead, cx);
     settle(cx);
@@ -977,7 +977,7 @@ fn the_summary_counts_the_red_check_its_led_row_shows(cx: &mut TestAppContext) {
     // What the pilot counts is what the tree's lines say, as every client's summary.
     assert_eq!(
         label(cx, session_summary_id(&lead)).as_deref(),
-        Some("leads 1")
+        Some("1 child session")
     );
 }
 
@@ -1021,7 +1021,7 @@ fn a_led_session_whose_followed_run_ended_red_counts_as_a_red_check(cx: &mut Tes
     });
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the pilot's summary", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1")
+        label(cx, session_summary_id(&lead)).as_deref() == Some("1 child session")
     });
     open(&shell, &lead, cx);
     until(&shell, cx, "the led session's row", |cx| {
@@ -1030,7 +1030,7 @@ fn a_led_session_whose_followed_run_ended_red_counts_as_a_red_check(cx: &mut Tes
     settle(cx);
     assert_eq!(
         label(cx, session_summary_id(&lead)).as_deref(),
-        Some("leads 1"),
+        Some("1 child session"),
         "a run still running is no red check"
     );
 
@@ -1039,7 +1039,7 @@ fn a_led_session_whose_followed_run_ended_red_counts_as_a_red_check(cx: &mut Tes
     user.call("items.refresh", json!({"project": "app"}))
         .unwrap();
     until(&shell, cx, "the summary counts the red run", |cx| {
-        label(cx, session_summary_id(&lead)).as_deref() == Some("leads 1 · 1 red check")
+        label(cx, session_summary_id(&lead)).as_deref() == Some("1 child session · 1 red check")
     });
     assert_eq!(
         label(cx, session_summary_part_id(&lead, "red")).as_deref(),
@@ -1109,7 +1109,7 @@ fn the_summary_s_words_fade_when_they_change(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         label(cx, session_summary_id("p1")).as_deref(),
-        Some("leads 2")
+        Some("2 child sessions")
     );
 
     row.update(cx, |row, cx| row.set_summary(parts(1), cx));
@@ -1119,7 +1119,7 @@ fn the_summary_s_words_fade_when_they_change(cx: &mut TestAppContext) {
     assert!(faded(&fading), "the words fade back in: {fading:?}");
     assert_eq!(
         label(cx, session_summary_id("p1")).as_deref(),
-        Some("leads 2 · 1 needs you")
+        Some("2 child sessions · 1 needs you")
     );
 }
 

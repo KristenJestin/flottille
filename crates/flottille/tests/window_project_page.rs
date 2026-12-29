@@ -409,10 +409,11 @@ fn a_lead_says_whom_it_leads_and_a_led_session_its_lead(cx: &mut TestAppContext)
     assert!(inside(session_row(&led), "docs", cx));
     assert_eq!(
         label(format!("place-leads-{lead}"), cx).as_deref(),
-        Some("leads 1: docs")
+        Some("1 child session: docs")
     );
     assert!(
-        label(format!("place-led-by-{led}"), cx).is_some_and(|said| said.starts_with("led by ")),
+        label(format!("place-led-by-{led}"), cx)
+            .is_some_and(|said| said.starts_with("reports to ")),
         "{:?}",
         label(format!("place-led-by-{led}"), cx)
     );

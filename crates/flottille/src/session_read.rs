@@ -97,7 +97,7 @@ pub fn session_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Ou
     // A child an agent of another machine launched here has no parent here, and is one.
     if session.parent_here().is_some() || crate::across::remote_child(daemon, &session) {
         return Err(refused(format!(
-            "refused: {} is a child agent, not a session: its parent reads its conversation \
+            "refused: {} is a helper agent, not a session: its parent reads its conversation \
              (agent_status, action conversation)",
             named(&session)
         )));
@@ -365,7 +365,11 @@ fn page(
     let mut open: Vec<(Value, &str)> = to_user
         .into_iter()
         .map(|question| (question, "the user"))
-        .chain(to_pilot.into_iter().map(|question| (question, "its pilot")))
+        .chain(
+            to_pilot
+                .into_iter()
+                .map(|question| (question, "its parent")),
+        )
         .collect();
     open.sort_by_key(|(question, _)| question["seq"].as_u64());
     for (question, whom) in open {

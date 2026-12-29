@@ -1216,8 +1216,8 @@ fn answered_by(daemon: &Daemon, session: &str, pilot: &str, reported: u64) -> Op
 /// How a request of `agent`, below `session`, says who asked it.
 fn asked_by(agent: &Agent, session: &str) -> String {
     match agent.parent.as_deref() == Some(session) {
-        true => format!("asked by its child {}", crate::tree::named(agent)),
-        false => format!("asked by {}, below its child", crate::tree::named(agent)),
+        true => format!("asked by its helper {}", crate::tree::named(agent)),
+        false => format!("asked by {}, below its helper", crate::tree::named(agent)),
     }
 }
 

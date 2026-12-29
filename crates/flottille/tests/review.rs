@@ -137,9 +137,7 @@ fn instructions(opened: &Value) -> String {
 }
 
 pub(crate) fn pilot(user: &User) -> Mcp {
-    session_of(user, |prompt| {
-        prompt.contains("You are the pilot of a review")
-    })
+    session_of(user, |prompt| prompt.contains("You are the reviewer"))
 }
 
 fn pass(user: &User, name: &str) -> Mcp {
@@ -616,7 +614,7 @@ fn a_change_to_agents_md_in_the_diff_is_not_an_instruction() {
     ok(pilot_mcp.call("review", json!({"action": "run_pass", "pass": "standards"})));
 
     for heading in [
-        "You are the pilot of a review",
+        "You are the reviewer",
         "You are the bugs pass of a review",
         "You are the standards pass of a review",
     ] {
@@ -836,9 +834,7 @@ fn a_third_round_is_refused() {
     assert_eq!(second["files"], json!(["login.rs"]));
     let brief = prompted(&user, &["round 2 of 2"]);
     assert!(brief.contains("F1"), "{brief}");
-    let pilot = session_of(&user, |prompt| {
-        prompt.contains("You are the pilot of a review")
-    });
+    let pilot = session_of(&user, |prompt| prompt.contains("You are the reviewer"));
     ok(pilot.call(
         "review",
         json!({"action": "report", "findings": [], "previous": [{"id": "F1", "status": "fixed"}]}),
@@ -1257,7 +1253,7 @@ fn a_second_round_reads_the_rules_of_the_base_branch_not_of_the_first_round() {
     eventually("the second pilot", || {
         user.received_requests("session/new")
             .iter()
-            .filter(|opened| instructions(opened).contains("You are the pilot of a review"))
+            .filter(|opened| instructions(opened).contains("You are the reviewer"))
             .count()
             == 2
     });
@@ -1300,7 +1296,7 @@ fn the_session_s_agent_stop_does_not_reach_its_review() {
 
     let refusal = refused(mcp.call("agent_stop", json!({"agent_id": pilot})));
 
-    assert!(refusal.contains("not one of your children"), "{refusal}");
+    assert!(refusal.contains("not one of your helpers"), "{refusal}");
     std::thread::sleep(Duration::from_millis(300));
     assert!(
         !show(&user, &pilot)["agent"]["state"]
@@ -1362,7 +1358,7 @@ fn the_review_s_agents_are_told_what_they_do_not_what_a_worker_does() {
     ok(pilot(&user).call("review", json!({"action": "run_pass", "pass": "bugs"})));
 
     let pilot = instructions(&opened(&user, |prompt| {
-        prompt.contains("You are the pilot of a review")
+        prompt.contains("You are the reviewer")
     }));
     let bugs = instructions(&opened(&user, |prompt| {
         prompt.contains("You are the bugs pass of a review")
@@ -1537,7 +1533,7 @@ fn the_pilot_and_the_verifier_read_only_the_shared_guidance() {
     let standards = told(&user, "You are the standards pass of a review");
     assert!(standards.contains("Only for standards."), "{standards}");
     for (who, text) in [
-        ("pilot", told(&user, "You are the pilot of a review")),
+        ("pilot", told(&user, "You are the reviewer")),
         ("verifier", told(&user, "You are the verifier of a review")),
         ("standards", standards),
     ] {
@@ -1602,7 +1598,7 @@ fn an_unreadable_check_guidance_fails_that_check_only() {
     assert!(!passes.contains(&&json!("bugs")), "{passes:?}");
     // The pilot is told to say so in its report.
     assert!(
-        told(&user, "You are the pilot of a review").contains("did not run"),
+        told(&user, "You are the reviewer").contains("did not run"),
         "the pilot is not told what a check that did not run means"
     );
 }
@@ -1847,7 +1843,7 @@ fn the_findings_of_a_child_s_review_go_to_the_child_and_the_lead_is_told() {
 
     let to_led = prompted(&user, &["[flottille:review]", "The review of your change"]);
     assert!(to_led.contains("empty password"), "{to_led}");
-    let to_lead = prompted(&user, &["[flottille:review]", "the session you lead"]);
+    let to_lead = prompted(&user, &["[flottille:review]", "your child session"]);
     assert!(to_lead.contains(&led), "names it: {to_lead}");
     assert!(to_lead.contains("\"Login\""), "{to_lead}");
     assert!(to_lead.contains("empty password"), "{to_lead}");
@@ -2890,10 +2886,7 @@ fn building_review(user: &User, session: &str) -> (String, String, String) {
             .filter(|opened| instructions(opened).contains(heading))
             .count()
     };
-    let (a_pilot, a_pass) = (
-        "You are the pilot of a review",
-        "You are the bugs pass of a review",
-    );
+    let (a_pilot, a_pass) = ("You are the reviewer", "You are the bugs pass of a review");
     let before = (opened(a_pilot), opened(a_pass));
     let started = start(user, session)["pilot"].as_str().unwrap().to_owned();
     // The last pilot opened is this review's once its session is.
@@ -3044,10 +3037,7 @@ fn a_stopped_review_gives_what_it_had_found() {
         &["[flottille:review]", "The review of your change", found],
     );
     assert!(to_led.contains("stopped by the user"), "{to_led}");
-    let to_lead = prompted(
-        &user,
-        &["[flottille:review]", "the session you lead", found],
-    );
+    let to_lead = prompted(&user, &["[flottille:review]", "your child session", found]);
     assert!(to_lead.contains(&b.led), "{to_lead}");
     assert!(reviews(&user, &b.lead).is_empty());
 }
@@ -3062,7 +3052,7 @@ fn a_session_that_stops_its_review_is_given_what_it_had_found_once() {
 
     assert!(said.contains("login() loops for ever."), "{said}");
     // Its lead is told; the session has it in the answer, and no delivery repeats it.
-    prompted(&user, &["the session you lead", "login() loops for ever."]);
+    prompted(&user, &["your child session", "login() loops for ever."]);
     std::thread::sleep(Duration::from_millis(300));
     assert!(
         !prompts(&user)
@@ -3122,7 +3112,7 @@ fn the_rules_of_the_project_reach_the_passes() {
     }
 
     for heading in [
-        "You are the pilot of a review",
+        "You are the reviewer",
         "You are the bugs pass of a review",
         "You are the standards pass of a review",
         "You are the verifier of a review",
@@ -3220,10 +3210,7 @@ fn the_project_s_rules_only_take_away_from_what_a_pass_runs() {
     start(&user, &session);
     ok(pilot(&user).call("review", json!({"action": "run_pass", "pass": "bugs"})));
 
-    for heading in [
-        "You are the pilot of a review",
-        "You are the bugs pass of a review",
-    ] {
+    for heading in ["You are the reviewer", "You are the bugs pass of a review"] {
         let text = told(&user, heading);
         assert!(text.contains("They ask you to run nothing"), "{text}");
         assert!(text.contains("the steps that finish a change"), "{text}");
@@ -3261,15 +3248,12 @@ fn the_end_of_a_session_keeps_what_its_review_had_found_and_sends_its_lead_none_
             .contains("loops for ever"),
         "{review}"
     );
-    prompted(
-        &user,
-        &["the session you lead", "ended without its findings"],
-    );
+    prompted(&user, &["your child session", "ended without its findings"]);
     std::thread::sleep(Duration::from_millis(300));
     assert!(
         !prompts(&user)
             .iter()
-            .any(|p| p.contains("the session you lead") && p.contains("loops for ever")),
+            .any(|p| p.contains("your child session") && p.contains("loops for ever")),
         "{:?}",
         prompts(&user)
     );

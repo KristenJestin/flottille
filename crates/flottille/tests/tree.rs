@@ -763,7 +763,7 @@ fn twelve_sub_agents_start_and_the_thirteenth_is_refused_with_its_reason() {
         "agent_launch",
         json!({"kind": "child", "title": "w13", "brief": "one too many", "workspace": "w"}),
     ));
-    assert!(text.contains("12 children already run"), "{text}");
+    assert!(text.contains("12 helpers already run"), "{text}");
     assert!(text.contains("do the work yourself"), "{text}");
 }
 
@@ -954,7 +954,7 @@ fn a_refused_call_with_a_large_urgent_note_stays_under_2000_and_keeps_its_reason
         "{} chars",
         text.chars().count()
     );
-    assert!(text.contains("is not one of your children"), "{text}");
+    assert!(text.contains("is not one of your helpers"), "{text}");
     // Still pinned: it rides on a result with room for it, whole.
     let next = ok(lead.call("fs_list", json!({"path": "."})));
     assert!(next.contains("REPORT-START"), "{next}");
@@ -1183,7 +1183,7 @@ fn agent_status_reads_a_conversation_with_its_action_and_refuses_what_does_not_f
         (json!({"detail": "all"}), "has no detail \"all\""),
         (
             json!({"agent_id": "000000000000", "action": "conversation"}),
-            "is not one of your children",
+            "is not one of your helpers",
         ),
     ] {
         let text = refused(lead.call("agent_status", arguments.clone()));
@@ -1228,7 +1228,7 @@ fn agent_launch_refuses_a_mixed_workspace_with_a_sentence_naming_the_field() {
     // Nothing was launched, and no workspace was made.
     assert_eq!(
         ok(lead.call("agent_status", json!({}))),
-        "You have no children."
+        "You have no helpers."
     );
     let listed = user
         .call("workspace.list", json!({"project": "app"}))

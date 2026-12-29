@@ -259,11 +259,7 @@ fn launches_in_parallel_up_to_the_cap_are_all_accepted_while_their_sessions_open
         json!({"kind": "child", "title": "one more", "brief": "Do the work."}),
     );
     assert!(more.error, "{}", more.text);
-    assert!(
-        more.text.contains("3 children already run"),
-        "{}",
-        more.text
-    );
+    assert!(more.text.contains("3 helpers already run"), "{}", more.text);
 }
 
 #[test]

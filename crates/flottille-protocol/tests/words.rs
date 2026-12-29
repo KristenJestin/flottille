@@ -37,7 +37,7 @@ fn an_exception_asked_for_says_it_holds_for_the_rest_of_the_session() {
     assert_eq!(
         EXCEPTION_SAYS,
         "Flottille always asks you this, in every mode: allowing it lifts this rule for this \
-         session until it ends or you withdraw it. Other sessions and its sub-agents still ask."
+         session until it ends or you withdraw it. Other sessions and its helpers still ask."
     );
 }
 

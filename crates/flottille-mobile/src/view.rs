@@ -3336,7 +3336,7 @@ fn delivered(
                     .find(|each| body.contains(each.agent.as_str()))
                     .map(|each| each.title.clone())
                     .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| "a sub-agent".into());
+                    .unwrap_or_else(|| "a helper".into());
                 entry("delivery", body, "report", format!("Report from {from}"))
             }
             work::MEMORY => {

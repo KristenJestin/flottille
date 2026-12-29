@@ -3118,7 +3118,7 @@ const KEY_WIDTH: f32 = 160.;
 const LINE: f32 = 16.;
 
 /// The element id of what a pilot says of the sessions it leads, on its second line after the
-/// place: labelled `leads 4 · 1 needs you · 1 red check`.
+/// place: labelled `4 child sessions · 1 needs you · 1 red check`.
 pub fn session_summary_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-summary-{id}").into())
 }

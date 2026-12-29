@@ -493,7 +493,7 @@ fn a_refresh_of_200_live_sessions_reads_the_list_in_one_answer() {
         assert!(short("s0000") < 1_100, "{} bytes", short("s0000"));
         assert!(short("s0000c1") < 650, "{} bytes", short("s0000c1"));
         println!(
-            "{sessions} sessions: a session's row {} bytes, a child's {} bytes",
+            "{sessions} sessions: a session's row {} bytes, a helper's {} bytes",
             row("s0000", json!({"live": true})),
             row("s0000c1", json!({"live": true}))
         );

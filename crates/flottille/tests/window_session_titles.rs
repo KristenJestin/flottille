@@ -344,7 +344,7 @@ fn the_led_sessions_note_does_not_quote_the_leads_title(cx: &mut TestAppContext)
     assert_eq!(note, LED_NOTE);
     assert_eq!(
         note,
-        "Your messages go straight to this session; its lead is not asked."
+        "Your messages go straight to this session; its parent is not asked."
     );
     assert!(!note.contains("begin the docs session"), "{note}");
 }
@@ -366,7 +366,7 @@ fn a_title_quoted_in_a_sentence_never_takes_more_than_one_line(cx: &mut TestAppC
     // The sentence says the whole title to assistive technology, and draws it on one line.
     assert_eq!(
         label(cx, "session-led-by").as_deref(),
-        Some(format!("led by {LONG}").as_str())
+        Some(format!("reports to {LONG}").as_str())
     );
     let height = |cx: &mut VisualTestContext, id: &str| {
         let id = id.to_owned();
@@ -395,7 +395,7 @@ fn a_title_quoted_in_a_sentence_never_takes_more_than_one_line(cx: &mut TestAppC
     });
     settle(cx);
     let toast = toasts(&shell, cx).remove(0);
-    assert_eq!(toast, format!("Detached from {LONG}"));
+    assert_eq!(toast, format!("Yours alone now, no longer tied to {LONG}"));
     let line = cx.update(|window, _| {
         let found = window.find("toast-1-title");
         f32::from(found.bounds().size.height)

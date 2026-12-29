@@ -180,7 +180,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     // "Stays open: never closed for inactivity" in the session's menus.
     ("agent pin", Window(&["agent.pin"])),
     ("agent unpin", Window(&["agent.pin"])),
-    ("agent detach", Window(&["agent.detach"])),
+    ("agent keep", Window(&["agent.detach"])),
     ("agent options", Window(&["agent.options"])),
     ("agent mode", Window(&["agent.mode"])),
     ("agent list", Window(&["agent.list"])),

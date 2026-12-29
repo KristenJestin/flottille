@@ -196,7 +196,7 @@ pub fn ask(daemon: &Arc<Daemon>, caller: &Agent, session: &Agent) -> Option<Stri
         return None;
     }
     let bot = crate::bot_sessions::bot_named(daemon, &caller.id)
-        .unwrap_or_else(|| "that leads this session".to_owned());
+        .unwrap_or_else(|| "this session's parent".to_owned());
     let now = now_ms();
     crate::agents::record(
         daemon,

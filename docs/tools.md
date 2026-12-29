@@ -2164,8 +2164,8 @@ Two of them take an `action`, as the tools of a family do: `agent_status` (`stat
 
 | Tool | |
 |---|---|
-| `agent_launch {kind, title, brief, provider?, model?, effort?, role?, workspace?, new_workspace?, repositories?, branch?, base?, steps?, project?, machine?}` | Starts an agent of the `kind` it names, never guessed, and answers at once with its id. **`machine`** starts it on another of the user's machines, a runner, judged by that machine's gate (`docs/remote.md`, "Starting a session on another machine"); left out, this machine, and nothing changes. Its description says it: a child works on a copy of the caller's place there (its branch and its uncommitted changes are sent with it), a session in a new workspace that starts where `base` says ("Where a session starts", below), on the branch `branch` names, and their commits come back on a branch of their own, `refs/flottille/machines/<machine>/<launch>/<branch>`, which the caller reviews and merges as a local child's work; nothing moves its branch. The daemons send the code, never the agent, which gets no tool or network for it; `workspace`, `new_workspace`, `repositories`, `steps` and `project` are refused with `machine`, as are `branch` and `base` for a child. The caller is answered with the agent started there, or the request waiting for the user there (`request #4 on server is waiting for the user`). **`kind`** is required, one of: **`child`**, a part of the caller's own task, in its place, that it directs and that reports to it; **`led`**, an autonomous job of its own (its own workspace or `main`) that the caller pilots: a real session the user sees under it and may talk to, which asks the caller its questions and wakes it at each end of its turns; **`handed`**, a session the caller starts for the user and then lets go: it is the user's, and the caller hears nothing more of it unless it writes to it ("Sessions an agent starts", below). **`project`**, for `led` and `handed`, is another registered project to start the session in, held for the user every time ("Sessions an agent starts", "In another project"); a child naming another project is refused before anything is asked. A launch without `kind` is refused before anything is asked, naming each kind and what it does (`refused: kind is required: say which agent you start. child: …; led: …; handed: …`); `root` and `follow`, which `kind` replaced, are refused the same way, naming `kind` (`refused: root is no longer taken: kind says which agent you start, …`): there is no silent mapping. Its description says each kind in one line, and holds a call of each. A child never works in another place than its parent's: `workspace` and `new_workspace` are a session's, and a child launch that names another workspace than the caller's own, or a new one, is refused before anything is asked, naming the session form (`refused: a child works where you work: workspace and new_workspace are for a session for the user, … "kind": "led", … "workspace": "login" …`); naming the caller's own workspace is its own place. `provider` is the caller's when left out, and the agent's for life; `model` and `effort` what the user chose for new sessions when left out and that choice is for this provider (the project's model first), else the provider's defaults (`docs/agents.md`, "Providers"; a child, a led and a handed session alike): a provider not enabled or not ready, or a model or an effort it is known not to offer, is refused naming those that are (`refused: provider opencode is not enabled (…); the ready providers are claude`). `role` is `worker` (by default for a child) or `lead` (by default for a session); for `led` and `handed`, `workspace` is an existing workspace's name (`main` for the project folder), `new_workspace` the name of a new one (made at once, with `repositories` as its repositories, `steps` as the setup steps it runs, as `workspace create` takes them and its card shows them, `branch` as its branch and `base`, required, as where it starts ("Where a session starts", below), the same rules as `workspace create`: `<branch prefix>/<name>` when left out, an existing branch resumed, the project's branch format; the card says the branch, and that is the branch made, and where it starts; a base for a repository the workspace does not take, or a name git refuses, is refused before the card, while whether the remote has it is read when the workspace is made (the card touches no network); `branch` and `base` without `new_workspace` are refused naming it; their schema says to name the branch by the repository's convention, with the ticket's key when there is one, the session's first message sent once it is prepared; a workspace that fails fails the session; the launch is judged as `workspace create` is, "The workspace"), neither for the caller's own place; both are plain optional fields, and a mix is refused naming the field to use (`refused: workspace and new_workspace are exclusive: …`, `refused: repositories goes with new_workspace, …`). A child launch is refused, never queued, above the project's children cap (`refused: N children already run in project P, its cap: do the work yourself, or wait for one of them to end (agent_stop ends one of yours)`). Only a root has this tool: a child, whatever its role, has none of the `agent_*` tools (no depth). The one exception is an extension's: the pilot of a review launches its passes through `review`, never through this tool (`docs/design.md` §5.1). Listed short, its guide given with its first call ("Guides read on demand"): its description holds the kinds, a call of each, and the rules a first call needs; each argument's sentence is in the guide. |
-| `session_send {session, project?, text, answers?}` (a root) | A message to a session, named by its id or its title ("Sessions that read each other"), the caller started (`agent_launch` with `led` or `handed`), to the agent that started the caller's session ("Sessions an agent starts", below), or to any other session, of its project or another, with the user's leave, asked once per pair, and across projects even for a session the caller started ("Sessions that talk to each other"). |
+| `agent_launch {kind, title, brief, provider?, model?, effort?, role?, workspace?, new_workspace?, repositories?, branch?, base?, steps?, project?, machine?}` | Starts an agent of the `kind` it names, never guessed, and answers at once with its id. **`machine`** starts it on another of the user's machines, a runner, judged by that machine's gate (`docs/remote.md`, "Starting a session on another machine"); left out, this machine, and nothing changes. Its description says it: a child works on a copy of the caller's place there (its branch and its uncommitted changes are sent with it), a session in a new workspace that starts where `base` says ("Where a session starts", below), on the branch `branch` names, and their commits come back on a branch of their own, `refs/flottille/machines/<machine>/<launch>/<branch>`, which the caller reviews and merges as a local child's work; nothing moves its branch. The daemons send the code, never the agent, which gets no tool or network for it; `workspace`, `new_workspace`, `repositories`, `steps` and `project` are refused with `machine`, as are `branch` and `base` for a child. The caller is answered with the agent started there, or the request waiting for the user there (`request #4 on server is waiting for the user`). **`kind`** is required, one of: **`helper`**, a part of the caller's own task, in its place, that it directs, that gives its answer and goes; **`session`**, the caller's child session: an autonomous job of its own (its own workspace or `main`), a real session the user sees and may talk to, which asks the caller its questions and wakes it at each end of its turns ("Sessions an agent starts", below). **`project`**, for `led` and `handed`, is another registered project to start the session in, held for the user every time ("Sessions an agent starts", "In another project"); a child naming another project is refused before anything is asked. A launch without `kind` is refused before anything is asked, naming each kind and what it does (`refused: kind is required: say which agent you start. child: …; led: …; handed: …`); `root` and `follow`, which `kind` replaced, are refused the same way, naming `kind` (`refused: root is no longer taken: kind says which agent you start, …`): there is no silent mapping. Its description says each kind in one line, and holds a call of each. A child never works in another place than its parent's: `workspace` and `new_workspace` are a session's, and a child launch that names another workspace than the caller's own, or a new one, is refused before anything is asked, naming the session form (`refused: a child works where you work: workspace and new_workspace are for a session for the user, … "kind": "led", … "workspace": "login" …`); naming the caller's own workspace is its own place. `provider` is the caller's when left out, and the agent's for life; `model` and `effort` what the user chose for new sessions when left out and that choice is for this provider (the project's model first), else the provider's defaults (`docs/agents.md`, "Providers"; a child, a led and a handed session alike): a provider not enabled or not ready, or a model or an effort it is known not to offer, is refused naming those that are (`refused: provider opencode is not enabled (…); the ready providers are claude`). `role` is `worker` (by default for a child) or `lead` (by default for a session); for `led` and `handed`, `workspace` is an existing workspace's name (`main` for the project folder), `new_workspace` the name of a new one (made at once, with `repositories` as its repositories, `steps` as the setup steps it runs, as `workspace create` takes them and its card shows them, `branch` as its branch and `base`, required, as where it starts ("Where a session starts", below), the same rules as `workspace create`: `<branch prefix>/<name>` when left out, an existing branch resumed, the project's branch format; the card says the branch, and that is the branch made, and where it starts; a base for a repository the workspace does not take, or a name git refuses, is refused before the card, while whether the remote has it is read when the workspace is made (the card touches no network); `branch` and `base` without `new_workspace` are refused naming it; their schema says to name the branch by the repository's convention, with the ticket's key when there is one, the session's first message sent once it is prepared; a workspace that fails fails the session; the launch is judged as `workspace create` is, "The workspace"), neither for the caller's own place; both are plain optional fields, and a mix is refused naming the field to use (`refused: workspace and new_workspace are exclusive: …`, `refused: repositories goes with new_workspace, …`). A child launch is refused, never queued, above the project's children cap (`refused: N children already run in project P, its cap: do the work yourself, or wait for one of them to end (agent_stop ends one of yours)`). Only a root has this tool: a child, whatever its role, has none of the `agent_*` tools (no depth). The one exception is an extension's: the pilot of a review launches its passes through `review`, never through this tool (`docs/design.md` §5.1). Listed short, its guide given with its first call ("Guides read on demand"): its description holds the kinds, a call of each, and the rules a first call needs; each argument's sentence is in the guide. |
+| `session_send {session, project?, text, answers?}` (a root) | A message to a session, named by its id or its title ("Sessions that read each other"), the caller started (`agent_launch` with `session`), to the agent that started the caller's session ("Sessions an agent starts", below), or to any other session, of its project or another, with the user's leave, asked once per pair, and across projects even for a session the caller started ("Sessions that talk to each other"). |
 | `session_read {session?, project?, last?, since?, until?, cursor?}` (a root) | A page of the conversation of another session, of the caller's project or of another (`project`, "Sessions that read each other"), framed as that session's data, with the mode of its tree; without `session`, the caller's own id, role and mode. `session` is an id or a title ("Sessions that read each other", below). |
 | `session_title {title}` (a root) | Names the caller's session for the user: 3 to 8 words on one line, at most 60 characters ("The session's title", below). |
 | `agent_send {agent_id, message, model?, effort?}` | A message to a child, urgent: on its next tool result in a turn, a new turn otherwise. It answers the child's question. With `model` or `effort` it also changes the child's, as `agent.options` does for the user (`docs/agents.md`, "The options"): checked as at `agent_launch` (a model or an effort its provider is known not to offer is refused, naming those it offers, and nothing is sent), then set between its turns, before its next prompt. The provider never changes. |
@@ -2202,8 +2202,8 @@ medium`; `docs/agents.md`, "How an agent runs", "What an agent runs on, said to 
 never `default`, for every provider, in each place it reads about it (#786):
 
 - `agent_launch`'s answer: `Launched "worker" (agent …) on Claude · Sonnet 5.5 · medium, in your
-  own place.`; for a session, `Started a session led by you, "Login" (agent …), on Claude · …, in
-  workspace login.` and the same for a handed one. It says what the agent's session took: the
+  own place.`; for a session, `Started a session as your child, "Login" (agent …), on Claude · …, in
+  workspace login.` It says what the agent's session took: the
   launch waits for it to open, 20 s at most. A model or an effort left out is the agent's own to
   take, so before its session opened (it was not in time, or its workspace is being made) the
   answer says what was asked and `not known yet` for the rest. A session that refuses what was
@@ -2283,26 +2283,35 @@ The user's own launches (the window, the command line) choose nothing more than 
 ### Sessions an agent starts
 
 The user asked that the agent they talk to may start, for them, a session like one they start
-from the window: `agent_launch {"kind": "led" | "handed", "title", "brief", workspace? |
-new_workspace? + base}`. The two kinds differ in who it answers to afterwards:
+from the window: `agent_launch {"kind": "session", "title", "brief", workspace? |
+new_workspace? + base}`. **A session is either your child or another session** (#2631):
 
-- **`led`**: an autonomous job of its own that the agent pilots. The user sees it under its pilot
-  and may talk to it like any session; it asks its pilot its questions (`ask`), and the pilot is
-  woken at each end of its turns, and when it ends ("Following a session", below).
-- **`handed`**: a session the agent starts for the user and then lets go. It is the user's; its
-  questions go to the user, and the agent hears nothing more of it unless it writes to it with
-  `session_send`.
+- **A helper** (`kind` `helper`) does a part of its parent's task, gives its answer and goes ("The
+  tree's tools").
+- **A child session** (`kind` `session`) is an autonomous job of its own. The user sees it and may
+  talk to it like any session; it asks its parent its questions (`ask`), and the parent is woken
+  at each end of its turns, and when it ends ("Following a session", below). One started for the
+  user is a child session too, until they take it with `Keep it for me` ("Detach", below).
+- **Any other session** is neither.
 
-Both are the same kind of session otherwise:
+These are the words the agents, the window, the phone and the command line say. The store, the
+messages between machines and this specification keep the names of before: a helper is a `child`, a
+child session is `led` by its `pilot`, one its starter let go is `handed`, and taking a session
+from its parent is to detach it. An agent or a machine that says `child` or `led` to
+`agent_launch` is taken with that meaning; `handed` is no longer offered, and still starts a
+session that is the user's alone, whose questions go to the user and of which the agent hears
+nothing more unless it writes to it with `session_send`.
+
+Every session an agent starts is the same otherwise:
 
 - **Only a root starts one.** A child is refused before anything is asked (`refused: only the
-  agent the user talks to starts a session for the user; a child's work stays in its tree, under
+  agent the user talks to starts a session; a helper's work stays in its tree, under
   its parent: ask your parent (ask)`), and refused again when the call is performed: a child
   starting a root would leave its tree, its parent's sight and its parent's answers to its
   requests, with a root's tools.
 - **It is to judge** (a card in Ask, the judge in Auto), as an `action` request whose words say
-  the kind, name the place and the title and give the first message whole (`Start a session led
-  by this agent in the workspace login: "Fix login", a session the user sees under it and may talk
+  the kind, name the place and the title and give the first message whole (`Start a child session
+  of this agent in the workspace login: "Fix login", which the user sees and may talk
   to, not a child of this agent`; `Start a session for the user, handed over, in the workspace
   login: "Fix login", theirs, not a child of this agent`; `Its first message: …`; in the project
   folder, `in main, the project folder`), done only while they hold. With `new_workspace` it is
@@ -2369,7 +2378,7 @@ pilot's subscription).
 
 A lead whose task needs work in another registered project (a shared library its project depends
 on, a project the user just created) starts and leads a **real session of that project**:
-`agent_launch {"kind": "led" | "handed", "project": "kit", "title", "brief", workspace? |
+`agent_launch {"kind": "session", "project": "kit", "title", "brief", workspace? |
 new_workspace? + base}`. The other project's wall holds: the caller never acts in that project's places
 itself (`fs_*`, `run`, `workspace`, git stay its own project's); the session does.
 
@@ -2377,17 +2386,17 @@ itself (`fs_*`, `run`, `workspace`, git stay its own project's); the session doe
   answered at once that it is held, the result comes later as a delivery. Its request is an
   `action` of class `base` whose words name both projects, the caller, the kind, the place and
   the first message whole (`app's session "Release the fonts" asks to start a session in kit:
-  "Make the fonts settable", led by it, …, in main, its project folder, …`; `Its first message:
+  "Make the fonts settable", its child, …, in main, its project folder, …`; `Its first message:
   …`; with `new_workspace`, the workspace it makes in that project, as `workspace create` says
   it). A project that is not registered, a workspace that project does not have, and a child
-  (`refused: a child works in your project, never in another: …`) are refused before anything is
+  (`refused: a helper works in your project, never in another: …`) are refused before anything is
   asked. With `new_workspace`, the other project's setup steps are checked as within a project: a
   step the gate refuses refuses the launch, and the services its tasks start are said as that
   project's place reaches them. Refused by the user, nothing starts and the caller is told so.
 - **A real session of that project**: a root of it (`launched_by`, `led_by` as for any session an
   agent starts), in that project's `workspace`, `new_workspace` or `main` (its folder, when
   neither is named), shown in that project in the sidebar, where its row says which session of
-  which project leads it (`led by Release the fonts in app`). It is a full lead there: that
+  which project leads it (`reports to Release the fonts in app`). It has everything there: that
   project's tools, settings, skills, commands, vault entries and grants, the review, and it starts
   its own sessions, each step of a chain the user's as ever. A `led` one wakes its pilot as a led
   session within a project does ("Following a session"); a `handed` one is the user's.
@@ -2649,19 +2658,18 @@ So are three more (#2541):
   shown yet`, and that the user can read it in its conversation. Nothing is told a second time. The
   review runs until it is told: no other starts meanwhile.
 - **What the outside MCP server shows** of an agent (`agent_status`, `agent_read`, `agents_list`,
-  `events_since`; `docs/cli.md`, "The pilot door"), whose reader is an agent. The user's window, phone and command
+  `events_since`; `docs/cli.md`, "The door for outside agents"), whose reader is an agent. The user's window, phone and command
   line show them what the agent said, as it said it.
 - **What the memory's model reads** of a conversation (`docs/memory.md`, "The memory writer"): a
   batch waits while its place cannot be read.
 
 #### Detach
 
-A led or handed session can be **detached** from the agent that started it, by the user, at any
-time (a session a bot leads has no detach: it is the user's already, `docs/bots.md`): `Detach from its lead` in the window's session menus (the sidebar row's and the rail's), `flottille agent detach <agent>`, or
+A session an agent started can be taken by the user, who keeps it for themselves, at any time (a bot's child session has nothing to take: it is the user's already, `docs/bots.md`): `Keep it for me` in the window's session menus (the sidebar row's and the rail's), `flottille agent keep <agent>`, or
 `agent.detach`. Asked of a session no agent started, or already detached, it is refused, saying
 why. What it does, at once:
 
-- the agent's subscription ends, and it is told once: `the user detached the session "<title>"
+- the agent's subscription ends, and it is told once: `the user took the session "<title>"
   …`;
 - the session leaves its pilot's rows and goes back under its workspace;
 - `ask` now reaches the user;

@@ -296,7 +296,7 @@ private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
  * The Sessions tab (`docs/remote.md`, "The Android app"; #1441, #1522): the window's sidebar.
  * Sessions by project, folded or not, in compact rows newest first, each with its machine as a
  * mark (#1249), never as a group. A session an agent launched is under its launcher, on any
- * machine, folded by default (`leads 3 · 1 waiting`); the state is the row's mark, so a row never
+ * machine, folded by default (`3 child sessions · 1 waiting`); the state is the row's mark, so a row never
  * moves when its session reports. The ended sessions leave their places for one folded group
  * pinned at the bottom, by project. A session of a machine that is offline is greyed and is not
  * opened.
@@ -873,10 +873,12 @@ private fun KeyOnSecondLine(key: String, tag: String) = KeyMotion(key) {
     )
 }
 
-/** What a pilot's row says of the sessions it leads: `leads 3 · 1 waiting`, the waiting ones in the colour of what needs the user. */
+private fun childSessions(count: Int) = if (count == 1) "1 child session" else "$count child sessions"
+
+/** What a pilot's row says of the sessions it leads: `3 child sessions · 1 waiting`, the waiting ones in the colour of what needs the user. */
 private fun leadsLine(leads: List<SessionRow>, faint: androidx.compose.ui.graphics.Color, wait: androidx.compose.ui.graphics.Color) =
     buildAnnotatedString {
-        withStyle(SpanStyle(color = faint)) { append("leads ${leads.size}") }
+        withStyle(SpanStyle(color = faint)) { append(childSessions(leads.size)) }
         val waiting = leads.count { it.mark() == Mark.Needs }
         if (waiting > 0) {
             withStyle(SpanStyle(color = faint)) { append(" · ") }
@@ -954,7 +956,7 @@ private fun FoldButton(session: SessionRow, open: Boolean, onFold: () -> Unit) {
             .background(pressFill(source), CircleShape)
             .testTag("fold:${session.machine}:${session.agent}")
             .semantics {
-                contentDescription = if (open) "Hide the sessions it leads" else "Show the sessions it leads"
+                contentDescription = if (open) "Hide its child sessions" else "Show its child sessions"
             }
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onFold),
         contentAlignment = Alignment.Center,

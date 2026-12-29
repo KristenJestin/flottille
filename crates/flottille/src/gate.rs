@@ -598,8 +598,8 @@ fn bot_create(grant: &Grant, args: &Value) -> Verdict {
 
 /// Why a launch in another project comes to the user, every time: it starts a lead in a project
 /// the caller does not work in, with that project's tools, settings and vault entries.
-pub const LAUNCH_ELSEWHERE: &str = "it starts a session in another project, a lead there with \
-    that project's tools: the user decides, every time, in every mode, Full included";
+pub const LAUNCH_ELSEWHERE: &str = "it starts a session in another project, with that project's \
+    tools: the user decides, every time, in every mode, Full included";
 
 /// `agent_launch` of a session in another project: base, never judged, and held in Full
 /// (`asks_launch_elsewhere`). Its first message is shown whole to the user.
@@ -770,8 +770,8 @@ pub fn asks_routine(ask: &Ask) -> bool {
 
 /// Why `agent_stop` of a session that is not the caller's child comes to the user, every time:
 /// it ends the user's other conversation, and no leave is kept.
-pub const END_SESSION: &str = "it ends a session of the user's, not one of this agent's \
-    children: the user decides, every time, in every mode, Full included";
+pub const END_SESSION: &str = "it ends a session of the user's, not one of this agent's helpers: \
+    the user decides, every time, in every mode, Full included";
 
 /// `agent_stop` of a session that is not the caller's child: base, never judged, and held in
 /// Full (`asks_end`).
@@ -783,8 +783,8 @@ pub fn end_session() -> Verdict {
 
 /// Why `agent_stop` of a session the caller leads is to judge: it is the caller's own job, ended
 /// as a call of its tree is, in its mode.
-pub const END_LED: &str = "it ends a session this agent started as led and leads, with its \
-    tree, its runs and what was queued for it; its workspace stays";
+pub const END_LED: &str = "it ends a child session of this agent, with its tree, its runs and \
+    what was queued for it; its workspace stays";
 
 /// `agent_stop` of a session the caller leads: judged as any call of its tree, never held
 /// "always".

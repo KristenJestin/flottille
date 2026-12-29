@@ -115,7 +115,7 @@ pub fn end_sentence(count: usize) -> String {
     match count {
         0 | 1 => format!("This ends {THE_CONVERSATION}. Its workspace stays."),
         n => format!(
-            "This ends {n} agents: {THE_CONVERSATION} and its {} sub-agent{}. Workspaces stay.",
+            "This ends {n} agents: {THE_CONVERSATION} and its {} helper{}. Workspaces stay.",
             n - 1,
             if n == 2 { "" } else { "s" }
         ),
@@ -787,7 +787,7 @@ pub const RELOADS_AFTER_TURN: &str = "Reloads after this turn";
 pub const RELOADED: &str = "Tools reload at its next message";
 
 /// The entry of the rail's menu that detaches the session from the agent that started it.
-pub const DETACH: &str = "Detach from its lead";
+pub const DETACH: &str = "Keep it for me";
 
 /// The switch of the session's menus that pins it: a pinned session is never closed for
 /// inactivity (`agent.pin`).
@@ -2118,7 +2118,7 @@ impl SessionPage {
         self.perform(crate::limit_bar::goes_on(session, place), cx);
     }
 
-    /// "Detach from its lead" in the rail's menu: the same command as the sidebar row's.
+    /// "Keep it for me" in the rail's menu: the same command as the sidebar row's.
     pub fn detach(&mut self, cx: &mut Context<Self>) {
         let Some(from) = self.opened.started_by.clone() else {
             return;
@@ -5950,7 +5950,7 @@ impl SessionPage {
     pub fn child_text(&self) -> Option<String> {
         self.opened.child_of.as_ref().map(|parent| {
             format!(
-                "This conversation is a child of {parent}, which launched it from there: only \
+                "This conversation is a helper of {parent}, which launched it from there: only \
                  its parent writes to it."
             )
         })
@@ -9993,7 +9993,7 @@ fn allowed_said(calls: &[Call]) -> String {
 }
 
 /// What the folded sub-agents card says: how many there are and in which state, as in
-/// `23 sub-agents · 21 completed · 2 running`, and how many wait for the user, who are counted
+/// `23 helpers · 21 completed · 2 running`, and how many wait for the user, who are counted
 /// there and not under their state.
 fn sub_agents_said(agents: &[SubAgent], cx: &App) -> (String, usize) {
     let asks = agents.iter().filter(|agent| agent.asks).count();
@@ -10001,9 +10001,9 @@ fn sub_agents_said(agents: &[SubAgent], cx: &App) -> (String, usize) {
         "{} {}",
         agents.len(),
         if agents.len() == 1 {
-            "sub-agent"
+            "helper"
         } else {
-            "sub-agents"
+            "helpers"
         }
     );
     for state in [
@@ -11767,7 +11767,7 @@ impl Row {
                 };
                 let (open, needs_id) = (self.open, id("sub-agents-needs"));
                 let shown = SharedString::from(match open {
-                    true => "Sub-agents".to_owned(),
+                    true => "Helpers".to_owned(),
                     false => line.clone(),
                 });
                 let (wait, _) = AgentState::NeedsYou.colors(&p);
@@ -12702,10 +12702,10 @@ impl Row {
         let title = gpui_design_system::quoted_title(&self.title(cx));
         let said = match self.pilot(cx) {
             Some(pilot) => format!(
-                "{title} asks its lead {}",
+                "{title} asks its parent {}",
                 gpui_design_system::quoted_title(&pilot)
             ),
-            None => format!("{title} asks its lead"),
+            None => format!("{title} asks its parent"),
         };
         let card = Card::new()
             .title(crate::question_card::heading(
@@ -12849,10 +12849,10 @@ pub const NOT_STOPPED: &str = "The agent was not stopped";
 /// What a led session's page says above its composer, before its pilot's name.
 /// The line above a led session's composer: it names no session, whose title would make it a
 /// paragraph.
-pub const LED_NOTE: &str = "Your messages go straight to this session; its lead is not asked.";
+pub const LED_NOTE: &str = "Your messages go straight to this session; its parent is not asked.";
 
 impl SessionPage {
-    /// Who leads the session (`led by …`) or started it (`started by …`), small, beside its
+    /// Who leads the session (`reports to …`) or started it (`started by …`), small, beside its
     /// place; it fades and narrows away when the session is detached.
     fn by_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let said = match (&self.opened.led_by, &self.opened.started_by) {
@@ -12880,7 +12880,7 @@ impl SessionPage {
             .child(gpui_design_system::quoted(
                 id,
                 match id {
-                    "session-led-by" => "led by ",
+                    "session-led-by" => "reports to ",
                     _ => "started by ",
                 },
                 &said,
@@ -19390,7 +19390,7 @@ mod tests {
         };
         assert_eq!(pending.record(), None);
         let shared = ApprovalCard {
-            asked: Some("Start a session led by pc".into()),
+            asked: Some("Start a child session of pc".into()),
             shared: Some(2),
             ..pending
         };
@@ -19400,7 +19400,7 @@ mod tests {
         };
         assert_eq!(
             allowed.record().as_deref(),
-            Some("Allowed · 2 files shared · Start a session led by pc · lead")
+            Some("Allowed · 2 files shared · Start a child session of pc · lead")
         );
     }
 

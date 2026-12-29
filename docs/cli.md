@@ -23,7 +23,7 @@ start one daemon between them, one at a time holding `daemon.starting` until the
 lock. A lock no live process holds, which a daemon that crashed left, is taken over.
 Nothing here reads Flottille's database. A desktop shell, a status bar or a script
 integrates Flottille through these commands, and an agent running outside Flottille drives it
-through [`flottille mcp`](#the-pilot-door).
+through [`flottille mcp`](#the-door-for-outside-agents).
 
 - **`--json`**: the commands that take it print the daemon's answer as one JSON object (the shape
   is the method's, in `docs/protocol.md`), and nothing else, on the standard output. Without it
@@ -100,7 +100,7 @@ the user's files again: that is the restart a refusal of a push names (`docs/vau
 gaps"); there is no `flottille daemon restart`. A daemon that does not answer within 30
 seconds, or does not end in the time its agents take to stop (and its bots to compact first,
 90 seconds at most: `docs/bots.md`, "Its compaction"), is ended: it and the processes it
-ran are killed (a helper they left detached in a session of its own is spared), and the command
+ran are killed (a helper they left in a session of its own is spared), and the command
 says it had to (`docs/reference/daemon.md`).
 
 ```
@@ -270,7 +270,7 @@ of the file kept as you wrote it. What is left out is the provider's to propose.
 to what the provider proposes. `provider list` says it on its last line, and `--json` gives it as
 `"new_session"`. `--mode` chooses the mode a session you start is in (the window's "Mode",
 `new_session_mode`, Auto until you choose; `docs/design.md` §7.1), alone or with a provider: a
-session an agent starts and a child keep their own rules, and `agent start --mode` still names a
+session an agent starts and a helper keep their own rules, and `agent start --mode` still names a
 session's own. It is kept for this machine, and `provider list` says it, and `--json` gives it as
 `"new_session_mode"`.
 `--title-rule` says how sessions are titled, in your words, on one line (the window's "Session
@@ -523,10 +523,10 @@ server  runner  8c41-77d0-a2e9-5b13  added by the hub
 ### `flottille remote members --runners [--project <name> [--agent <provider>]] [--json]`
 
 The runners instead, this machine first when it is one, with what each offers over its link: its
-projects and their free slots (the project's children cap minus the children that run), and the
+projects and their free slots (the project's helpers cap minus the helpers that run), and the
 agents signed in there (`docs/remote.md`, "Roles"). With `--project`, only the runners linked that
 would take a session of that project (on `--agent`, or any agent signed in): the project there,
-the agent signed in (a session for the user counts in no children cap). `remote.machines`.
+the agent signed in (a session for the user counts in no helpers cap). `remote.machines`.
 
 ```
 $ flottille remote members --runners --project app --agent claude
@@ -697,16 +697,16 @@ ones are judged. `--set` sets one to `judged`, `passes`, `asked` or `off`.
 ### `flottille review <session> [--stop] [--json]`
 
 Reviews the session's change with fresh eyes (`docs/extensions.md`, "Review"), as `/review` in its
-composer does, whatever Review's switches say (they open other doors, not the user's): a pilot, a child of the session, reads the diff of its workspace from its base, runs
+composer does, whatever Review's switches say (they open other doors, not the user's): a reviewer, a helper of the session, reads the diff of its workspace from its base, runs
 the passes Review's settings enable (bugs;
 standards; security) and a verifier, and delivers the findings that matter to the session. Prints
-the round, the pilot and the passes; `--json` prints `review.start`'s answer. Refused, before any
+the round, the reviewer and the passes; `--json` prints `review.start`'s answer. Refused, before any
 agent starts, while Review is off in the project, for a session in the project folder, while a
 review of the session runs, when its workspace has no change from its base, and after two rounds.
 
 ```
 $ flottille review a1b2c3d4e5f6
-Started the review of session a1b2c3d4e5f6, round 1: its lead is agent 0f1e2d3c4b5a, its checks bugs, standards. The findings are delivered to the session; `flottille agent show a1b2c3d4e5f6` follows it.
+Started the review of session a1b2c3d4e5f6, round 1: its reviewer is agent 0f1e2d3c4b5a, its checks bugs, standards. The findings are delivered to the session; `flottille agent show a1b2c3d4e5f6` follows it.
 ```
 
 `--stop` stops the review of the session that runs instead (its checks and the commands they run),
@@ -716,7 +716,7 @@ answer.
 
 ```
 $ flottille review a1b2c3d4e5f6 --stop
-Stopped the review of session a1b2c3d4e5f6, round 1: its pilot (agent 0f1e2d3c4b5a), bugs (agent 5a4b3c2d1e0f). Its commands were stopped too: `make test` (run 9f8e7d6c5b4a). Its checks had found nothing yet.
+Stopped the review of session a1b2c3d4e5f6, round 1: its reviewer (agent 0f1e2d3c4b5a), bugs (agent 5a4b3c2d1e0f). Its commands were stopped too: `make test` (run 9f8e7d6c5b4a). Its checks had found nothing yet.
 ```
 
 ## Projects
@@ -790,7 +790,7 @@ shop
   branch prefix: shop
   workspaces root: ~/.local/share/flottille/workspaces/shop
   workspaces take: all repositories
-  children at once: 3
+  helpers at once: 3
 Repositories:
   .: remote origin, base main, on GitHub acme/shop
 Tickets: no tracker set
@@ -1226,7 +1226,7 @@ name.
 An agent is one session of an agent run over ACP on one of its providers, Claude, OpenCode or Codex
 (`docs/agents.md`). You start **root**
 agents and write to them; a root may launch sub-agents of its own, which belong to it (design §5).
-You can read any agent of a tree, never write to a child and stop it only with its root: the
+You can read any agent of a tree, never write to a helper and stop it only with its root: the
 refusal names the root.
 
 ### `flottille agent start <project> <message>`
@@ -1260,7 +1260,7 @@ the turn as `send --follow` does, below.
 
 Writes to a root agent. The message is played after the turn that runs, if one does, and starts
 the agent's process again when it was let go. `--json` prints `{"agent": {...}, "after": <n>}`.
-Refused for a child (only its parent writes to it), for an agent that ended or failed, and for an
+Refused for a helper (only its parent writes to it), for an agent that ended or failed, and for an
 empty message.
 
 ```
@@ -1269,7 +1269,7 @@ Sent to agent bd7ed8152969: it plays after the turn that runs, if one does.
 Read what follows with `flottille agent read bd7ed8152969 --after 21`.
 
 $ flottille agent send 1eb211e2dbf2 "Do it differently."
-flottille: agent 1eb211e2dbf2 is a child of agent bd7ed8152969: only its parent writes to it; the user writes to its root, agent bd7ed8152969
+flottille: agent 1eb211e2dbf2 is a helper of agent bd7ed8152969: only its parent writes to it; the user writes to its root, agent bd7ed8152969
 ```
 
 **`--follow` (`-f`)** sends, then prints the reply as it streams until the turn ends, exactly as
@@ -1288,9 +1288,9 @@ Compaction, "Compact a session resumed after its cache expired"). Left out, the 
   agent meanwhile has its own turn, unless one prompt takes both, which answers both.)
 - **Exit code**: 0 when the turn ended, whatever its stop reason; 1 when the agent failed or
   ended before (the sentence is on the standard error), or when the send was refused: for a
-  child, the daemon's sentence above, and nothing was sent.
+  helper, the daemon's sentence above, and nothing was sent.
 - **A request waiting for you**: when a call of the agent's tree is held for you (a root's, or a
-  child's that was forwarded up), one line on the standard error gives its number and the
+  helper's that was forwarded up), one line on the standard error gives its number and the
   commands that answer it, `Answer with `flottille approve <n>` or `flottille deny <n>``, in the
   name the program was called by. The command never answers it.
 - **`--json`** prints one object, `{"agent": {...}, "after": <n>}`, once the turn ended: the
@@ -1344,7 +1344,7 @@ behind it. `--json` prints `{"agent", "delivery"}`. Refused as `unqueue` is.
 ### `flottille agent chat <agent>`
 
 A conversation with a root agent in the terminal. It checks the agent first, as `send` does, and
-refuses a child, an agent that ended and an agent that failed with the daemon's sentence on the
+refuses a helper, an agent that ended and an agent that failed with the daemon's sentence on the
 standard error and exit code 1, before it reads anything. Then it loops:
 
 - each line you type is sent to the agent, and its reply streams, as with `send --follow`, until
@@ -1436,10 +1436,10 @@ with the way to the new list: reload its tools (`flottille agent reload-tools`, 
 
 ### `flottille agent stop <agent>`
 
-Stops a root agent and its whole tree, the deepest first, and the sessions it leads (in its
-project and in others, and those they lead in turn: `docs/tools.md`, "The pilot ends"). Their
-workspaces stay. It asks nothing: detach a led session first to keep it. `--json` prints
-`{"agent": {...}}`, the root once ended. Refused for a child, and for an agent that is in a final
+Stops a root agent and its whole tree, the deepest first, and its child sessions (in its project
+and in others, and theirs in turn: `docs/tools.md`, "The pilot ends"). Their
+workspaces stay. It asks nothing: keep a child session first (`flottille agent keep`) not to lose it. `--json` prints
+`{"agent": {...}}`, the root once ended. Refused for a helper, and for an agent that is in a final
 state.
 
 ```
@@ -1453,8 +1453,8 @@ Reloads a root's tools (`agent.reload_tools`, `docs/protocol.md`; `docs/tools.md
 tools change"): its process is let go, as an idle one is, and nothing starts until its next
 message, whose process starts on its own session with the tools its role has now. The turn that
 runs is never cut: the process goes once it ended (`, once its turn ended` is then added). The next prompt tells the agent what changed, by tool, or that nothing did (`tools`
-delivery). Its children keep their processes. `--json` prints `{"agent": {...}, "after_turn"}`,
-`after_turn` true when a turn ran. Refused for a child, and for an agent in a final state.
+delivery). Its helpers keep their processes. `--json` prints `{"agent": {...}, "after_turn"}`,
+`after_turn` true when a turn ran. Refused for a helper, and for an agent in a final state.
 
 ```
 $ flottille agent reload-tools bd7ed8152969
@@ -1501,8 +1501,8 @@ $ flottille agent waiting bd7ed8152969
 ### `flottille agent resume <agent>`
 
 Starts an ended root again on its own session (`agent.resume`, `docs/protocol.md`): it is idle,
-and its next message starts its process, which resumes or loads the session. Its children stay
-ended. `--json` prints `{"agent": {...}}`, the root once idle. Refused for a child, an agent that
+and its next message starts its process, which resumes or loads the session. Its helpers stay
+ended. `--json` prints `{"agent": {...}}`, the root once idle. Refused for a helper, an agent that
 has not ended, a failed one, one whose agent can neither resume nor load its session, one whose
 session was forgotten (7 days after it ended), whose workspace or project is gone, and one whose
 process is still stopping (try again in a moment).
@@ -1518,7 +1518,7 @@ Names a session (`agent.rename`, `docs/protocol.md`; the window's session header
 have `Rename…`): the title replaces the first line of its first message and any title its agent
 gave, and its agent can no longer change it (`docs/tools.md`, "The session's title"). `--json`
 prints `{"agent", "title", "by": "user"}`. Refused, saying why, for an empty title, one on several
-lines, and a child, whose title is its `agent_launch` title.
+lines, and a helper, whose title is its `agent_launch` title.
 
 ```
 $ flottille agent rename bd7ed8152969 "Release notes"
@@ -1531,7 +1531,7 @@ Pins a session (`agent.pin`, `docs/protocol.md`; the window's session menus have
 closed for inactivity`): it stays open, never ended by "End sessions inactive for", whatever its
 dates (`docs/design.md` §5.7). Ending it yourself still ends it. `agent show` says `pinned: stays
 open, never closed for inactivity` under its model. `--json` prints `{"agent": {...}}`, with
-`pinned`. Refused for a child, which ends with its root.
+`pinned`. Refused for a helper, which ends with its root.
 
 ```
 $ flottille agent pin bd7ed8152969
@@ -1542,26 +1542,26 @@ Pinned agent bd7ed8152969: it stays open, never closed for inactivity.
 
 Unpins a session (`agent.pin` with `pinned` false; the same entry of the window's menus, off): it
 may be ended for inactivity again, as any session, when that is on. `--json` prints
-`{"agent": {...}}`. Refused for a child.
+`{"agent": {...}}`. Refused for a helper.
 
 ```
 $ flottille agent unpin bd7ed8152969
 Unpinned agent bd7ed8152969: it may be closed for inactivity again.
 ```
 
-### `flottille agent detach <agent>`
+### `flottille agent keep <agent>`
 
-Takes a session an agent started (led or handed) away from that agent (`agent.detach`,
-`docs/protocol.md`; the window's session menu has `Detach from its lead`): it becomes the user's
+Keeps for you a session an agent started, its child session or not (`agent.detach`,
+`docs/protocol.md`; the window's session menu has `Keep it for me`): it becomes the user's
 alone, at once. The agent's subscription ends and it is told once; the session's questions come to
 the user, the two need the user's leave to write to each other, and the session may start
-sessions as its mode allows. There is no undo. `--json` prints `{"agent": {...}}`, with
+sessions as its mode allows. There is no undo. `detach`, its name before, is still taken. `--json` prints `{"agent": {...}}`, with
 `detached_from`. Refused, saying why, for a session no agent started and for one already
-detached.
+yours alone.
 
 ```
-$ flottille agent detach bd7ed8152969
-Detached agent bd7ed8152969 from agent 3f9a1c0b7d2e: it is yours alone now, and its questions come to you.
+$ flottille agent keep bd7ed8152969
+Agent bd7ed8152969 is yours alone now, no longer tied to agent 3f9a1c0b7d2e: its questions come to you.
 ```
 
 ### `flottille agent options <agent> [--model M] [--effort E]`
@@ -1593,7 +1593,7 @@ stays refused. In `full`, code the agent runs (an interpreter's inline code, a s
 runs as you, as in your terminal: confined in no way (no sandbox, your keys, sign-ins and
 keyring), and the gate does not see what it touches. A session
 never starts in `full`. A tree has one mode, its root's: naming a
-child switches its root, and every agent of the tree follows at once. A new session starts in
+helper switches its root, and every agent of the tree follows at once. A new session starts in
 `auto`; the mode is kept when the session is resumed. Only you set it: no tool of an agent does.
 `--json` prints `{"agent": {...}}`, the root.
 
@@ -1607,8 +1607,8 @@ Agent bd7ed8152969 is in ask mode now.
 The agents, in short, of every project or of `--project <name>`: title (a session's as the window
 shows it, `docs/tools.md`, "The session's title"), id, role, place, provider and
 model, and state. Every
-agent, ended ones and children included, oldest first: a plain listing of the daemon's
-`agent.list`. (The pilot door's `agents_list` and `agent_status` page through the root agents,
+agent, ended ones and helpers included, oldest first: a plain listing of the daemon's
+`agent.list`. (The outside door's `agents_list` and `agent_status` page through the root agents,
 newest first, with `agent.trees`; the command line has no equivalent, it reads `agent list` or
 `agent tree <agent>`.) `--json` prints `agent.list`: `{"agents": [...]}`, each with its
 `subject`, what the session is about (`docs/protocol.md`).
@@ -1621,7 +1621,7 @@ agent bd7ed8152969, lead in shop, workspace login, on claude (sonnet): idle
 
 ### `flottille agent tree <agent>`
 
-The tree of the agent's root, each agent before its children, with what each does now, whom it
+The tree of the agent's root, each agent before its helpers, with what each does now, whom it
 waits for (its parent, or you), and whether a request of the tree waits for you. `--json` prints
 `agent.tree`.
 
@@ -2040,9 +2040,9 @@ What your **root** agents sent you, oldest first. An entry is one of:
 |---|---|---|
 | `report` | the root called `report`: it is done, and says what it did | `agent.reported` |
 | `question` | the root called `ask`: it asks you one thing or several (numbered, each with its options) and goes on without waiting; answer each with `flottille agent answer`, which ends its wait for you (`flottille agent send` answers none: the agent is told its question still waits) | `agent.asked` (`to` is `user`) |
-| `failure` | the root cannot go on: its process could not start, its session could not open, an option it was asked is not one it offers, it was replaced too often (twice in 30 minutes), or its new workspace could not be prepared (`docs/events.md` also lists "its parent failed", which only concerns a child) | `agent.failed` |
+| `failure` | the root cannot go on: its process could not start, its session could not open, an option it was asked is not one it offers, it was replaced too often (twice in 30 minutes), or its new workspace could not be prepared (`docs/events.md` also lists "its parent failed", which only concerns a helper) | `agent.failed` |
 
-A child's report, question or failure goes to its parent, never to the inbox. The requests a gate
+A helper's report, question or failure goes to its parent, never to the inbox. The requests a gate
 holds for you are not here: `flottille approvals` lists them.
 
 The inbox is a view of the stored events (`docs/events.md`), not a store of its own: nothing is
@@ -2269,7 +2269,7 @@ The requests of your agents that wait for your answer: the call, its class, why 
 what the Auto judge said of it when it judged it, and who forwarded it up the tree. `--json`
 prints `approval.list`. A request too long for the list says how much is missing; with its number,
 it is printed whole (`approval.show`). A workspace's removal lists what it would lose. Only you answer
-them; the pilot door cannot.
+them; the outside door cannot.
 
 ```
 $ flottille approvals
@@ -2283,7 +2283,7 @@ Answer with `flottille approve <n>` or `flottille deny <n>`.
 
 ### `flottille approve <number> [--discard] [--read <words>] [--step <label>]… [--no-steps]`
 
-Allows the request: its call is checked again, performed, and its result handed to the agent. It
+Allows the request: its call is checked again, performed, and its result given to the agent. It
 allows that call once; nothing is remembered for the next one, but for a request that asks an
 exception, whose rule no longer stops that session (`flottille exception list`). `--discard`, for an agent's removal
 of a workspace only, removes it even with the work its card says would be lost; without it such a
@@ -2424,7 +2424,7 @@ still open after an update, does not, and is only brought to the front, which th
 is also the default action of a desktop notification (`docs/design.md`, §11): a click on it does
 the same.
 
-## The pilot door
+## The door for outside agents
 
 ### `flottille bridge claude`
 
@@ -2467,10 +2467,10 @@ The door serves these tools, always in this order. Agents are named by `agent_id
 | `workspaces_list {project?}` | the workspaces and their state |
 | `workspace_create {project, name, repositories?, branch?, offline?}` | makes a workspace; its preparation goes on in the background |
 | `agent_start {project, message, workspace?, provider?, model?, effort?, role?}` | starts a root agent; answers at once with its id and an event number to follow it from |
-| `agent_send {agent_id, message}` | writes to a **root** agent; refused for a child, naming its root |
+| `agent_send {agent_id, message}` | writes to a **root** agent; refused for a helper, naming its root |
 | `agent_status {agent_id?, ended?, before?}` | what an agent does now, its last messages; without `agent_id`, the **live** root agents, newest first, 20 at a time (`ended: true` adds the ended and failed ones; a page that does not hold them all ends with the call that reads on, with `before`) |
 | `agent_read {agent_id, after?}` | a page of the conversation of **any** agent of a tree, with how to read on |
-| `agent_stop {agent_id}` | stops a **root** agent and its tree; refused for a child, naming its root |
+| `agent_stop {agent_id}` | stops a **root** agent and its tree; refused for a helper, naming its root |
 | `agents_list {project?, agent_id?, ended?, before?}` | the agents as trees, with what each does: the live roots with their trees, newest first, 20 at a time and paged like `agent_status`; `agent_id` shows the one tree of that agent's root |
 | `approvals_list` | the requests that wait for the user |
 | `events_since {after, wait_seconds?}` | the events after a number, oldest first, with the number to ask next |
