@@ -57,9 +57,11 @@ fn offenders_in(
     files
         .into_iter()
         .flat_map(|(file, text)| {
-            find(&text)
-                .into_iter()
-                .map(move |(at, line)| format!("{}:{at}: {line}", file.display()))
+            find(&text).into_iter().map(move |(at, line)| {
+                // The rules name their files with `/`, whatever the system writes.
+                let file = file.display().to_string().replace('\\', "/");
+                format!("{file}:{at}: {line}")
+            })
         })
         .collect()
 }

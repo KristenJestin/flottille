@@ -243,7 +243,8 @@ pub fn to_toml(place: &Place) -> String {
     }
 }
 
-#[cfg(test)]
+// The folders these name are absolute as a Unix system's are.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

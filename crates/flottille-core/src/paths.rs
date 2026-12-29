@@ -1,8 +1,9 @@
 //! Where Flottille keeps its files, from the XDG base directories.
 
 use std::ffi::OsString;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use flottille_system::files;
 
 use crate::{Error, Result};
 
@@ -197,31 +198,18 @@ impl Paths {
 /// Creates `path` (and its missing parents) readable by the user only, then checks that what is
 /// there is a real folder, owned by the user and closed to everyone else.
 pub fn ensure_private_dir(path: &Path) -> Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
-    let metadata = std::fs::symlink_metadata(path)?;
-    let shown = path.display();
-    if !metadata.is_dir() {
-        return Err(Error::Refused(format!("{shown} is not a folder")));
+    files::make_folder(path)?;
+    match files::folder_fault(path)? {
+        Some(fault) => Err(Error::Refused(format!("{} {fault}", path.display()))),
+        None => Ok(()),
     }
-    // SAFETY: getuid has no precondition and cannot fail.
-    let uid = unsafe { libc::getuid() };
-    if metadata.uid() != uid {
-        return Err(Error::Refused(format!("{shown} is not owned by you")));
-    }
-    let mode = metadata.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(Error::Refused(format!(
-            "{shown} is open to other users (mode {mode:o}): make it yours only with `chmod 700 {shown}`"
-        )));
-    }
-    Ok(())
 }
 
-#[cfg(test)]
+// The XDG folders are absolute as a Unix system's paths are.
+#[cfg(all(test, unix))]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {

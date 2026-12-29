@@ -1,0 +1,71 @@
+name: systems
+
+# Flottille on macOS and Windows (docs/releases.md, "What CI checks"): every crate the window is made
+# of is checked there, with its unit tests, so that no new code makes the way longer. The daemon's
+# crate is not there yet. A workflow of its own, not a job of ci.yml: it is not a required check,
+# nothing is published after it, and a pull request that touches none of these paths has no run of it.
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    paths:
+      - "crates/flottille-client/**"
+      - "crates/flottille-core/**"
+      - "crates/flottille-face/**"
+      - "crates/flottille-link/**"
+      - "crates/flottille-protocol/**"
+      - "crates/flottille-system/**"
+      - "crates/flottille-window/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".config/nextest.toml"
+      - ".gitattributes"
+      - ".github/workflows/systems.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push of a pull request replaces its run; on dev each merge has its own, which says which
+# one broke a system.
+concurrency:
+  group: systems-${{ github.ref }}-${{ github.event_name == 'pull_request' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  system:
+    strategy:
+      # What one system says is worth reading when the other is red.
+      fail-fast: false
+      matrix:
+        # Images by their version, as every job of the repository: `latest` moves under a job.
+        os: [macos-15, windows-2025]
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      # Nobody debugs here, and a panic says its line without it: with that of the dependencies, the
+      # two caches weigh 2.2 GB of the repository's 10. No variable sets a package's profile.
+      NO_DEBUG: --config profile.dev.debug=false --config profile.dev.package."*".debug=false
+      CRATES: >-
+        -p flottille-protocol -p flottille-system -p flottille-face -p flottille-core
+        -p flottille-link -p flottille-client -p flottille-window
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The key does not follow NO_DEBUG: bump this one when it changes.
+          prefix-key: v2-systems
+          shared-key: ${{ matrix.os }}
+          # As in ci.yml: a pull request reads dev's cache and writes none.
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: cargo clippy --locked $NO_DEBUG --all-targets $CRATES -- -D warnings
+      - run: cargo nextest run --locked $NO_DEBUG --profile systems $CRATES

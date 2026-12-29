@@ -10,8 +10,8 @@
 //! Each link has a token: the page applies only what its current link sends, so that what a
 //! closed page's link sent late is dropped.
 
+use flottille_system::socket::UnixStream;
 use std::collections::HashSet;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -775,7 +775,7 @@ impl Drop for SessionLink {
         self.stop.store(true, Ordering::SeqCst);
         // Wakes the thread from its read, at once.
         if let Some(stream) = self.stream.lock().unwrap().take() {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            flottille_system::socket::close(&stream);
         }
     }
 }

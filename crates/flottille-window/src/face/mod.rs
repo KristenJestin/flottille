@@ -683,7 +683,9 @@ mod tests {
         assert_eq!(flottille_face::COVER, motion::COVER);
         for step in 0..=100 {
             let t = step as f32 / 100.0;
-            assert_eq!(flottille_face::ease_out_cubic(t), motion::ease_out_cubic(t));
+            let (face, kit) = (flottille_face::ease_out_cubic(t), motion::ease_out_cubic(t));
+            // To the last bit but on Windows, whose own powers round otherwise.
+            assert!((face - kit).abs() < 1e-6, "{t}: {face}, {kit}");
         }
     }
 

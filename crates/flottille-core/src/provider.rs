@@ -906,21 +906,25 @@ mod tests {
 
     #[test]
     fn two_programs_may_each_have_an_account_of_the_same_name() {
-        let text = "[claude]\naccount = \"Work\"\n[[claude.accounts]]\nname = \"Work\"\n\
-             folder = \"/a\"\n[codex]\nremoved_folders = [\"/c\"]\n[[codex.accounts]]\n\
-             name = \"Work\"\nfolder = \"/b\"\n";
-        let settings = Settings::parse(text).unwrap();
+        // A full path is said another way on Windows.
+        let [a, b, c] = match cfg!(windows) {
+            true => ["C:/a", "C:/b", "C:/c"],
+            false => ["/a", "/b", "/c"],
+        };
+        let text = format!(
+            "[claude]\naccount = \"Work\"\n[[claude.accounts]]\nname = \"Work\"\n\
+             folder = \"{a}\"\n[codex]\nremoved_folders = [\"{c}\"]\n[[codex.accounts]]\n\
+             name = \"Work\"\nfolder = \"{b}\"\n"
+        );
+        let settings = Settings::parse(&text).unwrap();
         assert_eq!(settings.active_account("claude"), "Work");
         assert_eq!(settings.active_account("codex"), DEFAULT_ACCOUNT);
-        assert_eq!(
-            settings.added_accounts("claude")[0].folder.as_os_str(),
-            "/a"
-        );
-        assert_eq!(settings.added_accounts("codex")[0].folder.as_os_str(), "/b");
+        assert_eq!(settings.added_accounts("claude")[0].folder.as_os_str(), a);
+        assert_eq!(settings.added_accounts("codex")[0].folder.as_os_str(), b);
         assert!(settings.added_accounts("opencode").is_empty());
-        let mut folders = account_folders_of(text);
+        let mut folders = account_folders_of(&text);
         folders.sort();
-        assert_eq!(folders, ["/a", "/b", "/c"].map(std::path::PathBuf::from));
+        assert_eq!(folders, [a, b, c].map(std::path::PathBuf::from));
         // Of a file that is no settings, each program's all the same.
         assert_eq!(account_folders_of(&format!("{text}[gemini]\n")).len(), 3);
     }

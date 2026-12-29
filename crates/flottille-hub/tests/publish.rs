@@ -418,6 +418,7 @@ fn the_hub_jobs_run_on_a_pull_request_only_when_the_hub_or_the_release_changes()
     for path in [
         "crates/flottille-hub/",
         "crates/flottille-link/",
+        "crates/flottille-system/",
         "Cargo.lock",
         ".github/workflows/ci.yml",
         ".github/workflows/release.yml",

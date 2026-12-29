@@ -454,6 +454,7 @@ mod tests {
     }
 
     /// The words a POSIX shell gives a program for `line`.
+    #[cfg(unix)]
     fn of_a_shell(line: &str) -> Vec<String> {
         let output = std::process::Command::new("/bin/sh")
             .arg("-c")
@@ -470,6 +471,7 @@ mod tests {
     }
 
     /// Common lines, each read: the split is the shell's, word for word.
+    #[cfg(unix)]
     const READ: [&str; 38] = [
         "xdg-open ~/Projects/demo/proto.html",
         "ls ~",
@@ -511,6 +513,7 @@ mod tests {
         "  \t echo  spaced \t out  ",
     ];
 
+    #[cfg(unix)]
     #[test]
     fn a_line_is_split_as_a_posix_shell_splits_it() {
         for line in READ {
@@ -520,6 +523,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_written_line_is_read_back_and_split_by_a_shell_as_the_same_words() {
         for line in READ {

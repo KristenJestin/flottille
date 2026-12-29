@@ -612,13 +612,15 @@ fn the_model_draws_what_the_fixture_says() {
         kept.len(),
         made.len()
     );
+    // Windows' own powers of an `f32` round otherwise than those the fixture was written with.
+    let close = if cfg!(windows) { 1e-6 } else { 1e-9 };
     for (ours, theirs) in made.iter().zip(&kept) {
         let ((key, values), (their_key, their_values)) = (parsed(ours), parsed(theirs));
         assert_eq!(key, their_key, "{FIXTURE}: write it again (see its header)");
         assert_eq!(values.len(), their_values.len(), "{key}");
         for (i, (a, b)) in values.iter().zip(&their_values).enumerate() {
             assert!(
-                (a - b).abs() <= 1e-9 * a.abs().max(1.0),
+                (a - b).abs() <= close * a.abs().max(1.0),
                 "{key}, value {i}: the window says {a}, {FIXTURE} {b}: write it again (see its header)"
             );
         }

@@ -13,3 +13,10 @@ fail-fast = false
 # attempt of a test that passed in the end.
 [profile.ci.junit]
 path = "junit.xml"
+
+# The profile of the runs on macOS and Windows (`systems.yml`). A test that waits for ever, as one
+# that meets another system's sockets may, is ended after ten minutes and named: a job cancelled
+# for it would leave no log.
+[profile.systems]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 10 }

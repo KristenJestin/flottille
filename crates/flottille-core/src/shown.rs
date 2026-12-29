@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use flottille_system::files;
+
 /// The extensions a desktop runs, or installs, rather than shows (compared without case).
 pub const RUN_EXTENSIONS: &[&str] = &[
     "desktop",
@@ -71,12 +73,8 @@ fn check(meta: &std::fs::Metadata, path: &Path) -> Result<(), String> {
 /// Why the regular file at `path` is one a desktop would run rather than show: its execute bit,
 /// or an extension a desktop runs or installs; `None` for a document.
 pub fn program(meta: &std::fs::Metadata, path: &Path) -> Option<String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o111 != 0 {
-            return Some("it is executable, and opening it would run it".into());
-        }
+    if files::is_executable(meta) {
+        return Some("it is executable, and opening it would run it".into());
     }
     runs_by_name(path)
 }
@@ -86,6 +84,7 @@ pub fn runs_by_name(path: &Path) -> Option<String> {
     let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
     extension
         .filter(|e| RUN_EXTENSIONS.contains(&e.as_str()))
+        .or_else(|| files::runs_by_name(path))
         .map(|extension| {
             format!("a .{extension} file is one a desktop runs, and opening it would run it")
         })
@@ -104,16 +103,7 @@ pub fn open_document(path: &Path) -> Result<std::fs::File, String> {
 /// The regular file at `path`, opened as [`open_document`] opens one, a program as well as a
 /// document: what tells one from the other is [`program`], on the file opened.
 pub fn open_regular(path: &Path) -> Result<std::fs::File, String> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-    }
-    let file = options
-        .open(path)
-        .map_err(|_| "it is not a file".to_owned())?;
+    let file = files::read_unfollowed(path).map_err(|_| "it is not a file".to_owned())?;
     let meta = file.metadata().map_err(|_| "it is not a file".to_owned())?;
     if !meta.file_type().is_file() {
         return Err("it is not a file".into());
@@ -167,6 +157,7 @@ pub fn openable(target: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
@@ -188,6 +179,7 @@ mod tests {
         assert_eq!(read, "picture");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_swapped_for_a_link_after_the_check_is_refused() {
         let folder = folder();
@@ -205,6 +197,7 @@ mod tests {
         assert!(open_document(&linked).is_err(), "no link is followed");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fifo_is_refused_without_waiting_for_it() {
         let folder = folder();
@@ -214,6 +207,7 @@ mod tests {
         assert_eq!(open_document(&fifo).unwrap_err(), "it is not a file");
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_executable_and_a_program_are_refused_on_the_opened_file() {
         let folder = folder();
@@ -227,7 +221,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod opening {
     use std::os::unix::fs::{PermissionsExt, symlink};
 

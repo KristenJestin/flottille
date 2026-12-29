@@ -4,8 +4,8 @@
 //! reads everything again, which the events alone cannot rebuild. The UI only ever receives parsed
 //! [`Update`]s; it never waits on the socket.
 
+use flottille_system::socket::UnixStream;
 use std::collections::{HashMap, HashSet};
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -275,7 +275,7 @@ impl Drop for End {
     fn drop(&mut self) {
         self.0.ended.store(true, Ordering::SeqCst);
         if let Some(stream) = self.0.stream.lock().unwrap().take() {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            flottille_system::socket::close(&stream);
         }
     }
 }
@@ -333,7 +333,7 @@ impl Updates {
         let mut held = ending.stream.lock().unwrap();
         match ending.ended.load(Ordering::SeqCst) {
             true => {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
+                flottille_system::socket::close(&stream);
             }
             false => *held = Some(stream),
         }
@@ -1993,7 +1993,7 @@ pub(crate) struct Conn {
 
 impl Conn {
     pub(crate) fn new(stream: UnixStream) -> std::io::Result<Conn> {
-        stream.set_read_timeout(None)?;
+        flottille_system::socket::set_read_timeout(&stream, None)?;
         Ok(Conn {
             link: Connection::new(stream),
             asking: None,
@@ -2524,7 +2524,7 @@ mod tests {
             use std::io::{BufRead, Write};
             let folder = tempfile::tempdir().unwrap();
             let path = folder.path().join("daemon.sock");
-            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let listener = flottille_system::socket::UnixListener::bind(&path).unwrap();
             let (said, asked) = std::sync::mpsc::channel();
             let (release, released) = std::sync::mpsc::channel::<()>();
             let released = Arc::new(Mutex::new(released));

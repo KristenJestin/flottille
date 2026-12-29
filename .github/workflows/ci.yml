@@ -289,6 +289,7 @@ jobs:
           while IFS= read -r path; do
             case "$path" in
               crates/flottille-hub/* | crates/flottille-link/* | crates/flottille-protocol/* | \
+                crates/flottille-system/* | \
                 Cargo.toml | Cargo.lock | LICENSE | \
                 .github/workflows/ci.yml | .github/workflows/release.yml | \
                 tools/package-hub.sh | tools/check-static.sh | tools/check-hub-image.sh)

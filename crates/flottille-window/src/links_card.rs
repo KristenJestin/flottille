@@ -424,6 +424,7 @@ mod tests {
         assert!(read(folder.0.join("missing.png")).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_swapped_for_a_link_to_a_device_is_not_read() {
         let folder = Folder::new("links-swap");
