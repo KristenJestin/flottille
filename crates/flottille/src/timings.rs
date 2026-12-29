@@ -238,7 +238,7 @@ pub fn client_of(pid: Option<u32>, remote: bool) -> &'static str {
         return "remote";
     }
     let arguments = pid
-        .and_then(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok())
+        .and_then(flottille_system::processes::arguments)
         .unwrap_or_default();
     match subcommand(&arguments) {
         Some(b"window") => "window",
@@ -247,7 +247,7 @@ pub fn client_of(pid: Option<u32>, remote: bool) -> &'static str {
     }
 }
 
-/// The subcommand of a command line as `/proc` holds it: the first word after the program that
+/// The subcommand of a command line as the system keeps it, each word ended by a NUL: the first word after the program that
 /// is not a global option (`--machine <name>`, `--machine=<name>`).
 fn subcommand(arguments: &[u8]) -> Option<&[u8]> {
     let mut words = arguments.split(|byte| *byte == 0).skip(1);

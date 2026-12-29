@@ -1307,11 +1307,11 @@ async fn start_with(
                 network.entered(&mut command);
             }
             crate::children::in_own_session(&mut command);
-            match &profile {
-                Some(profile) => crate::landlock::confined_browser(&mut command, &reached, profile),
-                None => crate::landlock::confined_given(&mut command, &reached),
+            let confined = match &profile {
+                Some(profile) => crate::confine::confined_browser(&mut command, &reached, profile),
+                None => crate::confine::confined_given(&mut command, &reached),
             };
-            let mut child = crate::children::spawn(&mut command).map_err(|error| {
+            let mut child = confined.and_then(crate::children::spawn).map_err(|error| {
                 match (adapter, error.kind()) {
                     (Some(adapter), std::io::ErrorKind::NotFound) => {
                         format!("{}: {error}: {}", words[0], adapter.missing())
@@ -3476,8 +3476,9 @@ pub(super) fn live_helper(daemon: &Daemon, key: &str) -> Result<tokio::process::
         .chain([&with.vault])
         .collect();
     crate::children::in_own_session(&mut command);
-    crate::landlock::confined_browser(&mut command, &reached, &with.profile);
-    crate::children::spawn(&mut command).map_err(|error| format!("{}: {error}", program.display()))
+    crate::confine::confined_browser(&mut command, &reached, &with.profile)
+        .and_then(crate::children::spawn)
+        .map_err(|error| format!("{}: {error}", program.display()))
 }
 
 /// The program that plays the live view's helper in the tests (the fake Playwright MCP), which no

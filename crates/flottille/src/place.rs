@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::os::fd::AsFd as _;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -29,6 +30,10 @@ const AT_ONCE: Duration = Duration::from_secs(1);
 /// What a process's folder in `/proc` holds that leads elsewhere: its root, its working folder,
 /// its open files, its program, its mapped files.
 pub const LEADS_ELSEWHERE: [&str; 5] = ["root", "cwd", "fd", "exe", "map_files"];
+
+/// The open files of whoever looks, by their number: the daemon's own here. A link into `/proc` on
+/// Linux, a folder on macOS, and what is in it leads elsewhere as much.
+pub const OWN_FILES: &str = "/dev/fd";
 
 /// Why a path could not be followed to where it leads.
 #[derive(Clone, Debug, PartialEq)]
@@ -599,7 +604,8 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
                 continue;
             }
             Some(Component::ParentDir)
-                if real.starts_with("/proc") && real != Path::new("/proc") =>
+                if leads_elsewhere(&real)
+                    || real.starts_with("/proc") && real != Path::new("/proc") =>
             {
                 let process = through.unwrap_or_else(|| real.clone());
                 return Ok(Followed {
@@ -620,7 +626,7 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
             _ => {}
         }
         let next = real.join(&part);
-        if missing == 0 && real.starts_with("/proc") {
+        if missing == 0 && (real.starts_with("/proc") || real.starts_with(OWN_FILES)) {
             real = next;
             if through.is_none() && leads_elsewhere(&real) {
                 through = Some(real.clone());
@@ -640,6 +646,11 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
             continue;
         }
         let folder = folders.last().expect("`/` is never left");
+        // By the name it has there: a disk that does not tell cases apart finds `.git` by `.GIT`.
+        let next = match flottille_system::files::name_on_disk(folder.as_fd(), name) {
+            Some(own) => real.join(own),
+            None => next,
+        };
         match rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
                 FileType::Symlink => {
@@ -682,8 +693,12 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
     })
 }
 
-/// Whether a path is a process's folder in `/proc` that leads elsewhere, or below one.
+/// Whether a path is a process's folder in `/proc` that leads elsewhere, or below one, or an open
+/// file of this process ([`OWN_FILES`]).
 fn leads_elsewhere(path: &Path) -> bool {
+    if path.starts_with(OWN_FILES) && path != Path::new(OWN_FILES) {
+        return true;
+    }
     let Ok(rest) = path.strip_prefix("/proc") else {
         return false;
     };

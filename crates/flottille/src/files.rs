@@ -1068,7 +1068,7 @@ fn list_path(path: &Resolved, depth: u8) -> Outcome {
     if !metadata.is_dir() {
         let entry = Entry {
             name: path.shown.clone(),
-            kind: rustix::fs::FileType::from_raw_mode(metadata.mode()),
+            kind: rustix::fs::FileType::from_raw_mode(metadata.mode() as _),
             size: metadata.len(),
             target: None,
         };
@@ -2164,6 +2164,8 @@ mod tests {
         assert!(why.contains("ermission denied"), "{why}");
     }
 
+    // Linux says who opened a file (`inotify`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_pipe_or_a_device_is_refused_without_being_opened_for_reading() {
         let scene = Scene::new();
@@ -2222,6 +2224,8 @@ mod tests {
         );
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_link_of_proc_to_the_daemon_s_own_is_refused_as_such() {
         let scene = Scene::new();

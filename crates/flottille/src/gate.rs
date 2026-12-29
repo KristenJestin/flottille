@@ -177,10 +177,18 @@ pub(crate) const AGENT_FOLDERS: [&str; 4] = [".claude", ".claude.json", ".codex"
 /// A login moved into an agent's folder outside the home.
 pub(crate) const AGENT_LOGINS: [&str; 2] = [".credentials.json", "auth.json"];
 /// Sensitive from the top of the file system only.
-const SYSTEM_SENSITIVE: [&str; 3] = ["/etc/shadow", "/etc/sudoers", "/etc/sudoers.d"];
+const SYSTEM_SENSITIVE: [&str; 6] = [
+    "/etc/shadow",
+    "/etc/sudoers",
+    "/etc/sudoers.d",
+    // macOS: `/etc` is a link there.
+    "/private/etc/sudoers",
+    "/private/etc/sudoers.d",
+    "/private/etc/master.passwd",
+];
 /// What runs at the user's next login or command, or starts a process later, from the home
 /// folder (`docs/design.md` §7.1): an agent never writes it.
-const STARTUP: [&str; 21] = [
+const STARTUP: [&str; 22] = [
     ".bashrc",
     ".bash_profile",
     ".bash_login",
@@ -199,6 +207,7 @@ const STARTUP: [&str; 21] = [
     ".config/sway",
     ".config/niri",
     ".local/share/systemd/user",
+    "Library/LaunchAgents",
     ".local/bin",
     "bin",
     // Read by every `curl` of the user, the update's included (`update::curl_command` reads
@@ -219,8 +228,9 @@ const CONFIG_STARTUP: [&str; 9] = [
 ];
 /// Programs that start a process outside the daemon's tree of processes, or later, or on another
 /// host: what it runs escapes the gate and the daemon's ancestry check, as the user.
-const LAUNCHERS: [&str; 20] = [
+const LAUNCHERS: [&str; 21] = [
     "systemd-run",
+    "launchctl",
     "tmux",
     "screen",
     "zellij",
@@ -262,7 +272,15 @@ const OPENERS: [&str; 3] = ["xdg-open", "open", "start"];
 /// Programs whose words are text, never a file they write (`tr / _`).
 const TEXT: [&str; 4] = ["tr", "printf", "expr", "seq"];
 /// Password managers and keyrings: whatever they do, they read or write the user's logins.
-const KEYRINGS: [&str; 6] = ["pass", "gopass", "secret-tool", "op", "bw", "rbw"];
+const KEYRINGS: [&str; 7] = [
+    "pass",
+    "gopass",
+    "secret-tool",
+    "security",
+    "op",
+    "bw",
+    "rbw",
+];
 /// What makes a `.env.*` file a template, free to read and write.
 const TEMPLATES: [&str; 4] = [".example", ".sample", ".template", ".dist"];
 
@@ -5713,17 +5731,19 @@ fn keys(own: &[PathBuf], path: &Resolved) -> Option<String> {
 }
 
 /// The process's folder in `/proc` a path goes through when it reaches the files that process
-/// has open (`fd`, `map_files`), whatever process it is and under whatever name (`/dev/fd`).
+/// has open (`fd`, `map_files`), whatever process it is and under whatever name (`/dev/fd`, which is
+/// a folder of its own on macOS).
 fn open_files(path: &Resolved) -> Option<&Path> {
     let Some(Unfollowed::Through(process)) = &path.unfollowed else {
         return None;
     };
     let opened = |path: &Path| {
-        path.strip_prefix("/proc").is_ok_and(|rest| {
-            rest.components()
-                .skip(1)
-                .any(|part| matches!(part.as_os_str().to_str(), Some("fd" | "map_files")))
-        })
+        path.starts_with(place::OWN_FILES)
+            || path.strip_prefix("/proc").is_ok_and(|rest| {
+                rest.components()
+                    .skip(1)
+                    .any(|part| matches!(part.as_os_str().to_str(), Some("fd" | "map_files")))
+            })
     };
     (opened(process) || seen(path).iter().any(|path| opened(path))).then_some(process.as_path())
 }
@@ -7802,6 +7822,18 @@ mod tests {
         }
     }
 
+    /// A disk that does not tell cases apart, as macOS has, finds one by the name of another.
+    #[test]
+    fn a_kept_place_named_in_another_case_is_kept_where_the_disk_finds_it() {
+        let fixture = Fixture::workspace();
+        std::fs::create_dir_all(fixture.root.join(".git/hooks")).unwrap();
+        std::fs::write(fixture.root.join(".env"), "A=1\n").unwrap();
+        for (tool, named) in [("fs_write", ".GIT/hooks/pre-commit"), ("fs_read", ".Env")] {
+            let found = fixture.root.join(named.split('/').next().unwrap()).exists();
+            assert_eq!(base_class(&fixture.file(tool, named)), found, "{named}");
+        }
+    }
+
     #[test]
     fn base_the_git_folder_sensitive_places_publishing_and_the_never_list_are_base() {
         let fixture = Fixture::workspace();
@@ -7916,6 +7948,8 @@ mod tests {
         }
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_proc_cwd_path_to_the_home_s_claude_json_is_refused() {
         let fixture = Fixture::workspace();
@@ -7932,6 +7966,8 @@ mod tests {
         }
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_proc_cwd_path_to_the_home_s_claude_folder_is_refused() {
         let fixture = Fixture::workspace();
@@ -8225,10 +8261,10 @@ mod tests {
         let Verdict::Ask(ask) = fixture.file("fs_read", "/etc/hosts") else {
             panic!("outside is judged");
         };
-        assert!(
-            ask.reasons[0].starts_with("/etc/hosts is outside"),
-            "{ask:?}"
-        );
+        // Where it leads: `/etc` is a link on macOS.
+        let real = std::fs::canonicalize("/etc/hosts").unwrap();
+        let said = format!("{} is outside", real.display());
+        assert!(ask.reasons[0].starts_with(&said), "{ask:?}");
     }
 
     #[test]
@@ -8874,6 +8910,8 @@ mod tests {
         }
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn reading_another_process_s_proc_is_base() {
         let mut fixture = Fixture::workspace();
@@ -8898,6 +8936,8 @@ mod tests {
         ));
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_path_through_a_process_s_root_cwd_or_exe_in_proc_is_base_to_read_and_refused_to_write() {
         let mut fixture = Fixture::workspace();
@@ -9183,6 +9223,8 @@ mod tests {
         }
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_link_into_proc_s_cwd_under_another_name_is_base_to_read_and_refused_to_write() {
         let fixture = Fixture::workspace();
@@ -9351,22 +9393,21 @@ mod tests {
 
     /// Makes `parts` as folders below the open folder `at`, one at a time, so that their whole
     /// path may be longer than the kernel takes at once; returns the deepest, open.
+    // Of the tests Linux alone has.
+    #[cfg(target_os = "linux")]
     fn folders_below(at: std::os::fd::BorrowedFd, parts: &[String]) -> std::os::fd::OwnedFd {
-        use rustix::fs::{Mode, OFlags};
-        let mut deepest = rustix::fs::openat(at, ".", OFlags::PATH, Mode::empty()).unwrap();
+        use crate::nofollow::THROUGH;
+        use rustix::fs::Mode;
+        let mut deepest = rustix::fs::openat(at, ".", THROUGH, Mode::empty()).unwrap();
         for part in parts {
             rustix::fs::mkdirat(&deepest, part.as_str(), Mode::from_raw_mode(0o755)).unwrap();
-            deepest = rustix::fs::openat(
-                &deepest,
-                part.as_str(),
-                OFlags::PATH | OFlags::DIRECTORY,
-                Mode::empty(),
-            )
-            .unwrap();
+            deepest = rustix::fs::openat(&deepest, part.as_str(), THROUGH, Mode::empty()).unwrap();
         }
         deepest
     }
 
+    // The lengths are those Linux takes.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_path_too_long_once_its_links_are_expanded_still_has_them_followed() {
         use std::os::fd::AsFd;
@@ -9406,6 +9447,8 @@ mod tests {
         assert!(!base_class(&verdict), "{verdict:?}");
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn dot_dot_below_proc_is_base_to_read_and_refused_to_write() {
         let fixture = Fixture::workspace();
@@ -9887,6 +9930,8 @@ mod tests {
         assert!(reasons(&verdict).contains("every agent created after"));
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn writing_through_a_process_s_cwd_fd_or_exe_in_proc_is_refused() {
         let mut fixture = Fixture::workspace();
@@ -10327,6 +10372,8 @@ mod tests {
         assert_eq!(fixture.run("cat notes/.claude.json.backup"), Verdict::Allow);
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn proc_fd_of_the_agent_s_tree_is_refused() {
         let mut fixture = Fixture::workspace();

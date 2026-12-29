@@ -4890,6 +4890,14 @@ pub fn judged(
     {
         return (gate::Verdict::Deny(why), Vec::new());
     }
+    // Where nothing is confined, no command runs outside Full, whoever would allow it: refused before
+    // anything is started or asked for it.
+    if tool == "run"
+        && let Some(why) = crate::confine::cannot()
+        && judge::mode(daemon, &grant.agent) != GateMode::Full
+    {
+        return (gate::Verdict::Deny(format!("refused: {why}")), Vec::new());
+    }
     let first = match tool {
         "run" | "services" => crate::services::started_first(daemon, &grant.place, tool, args),
         _ => Vec::new(),
@@ -5595,7 +5603,9 @@ fn remote_refs(git: &std::ffi::OsStr, folder: &std::path::Path, wait: Duration) 
     // The daemon's own git, walled and pinned like every other it runs on a repository.
     let args = ["for-each-ref", "--format=%(refname)", "refs/remotes"];
     let mut child = crate::children::spawn_std(
-        crate::git::blocking(git, folder, &args).stderr(std::process::Stdio::null()),
+        crate::git::blocking(git, folder, &args)
+            .ok()?
+            .stderr(std::process::Stdio::null()),
     )
     .ok()?;
     // Read meanwhile: a long list would fill the pipe and keep git from ending.
@@ -6191,6 +6201,8 @@ mod tests {
         }
     }
 
+    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn pushed_lists_the_remote_branches_through_the_daemon_s_git() {
         let dir = tempfile::tempdir().unwrap();

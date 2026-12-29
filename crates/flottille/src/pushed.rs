@@ -533,8 +533,10 @@ fn same_bytes(setting: &Setting, now: &Path) -> Option<PathBuf> {
 }
 
 /// The folder of the copies of what the user's git settings held at the daemon's start, where it
-/// took one: given read-only to every command it confines (`landlock::confine`), which the
+/// took one: given read-only to every command it confines (`confine::confined`), which the
 /// runtime folder it is in is kept from, as they read the settings themselves.
+// Asked by the confinement, which Linux alone has.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn copies() -> Option<PathBuf> {
     found()?
         .settings
@@ -544,6 +546,8 @@ pub fn copies() -> Option<PathBuf> {
 
 /// The paths every confined command has read-only: those found at the daemon's start, and the
 /// files a setting was relinked to since (for the commands started after).
+// Asked by the confinement, which Linux alone has.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn read_only() -> Vec<PathBuf> {
     found()
         .map(|found| {
@@ -563,6 +567,8 @@ pub fn read_only() -> Vec<PathBuf> {
 }
 
 /// The folders every confined command has kept where they are, outermost first.
+// Asked by the confinement, which Linux alone has.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn pinned() -> Vec<PathBuf> {
     found()
         .map(|found| {
@@ -695,7 +701,10 @@ pub fn unlent() -> Option<String> {
 /// [`unlent`], of what `ssh` itself reads alone: what the daemon's own fetch, which runs the `ssh`
 /// found at its start, is lent the agent by.
 pub fn ssh_unlent() -> Option<String> {
-    if crate::mounts::namespaces() == crate::mounts::Namespaces::Refused {
+    if let Some(why) = crate::confine::cannot() {
+        return Some(why.into());
+    }
+    if !crate::confine::private_mounts() {
         return Some(
             "the kernel gives no user namespace to the commands Flottille confines, so ~/.ssh \
              cannot be kept read-only to them"
@@ -716,14 +725,14 @@ pub fn ssh_unlent() -> Option<String> {
     }
 }
 
-/// Whether the commands Flottille confines are confined by Landlock (`landlock::confined`): what
+/// Whether the commands Flottille confines are confined by Landlock (`confine::confined`): what
 /// keeps them from the daemon's runtime folder, the mount namespace's empty folder being reached
 /// through `/proc` too.
 fn landlock_enforced() -> bool {
     if cfg!(debug_assertions) && std::env::var_os(NO_LANDLOCK).is_some() {
         return false;
     }
-    crate::landlock::abi() >= 2
+    crate::confine::landlock() >= 2
 }
 
 /// Why no push the gate let through is run outside the sandbox, if none is: the kernel has no
@@ -731,6 +740,9 @@ fn landlock_enforced() -> bool {
 /// `git` only root may change was found at the daemon's start. Every such push is then refused,
 /// over SSH or not.
 pub fn unlifted() -> Option<String> {
+    if let Some(why) = crate::confine::cannot() {
+        return Some(why.into());
+    }
     if !landlock_enforced() {
         return Some(
             "the kernel has no Landlock (its second ABI or later), which keeps the folder a push \
@@ -2144,16 +2156,17 @@ mod tests {
     #[test]
     fn a_replaced_settings_file_says_to_restart_the_daemon_or_work_in_full() {
         let temp = tempfile::tempdir().unwrap();
-        let settings = temp.path().join(".gitconfig");
+        let home = temp.path().canonicalize().unwrap();
+        let settings = home.join(".gitconfig");
         std::fs::write(&settings, "").unwrap();
-        let mut found = found_now(temp.path());
+        let mut found = found_now(&home);
         found
             .read_only
             .push((settings.clone(), identity(&settings).unwrap()));
         assert!(changed(&found, &settings).is_none());
 
         // As `git config --global` in Full does: a new file renamed over the old.
-        let new = temp.path().join(".gitconfig.lock");
+        let new = home.join(".gitconfig.lock");
         std::fs::write(&new, "[user]\n").unwrap();
         std::fs::rename(&new, &settings).unwrap();
 
@@ -2531,6 +2544,8 @@ mod tests {
         assert!(git_unlent(&found).is_some());
     }
 
+    // The daemon's own git reads the settings to copy: it is confined, and so refused elsewhere.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_retargeted_git_config_holding_the_same_is_read_from_the_copy_taken_at_the_start() {
         let temp = tempfile::tempdir().unwrap();
@@ -2565,6 +2580,8 @@ mod tests {
         assert!(git_unlent(&found).is_some());
     }
 
+    // The daemon's own git reads the settings to copy: it is confined, and so refused elsewhere.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_git_config_that_names_a_file_from_its_own_place_is_not_copied() {
         let temp = tempfile::tempdir().unwrap();
@@ -2601,6 +2618,8 @@ mod tests {
         assert_eq!(taken, [false, false, false, true]);
     }
 
+    // The daemon's own git reads the settings to copy: it is confined, and so refused elsewhere.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_moved_config_with_an_include_changed_since_the_start_is_refused() {
         let temp = tempfile::tempdir().unwrap();

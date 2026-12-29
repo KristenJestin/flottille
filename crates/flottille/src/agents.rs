@@ -4455,13 +4455,10 @@ pub fn signal_group(pid: u32, signal: i32) {
     }
 }
 
-/// When the process started, in clock ticks after boot (`/proc/<pid>/stat`, field 22): with its
+/// When the process started, in the system's own unit (clock ticks after boot on Linux): with its
 /// pid, what tells it from a process that took the pid since.
 pub fn start_time(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name, field 2, is in parentheses and may hold spaces.
-    let rest = stat.rsplit_once(')')?.1;
-    rest.split_whitespace().nth(19)?.parse().ok()
+    flottille_system::processes::read(pid).map(|process| process.started)
 }
 
 /// At daemon start: kills the process groups a previous daemon left running, each only when the
@@ -4796,14 +4793,7 @@ pub(crate) mod tests {
     }
 
     fn alive(pid: u32) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            !stat
-                .rsplit_once(')')
-                .unwrap()
-                .1
-                .trim_start()
-                .starts_with('Z')
-        })
+        flottille_system::processes::read(pid).is_some_and(|process| !process.ended)
     }
 
     fn sleeper() -> std::process::Child {

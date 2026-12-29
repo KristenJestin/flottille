@@ -224,9 +224,8 @@ fn spawn(
         .stdout(output())
         .stderr(output())
         .kill_on_drop(true);
-    crate::children::spawn(crate::landlock::confined(crate::children::in_own_session(
-        &mut command,
-    )))
+    crate::confine::confined(crate::children::in_own_session(&mut command))
+        .and_then(crate::children::spawn)
 }
 
 /// Whether the line exits with 0 within the probe's limit; killed past it.

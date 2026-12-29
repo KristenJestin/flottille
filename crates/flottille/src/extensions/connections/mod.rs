@@ -11,6 +11,10 @@ mod bounded;
 mod client;
 pub mod command;
 mod live;
+#[cfg(target_os = "linux")]
+pub mod network;
+#[cfg(not(target_os = "linux"))]
+#[path = "network/none.rs"]
 pub mod network;
 mod oauth;
 pub mod requests;

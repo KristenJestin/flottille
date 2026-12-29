@@ -19,6 +19,13 @@ use std::time::{Duration, Instant};
 use flottille_core::notification_settings::sound_for;
 use flottille_core::paths::Paths;
 
+#[cfg(target_os = "linux")]
+#[path = "sounds/pulse.rs"]
+mod system;
+#[cfg(not(target_os = "linux"))]
+#[path = "sounds/none.rs"]
+mod system;
+
 /// The file of the daemon's configuration folder that chooses the sink: `backend = "fake"` and
 /// `file = "<path>"` write each sound's name to that file instead of playing it. A test build's
 /// alone (`cargo test` builds without optimisation, a release with): a user's file that asks for
@@ -162,7 +169,7 @@ pub struct Sounds {
     said: AtomicBool,
     /// The sound server's client while one plays, kept for the next: a second sound in the same
     /// instant is dropped rather than mixed into the first or queued behind it.
-    playing: tokio::sync::Mutex<Option<pulseaudio::Client>>,
+    playing: tokio::sync::Mutex<Option<system::Client>>,
     /// When the desktop was last asked to play its own sound.
     desktop: Mutex<Option<Instant>>,
     /// What was last said of the device, for Settings.
@@ -222,7 +229,7 @@ impl Sounds {
             Backend::System => {
                 let played = tokio::time::timeout(
                     PLAYS_WITHIN,
-                    play_on_the_system(&mut client, sound, volume),
+                    system::play(&mut client, sound, volume),
                 )
                 .await
                 .unwrap_or_else(|_| {
@@ -280,55 +287,6 @@ fn record(file: &std::path::Path, sound: &str, volume: f32) -> Result<(), String
             false => writeln!(file, "{sound}"),
         })
         .map_err(|error| format!("the fake sink cannot be written: {error}"))
-}
-
-/// The sound server's stream: the samples sent as it asks for them, then drained. The client is
-/// made when there is none.
-async fn play_on_the_system(
-    client: &mut Option<pulseaudio::Client>,
-    sound: &str,
-    volume: f32,
-) -> Result<(), String> {
-    use pulseaudio::{AsPlaybackSource as _, Client, protocol};
-
-    let pcm = wav(sound)
-        .and_then(Pcm::of)
-        .ok_or("a sound of Flottille's is not a WAV file")?;
-    let samples = pcm.at(volume);
-    if client.is_none() {
-        let made = crate::timings::spawn_blocking(|| Client::from_env(c"Flottille"))
-            .await
-            .map_err(|error| format!("no audio device: {error}"))?
-            .map_err(|error| format!("no audio device: no sound server answers ({error})"))?;
-        *client = Some(made);
-    }
-    let client = client.as_ref().ok_or("no audio device")?;
-    let params = protocol::PlaybackStreamParams {
-        sample_spec: protocol::SampleSpec {
-            format: protocol::SampleFormat::S16Le,
-            channels: 1,
-            sample_rate: pcm.rate,
-        },
-        channel_map: protocol::ChannelMap::mono(),
-        cvolume: Some(protocol::ChannelVolume::norm(1)),
-        sink_name: Some(protocol::DEFAULT_SINK.to_owned()),
-        ..Default::default()
-    };
-    let mut sent = 0;
-    let source = move |buffer: &mut [u8]| -> usize {
-        let count = buffer.len().min(samples.len() - sent) & !1;
-        buffer[..count].copy_from_slice(&samples[sent..sent + count]);
-        sent += count;
-        count
-    };
-    let stream = client
-        .create_playback_stream(params, source.as_playback_source())
-        .await
-        .map_err(|error| format!("no audio device: the stream cannot start ({error})"))?;
-    stream
-        .play_all()
-        .await
-        .map_err(|error| format!("no audio device: the sound cannot be played ({error})"))
 }
 
 #[cfg(test)]

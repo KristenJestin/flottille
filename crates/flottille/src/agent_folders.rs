@@ -1646,9 +1646,9 @@ mod tests {
     #[test]
     fn a_login_file_and_the_home_s_agent_folders_are_never_read_nor_touched() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let root = &dir.path().canonicalize().unwrap();
         made(&root.join(".claude/.credentials.json"), "before");
-        let snapshot = Snapshot::take(root, Some(&root.join("home")), &dir.path().join("kept"));
+        let snapshot = Snapshot::take(root, Some(&root.join("home")), &root.join("kept"));
         assert!(snapshot.contents.is_empty());
 
         made(&root.join(".claude/.credentials.json"), "after");
@@ -1806,8 +1806,9 @@ mod tests {
     #[test]
     fn what_the_put_back_removes_or_overwrites_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("place");
-        let kept = dir.path().join("state/agent-folders");
+        let dir = dir.path().canonicalize().unwrap();
+        let root = dir.join("place");
+        let kept = dir.join("state/agent-folders");
         made(&root.join(".claude/settings.json"), "{}\n");
         let snapshot = Snapshot::take(&root, None, &kept);
 

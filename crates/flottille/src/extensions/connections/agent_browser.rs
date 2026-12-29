@@ -933,7 +933,7 @@ pub async fn close(daemon: &Daemon, browser: &Browser) {
     // would start one where it runs. Without one, as it started.
     // Used only where a run stays out of the browser's reach (`network::present`), as when one
     // is made for a login.
-    let network = match network::present(browser.vault.path(), crate::landlock::abi()) {
+    let network = match network::present(browser.vault.path()) {
         Ok(Some(network)) => Some(network),
         Ok(None) => network::made(browser.vault.path()).await.ok(),
         Err(_) => None,
@@ -989,7 +989,7 @@ pub async fn network(
     vault: &crate::display::Folder,
 ) -> Result<Network, String> {
     // Each time one is used, not only when it is made: the host may have changed since.
-    let network = match network::present(vault.path(), crate::landlock::abi())? {
+    let network = match network::present(vault.path())? {
         Some(network) => network,
         None => {
             network::available()?;
@@ -1075,7 +1075,7 @@ pub(super) async fn tabs_closed_by_command(
         return closed;
     }
     // In the browser's network, as every command of agent-browser's (`close`).
-    let network = match network::present(browser.vault.path(), crate::landlock::abi()) {
+    let network = match network::present(browser.vault.path()) {
         Ok(Some(network)) => Some(network),
         Ok(None) => network::made(browser.vault.path()).await.ok(),
         Err(_) => None,
@@ -1130,10 +1130,9 @@ async fn ran_in(
         network.entered(&mut command);
     }
     // Its socket is in the vault folder, which it must reach.
-    let mut child = match crate::children::spawn(crate::landlock::confined_given(
-        crate::children::in_own_session(&mut command),
-        &[vault],
-    )) {
+    let confined =
+        crate::confine::confined_given(crate::children::in_own_session(&mut command), &[vault]);
+    let mut child = match confined.and_then(crate::children::spawn) {
         Ok(child) => child,
         Err(error) => {
             eprintln!(
@@ -1657,11 +1656,12 @@ async fn run(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     network.entered(&mut command);
-    let mut child = crate::children::spawn(crate::landlock::confined_browser(
+    let mut child = crate::confine::confined_browser(
         crate::children::in_own_session(&mut command),
         &reached.folders,
         &reached.browser,
-    ))
+    )
+    .and_then(crate::children::spawn)
     .map_err(|error| format!("{}: {error}", program[0]))?;
     let leader = child.id();
     let stdout = tokio::spawn(kept(child.stdout.take()));
@@ -1833,11 +1833,12 @@ async fn browse(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     network.entered(&mut command);
-    let mut child = crate::children::spawn(crate::landlock::confined_browser(
+    let mut child = crate::confine::confined_browser(
         crate::children::in_own_session(&mut command),
         &reached.folders,
         &reached.browser,
-    ))
+    )
+    .and_then(crate::children::spawn)
     .map_err(|error| format!("{}: {error}", program[0]))?;
     let leader = child.id();
     let stdout = tokio::spawn(kept(child.stdout.take()));
@@ -2560,6 +2561,8 @@ mod tests {
         assert!(real.join("kept").exists(), "the link was followed");
     }
 
+    // No browser runs where nothing confines one (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_profile_is_kept_while_a_browser_still_answers() {
         // A close that timed out or did not run leaves its browser, and the profile it uses; and
@@ -2582,6 +2585,8 @@ mod tests {
         assert!(vault.path().join(TEMPORARY).is_dir());
     }
 
+    // No browser runs where nothing confines one (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_socket_left_by_a_crashed_browser_does_not_block_the_login() {
         // A browser that crashed leaves its socket file, and the socket folders are kept: nobody

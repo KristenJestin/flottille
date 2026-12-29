@@ -1431,7 +1431,6 @@ pub async fn confined(
     time: Duration,
     most: u64,
 ) -> Result<Value, String> {
-    use std::os::unix::process::CommandExt as _;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut command = std::process::Command::new(reader);
     command
@@ -1441,50 +1440,15 @@ pub async fn confined(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    // Read here: nothing that allocates runs between fork and exec.
-    let cpu_seconds = cpu_seconds_for(time);
-    // SAFETY: setrlimit, prctl and unshare are async-signal-safe, and nothing else runs between
-    // fork and exec.
-    unsafe {
-        command.pre_exec(move || {
-            // No setuid program it could run, nor a file capability, gives it more than it has.
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let limit = |value: u64| libc::rlimit {
-                rlim_cur: value,
-                rlim_max: value,
-            };
-            for (resource, value) in [
-                (libc::RLIMIT_AS, READER_MEMORY),
-                (libc::RLIMIT_CPU, cpu_seconds),
-                // A reader that dies leaves no core behind.
-                (libc::RLIMIT_CORE, 0),
-            ] {
-                if libc::setrlimit(resource, &limit(value)) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            // A network of its own, with no interface but a loopback that is down, when the
-            // kernel lets a user have one; refused, its seccomp filter still keeps it off any.
-            let _ = libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET);
-            Ok(())
-        });
-    }
+    crate::confine::reader(&mut command, READER_MEMORY, cpu_seconds_for(time))
+        .map_err(|why| why.to_string())?;
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     let mut child = crate::children::spawn(&mut command)
         .map_err(|e| format!("its reader could not start: {e}"))?;
     // Still alive: it waits for its page.
-    if let Some(pid) = child.id()
-        && own_network(pid) == Some(false)
-    {
-        SHARED_NETWORK.call_once(|| {
-            eprintln!(
-                "flottille daemon: the kernel gives page readers no user and network \
-                 namespaces of their own: their seccomp filter alone keeps them off the network"
-            )
-        });
+    if let Some(pid) = child.id() {
+        crate::confine::reader_started(pid);
     }
     let mut input = child.stdin.take().expect("piped");
     tokio::spawn(async move {
@@ -1526,23 +1490,12 @@ pub async fn confined(
     }
 }
 
-/// Said once in the daemon's log: the readers share its network namespace.
-static SHARED_NETWORK: std::sync::Once = std::sync::Once::new();
-
-/// Whether the process `pid` has a network namespace other than the daemon's; `None` when it
-/// cannot be told.
-fn own_network(pid: u32) -> Option<bool> {
-    let theirs = std::fs::read_link(format!("/proc/{pid}/ns/net")).ok()?;
-    let ours = std::fs::read_link("/proc/self/ns/net").ok()?;
-    Some(theirs != ours)
-}
-
 /// The reader, run as `flottille read-page <html|pdf> <url>`: the page on its standard input,
 /// what it holds on its standard output, as JSON. A file attached to a message is read the same
 /// way (`crate::attached`), its extension in the place of the URL.
 pub fn read_page(kind: &str, url: &str) -> std::process::ExitCode {
     use std::io::{Read as _, Write as _};
-    if let Err(why) = shut_in() {
+    if let Err(why) = crate::confine::reader_shut_in() {
         let answer =
             serde_json::json!({"error": format!("its reader could not shut itself in: {why}")});
         let _ = writeln!(std::io::stdout().lock(), "{answer}");
@@ -1570,73 +1523,6 @@ pub fn read_page(kind: &str, url: &str) -> std::process::ExitCode {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{answer}");
     std::process::ExitCode::SUCCESS
-}
-
-/// The system calls the reader makes once it has started, measured on HTML and PDF pages,
-/// whatever their arguments: its memory, ending. Reading its page, writing its answer, mapping
-/// memory and aborting on itself are allowed with arguments of their own, below. Opening a file
-/// is not among them: what the parsers open (the cgroup files `available_parallelism` reads for
-/// `regex`) fails, and they do without.
-const READER_CALLS: &[i64] = &[
-    libc::SYS_munmap,
-    libc::SYS_mremap,
-    libc::SYS_brk,
-    libc::SYS_getrandom,
-    libc::SYS_rt_sigprocmask,
-    libc::SYS_getpid,
-    libc::SYS_gettid,
-    libc::SYS_exit_group,
-];
-
-/// Shuts the reader in before it reads a byte of its page: any other system call fails, so code
-/// a parser bug let run opens no file, no socket, runs no program and reaches no other process.
-fn shut_in() -> Result<(), String> {
-    use seccompiler::{
-        BackendError, BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition,
-        SeccompFilter, SeccompRule,
-    };
-    let built = || -> Result<BpfProgram, BackendError> {
-        let mut calls: std::collections::BTreeMap<i64, Vec<SeccompRule>> = READER_CALLS
-            .iter()
-            .map(|&call| (call, Vec::new()))
-            .collect();
-        let when = |arg: u8, op: SeccompCmpOp, value: u64| {
-            SeccompRule::new(vec![SeccompCondition::new(
-                arg,
-                SeccompCmpArgLen::Dword,
-                op,
-                value,
-            )?])
-        };
-        // Its standard input, output and error alone: a descriptor of the daemon's left open
-        // across the exec (a socket, the database) stays out of its reach.
-        calls.insert(libc::SYS_read, vec![when(0, SeccompCmpOp::Eq, 0)?]);
-        calls.insert(
-            libc::SYS_write,
-            vec![when(0, SeccompCmpOp::Eq, 1)?, when(0, SeccompCmpOp::Eq, 2)?],
-        );
-        // No memory it could run: code a parser bug let in stays data.
-        let exec = libc::PROT_EXEC as u64;
-        calls.insert(
-            libc::SYS_mmap,
-            vec![when(2, SeccompCmpOp::MaskedEq(exec), 0)?],
-        );
-        // An abort (memory or stack exhausted) signals the reader itself; refused, it would
-        // spin until its processor time is up.
-        calls.insert(
-            libc::SYS_tgkill,
-            vec![when(0, SeccompCmpOp::Eq, u64::from(std::process::id()))?],
-        );
-        SeccompFilter::new(
-            calls,
-            SeccompAction::Errno(libc::EPERM as u32),
-            SeccompAction::Allow,
-            std::env::consts::ARCH.try_into()?,
-        )?
-        .try_into()
-    };
-    let program = built().map_err(|e| e.to_string())?;
-    seccompiler::apply_filter(&program).map_err(|e| e.to_string())
 }
 
 /// What an HTML page or a PDF holds: done in the reader alone.
@@ -3276,6 +3162,8 @@ mod tests {
         );
     }
 
+    // It asks for a confinement, which Linux alone has (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_reader_can_gain_no_privilege() {
         let dir = tempfile::tempdir().unwrap();
@@ -3310,6 +3198,8 @@ mod tests {
         assert_eq!(read.text, "NoNewPrivs: 1");
     }
 
+    // The reader's network, on Linux.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_reader_has_a_network_of_its_own_or_the_log_says_it_has_not() {
         let dir = tempfile::tempdir().unwrap();
@@ -3344,7 +3234,7 @@ mod tests {
         let ours = std::fs::read_link("/proc/self/ns/net").unwrap();
         // A kernel may refuse the namespaces (AppArmor on Ubuntu does): the daemon says so then.
         assert!(
-            read.text != ours.to_string_lossy() || SHARED_NETWORK.is_completed(),
+            read.text != ours.to_string_lossy() || crate::confine::SHARED_NETWORK.is_completed(),
             "{}",
             read.text
         );

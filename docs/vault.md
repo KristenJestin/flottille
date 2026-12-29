@@ -27,6 +27,16 @@ locked. The device key of remote's clients is one more item,
 `Flottille: device`, told apart from an entry named `device` by its attribute
 `flottille-key = device` instead of `flottille-entry` (`docs/remote.md`, "Identity and keys").
 
+**On macOS**, it is the user's Keychain (the login one): each secret is a generic password of the
+service `Flottille`, its account made of the same attributes, with the same label. Nothing but the
+save from the window makes macOS ask the user for anything: a Keychain that is locked, or that would
+have to ask, is answered at once, as a locked keyring is. **What keeps it there is weaker than it
+sounds**: the Keychain gives an item to the program that saved it, and asks the user for another. As
+long as Flottille is not signed by a certificate of its own, each build is another program: after an
+update, the Keychain keeps the secrets the build before saved, and Flottille says to remove the entry
+and save it again. And a run in Full acts as the user: it can start Flottille's own program, or ask
+for the item, and only the user's answer to the system's dialog keeps it from it.
+
 Never a file of Flottille's and never its store: the store keeps only the entries' metadata
 (`vault_entries`), and nothing of Flottille's (store, events, logs, files) holds a secret.
 
@@ -1267,6 +1277,29 @@ hold for what is made there (above). And the missing `XAUTHORITY` does not keep 
   for the runtime folder under it too, since Landlock grants by hierarchy and denies nothing. The
   user cannot write in these folders anyway; a runtime folder set in one the user writes to (an
   `XDG_RUNTIME_DIR` in `/tmp`) takes that folder's new entries from what the daemon runs.
+
+## Where nothing is confined
+
+All of "The runtime folder" rests on what Linux has: Landlock, namespaces, seccomp. macOS has none of
+them, and what takes their place there is not decided. Until then Flottille confines nothing on
+macOS, and **what would have to be confined is refused, whole**: no process of it is started, not
+even to fail. `src/confine.rs` is the one place that says so, by the type of what it answers: a
+caller that asks for a confinement is given a command that has it, or an error and no command.
+
+| What | On macOS |
+|---|---|
+| A run outside Full, its readiness probe, the line that prints its address | refused: `This machine cannot confine a command yet: it runs in Full only` |
+| A task or a service the user starts, a workspace's setup line, a project's checks of a commit or of a push | refused, the same |
+| A push the gate let through | refused: no folder is out of a run's reach to push from |
+| The daemon's own git (status, log, worktrees, fetch) | refused: it is walled like a run's, and a repository's settings may name programs. A project can be added; it has no workspace, branch nor diff there |
+| The reader of a web page or of a document | refused, the page or the document not read; a page of plain text needs no reader |
+| The program of a connection, its browser, its login | refused; a connection reached by its URL has no program, and works |
+| A run in Full, a block of a message the user runs, the agents' own programs | run: they are confined on no system |
+
+`flottille doctor` and the daemon's log say it. In Full, what "A run in Full is the exception" says
+holds there too, and one thing more is weaker: macOS gives what a process leaves behind to `launchd`,
+never to the daemon, and tells nobody the environment of its own programs (`/bin/sh`). A client that a
+run in Full started, whose parents all ended, is known by the environment it was given alone.
 
 ## The browser's network
 

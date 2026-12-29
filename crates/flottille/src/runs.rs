@@ -996,7 +996,7 @@ pub async fn run(
             let env = |from: Option<&crate::push_folder::PushFolder>| {
                 lifted(
                     judged.ssh.clone(),
-                    crate::mounts::bus_replaced(),
+                    crate::confine::bus_replaced(),
                     judged.unlent.is_none(),
                     from,
                 )
@@ -2350,7 +2350,7 @@ fn unrecursed(words: &[String]) -> Vec<String> {
 /// programs the repository's settings may name for a transport are not run either: an empty
 /// `GIT_PROXY_COMMAND` and `GIT_ASKPASS` win over `core.gitProxy` and `core.askPass`, the user's
 /// own credential helpers over a repository's, and no signing program runs. No session bus where the one found at
-/// the daemon's start was replaced (`mounts::bus_replaced`): what is at its path now may be a
+/// the daemon's start was replaced (`confine::bus_replaced`): what is at its path now may be a
 /// run's.
 fn lifted(
     ssh: OsString,
@@ -2528,14 +2528,15 @@ fn start(
     let mut command = command(daemon, &words, &run.folder, &env, &run.id, writer)?;
     // A run in Full is the user's own, as in their terminal: confined in no way.
     if !outside && !full {
-        crate::landlock::confined_but(&mut command, display.as_ref());
+        crate::confine::confined_but(&mut command, display.as_ref())
+            .map_err(|why| why.to_string())?;
     }
     let spawned = crate::children::spawn(&mut command);
     // The command holds the pipe's writing end: dropped, only the processes hold it.
     drop(command);
     let child = spawned.map_err(|e| {
         // Its namespace refused, as `flottille doctor` says it.
-        let refused = crate::mounts::whole_refused()
+        let refused = crate::confine::whole_refused()
             .filter(|_| !outside && !full && e.raw_os_error() == Some(libc::ENOSYS));
         match refused {
             Some(why) => format!("cannot run {}: {why}", words[0]),
@@ -5644,6 +5645,8 @@ mod tests {
     use super::*;
 
     /// git, as a test runs it: none of the machine's configuration.
+    // Of the tests Linux alone has.
+    #[cfg(target_os = "linux")]
     fn test_git(folder: &Path) -> std::process::Command {
         let mut git = std::process::Command::new("git");
         git.current_dir(folder)
@@ -5653,6 +5656,8 @@ mod tests {
         git
     }
 
+    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_run_in_a_pull_request_s_copy_runs_none_of_the_user_s_filters() {
         let dir = tempfile::tempdir().unwrap();
@@ -5870,15 +5875,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
             waited += 1;
         }
-        let stat = std::fs::read_to_string(format!("/proc/{member}/stat")).unwrap_or_default();
         assert!(
-            stat.is_empty()
-                || stat
-                    .rsplit_once(')')
-                    .unwrap()
-                    .1
-                    .trim_start()
-                    .starts_with('Z'),
+            flottille_system::processes::read(member).is_none_or(|process| process.ended),
             "the run's member still runs"
         );
         assert!(

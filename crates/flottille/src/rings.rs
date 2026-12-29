@@ -34,13 +34,12 @@ use futures::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
-use zbus::zvariant::Value as Hint;
 
 use crate::daemon::Daemon;
 use flottille_core::notification_settings::Settings;
 
 use crate::sounds::Sounds;
-use crate::system_notifications::{Desktop, Heard, Hears, Outgoing, Shown};
+use crate::system_notifications::{Desktop, Heard, Hears, Hint, Outgoing, Shown};
 
 /// Whether the user's settings say a notification of this kind in this project rings, quiet hours
 /// and Do not disturb aside: the one place #1003's choices plug in.
@@ -1013,7 +1012,7 @@ fn answer_of(offers: &Offers, key: &str) -> Option<RingAction> {
 
 /// What a notification is, for a program that reads its hints (`docs/design.md`, §11), of the
 /// `machine` it comes from when it is another: names and numbers only, nothing its body does not say.
-fn hints_of(says: &RingSays, machine: Option<String>) -> Vec<(&'static str, Hint<'static>)> {
+fn hints_of(says: &RingSays, machine: Option<String>) -> Vec<(&'static str, Hint)> {
     let message = says.kind == "told";
     let kind = if message { "message" } else { &says.kind };
     let words = [
@@ -1031,10 +1030,10 @@ fn hints_of(says: &RingSays, machine: Option<String>) -> Vec<(&'static str, Hint
     ];
     let words = words
         .into_iter()
-        .map(|(name, word)| (name, word.map(Hint::from)));
+        .map(|(name, word)| (name, word.map(Hint::Word)));
     let numbers = numbers
         .into_iter()
-        .map(|(name, number)| (name, number.map(Hint::from)));
+        .map(|(name, number)| (name, number.map(Hint::Number)));
     words
         .chain(numbers)
         .filter_map(|(name, value)| Some((name, value?)))
@@ -1119,8 +1118,7 @@ fn picture_of(daemon: &Daemon, says: &RingSays) -> Option<std::path::PathBuf> {
 /// Whether a confined command may reach the session bus: the kernel gives no private mount
 /// namespace, or what is at the bus's path is not what the daemon found at its start.
 fn bus_reachable_by_runs() -> bool {
-    crate::mounts::namespaces() == crate::mounts::Namespaces::Refused
-        || crate::mounts::bus_replaced()
+    !crate::confine::private_mounts() || crate::confine::bus_replaced()
 }
 
 /// A request or a question a notification says whole.

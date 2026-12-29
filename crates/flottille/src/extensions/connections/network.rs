@@ -40,7 +40,7 @@ pub struct Network {
 
 impl Network {
     /// `command` started in the namespace: called before the sandbox's own `pre_exec`
-    /// (`landlock::confined_given`), whose user namespace is then made inside this one.
+    /// (`confine::confined_given`), whose user namespace is then made inside this one.
     pub fn entered<'a>(
         &self,
         command: &'a mut tokio::process::Command,
@@ -96,7 +96,7 @@ fn pasta() -> Option<PathBuf> {
 /// doctor` says.
 pub fn available() -> Result<(), String> {
     pasta().ok_or_else(|| format!("{NO_PASTA}: {INSTALL}"))?;
-    if crate::mounts::namespaces() == crate::mounts::Namespaces::Refused {
+    if !crate::confine::private_mounts() {
         return Err(
             "the kernel refuses user namespaces to this user: allowing them (on Ubuntu from \
              23.10, kernel.apparmor_restrict_unprivileged_userns=0, or an AppArmor profile that \
@@ -104,7 +104,7 @@ pub fn available() -> Result<(), String> {
                 .into(),
         );
     }
-    out_of_reach(crate::landlock::abi())
+    out_of_reach(crate::confine::landlock())
 }
 
 /// Whether the browser is out of a run's reach as a process: Landlock confines runs from its
@@ -127,7 +127,12 @@ fn out_of_reach(landlock: i64) -> Result<(), String> {
 /// The network recorded in the vault folder `vault`, once this host is known to keep a run out
 /// of the browser's reach (`out_of_reach`): checked each time one is used, not once when it was
 /// made.
-pub fn present(vault: &Path, landlock: i64) -> Result<Option<Network>, String> {
+pub fn present(vault: &Path) -> Result<Option<Network>, String> {
+    present_with(vault, crate::confine::landlock())
+}
+
+/// [`present`], of a kernel whose Landlock has this ABI.
+fn present_with(vault: &Path, landlock: i64) -> Result<Option<Network>, String> {
     out_of_reach(landlock)?;
     Ok(found(vault))
 }
@@ -611,9 +616,9 @@ mod tests {
             format!("{me} {} {} {started}\n", inode("user"), inode("net")),
         )
         .unwrap();
-        assert!(present(vault.path(), 1).is_err());
-        assert!(present(vault.path(), 0).is_err());
-        assert!(present(vault.path(), 2).unwrap().is_some());
+        assert!(present_with(vault.path(), 1).is_err());
+        assert!(present_with(vault.path(), 0).is_err());
+        assert!(present_with(vault.path(), 2).unwrap().is_some());
     }
 
     fn listening(path: &Path) -> std::os::unix::net::UnixListener {

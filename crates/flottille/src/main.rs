@@ -47,6 +47,7 @@ mod command_command;
 mod commands;
 mod commit_checks;
 mod compaction;
+mod confine;
 mod cut_turn;
 mod cut_writes;
 mod daemon;
@@ -82,6 +83,8 @@ mod inbox_command;
 mod incidents;
 mod items;
 mod judge;
+mod keyring;
+#[cfg(target_os = "linux")]
 mod landlock;
 mod late_words;
 mod launches;
@@ -99,6 +102,7 @@ mod memory_writer;
 mod message_checks;
 mod messages;
 mod models;
+#[cfg(target_os = "linux")]
 mod mounts;
 mod nofollow;
 mod notification_settings;
@@ -152,13 +156,16 @@ mod show;
 mod sign_in;
 mod skill_command;
 mod skills;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod sounds;
 mod ssh_agent;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod ssh_owned;
 mod starts;
 mod subject;
 mod subscriptions;
 mod sweep;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod system_notifications;
 mod tasks;
 mod test_time;

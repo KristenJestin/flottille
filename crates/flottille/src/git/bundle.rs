@@ -756,6 +756,8 @@ fn object_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+// Of what the daemon's own git carries, which is confined, and so refused elsewhere (`confine.rs`).
+#[cfg(target_os = "linux")]
 #[cfg(test)]
 mod tests {
     use super::*;
