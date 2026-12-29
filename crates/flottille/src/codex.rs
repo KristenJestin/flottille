@@ -89,9 +89,7 @@ fn stated_tool(_call: &Value) -> Option<&str> {
 
 /// Flottille's own bridge, `flottille bridge codex`, which drives the user's `codex`.
 fn command() -> Result<Program, String> {
-    if providers::find_program("codex").is_none() {
-        return Err("`codex` is not on PATH: install Codex and sign in with it first".into());
-    }
+    crate::codex_program::on_path()?;
     let program = crate::program::own(crate::program::Started::Here)
         .map_err(|e| format!("cannot find Flottille itself: {e}"))?;
     Ok((program, vec!["bridge".into(), "codex".into()]))
@@ -188,8 +186,7 @@ fn forget_session(paths: &Paths, session: &str) {
     // Its version may be asked, which can take seconds: off the daemon's thread.
     std::thread::spawn(move || {
         let deleted = providers::startable(&paths, &PROVIDER)
-            .and_then(|()| providers::find_program("codex").ok_or("`codex` is not on PATH".into()))
-            .and_then(|program| crate::codex_bridge::delete_thread(&program, &paths, &thread));
+            .and_then(|()| crate::codex_bridge::delete_thread(&paths, &thread));
         if let Err(error) = deleted {
             eprintln!("flottille daemon: Codex's thread {thread} stays: {error}");
         }
@@ -270,21 +267,22 @@ pub fn configuration(catalogue: Option<&Path>) -> String {
     text
 }
 
-/// Before each start of `codex app-server`: its folders, the catalogue without its own tools and
-/// the configuration that names it, whatever Codex wrote there since. Refused unless the program
-/// was found bare with exactly these, and is the same one in `folder`, a session's
-/// (`codex_check.rs`).
-pub fn prepare(paths: &Paths, program: &Path, folder: Option<&Path>) -> Result<(), String> {
+/// Before each start of `codex app-server`: the program to start (`codex_program.rs`), its folders,
+/// the catalogue without its own tools and the configuration that names it, whatever Codex wrote
+/// there since. Refused unless the program was found bare with exactly these, and is the same one in
+/// `folder`, a session's (`codex_check.rs`).
+pub fn prepare(paths: &Paths, folder: Option<&Path>) -> Result<PathBuf, String> {
     make_folders(paths)?;
+    let program = crate::codex_program::program(paths)?;
     let root = self::folder(paths);
-    let catalogue = crate::codex_catalogue::refreshed(paths, program)?;
+    let catalogue = crate::codex_catalogue::refreshed(paths, &program)?;
     replace(
         &root.join("codex/config.toml"),
         &configuration(Some(&catalogue)),
     )?;
-    match crate::codex_check::refusal(paths, program, folder) {
+    match crate::codex_check::refusal(paths, &program, folder) {
         Some(why) => Err(why),
-        None => Ok(()),
+        None => Ok(program),
     }
 }
 
@@ -397,11 +395,12 @@ pub fn keep_ignored(paths: &Paths, program: &Path, ignored: &Ignored) {
     }
 }
 
-/// The warning of the switches `program` ignored at its last start.
-pub fn ignored_warning(paths: &Paths, program: &Path) -> Option<String> {
+/// The warning of the switches the program behind `on_path` ignored at its last start.
+pub fn ignored_warning(paths: &Paths, on_path: &Path) -> Option<String> {
+    let program = crate::codex_program::last(paths, on_path, None)?;
     let kept: Value =
         serde_json::from_str(&std::fs::read_to_string(ignored_file(paths)).ok()?).ok()?;
-    (kept["program"] == crate::codex_catalogue::identity(program))
+    (kept["program"] == crate::codex_catalogue::identity(&program))
         .then(|| kept["said"].as_str().map(str::to_owned))?
 }
 

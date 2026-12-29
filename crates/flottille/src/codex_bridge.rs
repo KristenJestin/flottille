@@ -25,7 +25,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
-use crate::providers::{self, MCP_SERVER};
+use crate::providers::MCP_SERVER;
 use crate::{VERSION, claude, codex};
 
 /// The least time between two usage updates of a turn.
@@ -161,8 +161,8 @@ struct Turn {
 
 /// A session whose `codex` is not started yet: reading its catalogue can take seconds.
 struct Preparing {
-    ready: tokio::task::JoinHandle<Result<(), String>>,
-    program: PathBuf,
+    /// The program to start, once all is ready.
+    ready: tokio::task::JoinHandle<Result<PathBuf, String>>,
     cwd: String,
     opening: Opening,
 }
@@ -347,19 +347,10 @@ impl Bridge {
         } else {
             None
         };
-        let program = providers::find_program("codex").ok_or_else(|| {
-            (
-                INTERNAL,
-                "`codex` is not on PATH: install Codex and sign in with it first".into(),
-            )
-        })?;
-        let (paths, codex) = (self.paths.clone(), program.clone());
+        let paths = self.paths.clone();
         let folder = PathBuf::from(cwd);
         self.preparing = Some(Preparing {
-            ready: crate::timings::spawn_blocking(move || {
-                codex::prepare(&paths, &codex, Some(&folder))
-            }),
-            program,
+            ready: crate::timings::spawn_blocking(move || codex::prepare(&paths, Some(&folder))),
             cwd: cwd.to_owned(),
             opening: Opening {
                 id: id.clone(),
@@ -372,13 +363,13 @@ impl Bridge {
     }
 
     /// Starts `codex` on the session that was being prepared.
-    async fn start(&mut self, ready: Result<(), String>) {
+    async fn start(&mut self, ready: Result<PathBuf, String>) {
         let Some(preparing) = self.preparing.take() else {
             return;
         };
         let id = preparing.opening.id.clone();
         let started = match ready {
-            Ok(()) => self.start_codex(preparing).await,
+            Ok(program) => self.start_codex(program, preparing).await,
             Err(error) => Err((INTERNAL, error)),
         };
         if let Err(failure) = started {
@@ -386,13 +377,8 @@ impl Bridge {
         }
     }
 
-    async fn start_codex(&mut self, preparing: Preparing) -> Result<(), Failure> {
-        let Preparing {
-            program,
-            cwd,
-            opening,
-            ..
-        } = preparing;
+    async fn start_codex(&mut self, program: PathBuf, preparing: Preparing) -> Result<(), Failure> {
+        let Preparing { cwd, opening, .. } = preparing;
         let mut child = Command::new(&program)
             .args(codex::ARGUMENTS)
             .envs(codex::environment(&self.paths))
@@ -1161,8 +1147,8 @@ impl Bridge {
 /// Deletes a thread of Flottille's Codex with Codex's own `thread/delete`, which removes its
 /// rollouts and its rows in Codex's databases under Codex's locks: a `codex app-server` started
 /// bare for that alone, with no thread of its own and no turn.
-pub fn delete_thread(program: &std::path::Path, paths: &Paths, thread: &str) -> Result<(), String> {
-    let mut server = Server::start(program, paths, Duration::from_secs(30))?;
+pub fn delete_thread(paths: &Paths, thread: &str) -> Result<(), String> {
+    let mut server = Server::start(paths, Duration::from_secs(30))?;
     let deleted = server
         .request("initialize", initialize_params())
         .and_then(|_| server.write(json!({"method": "initialized"})))
@@ -1174,17 +1160,13 @@ pub fn delete_thread(program: &std::path::Path, paths: &Paths, thread: &str) -> 
 /// The options a session of Flottille's Codex would offer, its models and the efforts of its
 /// default one, read with `model/list` from a `codex app-server` started bare for that alone:
 /// its account read as a session's is, and no thread, no turn (`docs/agents.md`, "The models").
-pub fn list_models(
-    program: &std::path::Path,
-    paths: &Paths,
-    limit: Duration,
-) -> Result<Value, String> {
-    let mut server = Server::start(program, paths, limit)?;
+pub fn list_models(paths: &Paths, limit: Duration) -> Result<Value, String> {
+    let mut server = Server::start(paths, limit)?;
     let listed = (|| {
         server.request("initialize", initialize_params())?;
         server.write(json!({"method": "initialized"}))?;
         let read = server.request("account/read", json!({}))?;
-        codex::keep_ignored(paths, program, &server.ignored);
+        codex::keep_ignored(paths, &server.program, &server.ignored);
         if let Some(why) = server.ignored.refusal() {
             return Err(why);
         }
@@ -1218,12 +1200,8 @@ pub fn list_models(
 
 /// The windows of the usage limits of Codex's account, read from a `codex app-server` started bare
 /// for that alone: no thread and no turn, so nothing of the quota.
-pub fn read_limits(
-    program: &std::path::Path,
-    paths: &Paths,
-    limit: Duration,
-) -> Result<Value, String> {
-    let mut server = Server::start(program, paths, limit)?;
+pub fn read_limits(paths: &Paths, limit: Duration) -> Result<Value, String> {
+    let mut server = Server::start(paths, limit)?;
     let read = server
         .request("initialize", initialize_params())
         .and_then(|_| server.write(json!({"method": "initialized"})))
@@ -1234,6 +1212,7 @@ pub fn read_limits(
 
 /// A `codex app-server` started bare for a few requests of the daemon's, with a time limit.
 pub struct Server {
+    program: PathBuf,
     group: crate::children::Group,
     stdin: Option<std::process::ChildStdin>,
     answers: std::sync::mpsc::Receiver<Value>,
@@ -1248,9 +1227,9 @@ pub struct Server {
 }
 
 impl Server {
-    fn start(program: &std::path::Path, paths: &Paths, limit: Duration) -> Result<Server, String> {
-        codex::prepare(paths, program, None)?;
-        let mut command = std::process::Command::new(program);
+    fn start(paths: &Paths, limit: Duration) -> Result<Server, String> {
+        let program = codex::prepare(paths, None)?;
+        let mut command = std::process::Command::new(&program);
         codex::withhold(&mut command);
         command
             .args(codex::ARGUMENTS)
@@ -1291,6 +1270,7 @@ impl Server {
             }
         });
         Ok(Server {
+            program: command.get_program().into(),
             group,
             stdin: Some(stdin),
             answers,
@@ -1414,8 +1394,8 @@ fn initialize() -> Value {
     })
 }
 
-/// Whether the session being prepared is ready; never, when none is.
-async fn prepared(preparing: &mut Option<Preparing>) -> Result<(), String> {
+/// The program of the session being prepared, once it is ready; never, when none is.
+async fn prepared(preparing: &mut Option<Preparing>) -> Result<PathBuf, String> {
     match preparing {
         Some(preparing) => (&mut preparing.ready)
             .await

@@ -288,7 +288,10 @@ fn login(dir: &std::path::Path, args: &[String]) -> Option<i32> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--version") {
-        println!("codex-cli {VERSION}");
+        // A copy of another version has it in a file beside it.
+        let own = std::env::current_exe().unwrap().with_extension("version");
+        let version = std::fs::read_to_string(own).unwrap_or_else(|_| VERSION.into());
+        println!("codex-cli {version}");
         return;
     }
     let dir = PathBuf::from(

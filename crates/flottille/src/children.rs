@@ -537,7 +537,7 @@ impl Group {
     }
 
     /// Whether it ended, looked at without waiting for it.
-    fn ended(&self) -> bool {
+    pub fn ended(&self) -> bool {
         // SAFETY: `info` is a plain C struct that the call fills, valid for the whole call.
         unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();

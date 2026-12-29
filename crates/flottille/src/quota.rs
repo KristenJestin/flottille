@@ -1332,12 +1332,7 @@ fn read_again(daemon: &Arc<Daemon>, limits: &[QuotaLimit], now: u64) {
     let daemon = daemon.clone();
     crate::timings::spawn_blocking(move || {
         let read = crate::providers::startable(&daemon.paths, provider)
-            .and_then(|()| {
-                crate::providers::find_program("codex").ok_or("`codex` is not on PATH".into())
-            })
-            .and_then(|program| {
-                crate::codex_bridge::read_limits(&program, &daemon.paths, READ_LIMIT)
-            });
+            .and_then(|()| crate::codex_bridge::read_limits(&daemon.paths, READ_LIMIT));
         match read {
             Ok(windows) => crate::providers::limited(&daemon, provider, None, &windows),
             Err(error) => {
