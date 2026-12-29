@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flottille_core::protocol::attached;
+use flottille_system::{files, processes};
 use gpui_kit::{App, WeakEntity};
 use serde_json::{Value, json};
 
@@ -66,9 +67,9 @@ impl ShownFiles {
         let temp = std::env::temp_dir();
         // What earlier runs left, in every place a window of Flottille ever wrote: its own
         // naming only, and only what is the user's.
-        let base = temp.join(format!("flottille-{}", unsafe { libc::geteuid() }));
-        for parent in runtime.iter().chain([&base, &temp]) {
-            sweep(parent, running);
+        let base = base_of(&temp).ok();
+        for parent in runtime.iter().chain(&base).chain([&temp]) {
+            sweep(parent, processes::alive);
         }
         let folder = private_folder(runtime.as_deref(), &temp, std::process::id(), stamp).ok();
         ShownFiles {
@@ -232,14 +233,7 @@ struct Begun {
 /// Writes the first chunk of `served` into `path`, a new file made for the user alone: one that is
 /// there already, or a link in its place, is an error, never written through.
 fn begin(connect: &Connect, served: &Served, path: &Path) -> Result<Begun, String> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .mode(0o600)
-        .open(path)
-        .map_err(|error| error.to_string())?;
+    let mut file = files::create_new(path).map_err(|error| error.to_string())?;
     let mut conn = Conn::new(connect().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
     let mut size = 0;
@@ -438,20 +432,19 @@ const FOLDER: &str = "flottille-shown-";
 
 /// A folder of `parent` made now, for the user alone: made one level only, never through a link.
 fn make_private(parent: &Path, name: &str) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt as _;
     let path = parent.join(name);
-    std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+    files::make_new_folder(&path)?;
     Ok(path)
 }
 
 /// Whether `path` is a real folder (no link) of the user, closed to everyone else.
 fn is_the_users_alone(path: &Path) -> bool {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-    std::fs::symlink_metadata(path).is_ok_and(|meta| {
-        meta.is_dir()
-            && meta.uid() == unsafe { libc::geteuid() }
-            && meta.permissions().mode() & 0o077 == 0
-    })
+    files::folder_fault(path).is_ok_and(|fault| fault.is_none())
+}
+
+/// The user's own folder of `temp`, which every user of the machine may share.
+fn base_of(temp: &Path) -> std::io::Result<PathBuf> {
+    Ok(temp.join(format!("flottille-{}", files::user()?)))
 }
 
 /// The folder this window writes its copies in, made now: in `runtime` (`$XDG_RUNTIME_DIR`) when
@@ -468,8 +461,8 @@ pub fn private_folder(
     if let Some(runtime) = runtime.filter(|runtime| is_the_users_alone(runtime)) {
         return make_private(runtime, &name);
     }
-    let base = temp.join(format!("flottille-{}", unsafe { libc::geteuid() }));
-    match make_private(temp, &format!("flottille-{}", unsafe { libc::geteuid() })) {
+    let base = base_of(temp)?;
+    match files::make_new_folder(&base) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
@@ -487,11 +480,9 @@ pub fn private_folder(
 /// of the user's, of a window that is not running any more (`alive` tells by its pid). A link, a
 /// file and everything of another name stay.
 pub fn sweep(parent: &Path, alive: impl Fn(u32) -> bool) {
-    use std::os::unix::fs::MetadataExt as _;
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
-    let me = unsafe { libc::geteuid() };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(FOLDER)) else {
@@ -506,16 +497,11 @@ pub fn sweep(parent: &Path, alive: impl Fn(u32) -> bool) {
         };
         let owned = entry
             .metadata()
-            .is_ok_and(|meta| meta.is_dir() && meta.uid() == me);
+            .is_ok_and(|meta| meta.is_dir() && files::owned_by_user(&entry.path()));
         if owned && !alive(pid) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
-}
-
-/// Whether a process of that pid runs.
-fn running(pid: u32) -> bool {
-    pid == std::process::id() || Path::new(&format!("/proc/{pid}")).exists()
 }
 
 /// What an Open of a link finds: its copy to fetch, being fetched, or there.
@@ -595,6 +581,7 @@ mod tests {
         assert!(!is_plain_agent(".."));
     }
 
+    #[cfg(unix)]
     #[test]
     fn copies_go_in_the_runtime_folder_else_in_a_private_one_of_the_temp_folder() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -632,6 +619,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_of_the_temp_folder_that_is_not_the_users_alone_is_refused() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -656,6 +644,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_leftovers_of_earlier_runs_are_removed_when_the_window_starts() {
         let parent = tempfile::tempdir().unwrap();

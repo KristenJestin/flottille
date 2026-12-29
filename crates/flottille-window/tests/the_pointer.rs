@@ -259,7 +259,12 @@ fn window_sources() -> Vec<(String, String)> {
     files
         .into_iter()
         .map(|file| {
-            let name = file.strip_prefix(root).unwrap().display().to_string();
+            let name = file
+                .strip_prefix(root)
+                .unwrap()
+                .display()
+                .to_string()
+                .replace('\\', "/");
             (name, fs::read_to_string(&file).unwrap())
         })
         .collect()

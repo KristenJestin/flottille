@@ -11,8 +11,8 @@
 //! carried by this machine's daemon (`docs/remote.md`, "Requests from another machine's
 //! clients").
 
+use flottille_system::socket::UnixStream;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -1831,8 +1831,8 @@ struct Pair {
 
 impl Pair {
     fn cut(&self) {
-        let _ = self.window.shutdown(std::net::Shutdown::Both);
-        let _ = self.daemon.shutdown(std::net::Shutdown::Both);
+        flottille_system::socket::close(&self.window);
+        flottille_system::socket::close(&self.daemon);
     }
 }
 
@@ -2175,8 +2175,8 @@ mod tests {
 /// machines when something about them changes, once for many, and never at rest.
 #[cfg(test)]
 mod follows {
+    use flottille_system::socket::UnixStream;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 

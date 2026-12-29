@@ -11,13 +11,13 @@
 //! nothing of what it is asked: this one answers `ok` to both, and one that does not is asked to
 //! come to the front only.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
 use flottille_core::paths::{Paths, ensure_private_dir};
+use flottille_system::files;
+use flottille_system::socket::{UnixListener, UnixStream, set_read_timeout};
 
 /// What a command that asks to raise says.
 const RAISE: &str = "raise";
@@ -81,11 +81,10 @@ const PAUSE: Duration = Duration::from_millis(100);
 /// the place and has not bound its socket yet) is waited for just the same.
 pub fn acquire(paths: &Paths) -> io::Result<Start> {
     ensure_private_dir(&paths.runtime).map_err(io::Error::other)?;
-    let lock = OpenOptions::new()
+    let lock = files::options()
         .create(true)
         .write(true)
         .truncate(false)
-        .mode(0o600)
         .open(paths.window_lock())?;
     let mut last = None;
     for _ in 0..TRIES {
@@ -163,7 +162,7 @@ fn open(paths: &Paths, page: &str, answered: bool) -> io::Result<Taken> {
         return Ok(Taken::Shown);
     }
     // Peers are read one at a time: another may hold the window for a deadline first.
-    stream.set_read_timeout(Some(3 * DEADLINE))?;
+    set_read_timeout(&stream, Some(3 * DEADLINE))?;
     let mut answer = [0u8; OK.len()];
     if stream.read_exact(&mut answer).is_ok() && answer == *OK.as_bytes() {
         return Ok(Taken::Shown);
@@ -203,7 +202,7 @@ fn asked(mut stream: UnixStream) -> Option<Ask> {
     while length < LONGEST && !said[..length].contains(&b'\n') {
         // The time that is left of the whole line, not a new one at each read.
         let left = deadline.checked_duration_since(Instant::now())?;
-        stream.set_read_timeout(Some(left)).ok()?;
+        set_read_timeout(&stream, Some(left)).ok()?;
         match stream.read(&mut said[length..]) {
             Ok(0) | Err(_) => break,
             Ok(read) => length += read,

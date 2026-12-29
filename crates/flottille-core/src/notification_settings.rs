@@ -434,17 +434,13 @@ pub struct LocalTime {
 
 /// `at` (milliseconds since the epoch) on the machine's clock, in its time zone.
 pub fn local_time(at: u64) -> LocalTime {
-    let seconds = (at / 1000) as libc::time_t;
-    // SAFETY: `localtime_r` writes only into `tm`, which outlives the call; a zeroed `tm` is a
-    // valid value to be written over.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&seconds, &mut tm) }.is_null() {
+    let Ok(at) = jiff::Timestamp::from_second((at / 1000) as i64) else {
         return LocalTime { day: 0, minute: 0 };
-    }
+    };
+    let local = at.to_zoned(jiff::tz::TimeZone::system());
     LocalTime {
-        // `tm_wday` counts from Sunday.
-        day: (tm.tm_wday as usize + 6) % 7,
-        minute: (tm.tm_hour * 60 + tm.tm_min) as u32,
+        day: local.weekday().to_monday_zero_offset() as usize,
+        minute: local.hour() as u32 * 60 + local.minute() as u32,
     }
 }
 

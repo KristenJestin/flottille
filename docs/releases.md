@@ -270,6 +270,18 @@ about five minutes, not twenty.
   merges go on (no freeze of `dev`). What it does gate is the publish of that push (`dev`'s beta,
   a line's release candidate): `publish` waits for its `verify`.
 
+**macOS and Windows** have a workflow of their own, `.github/workflows/systems.yml`: on
+`macos-15` and `windows-2025` (images named by their version, as every job's), it runs clippy, then
+the unit tests, of all but the daemon's crate: `flottille-protocol`, `flottille-system`,
+`flottille-face`, `flottille-core`, `flottille-link`, `flottille-client` and `flottille-window`. It
+runs on each push to `dev`, and on a pull request that touches one of them, `Cargo.toml`,
+`Cargo.lock`, `.gitattributes` or the workflow; another pull request has no run of it. It is no
+required check and nothing is published after it: red, it says that a change made the way to these
+systems longer, to be fixed before the merge, or by a pull request of its own when only `dev`'s run
+saw it. What a system does its own way goes in `crates/flottille-system`, one small module by
+subject; its callers never ask which system they run on. A test that holds on a Unix system only
+(modes, links, pipes) is marked `#[cfg(unix)]`.
+
 **A pull request writes no cache**: it reads those dev's pushes write (`save-if` on every
 `Swatinem/rust-cache`, and Gradle's downloads saved by a push only), which its own would evict from
 the repository's 10 GB while serving it alone.
@@ -507,8 +519,8 @@ what the release promises, each as a step named after its scenario:
   port, finds in its log how to pair a first device, and gets the hub's answer on its port;
 - `the_compose_example_is_valid`: `docker compose config` on the example.
 
-It runs on a pull request **only when the hub or its release changes** (`changes`: the hub, `flottille-link`
-and `flottille-protocol` it is built from, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `ci.yml`,
+It runs on a pull request **only when the hub or its release changes** (`changes`: the hub, `flottille-link`,
+`flottille-protocol` and `flottille-system` it is built from, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `ci.yml`,
 `release.yml` and the three tools above), and on every push that publishes, and on a pull request that publishes an alpha (the label `alpha`), which holds its archives. `verify`, the required
 check, fails when `hub` ran and failed (skipped is fine), so that a red hub is not merged and does
 not stop every release afterwards: `publish` waits for it and puts the archives in the same

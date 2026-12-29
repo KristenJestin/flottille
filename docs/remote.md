@@ -2984,6 +2984,7 @@ One monorepo. The crates and folders this milestone adds:
 |---|---|
 | `crates/flottille-protocol` | Typed requests, answers and events; serde only (from the preparation). |
 | `crates/flottille-client` | Connect, request, resume `events.watch {after}`; used by the command line, the window and the mobile core (from the preparation). |
+| `crates/flottille-system` | What each system does its own way: the local socket, private files, processes, what the desktop opens, the clock. |
 | `crates/flottille-link` | Identity, keys, the member list and its checks, joining, the transport, signing and checking requests. |
 | `crates/flottille-hub` | The hub's binary (control plane only), its `Dockerfile` and a compose example. |
 | `crates/flottille-mobile` | The mobile core, a UniFFI library. |

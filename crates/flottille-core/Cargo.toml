@@ -10,16 +10,19 @@ repository.workspace = true
 # Already built for the daemon: a username and a secret, as HTTP Basic authentication sends them,
 # are masked in base64.
 base64 = "0.22.1"
+# Already built for the link: the operating system's random generator, which makes the ids.
+getrandom = "0.3.4"
 # Already built for the window (and GPUI): PNG and JPEG, to scale a picture down before it is kept;
 # GIF and WebP, to read the size of a picture and make its thumbnail.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # The names a face takes; it depends on nothing.
 flottille-face = { version = "0.1.0", path = "../flottille-face" }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
+# What each system does its own way: private folders and files.
+flottille-system = { version = "0.1.0", path = "../flottille-system" }
 # Already built for the daemon: a routine's schedule is read in its time zone, by the daemon and
 # by the window that says its next run.
 jiff = "0.2.38"
-libc = "0.2.191"
 # Already built for the daemon and the window: the paths a message writes are read as the window
 # reads its Markdown.
 markdown = "1.0.0"
@@ -42,3 +45,7 @@ generated-store = []
 # The statements a read runs, with their plans (`the_reads_of_events_by_name_use_an_index`, `store/large.rs`).
 rusqlite = { version = "0.41.0", features = ["trace"] }
 tempfile = "3.27.0"
+
+# A pipe in a file's place, which the tests of `shown` make.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.191"

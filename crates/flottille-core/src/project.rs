@@ -1970,7 +1970,8 @@ pub fn travelled_toml(settings: &serde_json::Value) -> Result<String, String> {
     toml::to_string(&table).map_err(|error| error.to_string())
 }
 
-#[cfg(test)]
+// The folders these name are absolute as a Unix system's are.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

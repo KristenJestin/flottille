@@ -1,0 +1,38 @@
+[package]
+name = "flottille-system"
+description = "What each system does its own way: the local socket, private files, processes, the clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# The system's own calls only: the link, the core, the client and the window all build on it, the
+# hub and the phone with them. Everything here was in the lock already.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# How the user chose to read the hours, which macOS keeps out of the environment.
+core-foundation-sys = "0.8.7"
+
+[target.'cfg(windows)'.dependencies]
+# The Unix sockets of Windows with the interface of std's own, which std keeps unstable there.
+uds_windows = "1.2.1"
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_IO",
+  "Win32_System_Registry",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

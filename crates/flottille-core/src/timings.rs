@@ -4,9 +4,7 @@
 //! the user's: it is made to be sent back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
@@ -93,10 +91,9 @@ fn append(file: &Path, limit: u64, text: &[u8]) -> std::io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    OpenOptions::new()
+    flottille_system::files::options()
         .create(true)
         .append(true)
-        .mode(0o600)
         .open(file)?
         .write_all(text)
 }

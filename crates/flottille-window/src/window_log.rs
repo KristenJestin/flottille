@@ -12,9 +12,8 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -162,10 +161,9 @@ impl Written {
                 std::fs::create_dir_all(folder)?;
             }
             *file = Some(
-                OpenOptions::new()
+                flottille_system::files::options()
                     .create(true)
                     .append(true)
-                    .mode(0o600)
                     .open(&self.path)?,
             );
         }
