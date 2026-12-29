@@ -42,6 +42,9 @@ pub struct Provider {
     pub may_change: &'static str,
     /// What to do when `program` is missing.
     pub install: &'static str,
+    /// Where its program keeps its sign-in, by which it has the accounts the user adds
+    /// (`accounts.rs`); none for one Flottille knows a single account of.
+    pub accounts: Option<crate::accounts::Keeps>,
     /// Its login file, checked for presence only: never opened.
     pub login_file: fn() -> Option<PathBuf>,
     /// The variables taken for a sign-in when one is set: never read, never shown.
@@ -86,8 +89,9 @@ pub struct Provider {
     pub unready: fn() -> Option<String>,
     /// The process of that pid is gone: what Flottille kept for it goes.
     pub forget_process: fn(&Paths, u32),
-    /// A session of the agent is over (replaced, or the agent ended).
-    pub forget_session: fn(&Paths, &str),
+    /// A session of the agent, on that account (none: the first one), is over (replaced, or the
+    /// agent ended).
+    pub forget_session: fn(&Paths, Option<&str>, &str),
     /// The agent ended: what Flottille kept for it goes.
     pub forget_agent: fn(&Paths, &str),
 }
@@ -391,9 +395,13 @@ impl Check {
             && let Some(program) = check.to_find()
         {
             check.found = match look {
-                Version::Ask => Some(codex_check::ask(paths, program, false)),
-                Version::Listed => codex_check::listed_as(paths, program),
-                _ => codex_check::known_behind(paths, program, None),
+                Version::Ask => Some(codex_check::ask(
+                    &codex::Folders::active(paths),
+                    program,
+                    false,
+                )),
+                Version::Listed => codex_check::listed_as(&codex::Folders::active(paths), program),
+                _ => codex_check::known_behind(&codex::Folders::active(paths), program, None),
             };
             check.version = check
                 .found
@@ -627,7 +635,7 @@ pub fn doctor(paths: &Paths) -> Value {
     // The user looks at what is wrong: a check that failed is made again.
     for check in checks(paths, &settings, Version::Known) {
         if let Some(program) = check.to_find().filter(|_| check.not_bare().is_some()) {
-            codex_check::ask(paths, program, true);
+            codex_check::ask(&codex::Folders::active(paths), program, true);
         }
     }
     let checks = checks(paths, &settings, Version::Ask);
@@ -1180,7 +1188,7 @@ pub fn forget_limits(daemon: &Daemon, name: &str, account: Option<&str>) {
 /// reset since: what was used of them says nothing of the new ones. `None` when there is none.
 fn limits(daemon: &Daemon, check: &Check, settings: &Settings) -> Option<Vec<Value>> {
     let name = check.provider.name;
-    let account = crate::accounts::counted(name, Some(settings.active_account()));
+    let account = crate::accounts::counted(name, Some(settings.active_account(name)));
     let kept = daemon.provider_limits.lock().unwrap();
     let now = now_ms();
     let windows: Vec<Value> = kept
@@ -2452,10 +2460,7 @@ fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failur
             entry["models_learning"] = json!(crate::models::learning(check.provider.name));
             entry["images"] = json!(takes_images(daemon, check.provider.name));
             entry["limits"] = json!(limits(daemon, check, &settings));
-            entry["accounts"] = match provider::WITH_ACCOUNTS.contains(&check.provider.name) {
-                true => crate::accounts::listed(&settings),
-                false => Value::Null,
-            };
+            entry["accounts"] = crate::accounts::listed(check.provider.name, &settings);
             entry
         })
         .collect();

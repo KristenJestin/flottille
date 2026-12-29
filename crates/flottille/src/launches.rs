@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flottille_core::agent::{Agent, GateMode};
+use flottille_core::agent::{Agent, GateMode, TreeAccounts};
 use flottille_core::approval::{self, Judgement, Kind, Request, RequestState};
 use flottille_core::project::Project;
 pub(crate) use flottille_core::store::Launch;
@@ -308,6 +308,7 @@ pub async fn launch(
         copied,
         tools: crate::across::carried(daemon, caller),
         account: caller.account.clone(),
+        accounts: caller.other_accounts.clone(),
         bot: crate::bots::carried(daemon, &caller.id),
         task: asked.task,
         starts: crate::starts::bounded(&starts),
@@ -440,9 +441,13 @@ async fn launch_judged(
         |asked: &LaunchAsk| Message::Machine(MachineMessage::Launch(Box::new(asked.clone())));
     match remote.send(link, &message(asked)).await {
         Err(LinkError::Declined { reason, .. })
-            if reason == UNKNOWN_MESSAGE && !asked.starts.is_empty() =>
+            if reason == UNKNOWN_MESSAGE
+                && !(asked.starts.is_empty() && asked.accounts.is_empty()) =>
         {
             asked.starts.clear();
+            // Its own is never dropped in silence: such a machine has no account of that name.
+            let own = &asked.provider;
+            asked.accounts.retain(|provider, _| provider == own);
             remote.send(link, &message(asked)).await
         }
         judged => judged,
@@ -1581,8 +1586,11 @@ async fn with_agent(
             launched_by: pilot,
             led,
             launched: None,
-            // The account of the caller's tree, by its name: this machine's of that name.
-            account: asked.account.clone(),
+            // The accounts of the caller's tree, by their names: this machine's of those names.
+            account: asked.account.clone().map(|account| TreeAccounts {
+                account: Some(account),
+                others: asked.accounts.clone(),
+            }),
         },
     )
     .map_err(|failure| failure.message)?;

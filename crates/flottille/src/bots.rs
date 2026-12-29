@@ -15,7 +15,6 @@ use base64::Engine as _;
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
 use flottille_core::bot::{self, Bot, BotState, FaceStyle, Look, Models, Scope};
 use flottille_core::project::Project;
-use flottille_core::provider::WITH_ACCOUNTS;
 use flottille_core::store::{AgentChange, Next, now_ms};
 
 use serde_json::{Value, json};
@@ -253,7 +252,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
                     && let Ok(provider) = crate::providers::of(&agent)
                 {
                     if let Some(native) = &agent.native_id {
-                        (provider.forget_session)(&daemon.paths, native);
+                        (provider.forget_session)(
+                            &daemon.paths,
+                            agent.account_on(provider.name),
+                            native,
+                        );
                     }
                     (provider.forget_agent)(&daemon.paths, &agent.id);
                 }
@@ -742,8 +745,8 @@ fn account_checked(daemon: &Daemon, bot: &str, account: Option<&str>) -> Result<
         return Ok(());
     };
     let record = crate::agents::find(daemon, bot)?;
-    if !WITH_ACCOUNTS.contains(&record.provider.as_str()) {
-        return Err(Failure::refused("only Claude has accounts"));
+    if !crate::accounts::has(&record.provider) {
+        return Err(crate::accounts::single(&record.provider));
     }
     match crate::accounts::cannot_run(&daemon.paths, &record.provider, account) {
         None => Ok(()),
@@ -757,12 +760,12 @@ fn account_checked(daemon: &Daemon, bot: &str, account: Option<&str>) -> Result<
 /// to change.
 fn on_its_account(daemon: &Arc<Daemon>, bot: &Bot) -> Result<bool, Failure> {
     let record = crate::agents::find(daemon, &bot.id)?;
-    if !WITH_ACCOUNTS.contains(&record.provider.as_str()) {
+    if !crate::accounts::has(&record.provider) {
         return Ok(false);
     }
     let account = match &bot.account {
         Some(account) => account.clone(),
-        None => crate::accounts::active(&daemon.paths)?,
+        None => crate::accounts::active(&daemon.paths, &record.provider)?,
     };
     let next = Next {
         provider: None,
@@ -789,9 +792,6 @@ pub fn follow_active_account(daemon: &Arc<Daemon>) -> usize {
 /// the active one, so that nothing moves by itself. The others follow the active one, which the
 /// user may have changed in its file since.
 pub fn settle_accounts(daemon: &Arc<Daemon>) {
-    let Ok(active) = crate::accounts::active(&daemon.paths) else {
-        return;
-    };
     for id in daemon
         .read(|store| store.bots_with_no_account_said())
         .unwrap_or_default()
@@ -799,7 +799,10 @@ pub fn settle_accounts(daemon: &Arc<Daemon>) {
         let Ok(Some(record)) = daemon.read(|store| store.agent(&id)) else {
             continue;
         };
-        let on = crate::accounts::counted(&record.provider, record.account.as_deref());
+        let Ok(active) = crate::accounts::active(&daemon.paths, &record.provider) else {
+            return;
+        };
+        let on = crate::accounts::of(&record);
         let named = (!on.is_empty() && on != active).then_some(on);
         let _ = daemon.write(|store| {
             store.say_bot_account(&id, named.as_deref())?;

@@ -33,6 +33,9 @@
 //! too: written then in its `auth.json`, through the link when it is one. One ended before never
 //! writes it, and the server has voided the one there.
 //!
+//! `accounts` replaces keys of the script by the login its `CODEX_HOME` holds, whose whole text is
+//! the key: `{"accounts": {"work": {"limits": {…}}}}`.
+//!
 //! `check` is what it gets wrong under Flottille's start check (`check.rs`), where it offers what it
 //! offers an agent.
 //!
@@ -301,10 +304,15 @@ fn main() {
         std::process::exit(code);
     }
     let record = Record(dir.join("received.jsonl"));
-    let script = match std::fs::read_to_string(dir.join("script.json")) {
+    let mut script: Value = match std::fs::read_to_string(dir.join("script.json")) {
         Ok(text) => serde_json::from_str(&text).expect("script.json is not JSON"),
         Err(_) => json!({}),
     };
+    let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap_or_default());
+    let login = std::fs::read_to_string(home.join("auth.json")).unwrap_or_default();
+    if let Some(own) = script["accounts"][&login].as_object().cloned() {
+        script.as_object_mut().unwrap().extend(own);
+    }
     if let Some(code) = debug_models(&script, &args, &record) {
         std::process::exit(code);
     }

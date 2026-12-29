@@ -4722,8 +4722,8 @@ pub(crate) fn summary_known(
     let mut said = json!({
         "id": agent.id,
         "provider": agent.provider,
-        // The Claude account its tree runs on, by its name (`docs/agents.md`, "Accounts").
-        "account": agent.account,
+        // The account it runs on, by its name (`docs/agents.md`, "Accounts").
+        "account": crate::accounts::shown(agent),
         // What it runs on: what it took at its last start, else what was asked.
         "model": agent.taken.model.as_ref().or(agent.chosen.model.as_ref()),
         "effort": agent.taken.effort.as_ref().or(agent.chosen.effort.as_ref()),

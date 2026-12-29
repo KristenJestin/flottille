@@ -86,6 +86,43 @@ fn a_session_on_another_machine_starts_there_on_the_account_of_that_name() {
     assert_eq!(folders(&server), [Some(server_folder)]);
 }
 
+/// #2652: a Codex helper takes the Codex account of its launcher's tree there too, whatever the Claude
+/// account of that tree is named.
+#[test]
+fn a_codex_session_on_another_machine_starts_there_on_the_codex_account_of_that_name() {
+    let there = server_user(allowing());
+    let file = there.path("config/flottille/providers.toml");
+    let before = std::fs::read_to_string(&file).unwrap_or_default();
+    there.write_providers(&format!("{before}\n[codex]\nenabled = true\n"));
+    let team = |user: &User| {
+        for folder in ["home/.codex", "codex-team"] {
+            std::fs::create_dir_all(user.path(folder)).unwrap();
+            std::fs::write(user.path(folder).join("auth.json"), "invented").unwrap();
+        }
+        let folder = user.path("codex-team");
+        let named = json!({"provider": "codex", "name": "Team", "folder": folder});
+        user.call("provider.add_account", named).unwrap();
+    };
+    std::fs::create_dir_all(there.path("home/.codex")).unwrap();
+    std::fs::write(there.path("home/.codex/auth.json"), "invented").unwrap();
+    let (_hub, pc, server) = pc_and_server(there, Some(""));
+    pc.wait_for_offer("server", 12);
+    team(&pc.user);
+    team(&server.user);
+    let chosen = json!({"provider": "codex", "name": "Team"});
+    pc.user.call("provider.set_account", chosen).unwrap();
+    let (_root, mcp) = pc.root("auto");
+
+    done(&launched(
+        &mcp,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "On team", "brief": "Team.", "provider": "codex"}),
+    ));
+
+    let session = titled(&server, "On team");
+    assert_eq!(session["provider"], "codex");
+    assert_eq!(session["account"], "Team");
+}
+
 #[test]
 fn a_session_on_another_machine_without_that_account_signed_in_says_so() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));

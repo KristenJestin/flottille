@@ -8,6 +8,7 @@ use flottille_core::agent::Agent;
 use flottille_core::paths::Paths;
 use serde_json::{Value, json};
 
+use crate::accounts::Keeps;
 use crate::providers::{self, Env, Program, Provider};
 
 /// The version of `claude` whose stream-json mode the bridge was checked against
@@ -35,6 +36,13 @@ pub static PROVIDER: Provider = Provider {
     checked: Some(CLAUDE_VERSION),
     may_change: "its stream-json mode may have changed",
     install: "install Claude Code and sign in with it first",
+    accounts: Some(Keeps {
+        variable: "CLAUDE_CONFIG_DIR",
+        folder: ".claude",
+        sign_in: ".credentials.json",
+        command: "claude",
+        then: ", then /login",
+    }),
     login_file,
     api_keys: &SIGN_IN,
     sign_in: "run `claude` and sign in, or set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN; on \
@@ -56,7 +64,7 @@ pub static PROVIDER: Provider = Provider {
     cache_lifetime,
     unready: providers::ready_here,
     forget_process: forget_bridge,
-    forget_session: forget_history,
+    forget_session: |paths, _, session| forget_history(paths, session),
     forget_agent,
 };
 
@@ -214,7 +222,9 @@ fn env(paths: &Paths, agent: &Agent) -> Result<Env, String> {
         crate::compaction::hands_off(paths),
         crate::compaction::chosen(paths),
     );
-    if let Some(folder) = crate::accounts::folder(paths, agent.account.as_deref())? {
+    if let Some(folder) =
+        crate::accounts::folder(paths, &PROVIDER, agent.account_on(PROVIDER.name))?
+    {
         env.push(("CLAUDE_CONFIG_DIR".into(), folder.into_os_string()));
     }
     Ok(env)
@@ -242,7 +252,7 @@ fn forget_agent(_paths: &Paths, _agent: &str) {}
 /// Claude's login file: the active account's, where Flottille's own questions run too
 /// (`docs/agents.md`, "Accounts"): `$CLAUDE_CONFIG_DIR`, or `~/.claude`, for the first one.
 fn login_file() -> Option<PathBuf> {
-    crate::accounts::active_folder().map(|folder| crate::accounts::sign_in_file(&folder))
+    crate::accounts::active_sign_in(PROVIDER.name)
 }
 
 #[cfg(test)]

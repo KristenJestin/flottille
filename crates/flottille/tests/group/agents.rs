@@ -83,6 +83,8 @@ mod claude_accounts;
 mod claude_import;
 #[path = "../codex.rs"]
 mod codex;
+#[path = "../codex_accounts.rs"]
+mod codex_accounts;
 #[path = "../codex_bridge.rs"]
 mod codex_bridge;
 #[path = "../codex_check.rs"]

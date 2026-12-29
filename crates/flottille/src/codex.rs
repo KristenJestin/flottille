@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use flottille_core::agent::Agent;
 use flottille_core::paths::{Paths, ensure_private_dir};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
+use crate::accounts::Keeps;
 use crate::claude::BOUNDARY;
 use crate::providers::{self, Env, MCP_SERVER, Program, Provider};
 
@@ -41,6 +43,13 @@ pub static PROVIDER: Provider = Provider {
     checked: None,
     may_change: "",
     install: "install Codex and sign in with it first",
+    accounts: Some(Keeps {
+        variable: "CODEX_HOME",
+        folder: ".codex",
+        sign_in: "auth.json",
+        command: "codex login",
+        then: "",
+    }),
     login_file,
     api_keys: &SIGN_IN,
     sign_in: "run `codex login` with its login kept in a file (Codex's default), or set \
@@ -95,39 +104,144 @@ fn command() -> Result<Program, String> {
     Ok((program, vec!["bridge".into(), "codex".into()]))
 }
 
-/// Codex's login file: in `$CODEX_HOME`, or `~/.codex`.
+/// Codex's login file: the active account's, where Flottille's own questions run too
+/// (`docs/agents.md`, "Accounts"): in `$CODEX_HOME`, or `~/.codex`, for the first one.
 fn login_file() -> Option<PathBuf> {
-    let dir = match std::env::var_os("CODEX_HOME").map(PathBuf::from) {
-        Some(dir) if dir.is_absolute() => dir,
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".codex"),
-    };
-    Some(dir.join("auth.json"))
+    crate::accounts::active_sign_in(PROVIDER.name)
 }
 
-/// Codex's folders, Flottille's: its own `CODEX_HOME`, and an empty home.
+/// Flottille's folder for Codex: what is the program's, whatever the account, and the first
+/// account's.
 pub fn folder(paths: &Paths) -> PathBuf {
     paths.data.join("agents/codex")
 }
 
-/// The two folders made.
-pub fn make_folders(paths: &Paths) -> Result<(), String> {
-    let root = folder(paths);
-    for sub in ["codex", "home"] {
-        ensure_private_dir(&root.join(sub)).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+/// Names the folder of the account the bridge runs on, when it is not the first one's.
+const ACCOUNT: &str = "FLOTTILLE_CODEX_ACCOUNT";
+
+/// Flottille's folders for Codex on one account: a `CODEX_HOME` of its own, which holds the link to
+/// the account's sign-in and Codex's threads, and the catalogue OpenAI's server gives that account.
+#[derive(Clone, Debug)]
+pub struct Folders {
+    pub paths: Paths,
+    own: PathBuf,
 }
 
-/// The folders made, and the user's login linked in Codex's own: Codex reads and refreshes it
-/// there itself, Flottille never opens it. The bare mode is the bridge's to set on `codex`.
-fn env(paths: &Paths, _agent: &Agent) -> Result<Env, String> {
-    make_folders(paths)?;
-    let root = folder(paths);
-    if let Some(login) = login_file() {
-        link_login(&root.join("codex/auth.json"), &login)
+impl Folders {
+    /// The account whose sign-in is in `account`, a folder of the user's: none for the first one.
+    fn of(paths: &Paths, account: Option<&Path>) -> Folders {
+        let own = match account {
+            None => folder(paths),
+            // By its folder, not its name: another account may take the name.
+            Some(account) => {
+                let hash = Sha256::digest(account.as_os_str().as_encoded_bytes());
+                let name: String = hash[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+                folder(paths).join("accounts").join(name)
+            }
+        };
+        Folders {
+            paths: paths.clone(),
+            own,
+        }
+    }
+
+    pub fn first(paths: &Paths) -> Folders {
+        Folders::of(paths, None)
+    }
+
+    /// The account of that name, signed in or not.
+    pub fn on(paths: &Paths, account: Option<&str>) -> Result<Folders, String> {
+        let folder = crate::accounts::folder_of(paths, &PROVIDER, account)?;
+        Ok(Folders::of(paths, folder.as_deref()))
+    }
+
+    /// The active account.
+    pub fn active(paths: &Paths) -> Folders {
+        let active = crate::accounts::active(paths, PROVIDER.name).ok();
+        Folders::on(paths, active.as_deref()).unwrap_or_else(|_| Folders::first(paths))
+    }
+
+    #[cfg(test)]
+    pub fn given_as(paths: &Paths, own: &Path) -> Folders {
+        Folders {
+            paths: paths.clone(),
+            own: own.to_owned(),
+        }
+    }
+
+    /// The account the daemon started this bridge on.
+    pub fn given(paths: &Paths) -> Folders {
+        match std::env::var_os(ACCOUNT) {
+            Some(own) => Folders {
+                paths: paths.clone(),
+                own: own.into(),
+            },
+            None => Folders::first(paths),
+        }
+    }
+
+    /// Every account an agent ran on, the first one's too.
+    pub fn all(paths: &Paths) -> Vec<Folders> {
+        let added = std::fs::read_dir(folder(paths).join("accounts"));
+        let added = added.into_iter().flatten().flatten().map(|entry| Folders {
+            paths: paths.clone(),
+            own: entry.path(),
+        });
+        std::iter::once(Folders::first(paths))
+            .chain(added)
+            .collect()
+    }
+
+    /// What is the account's alone.
+    pub fn own(&self) -> &Path {
+        &self.own
+    }
+
+    /// Its `CODEX_HOME`.
+    pub fn home(&self) -> PathBuf {
+        self.own.join("codex")
+    }
+
+    /// Its `CODEX_HOME` and the empty home made.
+    pub fn make(&self) -> Result<(), String> {
+        for made in [self.home(), folder(&self.paths).join("home")] {
+            ensure_private_dir(&made).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// The variables set on `codex` on this account.
+    pub fn environment(&self) -> Vec<(String, String)> {
+        let mut variables = environment(&self.paths);
+        for (name, value) in &mut variables {
+            if name == "CODEX_HOME" {
+                *value = self.home().to_string_lossy().into_owned();
+            }
+        }
+        variables
+    }
+}
+
+/// The folders of the account its tree runs on made, and the user's login linked there: Codex reads
+/// and refreshes it itself, Flottille never opens it. An account this machine lacks, or that is not
+/// signed in here, starts nothing. The bare mode is the bridge's to set on `codex`.
+fn env(paths: &Paths, agent: &Agent) -> Result<Env, String> {
+    let account = crate::accounts::folder(paths, &PROVIDER, agent.account_on(PROVIDER.name))?;
+    let folders = Folders::of(paths, account.as_deref());
+    folders.make()?;
+    let keeps = PROVIDER.accounts.as_ref();
+    let login = keeps.and_then(|keeps| {
+        let folder = account.clone().or_else(|| keeps.first_folder())?;
+        Some(keeps.sign_in_file(&folder))
+    });
+    if let Some(login) = login {
+        link_login(&folders.home().join("auth.json"), &login)
             .map_err(|e| format!("cannot link Codex's login: {e}"))?;
     }
-    Ok(Vec::new())
+    Ok(account
+        .map(|_| (ACCOUNT.into(), folders.own.into_os_string()))
+        .into_iter()
+        .collect())
 }
 
 /// `link` names `login`. A file that is not a link is a login made there, and stays.
@@ -171,10 +285,10 @@ fn session_meta(instructions: &str, tools: &[String]) -> Value {
 
 fn forget_process(_paths: &Paths, _pid: u32) {}
 
-/// The session's thread goes, with the raw output of its tools: Codex deletes it itself, in the
+/// The session's thread goes from the folder of the account it ran on, with the raw output of its tools: Codex deletes it itself, in the
 /// background. It stays while Codex's agents cannot run; a test's stand-in for Codex is never
 /// asked to.
-fn forget_session(paths: &Paths, session: &str) {
+fn forget_session(paths: &Paths, account: Option<&str>, session: &str) {
     if !crate::claude::is_session_id(session) {
         return;
     }
@@ -183,10 +297,11 @@ fn forget_session(paths: &Paths, session: &str) {
         return;
     }
     let (paths, thread) = (paths.clone(), session.to_owned());
+    let folders = Folders::on(&paths, account);
     // Its version may be asked, which can take seconds: off the daemon's thread.
     std::thread::spawn(move || {
         let deleted = providers::startable(&paths, &PROVIDER)
-            .and_then(|()| crate::codex_bridge::delete_thread(&paths, &thread));
+            .and_then(|()| crate::codex_bridge::delete_thread(&folders?, &thread));
         if let Err(error) = deleted {
             eprintln!("flottille daemon: Codex's thread {thread} stays: {error}");
         }
@@ -271,16 +386,15 @@ pub fn configuration(catalogue: Option<&Path>) -> String {
 /// the catalogue without its own tools and the configuration that names it, whatever Codex wrote
 /// there since. Refused unless the program was found bare with exactly these, and is the same one in
 /// `folder`, a session's (`codex_check.rs`).
-pub fn prepare(paths: &Paths, folder: Option<&Path>) -> Result<PathBuf, String> {
-    make_folders(paths)?;
-    let program = crate::codex_program::program(paths)?;
-    let root = self::folder(paths);
-    let catalogue = crate::codex_catalogue::refreshed(paths, &program)?;
+pub fn prepare(folders: &Folders, folder: Option<&Path>) -> Result<PathBuf, String> {
+    folders.make()?;
+    let program = crate::codex_program::program(&folders.paths)?;
+    let catalogue = crate::codex_catalogue::refreshed(folders, &program)?;
     replace(
-        &root.join("codex/config.toml"),
+        &folders.home().join("config.toml"),
         &configuration(Some(&catalogue)),
     )?;
-    match crate::codex_check::refusal(paths, &program, folder) {
+    match crate::codex_check::refusal(folders, &program, folder) {
         Some(why) => Err(why),
         None => Ok(program),
     }
@@ -428,7 +542,7 @@ pub fn signed_out(paths: &Paths, program: &Path, home: &Path) -> std::process::C
     command
 }
 
-/// The variables set on `codex`: Flottille's own Codex folder and an empty home, so that none of
+/// The variables set on `codex`, on the first account: Flottille's own Codex folder and an empty home, so that none of
 /// the user's Codex configuration, skills, plugins or shell files is read, no Git configuration
 /// of theirs, and no remote control.
 pub fn environment(paths: &Paths) -> Vec<(String, String)> {
@@ -635,6 +749,27 @@ mod tests {
 
         let other = json!({"summary": "`features.goals` is deprecated.", "details": null});
         assert!(Ignored::of(&other).is_empty());
+    }
+
+    #[test]
+    fn each_account_has_its_folders_and_the_first_one_keeps_todays() {
+        let paths = paths();
+        let data = PathBuf::from("/home/u/.local/share/flottille/agents/codex");
+        let first = Folders::first(&paths);
+        assert_eq!(first.home(), data.join("codex"));
+        assert_eq!(first.environment(), environment(&paths));
+        let work = Folders::of(&paths, Some(Path::new("/home/u/.codex-work")));
+        let home = Folders::of(&paths, Some(Path::new("/home/u/.codex-home")));
+        assert!(work.own().starts_with(data.join("accounts")));
+        assert_ne!(work.own(), home.own());
+        // The same but for its `CODEX_HOME`.
+        let differ: Vec<(String, String)> = work
+            .environment()
+            .into_iter()
+            .filter(|variable| !environment(&paths).contains(variable))
+            .collect();
+        let its = work.home().to_string_lossy().into_owned();
+        assert_eq!(differ, [("CODEX_HOME".to_owned(), its)]);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use flottille_core::agent::Agent;
 use flottille_core::paths::Paths;
-use flottille_core::provider::{DEFAULT_ACCOUNT, Settings, WITH_ACCOUNTS};
+use flottille_core::provider::{DEFAULT_ACCOUNT, Settings};
 use flottille_core::store::{Next, QuotaLimit};
 use serde_json::{Value, json};
 
@@ -53,7 +53,7 @@ pub fn can_run(paths: &Paths, provider: &'static Provider, account: &str) -> boo
             check.ready() && signed_in(&check)
         })
     };
-    match WITH_ACCOUNTS.contains(&provider.name) {
+    match crate::accounts::has(provider.name) {
         true => {
             crate::accounts::cannot_run(paths, provider.name, account).is_none() && ready(|_| true)
         }
@@ -89,8 +89,9 @@ fn why_not(paths: &Paths, provider: &'static Provider, account: &str) -> Option<
     }
     let settings = Settings::load(paths).unwrap_or_default();
     let check = Check::of(provider, paths, &settings, Version::Known);
-    let named = account == DEFAULT_ACCOUNT || settings.accounts.iter().any(|a| a.name == account);
-    Some(match WITH_ACCOUNTS.contains(&provider.name) {
+    let added = settings.added_accounts(provider.name);
+    let named = account == DEFAULT_ACCOUNT || added.iter().any(|a| a.name == account);
+    Some(match crate::accounts::has(provider.name) {
         _ if !check.ready() => "not ready",
         true if !named => "removed",
         _ => "not signed in",
@@ -106,7 +107,7 @@ impl Places {
             if !check.ready() {
                 continue;
             }
-            let accounts = match WITH_ACCOUNTS.contains(&provider) {
+            let accounts = match crate::accounts::has(provider) {
                 true => crate::accounts::usable(&daemon.paths, provider, &settings),
                 false if signs_in(&check) => vec![String::new()],
                 false => Vec::new(),
@@ -146,7 +147,7 @@ impl Places {
         {
             return Value::Null;
         }
-        let own = crate::accounts::counted(&agent.provider, agent.account.as_deref());
+        let own = crate::accounts::of(agent);
         let runs = |place: &Place| place.provider == agent.provider && place.account == own;
         // Chosen, whether it can run there now or not: it is given up all the same.
         let next = daemon.read(|store| store.next(&agent.id)).ok().flatten();
@@ -154,8 +155,7 @@ impl Places {
         let had = |place: &Place| {
             former.as_ref().is_some_and(|former| {
                 former.provider == place.provider
-                    && crate::accounts::counted(&former.provider, former.account.as_deref())
-                        == place.account
+                    && crate::accounts::of_former(former) == place.account
             })
         };
         let is_next = |place: &Place| {
@@ -245,13 +245,13 @@ pub fn call(daemon: &Arc<Daemon>, params: Value) -> Result<Value, Failure> {
         Err(Failure::refused(format!("agent {} {why}: {can}", agent.id)))
     };
     // An account is named, never taken: a provider that has several says which.
-    if asked.account.is_none() && WITH_ACCOUNTS.contains(&asked.provider.as_str()) {
+    if asked.account.is_none() && crate::accounts::several(&daemon.paths, &asked.provider) {
         return refused(format!(
             "continues on an account of {} you name",
             asked.provider
         ));
     }
-    let account = asked.account.unwrap_or_default();
+    let account = crate::accounts::counted(&asked.provider, asked.account.as_deref());
     let on = crate::quota::account_said(&asked.provider, &account);
     let found = places
         .iter()

@@ -3161,10 +3161,10 @@ fn reads_a_login(call: &Call, layers: &[Vec<String>]) -> Option<String> {
                 })
         })
         .collect();
-    // Claude Code's folders wherever the user keeps them: as `~/.claude` (#1772).
+    // The folders of the programs' accounts wherever the user keeps them: as `~/.claude` (#1772).
     let mut logins = logins;
     logins.extend(crate::accounts::login_folders().into_iter().map(|folder| {
-        let name = format!("{}, a folder of Claude Code's sign-in", folder.display());
+        let name = format!("{}, the folder of an agent's sign-in", folder.display());
         (folder, name)
     }));
     let (layer, folder, held) = reads_below(call, layers, &logins)?;
@@ -5773,15 +5773,16 @@ fn agent_folder(home: Option<&Path>, path: &Resolved) -> Option<AgentFolder> {
             return Some(AgentFolder::Login(format!("~/{entry}")));
         }
     }
-    // Claude Code's folder wherever the user keeps it: the daemon's `$CLAUDE_CONFIG_DIR` and each
-    // account's (`docs/agents.md`, "Accounts"), whatever its name, are `~/.claude` (#1772).
+    // A program's folder wherever the user keeps it: the one the daemon's own variable names
+    // (`$CLAUDE_CONFIG_DIR`) and each account's (`docs/agents.md`, "Accounts"), whatever its name,
+    // are `~/.claude` (#1772).
     let accounts = crate::accounts::login_folders();
     if let Some(folder) = accounts
         .iter()
         .find(|folder| seen.iter().any(|path| path.starts_with(folder)))
     {
         return Some(AgentFolder::Login(format!(
-            "{}, a folder of Claude Code's sign-in",
+            "{}, the folder of an agent's sign-in",
             folder.display()
         )));
     }

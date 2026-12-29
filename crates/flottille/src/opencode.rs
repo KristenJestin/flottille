@@ -48,6 +48,8 @@ pub static PROVIDER: Provider = Provider {
     checked: Some(OPENCODE_VERSION),
     may_change: "its bare mode was qualified on that version, and may not hold on another",
     install: "install OpenCode and sign in with it first",
+    // Its accounts are for later (#2653).
+    accounts: None,
     login_file,
     api_keys: &API_KEYS,
     sign_in: "run `opencode auth login` to sign in, or set the API key of a model provider \
@@ -294,7 +296,7 @@ fn session_meta(_instructions: &str, _tools: &[String]) -> Value {
 fn forget_process(_paths: &Paths, _pid: u32) {}
 
 /// Its sessions are in OpenCode's database in Flottille's folder: they stay, as history.
-fn forget_session(_paths: &Paths, _session: &str) {}
+fn forget_session(_paths: &Paths, _account: Option<&str>, _session: &str) {}
 
 fn forget_agent(paths: &Paths, agent: &str) {
     let _ = std::fs::remove_file(instructions_file(paths, agent));

@@ -148,6 +148,7 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         ))
     })?;
     let aliases = resolve_aliases(&models, &mut rows);
+    let shared = shared_accounts(&rows);
     // The workspaces' branches and the merged pull requests are read once for the whole answer.
     let (branches, merged) = daemon.read(|store| {
         Ok((
@@ -219,6 +220,7 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         outcomes,
         titles,
         aliases,
+        shared,
     };
     Ok(json!({
         "project": asked.project,
@@ -604,6 +606,30 @@ struct Read {
     titles: HashMap<String, Option<String>>,
     /// The aliases whose model is not known, kept apart in a split by model.
     aliases: HashSet<String>,
+    /// The names of the accounts that several providers' rows have.
+    shared: HashSet<String>,
+}
+
+/// The account of a row by its name, empty for a provider that has a single one. One recorded before
+/// its provider had several ran on the first one. `None` before any was recorded.
+fn account_of(row: &TurnUsage) -> Option<String> {
+    let account = row.account.as_deref()?;
+    Some(crate::accounts::counted(&row.provider, Some(account)))
+}
+
+/// The names of the accounts that the rows of several providers have.
+fn shared_accounts(rows: &[TurnUsage]) -> HashSet<String> {
+    let mut of: HashMap<String, &str> = HashMap::new();
+    let mut shared = HashSet::new();
+    for row in rows {
+        let Some(account) = account_of(row).filter(|account| !account.is_empty()) else {
+            continue;
+        };
+        if *of.entry(account.clone()).or_insert(&row.provider) != row.provider {
+            shared.insert(account);
+        }
+    }
+    shared
 }
 
 /// The provider whose rows may hold an alias: its bridge recorded the one a session was started
@@ -656,10 +682,7 @@ fn resolve_aliases(models: &[(String, String)], rows: &mut [TurnUsage]) -> HashS
 fn groups(rows: &[&TurnUsage], by: Split, read: &Read) -> Vec<Value> {
     let mut parts: BTreeMap<String, Vec<&TurnUsage>> = BTreeMap::new();
     for row in rows {
-        parts
-            .entry(key(row, by.0, &read.zone))
-            .or_default()
-            .push(row);
+        parts.entry(key(row, by.0, read)).or_default().push(row);
     }
     let mut parts: Vec<(String, Vec<&TurnUsage>, Option<usize>)> = parts
         .into_iter()
@@ -760,10 +783,10 @@ fn by_name(by: By) -> &'static str {
 }
 
 /// The part of a split a row is in: a day is the machine's own (`docs/usage.md`).
-fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
+fn key(row: &TurnUsage, by: By, read: &Read) -> String {
     match by {
         By::Day => Timestamp::from_millisecond(row.started_at as i64)
-            .map(|at| at.to_zoned(zone.clone()).date().to_string())
+            .map(|at| at.to_zoned(read.zone.clone()).date().to_string())
             .unwrap_or_default(),
         By::Model => row.used.model.clone().unwrap_or_default(),
         By::Provider => row.provider.clone(),
@@ -775,7 +798,14 @@ fn key(row: &TurnUsage, by: By, zone: &TimeZone) -> String {
             Some("spec") => usage::Purpose::Session.as_str().to_owned(),
             purpose => purpose.unwrap_or(UNKNOWN).to_owned(),
         },
-        By::Account => row.account.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
+        By::Account => match account_of(row) {
+            // Two programs may each have an account of that name: whose it is, then.
+            Some(account) if read.shared.contains(&account) => {
+                let title = crate::providers::get(&row.provider).map_or("", |p| p.title);
+                format!("{title} · {account}")
+            }
+            account => account.unwrap_or_else(|| UNKNOWN.to_owned()),
+        },
         By::Session => row.session.clone(),
     }
 }

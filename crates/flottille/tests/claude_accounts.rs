@@ -135,8 +135,8 @@ fn an_account_added_with_its_folder_is_listed_with_its_sign_in_state() {
             "an account has a name",
         ),
         (
-            json!({"provider": "codex", "name": "Work 2", "folder": user.path("elsewhere")}),
-            "only Claude has accounts",
+            json!({"provider": "opencode", "name": "Work 2", "folder": user.path("elsewhere")}),
+            "OpenCode has a single account in Flottille",
         ),
     ] {
         let (_, message) = user.call("provider.add_account", asked).unwrap_err();

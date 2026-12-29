@@ -14,7 +14,7 @@ use flottille_core::paths::{Paths, ensure_private_dir};
 use serde_json::{Value, json};
 
 use crate::children::Group;
-use crate::codex;
+use crate::codex::{self, Folders};
 use crate::test_time::tuned;
 
 /// How long a catalogue OpenAI's server gave serves before it is read again.
@@ -39,9 +39,9 @@ fn bare() -> Value {
     })
 }
 
-/// The edited catalogue.
-pub fn file(paths: &Paths) -> PathBuf {
-    codex::folder(paths).join("models.json")
+/// The edited catalogue of an account, whose server gives it its own.
+pub fn file(folders: &Folders) -> PathBuf {
+    folders.own().join("models.json")
 }
 
 /// The `CODEX_HOME` of a Codex that has no login: it never holds one.
@@ -60,9 +60,10 @@ pub fn make_unsigned_home(paths: &Paths) -> Result<PathBuf, String> {
 /// The edited catalogue there is, for the start check, which gives no Codex the user's login: with
 /// none of this program's yet, the one it ships, until an agent that starts has the server's read
 /// (`refreshed`).
-pub fn unsigned(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
-    let file = file(paths);
-    let stamp = stamp(paths);
+pub fn unsigned(folders: &Folders, program: &Path) -> Result<PathBuf, String> {
+    let paths = &folders.paths;
+    let file = file(folders);
+    let stamp = stamp(folders);
     let made_of = json!([identity(program), bare()]);
     let fits = || {
         let last: Option<Value> = std::fs::read_to_string(&stamp)
@@ -73,7 +74,7 @@ pub fn unsigned(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
     if fits() {
         return Ok(file);
     }
-    let _held = lock(paths)?;
+    let _held = lock(folders)?;
     if fits() {
         return Ok(file);
     }
@@ -95,19 +96,19 @@ pub fn unsigned(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn stamp(paths: &Paths) -> PathBuf {
-    codex::folder(paths).join("models-read.json")
+fn stamp(folders: &Folders) -> PathBuf {
+    folders.own().join("models-read.json")
 }
 
 /// Names the last `codex` that asked the server: this boot, its pid and when it started. The bridge
 /// that started it may be gone before it.
-fn asking(paths: &Paths) -> PathBuf {
-    codex::folder(paths).join("models-asking.json")
+fn asking(folders: &Folders) -> PathBuf {
+    folders.own().join("models-asking.json")
 }
 
 /// The `codex` that still asks the server: its pid, when it started and how long it has run.
-fn still_asking(paths: &Paths) -> Option<(u32, u64, Duration)> {
-    let text = std::fs::read_to_string(asking(paths)).ok()?;
+fn still_asking(folders: &Folders) -> Option<(u32, u64, Duration)> {
+    let text = std::fs::read_to_string(asking(folders)).ok()?;
     let (boot, pid, at): (String, u32, u64) = serde_json::from_str(&text).ok()?;
     if boot.is_empty() || boot != crate::children::boot() {
         return None;
@@ -117,24 +118,28 @@ fn still_asking(paths: &Paths) -> Option<(u32, u64, Duration)> {
 
 /// Ends the `codex` that still asks the server past its time, whoever started it.
 pub fn end_overdue(paths: &Paths) {
-    if let Some((pid, at, age)) = still_asking(paths)
-        && age >= tuned("FLOTTILLE_TEST_CODEX_LEFT_MS", LEFT)
-    {
-        eprintln!("flottille daemon: ended a codex that asked its server for too long");
-        crate::children::end_group_led(pid, at);
+    for folders in Folders::all(paths) {
+        if let Some((pid, at, age)) = still_asking(&folders)
+            && age >= tuned("FLOTTILLE_TEST_CODEX_LEFT_MS", LEFT)
+        {
+            eprintln!("flottille daemon: ended a codex that asked its server for too long");
+            crate::children::end_group_led(pid, at);
+        }
     }
 }
 
 /// Ends the `codex` that still asks the server, as the daemon stops.
 pub fn end_asking(paths: &Paths) {
-    if let Some((pid, at, _)) = still_asking(paths) {
-        crate::children::end_group_led(pid, at);
+    for folders in Folders::all(paths) {
+        if let Some((pid, at, _)) = still_asking(&folders) {
+            crate::children::end_group_led(pid, at);
+        }
     }
 }
 
-/// Held until it is dropped; the system lets it go with a process that dies.
-fn lock(paths: &Paths) -> Result<std::fs::File, String> {
-    let lock = codex::folder(paths).join("models.lock");
+/// One account's, which never waits for another's. Held until it is dropped; the system lets it go with a process that dies.
+fn lock(folders: &Folders) -> Result<std::fs::File, String> {
+    let lock = folders.own().join("models.lock");
     std::fs::File::create(&lock)
         .and_then(|held| held.lock().map(|()| held))
         .map_err(|e| format!("cannot lock {}: {e}", lock.display()))
@@ -143,12 +148,12 @@ fn lock(paths: &Paths) -> Result<std::fs::File, String> {
 /// The file of the edited catalogue, read again from `program` first when it or the login changed,
 /// or the copy is old. A reading that fails keeps the last copy; with none at all, Codex cannot
 /// run bare. One process reads at a time: the others wait for it, and use what it read.
-pub fn refreshed(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
-    let file = file(paths);
-    let stamp = stamp(paths);
+pub fn refreshed(folders: &Folders, program: &Path) -> Result<PathBuf, String> {
+    let file = file(folders);
+    let stamp = stamp(folders);
     let made_of = json!([identity(program), bare()]);
     // Before the reading: a login that changes meanwhile has the catalogue read again.
-    let login = login(paths);
+    let login = login(folders);
     let last = || -> Value {
         std::fs::read_to_string(&stamp)
             .ok()
@@ -169,14 +174,14 @@ pub fn refreshed(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
     if recent(&last()) {
         return Ok(file);
     }
-    let _held = lock(paths)?;
+    let _held = lock(folders)?;
     let last = last();
     if recent(&last) {
         return Ok(file);
     }
     let same = last["made_of"] == made_of;
 
-    let read = read(paths, program);
+    let read = read(folders, program);
     let reached = matches!(read, Ok((_, true)));
     let kept = file.exists()
         && match &read {
@@ -211,8 +216,8 @@ pub fn now() -> u64 {
 
 /// What tells a login from another, or from none: its file's metadata, never what it holds, and
 /// whether a sign-in variable is set.
-fn login(paths: &Paths) -> Value {
-    let file = identity(&codex::folder(paths).join("codex/auth.json"));
+fn login(folders: &Folders) -> Value {
+    let file = identity(&folders.home().join("auth.json"));
     let keys = codex::PROVIDER.api_keys.iter();
     let set = keys.filter(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
     json!([file, set.collect::<Vec<_>>()])
@@ -237,10 +242,10 @@ pub fn identity(program: &Path) -> Value {
 }
 
 /// Codex's own catalogue, and whether OpenAI's server gave it: it is not the one Codex ships.
-fn read(paths: &Paths, program: &Path) -> Result<(Value, bool), String> {
-    let shipped = ask(paths, program, &["debug", "models", "--bundled"], output);
-    let served = ask(paths, program, &["debug", "models"], |command, said| {
-        from_server(paths, command, said)
+fn read(folders: &Folders, program: &Path) -> Result<(Value, bool), String> {
+    let shipped = ask(folders, program, &["debug", "models", "--bundled"], output);
+    let served = ask(folders, program, &["debug", "models"], |command, said| {
+        from_server(folders, command, said)
     });
     match (served, shipped) {
         (Ok(models), shipped) => {
@@ -255,24 +260,23 @@ fn read(paths: &Paths, program: &Path) -> Result<(Value, bool), String> {
 /// Runs `codex` in a `CODEX_HOME` of its own: the agents' names the edited copy, which Codex would
 /// answer with. Its login is the agents' one, by a link.
 fn ask(
-    paths: &Paths,
+    folders: &Folders,
     program: &Path,
     args: &[&str],
     output: impl FnOnce(Command, &str) -> Result<Vec<u8>, String>,
 ) -> Result<Value, String> {
-    let root = codex::folder(paths);
-    let home = root.join("catalogue");
+    let home = folders.own().join("catalogue");
     ensure_private_dir(&home).map_err(|e| e.to_string())?;
     // Without a login, Codex gives the catalogue it ships.
-    let _ = codex::link_login(&home.join("auth.json"), &root.join("codex/auth.json"));
+    let _ = codex::link_login(&home.join("auth.json"), &folders.home().join("auth.json"));
     codex::replace(&home.join("config.toml"), &codex::configuration(None))?;
     let mut command = Command::new(program);
     codex::withhold(&mut command);
     command
         .args(args)
-        .envs(codex::environment(paths))
+        .envs(folders.environment())
         .env("CODEX_HOME", &home)
-        .current_dir(root.join("home"));
+        .current_dir(codex::folder(&folders.paths).join("home"));
     let said = format!("`codex {}`", args.join(" "));
     parsed(&output(command, &said)?, &said)
 }
@@ -289,8 +293,8 @@ pub fn output(command: Command, said: &str) -> Result<Vec<u8>, String> {
 /// `output`, of a `codex` that asks the server and may refresh the login: past `LIMIT` its reading
 /// is given up, and it ends by itself (`LEFT`). One at a time: none starts while another is left.
 /// Called with the lock held.
-fn from_server(paths: &Paths, command: Command, said: &str) -> Result<Vec<u8>, String> {
-    if still_asking(paths).is_some() {
+fn from_server(folders: &Folders, command: Command, said: &str) -> Result<Vec<u8>, String> {
+    if still_asking(folders).is_some() {
         return Err(format!("the last {said} still waits for its server"));
     }
     let (mut group, printed) = start(command, said)?;
@@ -301,7 +305,7 @@ fn from_server(paths: &Paths, command: Command, said: &str) -> Result<Vec<u8>, S
         pid,
         crate::agents::start_time(pid).unwrap_or_default()
     ]);
-    codex::replace(&asking(paths), &named.to_string())?;
+    codex::replace(&asking(folders), &named.to_string())?;
     match printed.recv_timeout(tuned("FLOTTILLE_TEST_CODEX_READING_MS", LIMIT)) {
         Ok(bytes) => ended(group, bytes, said),
         Err(RecvTimeoutError::Timeout) => {

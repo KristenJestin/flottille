@@ -424,6 +424,10 @@ pub struct LaunchAsk {
     /// whose launch runs on the receiver's active account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The same of each other provider, by the provider's name, when it is not the first account: a
+    /// machine of before, which has a single one of them, reads every launch that names none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub accounts: std::collections::BTreeMap<String, String>,
     /// The caller is a bot (`docs/bots.md`, "The sessions it launches"): the session it leads
     /// wakes it as one of its machine's does. Left out for any other caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]

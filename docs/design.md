@@ -735,7 +735,7 @@ called or a turn ended well, in a turn started since, or gone on from a tool's r
 when the windows of the account are read again with none full and one that was full or whose share
 went down (a limit they never showed is not lifted by them), or when the user signs in again; an
 account removed takes its limit with it. While something waits, Codex's are read again every 15
-minutes, with no turn and nothing of the quota; Claude Code says them during a turn only.
+minutes, each account's, with no turn and nothing of the quota; Claude Code says them during a turn only.
 
 **No hold is without an end.** With no known reset, one session, the one that tried the least of those
 that may go on, the first stopped before the others, tries by itself, after 15 minutes, then every hour (after 5 minutes, then twice as long each
