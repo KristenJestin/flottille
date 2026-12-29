@@ -3951,7 +3951,6 @@ fn settings_shown(cx: &mut VisualTestContext) -> Vec<&'static str> {
             "memory-keep",
             "memory-writer",
             "memory-types",
-            "memory-global",
         ]
         .into_iter()
         .filter(|key| {
@@ -4487,7 +4486,6 @@ fn choosing_each_settings_tab_shows_its_section_alone(cx: &mut TestAppContext) {
                 "memory-keep",
                 "memory-writer",
                 "memory-types",
-                "memory-global",
             ],
             "notifications" => &[
                 "notifications-kinds",
