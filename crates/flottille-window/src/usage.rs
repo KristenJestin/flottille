@@ -541,6 +541,7 @@ impl UsageSection {
                 ("purpose", key, _, _) => purpose_name(key),
                 ("account", UNKNOWN, _, _) => "Not recorded".to_owned(),
                 ("account", "", _, _) => "Other providers".to_owned(),
+                ("account", key, _, _) => flottille_protocol::accounts::said(key),
                 ("tuning", "", _, _) => "None on".to_owned(),
                 (_, "", _, _) => "Not said".to_owned(),
                 _ => key.clone(),
@@ -598,9 +599,7 @@ impl UsageSection {
                  a review, the Auto judge, a compaction or a routine."
             }
             "session" => "The sessions that cost the most, with all they launched.",
-            "account" => {
-                "Weighted tokens of each Claude account the agents ran on, the most used first."
-            }
+            "account" => "Weighted tokens of each account the agents ran on, the most used first.",
             _ => {
                 "Weighted tokens with each set of optimisations on, to compare a period with \
                   and without one."
@@ -1200,7 +1199,7 @@ fn amount(id: &str, text: String, ink: gpui_kit::Hsla) -> AnyElement {
 }
 
 /// A share as a meter, growing in as it is drawn and again when it changes.
-fn meter(id: &str, share: f64) -> AnyElement {
+pub(crate) fn meter(id: &str, share: f64) -> AnyElement {
     let id = id.to_owned();
     changing(
         ElementId::Name(format!("{id}-meter-change").into()),

@@ -1117,7 +1117,7 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_an_account_s_limits(cx: &m
     let (shell, cx) = window(&user, cx);
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the limits are shown", |cx| {
-        cx.update(|window, _| window.try_find("provider-limits-codex").is_some())
+        cx.update(|window, _| window.try_find("account-limit-codex-Default-0").is_some())
     });
     settle(&shell, cx);
 
@@ -1225,9 +1225,9 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_claude_accounts(cx: &mut T
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the accounts are listed", |cx| {
         cx.update(|window, _| {
-            window.try_find("account-Client").is_some()
-                && window.try_find("account-sign-in-Client").is_some()
-                && window.try_find("account-active").is_some()
+            window.try_find("account-claude-Client").is_some()
+                && window.try_find("account-sign-in-claude-Client").is_some()
+                && window.try_find("account-default-claude-Work").is_some()
         })
     });
     settle(&shell, cx);

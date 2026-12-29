@@ -18901,20 +18901,20 @@ pub fn runs_on(providers: &Providers, provider: &str, model: Option<&str>) -> St
     format!("{provider} · {}", providers.model_line(provider, model))
 }
 
-/// What a session runs on, as its root's line: its provider and its model, then the Claude account
+/// What a session runs on, as its root's line: its provider and its model, then the account
 /// it keeps (`docs/agents.md`, "Accounts") once there is one to tell apart: it is not the first, or
 /// the machine has several.
 pub fn root_runs_on(providers: &Providers, root: &TreeAgent) -> String {
     let line = runs_on(providers, &root.provider, root.model.as_deref());
-    let several = providers
+    // A program that has none listed is given the account of another one of its tree.
+    let accounts = providers
         .get(&root.provider)
-        .and_then(|provider| provider.accounts.as_ref())
-        .is_some_and(|accounts| accounts.len() > 1);
-    match root.account.as_deref() {
-        Some(account)
-            if root.provider == "claude"
-                && (several || account != flottille_core::provider::DEFAULT_ACCOUNT) =>
+        .and_then(|provider| provider.accounts.as_ref());
+    match (root.account.as_deref(), accounts) {
+        (Some(account), Some(accounts))
+            if accounts.len() > 1 || account != flottille_core::provider::DEFAULT_ACCOUNT =>
         {
+            let account = flottille_protocol::accounts::said(account);
             format!("{line} · {account}")
         }
         _ => line,

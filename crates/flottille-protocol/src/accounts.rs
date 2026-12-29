@@ -3,8 +3,25 @@
 
 use serde_json::Value;
 
-/// What stands for the active account, whichever it is.
-pub const ACTIVE: &str = "The active one";
+/// What stands for the active account, whichever it is, on the command line.
+const ACTIVE: &str = "The active one";
+/// The same in the window and on the phone, where the active account is marked `Default`.
+const DEFAULT_ONE: &str = "The default one";
+
+/// The name the first account has in the daemon and on the command line, and the one the window and
+/// the phone show in its place: read beside the mark of the active account, `Default` would say of
+/// it what may be another's.
+const FIRST: &str = "Default";
+const FIRST_SAID: &str = "First account";
+
+/// The account `name` as the window and the phone show it, with whose it is when it is said:
+/// `Work`, `First account`, `Codex · First account`.
+pub fn said(name: &str) -> String {
+    match name.strip_suffix(FIRST) {
+        Some(of) if of.is_empty() || of.ends_with(" · ") => format!("{of}{FIRST_SAID}"),
+        _ => name.to_owned(),
+    }
+}
 
 /// One of the choices of a bot's account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +40,15 @@ impl Offered {
     /// The choices of `bot`, as `bot.show` gave it, the active one first. Empty while its machine
     /// has a single account, has none to choose, or is of before (it says no `accounts`).
     pub fn list(bot: &Value) -> Vec<Offered> {
+        Offered::worded(bot, DEFAULT_ONE, said)
+    }
+
+    /// The same by the names the command line takes.
+    pub fn by_name(bot: &Value) -> Vec<Offered> {
+        Offered::worded(bot, ACTIVE, str::to_owned)
+    }
+
+    fn worded(bot: &Value, first: &str, said: fn(&str) -> String) -> Vec<Offered> {
         let accounts = bot["accounts"].as_array().map_or(&[][..], Vec::as_slice);
         if accounts.is_empty() {
             return Vec::new();
@@ -30,21 +56,21 @@ impl Offered {
         let chosen = bot["account"].as_str();
         let name = |account: &Value| account["name"].as_str().unwrap_or_default().to_owned();
         let active = accounts.iter().find(|account| account["active"] == true);
-        let first = Offered {
+        let active = Offered {
             name: None,
-            title: ACTIVE.to_owned(),
+            title: first.to_owned(),
             detail: active
-                .map(|active| format!("{} · {}", name(active), detail(active)))
+                .map(|active| format!("{} · {}", said(&name(active)), detail(active)))
                 .unwrap_or_default(),
             chosen: chosen.is_none(),
         };
         let named = accounts.iter().map(|account| Offered {
             name: Some(name(account)),
-            title: name(account),
+            title: said(&name(account)),
             detail: detail(account),
             chosen: chosen == account["name"].as_str(),
         });
-        std::iter::once(first).chain(named).collect()
+        std::iter::once(active).chain(named).collect()
     }
 }
 
@@ -86,15 +112,28 @@ mod tests {
         assert_eq!(
             said,
             [
-                of(ACTIVE, "Default · 100% used", false),
-                of("Default", "100% used", false),
+                of("The default one", "First account · 100% used", false),
+                of("First account", "100% used", false),
                 of("work", "not known yet", false),
                 of("spare", "not signed in", false),
                 of("home", "removed", true),
             ]
         );
+        // The command line says the names it takes.
+        let named = Offered::by_name(&bot);
+        assert_eq!(named[0].title, "The active one");
+        assert_eq!(named[0].detail, "Default · 100% used");
+        assert_eq!(named[1].title, "Default");
         // A single account, or a machine of before: nothing to choose.
         assert_eq!(Offered::list(&json!({"accounts": []})), []);
         assert_eq!(Offered::list(&json!({"name": "Ada"})), []);
+    }
+
+    #[test]
+    fn the_first_account_is_never_said_by_the_word_of_the_mark() {
+        assert_eq!(said("Default"), "First account");
+        assert_eq!(said("Codex · Default"), "Codex · First account");
+        assert_eq!(said("Work"), "Work");
+        assert_eq!(said("MyDefault"), "MyDefault");
     }
 }

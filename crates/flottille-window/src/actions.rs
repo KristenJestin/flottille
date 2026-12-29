@@ -240,9 +240,10 @@ pub enum Command {
     SetNewSessionMode {
         mode: String,
     },
-    /// Adds a Claude account, removes one, or chooses the one new sessions start on
+    /// Adds an account of the program of `provider`, removes one, or chooses the one new sessions start on
     /// (`provider.add_account`, `provider.remove_account`, `provider.set_account`).
     AccountWrite {
+        provider: String,
         write: AccountWrite,
         asked: For<crate::accounts::Writing>,
     },
@@ -1105,7 +1106,7 @@ impl ClaudeKind {
     }
 }
 
-/// A change to Claude's accounts, as the daemon takes it (`docs/agents.md`, "Accounts").
+/// A change to the accounts of a program, as the daemon takes it (`docs/agents.md`, "Accounts").
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountWrite {
     Add { name: String, folder: String },
@@ -1544,7 +1545,7 @@ pub enum Outcome {
     NewSessionModeSet {
         refused: Option<String>,
     },
-    /// A Claude account was added, removed or chosen, and how many bots follow the active one to
+    /// An account was added, removed or chosen, and how many bots follow the active one to
     /// another, or the daemon refused with why.
     AccountWritten {
         asked: For<crate::accounts::Writing>,
@@ -3624,19 +3625,23 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::NewSessionModeSet { refused }
         }
-        Command::AccountWrite { write, asked } => {
+        Command::AccountWrite {
+            provider,
+            write,
+            asked,
+        } => {
             let (method, params) = match write {
                 AccountWrite::Add { name, folder } => (
                     "provider.add_account",
-                    json!({"provider": "claude", "name": name, "folder": folder}),
+                    json!({"provider": provider, "name": name, "folder": folder}),
                 ),
                 AccountWrite::Remove { name } => (
                     "provider.remove_account",
-                    json!({"provider": "claude", "name": name}),
+                    json!({"provider": provider, "name": name}),
                 ),
                 AccountWrite::Choose { name } => (
                     "provider.set_account",
-                    json!({"provider": "claude", "name": name}),
+                    json!({"provider": provider, "name": name}),
                 ),
             };
             let written = match ask_alone(connect, method, params, bounds.quick) {

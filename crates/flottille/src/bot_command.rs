@@ -931,7 +931,7 @@ fn shown_text(bot: &Value) -> String {
         Some(effort) => format!("{} ({effort})", model("bot")),
         None => model("bot"),
     };
-    let accounts = flottille_protocol::accounts::Offered::list(bot);
+    let accounts = flottille_protocol::accounts::Offered::by_name(bot);
     let accounts: String = accounts
         .iter()
         .map(|account| {

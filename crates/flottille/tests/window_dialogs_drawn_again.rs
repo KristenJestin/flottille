@@ -384,12 +384,17 @@ fn the_account_dialog_drawn_again_leaves_the_views_that_read_the_accounts_as_the
     let user = user();
     let (around, cx) = window(&user, cx);
     let section = settings(&around, cx).read_with(cx, |s, _| s.accounts().clone());
+    // The dialog is a program's: it opens once the programs are listed.
+    let shell = around.read_with(cx, |a, _| a.shell.clone());
+    until(&shell, cx, "the accounts are listed", |cx| {
+        section.read_with(cx, |s, _| s.programs().is_some_and(|all| !all.is_empty()))
+    });
     let renders = renders_while_a_dialog_is_drawn_again(
         &around,
         section,
         flottille_window::accounts::MODAL,
         flottille_window::accounts::MODAL,
-        |s, window, cx| s.add(window, cx),
+        |s, window, cx| s.add("claude", window, cx),
         cx,
     );
     assert_eq!(renders, 0, "{NOT_DRAWN_AGAIN}");
