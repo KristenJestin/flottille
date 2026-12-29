@@ -46,18 +46,36 @@ const LEFT_OUT: &str = " (its texts: agent_read, agent_status)";
 /// How long a list of tools may be cached: it never changes.
 const LIST_TTL_MS: u64 = 24 * 3600 * 1000;
 
-const INSTRUCTIONS: &str = "Flottille runs coding agents on the user's own machine: a daemon owns their projects, their workspaces (git worktrees) and their agents. These tools drive it from outside, for the user. Reach for them to hand a piece of work to a Flottille agent and to follow it, rather than doing it in this session.
+const INSTRUCTIONS: &str = "\
+Flottille runs coding agents on the user's own machine: a daemon owns their projects, their \
+workspaces (git worktrees) and their agents. These tools drive it from outside, for the user. \
+Reach for them to hand a piece of work to a Flottille agent and to follow it, rather \
+than doing it in this session.
 
 How the work goes:
-- projects_list and workspaces_list say where work can happen. workspace_create makes a new workspace (its own branch in every repository it takes); its preparation goes on in the background, so wait until workspaces_list says it is ready.
-- agent_start starts a root agent in a project (its folder, or a ready workspace) with its first message. It answers at once, with the agent's id: the agent works on its own, and may launch helpers of its own.
-- agent_send writes to a root agent, which plays the message after the turn that runs. A helper belongs to its parent: agent_send and agent_stop refuse it, and name its root.
-- agent_status says what an agent does now; agent_read pages the conversation of any agent of a tree; agents_list shows the trees. Both list the live root agents, newest first, a page at a time: ended: true adds the ended ones, and a page says how to read on.
+- projects_list and workspaces_list say where work can happen. workspace_create makes a new \
+workspace (its own branch in every repository it takes); its preparation goes on in the \
+background, so wait until workspaces_list says it is ready.
+- agent_start starts a root agent in a project (its folder, or a ready workspace) with its \
+first message. It answers at once, with the agent's id: the agent works on its own, and may \
+launch helpers of its own.
+- agent_send writes to a root agent, which plays the message after the turn that runs. A \
+helper belongs to its parent: agent_send and agent_stop refuse it, and name its root.
+- agent_status says what an agent does now; agent_read pages the conversation of any agent of \
+a tree; agents_list shows the trees. Both list the live root agents, newest first, a page at a \
+time: ended: true adds the ended ones, and a page says how to read on.
 - agent_stop stops a root agent and its whole tree.
 
-Following without polling: events_since {after, wait_seconds} returns the events after an event number, or waits up to wait_seconds (at most 90) for the next one, and always says the number to ask next. agent_start and agent_send answer with a number to begin from. A root agent's report and its questions to the user come as events (agent.reported, agent.asked), and so does a failure (agent.failed).
+Following without polling: events_since {after, wait_seconds} returns the events after an \
+event number, or waits up to wait_seconds (at most 90) for the next one, and always says the \
+number to ask next. agent_start and agent_send answer with a number to begin from. A root \
+agent's report and its questions to the user come as events (agent.reported, agent.asked), \
+and so does a failure (agent.failed).
 
-What stays the user's: an agent's request to do something the gate holds (reading a secret file, running a command that is not allowed) waits for the user's answer. approvals_list shows what waits; the user answers with `flottille approve` or `flottille deny`. This door has no way to answer one, and a refusal is not to be worked around: tell the user what waits.
+What stays the user's: an agent's request to do something the gate holds (reading a secret \
+file, running a command that is not allowed) waits for the user's answer. approvals_list shows \
+what waits; the user answers with `flottille approve` or `flottille deny`. This door has no \
+way to answer one, and a refusal is not to be worked around: tell the user what waits.
 
 Agents are named by agent_id, twelve hexadecimal digits. A refusal says what to do next.";
 

@@ -204,7 +204,7 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
     part.push(match session.title {
         None => {
             let mut said = "You are the root agent of this session: the user started you and \
-                            writes to you, and what your helpers's requests need from the user \
+                            writes to you, and what your helpers' requests need from the user \
                             reaches them through you. In your first turn, title the session with \
                             session_title, in the user's language: 3 to 8 words that say the work."
                 .to_owned();

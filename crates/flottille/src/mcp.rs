@@ -7098,7 +7098,7 @@ mod tests {
         for (role, root, at_depth_limit) in [
             ("a root", true, false),
             ("a helper", false, false),
-            ("a child at the depth limit", false, true),
+            ("a helper at the depth limit", false, true),
         ] {
             let mut list = claude::PROVIDER.tools(root, at_depth_limit, true, true, true);
             // The memory's tool, which every agent has while the memory is on in its project.

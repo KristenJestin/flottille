@@ -1306,11 +1306,14 @@ fn start(daemon: &Arc<Daemon>, agent: &str) {
 const HANDOFF: &str = "Your context is nearly full. Flottille is about to start you again in a \
      new session of your program, the same agent in the same place, and gives that session your \
      brief, this handoff and what Flottille holds of you (runs, subscriptions, helpers, messages \
-     waiting). Write your handoff now, for yourself to go on from: your whole answer, with no \
-     tool call, in these sections:\n\n## Task\nWhat you were asked, in a few lines.\n\n## \
-     Decisions\nThe decisions taken, each with why.\n\n## Files touched\nEach file you changed or \
-     created, and what for.\n\n## Done\nWhat is finished and checked.\n\n## Left to do\nWhat \
-     remains, in order.\n\n## About to do\nThe very next step you were about to take.";
+     waiting). Write your handoff now, for yourself to go on from: your whole answer, with no tool \
+     call, in these sections:\n\n\
+     ## Task\nWhat you were asked, in a few lines.\n\n\
+     ## Decisions\nThe decisions taken, each with why.\n\n\
+     ## Files touched\nEach file you changed or created, and what for.\n\n\
+     ## Done\nWhat is finished and checked.\n\n\
+     ## Left to do\nWhat remains, in order.\n\n\
+     ## About to do\nThe very next step you were about to take.";
 
 /// What it adds when Flottille cut a turn to ask for it.
 const HANDOFF_CUT: &str = "Your last turn was interrupted for this handoff, its context far past \
