@@ -644,7 +644,7 @@ fn the_settings_choose_the_bots_account_beside_its_model(cx: &mut TestAppContext
         ],
     );
     let used = |cx: &mut VisualTestContext| label(cx, "bot-settings-account-used");
-    assert_eq!(used(cx).as_deref(), Some("Default · not known yet"));
+    assert_eq!(used(cx).as_deref(), Some("First account · not known yet"));
     click(&shell, cx, "bot-settings-account");
     click(&shell, cx, "bot-settings-account-spare");
     assert_eq!(used(cx).as_deref(), Some("not signed in"));

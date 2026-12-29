@@ -197,7 +197,8 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   Within a program a name is said once (`Default` is taken), a folder is a full path (`~/…` is the daemon's home),
   kept where it leads (every link followed). A folder is refused when another account has it, or
   when it is in or holds a project, a project's workspaces or a workspace (where agents work), or
-  one of Flottille's own folders (the home itself is refused so). Flottille provides no login of its own: the user signs an account in in a terminal with the command
+  one of Flottille's own folders (the home itself is refused so). One that is not there is made, for
+  the user alone: Codex signs in to no folder that is not. Flottille provides no login of its own: the user signs an account in in a terminal with the command
   above, as the window says, and Flottille checks only that its sign-in file is there, never opening
   it. Removing an account forgets it, not
   its folder; the first one stays. An account a live agent runs on is not removed (the refusal

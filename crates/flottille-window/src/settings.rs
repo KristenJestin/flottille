@@ -526,7 +526,7 @@ pub struct SettingsPage {
     appearance_unread: Option<String>,
     /// The programs' sign-ins: the forges' section, and what each provider's row offers.
     sign_in: Entity<crate::sign_in::SignInSection>,
-    /// Claude's accounts, and the one new sessions start on.
+    /// The accounts of each program, and the one its new sessions start on.
     accounts: Entity<crate::accounts::AccountsSection>,
     /// The projects this machine hides: this machine's own, whichever machine's page this is.
     hidden: Entity<crate::hidden::Hidden>,
@@ -1500,11 +1500,9 @@ impl SettingsPage {
         if self.judge_turning == Some(providers.judge.is_some()) {
             self.judge_turning = None;
         }
-        let claude = providers.get("claude");
-        let accounts = claude.and_then(|claude| claude.accounts.clone());
-        let api_key = claude.and_then(|claude| claude.api_key.clone());
+        let programs = crate::accounts::Program::list(providers);
         self.accounts
-            .update(cx, |section, cx| section.set(accounts, api_key, cx));
+            .update(cx, |section, cx| section.set(programs, cx));
         if providers.known && providers.error.is_none() {
             let rule = providers.new_session_title_rule.clone().unwrap_or_default();
             self.title_rule
@@ -3354,10 +3352,12 @@ impl SettingsPage {
             },
         )
         .space(space::SM);
-        // What its account used of its limits, and when they reset, for a provider that says so.
+        // What its account used of its limits, and when they reset, for a provider that says so and
+        // whose accounts do not each say theirs.
         let limits = presence_of(
             format!("provider-limits-{}-block", provider.name),
             flottille_core::provider::limits_said(&provider.limits, crate::shell::now_ms())
+                .filter(|_| !provider.accounts_say_limits())
                 .map(SharedString::from),
             {
                 let id = format!("provider-limits-{}", provider.name);
@@ -3822,7 +3822,7 @@ impl Render for SettingsPage {
             "agents" => {
                 let mut blocks = vec![("providers", self.providers_section(window, cx))];
                 // A daemon of before lists no accounts: the section is not drawn for it.
-                if self.accounts.read(cx).accounts().is_some() {
+                if self.accounts.read(cx).programs().is_some() {
                     blocks.push(("accounts", self.accounts.clone().into_any_element()));
                 }
                 blocks.extend([

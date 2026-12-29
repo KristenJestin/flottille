@@ -4,6 +4,7 @@
 //! its presence: its file is never opened. What a program does its own way is what it states of itself
 //! ([`Keeps`], in its `Provider`); nothing here knows a program by its name.
 
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
@@ -339,6 +340,13 @@ pub fn listed(provider: &str, settings: &Settings) -> Value {
     )
 }
 
+/// How the user signs in to an account of `provider`, as `provider.list` says it: the variable that
+/// names its folder, the command, and what they do then; `null` for one that has a single one.
+pub fn sign_in(provider: &str) -> Value {
+    let said = |keeps: &Keeps| json!({"variable": keeps.variable, "command": keeps.command, "then": keeps.then});
+    keeps(provider).map_or(Value::Null, said)
+}
+
 /// Whether `provider` has more than one account on this machine: something to choose.
 pub fn several(paths: &Paths, provider: &str) -> bool {
     has(provider)
@@ -616,6 +624,15 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                         folder.display()
                     )));
                 }
+                // Made when it is not there: a program may refuse to sign in to one that is not.
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&folder)
+                    .map_err(|error| {
+                        let folder = folder.display();
+                        Failure::refused(format!("{folder} could not be made: {error}"))
+                    })?;
                 // A folder removed before is an account's again.
                 settings
                     .removed_folders

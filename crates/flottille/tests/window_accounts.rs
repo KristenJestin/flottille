@@ -1,7 +1,8 @@
-//! Several Claude accounts in the window (#1772, `docs/agents.md`, "Accounts"): Settings, Agents
-//! lists them with their sign-in state and the command that signs one in, adds one in a dialog,
-//! removes one after a confirmation, and chooses the one new sessions start on; a session's page
-//! says the account it keeps, and the Usage tab splits by account. On GPUI's test platform in
+//! The accounts of each program in the window (#1772, #2652, `docs/agents.md`, "Accounts"): Settings,
+//! Agents lists them by program with their sign-in state, the command that signs one in and how much
+//! of each limit is used, adds one in a dialog, removes one after a confirmation, and marks the one
+//! new sessions start on; a session's page says the account it keeps, and the Usage tab splits by
+//! account. On GPUI's test platform in
 //! front of a real daemon whose agents are the fake ACP agent, in temporary folders: every
 //! account's folder is a temporary one. No window opens on a screen.
 
@@ -115,7 +116,7 @@ fn on_accounts<'a>(
     let (shell, cx) = window(user, cx);
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the accounts are listed", |cx| {
-        present(cx, "accounts-title") && present(cx, "account-Default")
+        present(cx, "accounts-title") && present(cx, "account-claude-Default")
     });
     settle(cx);
     (shell, cx)
@@ -155,13 +156,13 @@ fn an_account_added_with_its_folder_is_listed_with_its_sign_in_state(cx: &mut Te
 
     // The first account, signed in: no command to type.
     assert_eq!(
-        label(cx, "account-Default-line").as_deref(),
+        label(cx, "account-claude-Default-line").as_deref(),
         Some("Signed in")
     );
-    assert!(!present(cx, "account-sign-in-Default"));
+    assert!(!present(cx, "account-sign-in-claude-Default"));
 
     // A new account, in its dialog.
-    click(cx, "account-new");
+    click(cx, "account-new-claude");
     until(&shell, cx, "the dialog is open", |cx| {
         present(cx, "account-name")
     });
@@ -172,17 +173,17 @@ fn an_account_added_with_its_folder_is_listed_with_its_sign_in_state(cx: &mut Te
     click(cx, "account-add");
 
     until(&shell, cx, "the account is listed", |cx| {
-        present(cx, "account-Work")
+        present(cx, "account-claude-Work")
     });
     settle(cx);
     assert!(!present(cx, "account-name"), "the dialog closed");
     assert_eq!(accounts(&user)[1]["name"], "Work");
     // Not signed in: the row says so, and the command that signs it in, in a terminal, unfolds.
     assert_eq!(
-        label(cx, "account-Work-line").as_deref(),
+        label(cx, "account-claude-Work-line").as_deref(),
         Some("Not signed in: run this in a terminal, then /login")
     );
-    let command = label(cx, "account-sign-in-Work").unwrap();
+    let command = label(cx, "account-sign-in-claude-Work").unwrap();
     assert_eq!(
         command,
         format!("CLAUDE_CONFIG_DIR={} claude", folder.display())
@@ -192,13 +193,13 @@ fn an_account_added_with_its_folder_is_listed_with_its_sign_in_state(cx: &mut Te
     std::fs::write(folder.join(".credentials.json"), "{}").unwrap();
     click(cx, "providers-check");
     until(&shell, cx, "the account is signed in", |cx| {
-        label(cx, "account-Work-line").as_deref() == Some("Signed in")
+        label(cx, "account-claude-Work-line").as_deref() == Some("Signed in")
     });
     settle(cx);
-    assert!(!present(cx, "account-sign-in-Work"));
+    assert!(!present(cx, "account-sign-in-claude-Work"));
 
     // A name taken is said under the fields, and the dialog stays.
-    click(cx, "account-new");
+    click(cx, "account-new-claude");
     until(&shell, cx, "the dialog is open", |cx| {
         present(cx, "account-name")
     });
@@ -221,30 +222,232 @@ fn an_account_added_with_its_folder_is_listed_with_its_sign_in_state(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn the_active_account_chosen_by_the_user_is_the_one_new_sessions_start_on(cx: &mut TestAppContext) {
+fn the_default_account_is_marked_and_the_others_offer_to_be_it(cx: &mut TestAppContext) {
     let user = user();
-    // With one account there is nothing to choose.
+    // With one account there is nothing to choose, and no mark.
     let (shell, cx) = on_accounts(&user, cx);
-    assert!(!present(cx, "account-active"));
+    let mark = |name: &str| format!("account-claude-{name}-tag-1");
+    assert!(!present(cx, &mark("Default")));
+    assert!(!present(cx, "account-default-claude-Default"));
 
     added(&user, "Work", true);
     click(cx, "providers-check");
     until(&shell, cx, "the choice unfolds", |cx| {
-        present(cx, "account-active")
+        present(cx, "account-default-claude-Work")
     });
     settle(cx);
+    // The first one is not called by the word of the mark.
     assert_eq!(
-        label(cx, "account-active-field-label").as_deref(),
-        Some("New sessions start on")
+        label(cx, "account-claude-Default").as_deref(),
+        Some("First account")
     );
+    assert_eq!(label(cx, &mark("Default")).as_deref(), Some("Default"));
+    assert!(!present(cx, &mark("Work")));
+    assert!(!present(cx, "account-default-claude-Default"));
 
-    click(cx, "account-active");
-    click(cx, "account-active-Work");
+    click(cx, "account-default-claude-Work");
 
     until(&shell, cx, "the daemon keeps the choice", |_| {
         accounts(&user)[1]["active"] == true
     });
     assert_eq!(accounts(&user)[0]["active"], false);
+    until(&shell, cx, "the mark moves", |cx| {
+        present(cx, &mark("Work")) && !present(cx, &mark("Default"))
+    });
+    settle(cx);
+    assert!(present(cx, "account-default-claude-Default"));
+    assert!(!present(cx, "account-default-claude-Work"));
+}
+
+/// The first Codex account signed in: its file is there, never opened.
+fn codex_signed_in(user: &User) {
+    std::fs::create_dir_all(user.path("home/.codex")).unwrap();
+    std::fs::write(user.path("home/.codex/auth.json"), "first").unwrap();
+}
+
+#[gpui_kit::test]
+fn each_program_has_its_own_list_and_adds_an_account_by_its_own_command(cx: &mut TestAppContext) {
+    let user = user();
+    user.write_providers("[codex]\nenabled = true\n");
+    codex_signed_in(&user);
+    added(&user, "Work", true);
+    let (shell, cx) = on_accounts(&user, cx);
+    assert_eq!(
+        label(cx, "accounts-claude-title").as_deref(),
+        Some("Claude")
+    );
+    assert_eq!(label(cx, "accounts-codex-title").as_deref(), Some("Codex"));
+    assert!(present(cx, "account-claude-Work"));
+    assert!(!present(cx, "account-codex-Work"));
+    // OpenCode, which has a single account and is off, has no list.
+    assert!(!present(cx, "accounts-opencode-title"));
+
+    click(cx, "account-new-codex");
+    until(&shell, cx, "the dialog is open", |cx| {
+        present(cx, "account-name")
+    });
+    assert!(!present(cx, "account-new-sign-in"), "no folder yet");
+    let folder = user.path("codex-work");
+    type_in(cx, "account-name", "Work");
+    type_in(cx, "account-folder", folder.to_str().unwrap());
+    let command = format!("CODEX_HOME={} codex login", folder.display());
+    assert_eq!(
+        label(cx, "account-new-sign-in").as_deref(),
+        Some(command.as_str())
+    );
+    click(cx, "account-new-sign-in-copy");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(command.as_str()));
+    click(cx, "account-add");
+
+    until(&shell, cx, "the account is listed", |cx| {
+        present(cx, "account-codex-Work")
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, "account-codex-Work-line").as_deref(),
+        Some("Not signed in: run this in a terminal")
+    );
+    assert_eq!(
+        label(cx, "account-sign-in-codex-Work").as_deref(),
+        Some(command.as_str())
+    );
+    // Its program refuses to sign in to a folder that is not there.
+    assert!(folder.is_dir(), "its folder is made");
+    // Neither took the other's.
+    assert_eq!(accounts(&user).as_array().unwrap().len(), 2);
+    assert!(!present(cx, "account-sign-in-claude-Work"));
+    click(cx, "account-default-codex-Work");
+    until(&shell, cx, "Codex's alone moves", |cx| {
+        present(cx, "account-codex-Work-tag-1")
+    });
+    settle(cx);
+    assert!(present(cx, "account-claude-Default-tag-1"));
+    assert_eq!(accounts(&user)[0]["active"], true);
+}
+
+#[gpui_kit::test]
+fn a_program_turned_off_takes_its_accounts_away(cx: &mut TestAppContext) {
+    let user = user();
+    user.write_providers("[codex]\nenabled = true\n");
+    let (shell, cx) = on_accounts(&user, cx);
+    assert!(present(cx, "accounts-codex-title"));
+
+    for (name, title) in [
+        ("codex", "accounts-codex-title"),
+        ("claude", "accounts-claude-title"),
+    ] {
+        user.call("provider.disable", json!({"name": name}))
+            .unwrap();
+        until(&shell, cx, "its list folds away", |cx| !present(cx, title));
+    }
+
+    settle(cx);
+    assert!(present(cx, "accounts-title"));
+    assert!(present(cx, "accounts-empty"), "it says why it is empty");
+}
+
+/// A user whose Codex alone is on, in front of the fake `codex`, with the account `Work` beside the
+/// first one, and the project `app`.
+fn codex_user() -> User {
+    let user = User::with_fake_codex();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    codex_signed_in(&user);
+    let work = user.path("codex-work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("auth.json"), "Work").unwrap();
+    user.call(
+        "provider.add_account",
+        json!({"provider": "codex", "name": "Work", "folder": work}),
+    )
+    .unwrap();
+    user
+}
+
+fn activate(user: &User, provider: &str, name: &str) {
+    user.call(
+        "provider.set_account",
+        json!({"provider": provider, "name": name}),
+    )
+    .unwrap();
+}
+
+/// What the fake `codex` says of the limits of its accounts: the first one is at the end of its 5
+/// hours, with room in its week, and refuses a turn; Work has the week alone.
+fn codex_limits(user: &User) {
+    let resets = now() / 1000 + 3600;
+    let window = |used: u64, minutes: u64| json!({"usedPercent": used, "windowDurationMins": minutes, "resetsAt": resets});
+    user.codex_script(json!({"accounts": {
+        "first": {
+            "limits": {"limitId": "codex", "primary": window(100, 300), "secondary": window(31, 10_080)},
+            "turns": [{"when": "ship the export", "do": [], "error": {
+                "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}],
+        },
+        "Work": {"limits": {"limitId": "codex", "primary": window(22, 10_080), "secondary": null}},
+    }}));
+}
+
+#[gpui_kit::test]
+fn an_account_has_a_bar_for_each_limit_it_has_and_no_other(cx: &mut TestAppContext) {
+    let user = codex_user();
+    codex_limits(&user);
+    session(&user);
+    activate(&user, "codex", "Work");
+    session_in(&user, "app");
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, cx| window.click("settings", cx));
+    let bar = |name: &str, at: usize| format!("account-limit-codex-{name}-{at}");
+    until(&shell, cx, "the limits of both", |cx| {
+        present(cx, &bar("Default", 0)) && present(cx, &bar("Work", 0))
+    });
+    settle(cx);
+
+    let says = |cx: &mut VisualTestContext, id: String, start: &str| {
+        let said = label(cx, &id).unwrap();
+        assert!(said.starts_with(start), "{said}");
+    };
+    says(cx, bar("Default", 0), "5-hour limit: 100% used, resets ");
+    says(cx, bar("Default", 1), "Weekly limit: 31% used, resets ");
+    says(cx, bar("Work", 0), "Weekly limit: 22% used, resets ");
+    assert!(!present(cx, &bar("Work", 1)), "the week alone");
+    // Said once: not on the program's row too.
+    assert!(!present(cx, "provider-limits-codex"));
+}
+
+#[gpui_kit::test]
+fn a_codex_session_s_page_says_its_account_and_goes_on_on_the_other(cx: &mut TestAppContext) {
+    let user = codex_user();
+    codex_limits(&user);
+    let id = session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    let row = format!("rail-runs-on-{id}");
+    until(&shell, cx, "the page says the account", |cx| {
+        label(cx, &row).is_some_and(|said| said.ends_with(" · First account"))
+    });
+
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "ship the export"}),
+    )
+    .unwrap();
+    until(&shell, cx, "its bar", |cx| present(cx, "limit-more"));
+    settle(cx);
+    click(cx, "limit-more");
+    // Those of its program, by their names.
+    until(&shell, cx, "the entry", |cx| {
+        present(cx, "limit-continue-codex-Work")
+    });
+    click(cx, "limit-continue-codex-Work");
+
+    until(&shell, cx, "it goes on there", |cx| {
+        label(cx, &row).is_some_and(|said| said.ends_with(" · Work"))
+    });
 }
 
 #[gpui_kit::test]
@@ -253,20 +456,20 @@ fn an_account_is_removed_after_a_confirmation_and_its_row_folds_away(cx: &mut Te
     added(&user, "Work", true);
     let (shell, cx) = on_accounts(&user, cx);
     until(&shell, cx, "the account is listed", |cx| {
-        present(cx, "account-Work")
+        present(cx, "account-claude-Work")
     });
     // The first account stays: it has no menu.
-    assert!(!present(cx, "account-more-Default"));
+    assert!(!present(cx, "account-more-claude-Default"));
 
-    click(cx, "account-more-Work");
-    click(cx, "remove-account-Work");
+    click(cx, "account-more-claude-Work");
+    click(cx, "remove-account-claude-Work");
     until(&shell, cx, "the confirmation", |cx| {
         present(cx, "account-removal-action")
     });
     click(cx, "account-removal-action");
 
     until(&shell, cx, "the row folds away", |cx| {
-        !present(cx, "account-Work")
+        !present(cx, "account-claude-Work")
     });
     assert_eq!(accounts(&user).as_array().unwrap().len(), 1);
 }
@@ -280,8 +483,13 @@ fn session(user: &User) -> String {
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
+    session_in(user, "app")
+}
+
+/// A session of `project`, its first turn ended.
+fn session_in(user: &User, project: &str) -> String {
     let answer = user
-        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .call("agent.run", json!({"project": project, "message": "hello"}))
         .unwrap();
     let id = answer["agent"]["id"].as_str().unwrap().to_owned();
     eventually("the first turn", || {
@@ -373,6 +581,11 @@ fn the_usage_page_splits_by_account(cx: &mut TestAppContext) {
         label(cx, "usage-account-Default-value").as_deref(),
         Some("100")
     );
+    // The first one is named as in Settings, never by the word of the mark.
+    assert_eq!(
+        label(cx, "usage-account-Default").as_deref(),
+        Some("First account")
+    );
     // A turn of before the account was recorded is said so.
     assert!(present(cx, "usage-account-unknown"));
 }
@@ -382,12 +595,28 @@ fn an_api_key_where_flottille_runs_is_said_to_override_every_account(cx: &mut Te
     let user = user().with_env("ANTHROPIC_API_KEY", "not-a-real-key");
     let (_shell, cx) = on_accounts(&user, cx);
 
-    let said = label(cx, "accounts-api-key").unwrap();
+    let said = label(cx, "accounts-api-key-claude").unwrap();
     assert_eq!(
         said,
-        flottille_window::accounts::api_key_line("ANTHROPIC_API_KEY")
+        flottille_window::accounts::api_key_line("ANTHROPIC_API_KEY", "Claude")
     );
     assert!(!said.contains("not-a-real-key"), "{said}");
+}
+
+#[gpui_kit::test]
+fn a_key_that_goes_before_the_accounts_is_said_under_its_own_program(cx: &mut TestAppContext) {
+    let user = user().with_env("CODEX_ACCESS_TOKEN", "not-a-real-key");
+    user.write_providers("[codex]\nenabled = true\n");
+    let (_shell, cx) = on_accounts(&user, cx);
+
+    assert_eq!(
+        label(cx, "accounts-api-key-codex"),
+        Some(flottille_window::accounts::api_key_line(
+            "CODEX_ACCESS_TOKEN",
+            "Codex"
+        ))
+    );
+    assert!(!present(cx, "accounts-api-key-claude"));
 }
 
 #[gpui_kit::test]
@@ -395,7 +624,7 @@ fn no_api_key_line_without_one(cx: &mut TestAppContext) {
     let user = user();
     let (_shell, cx) = on_accounts(&user, cx);
 
-    assert!(!present(cx, "accounts-api-key"));
+    assert!(!present(cx, "accounts-api-key-claude"));
 }
 
 /// The titles of the toasts shown.
@@ -425,7 +654,7 @@ fn a_late_answer_does_not_close_an_account_form_opened_since(cx: &mut TestAppCon
     let kept = (true, "Home".to_owned(), None);
     // One added, then one refused: its name is taken.
     for said in ["Account Work added", "The account Work was not added"] {
-        section.update_in(cx, |s, window, cx| s.add(window, cx));
+        section.update_in(cx, |s, window, cx| s.add("claude", window, cx));
         type_in(cx, "account-name", "Work");
         type_in(cx, "account-folder", folder.to_str().unwrap());
         // The window reads an answer only as it is polled.
@@ -433,7 +662,7 @@ fn a_late_answer_does_not_close_an_account_form_opened_since(cx: &mut TestAppCon
             s.save(cx);
             assert!(s.is_open(), "the answer waits");
             s.close(cx);
-            s.add(window, cx);
+            s.add("claude", window, cx);
         });
         type_in(cx, "account-name", "Home");
         until(&shell, cx, said, |cx| {
@@ -443,11 +672,11 @@ fn a_late_answer_does_not_close_an_account_form_opened_since(cx: &mut TestAppCon
     }
     // A choice in the list closes no form either.
     until(&shell, cx, "the account is listed", |cx| {
-        present(cx, "account-Work")
+        present(cx, "account-claude-Work")
     });
-    section.update(cx, |s, cx| s.choose("Work", cx));
+    section.update(cx, |s, cx| s.choose("claude", "Work", cx));
     until(&shell, cx, "the choice is said", |cx| {
-        toasts(&shell, cx).contains(&"New sessions start on Work".to_owned())
+        toasts(&shell, cx).contains(&"New Claude sessions start on Work".to_owned())
     });
     assert_eq!(held(cx), kept);
     // The bots that name no account follow the active one: said when there is one.
@@ -458,16 +687,16 @@ fn a_late_answer_does_not_close_an_account_form_opened_since(cx: &mut TestAppCon
     .unwrap();
     until(&shell, cx, "Work is the active one", |cx| {
         section.read_with(cx, |s, _| {
-            let listed = s.accounts().unwrap_or_default();
-            listed.iter().any(|one| one.name == "Work" && one.active)
+            let accounts = &s.programs().unwrap_or_default()[0].accounts;
+            accounts.iter().any(|one| one.name == "Work" && one.active)
         })
     });
-    section.update(cx, |s, cx| s.choose("Default", cx));
+    section.update(cx, |s, cx| s.choose("claude", "Default", cx));
     until(&shell, cx, "the bots that follow are said", |cx| {
         shell.read_with(cx, |s, cx| {
             let toasts = s.toasts().read(cx);
             let mut lines = toasts.toasts().filter_map(|toast| toast.second_line());
-            lines.any(|line| line.contains("bots on the active one follow"))
+            lines.any(|line| line.contains("bots on the default one follow"))
         })
     });
 }

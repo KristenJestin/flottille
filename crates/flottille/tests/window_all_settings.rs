@@ -669,6 +669,16 @@ fn codex_session(machine: &Machine) {
         .unwrap();
 }
 
+/// Whether the bars of the first account of `provider` say so.
+fn limits_say(cx: &mut VisualTestContext, provider: &str, five_hour: u64, weekly: u64) -> bool {
+    let mut says = |at: u64, start: String| {
+        let said = label(cx, &format!("account-limit-{provider}-Default-{at}"));
+        said.is_some_and(|said| said.starts_with(&start))
+    };
+    says(0, format!("5-hour limit: {five_hour}% used, resets "))
+        && says(1, format!("Weekly limit: {weekly}% used, resets "))
+}
+
 #[gpui_kit::test]
 fn codexs_usage_windows_are_shown_as_claudes(cx: &mut TestAppContext) {
     let (_hub, pc, server) =
@@ -682,17 +692,15 @@ fn codexs_usage_windows_are_shown_as_claudes(cx: &mut TestAppContext) {
     until(&shell, cx, "the providers are listed", |cx| {
         present(cx, "provider-state-codex")
     });
-    assert!(!present(cx, "provider-limits-codex"), "none said yet");
+    assert!(
+        !present(cx, "account-limit-codex-Default-0"),
+        "none said yet"
+    );
 
     // On this machine, as soon as a session said them, with the page open.
     codex_session(&pc);
     let says = |five_hour: u64, weekly: u64| {
-        move |cx: &mut VisualTestContext| {
-            label(cx, "provider-limits-codex").is_some_and(|said| {
-                said.starts_with(&format!("5-hour limit: {five_hour}% used, resets "))
-                    && said.contains(&format!(" · Weekly limit: {weekly}% used, resets "))
-            })
-        }
+        move |cx: &mut VisualTestContext| limits_say(cx, "codex", five_hour, weekly)
     };
     until(&shell, cx, "pc's limits are shown", says(67, 11));
     settle(&shell, cx);
@@ -701,7 +709,7 @@ fn codexs_usage_windows_are_shown_as_claudes(cx: &mut TestAppContext) {
     codex_limits(&pc.user, 70, 12);
     codex_session(&pc);
     let faded = std::cell::Cell::new(false);
-    let drawn = || gpui_design_system::seen::seen("provider-limits-codex-change");
+    let drawn = || gpui_design_system::seen::seen("account-limit-codex-Default-0-change");
     until(&shell, cx, "pc's new limits are shown", |cx| {
         faded.set(faded.get() || drawn().is_some_and(|t| 0. < t && t < 1.));
         says(70, 12)(cx) && drawn() == Some(1.)
@@ -714,7 +722,7 @@ fn codexs_usage_windows_are_shown_as_claudes(cx: &mut TestAppContext) {
 
     // A provider that gives none shows none.
     assert!(present(cx, "provider-state-claude"));
-    assert!(!present(cx, "provider-limits-claude"));
+    assert!(!present(cx, "account-limit-claude-Default-0"));
 }
 
 /// A user on the fake `claude`, whose account's windows are used at `five_hour` and `weekly` (a
@@ -750,12 +758,7 @@ fn claudes_usage_windows_are_shown_as_codexs(cx: &mut TestAppContext) {
     let (shell, cx) = window(&pc, cx);
     settings(&shell, "agents", cx);
     let says = |five_hour: u64, weekly: u64| {
-        move |cx: &mut VisualTestContext| {
-            label(cx, "provider-limits-claude").is_some_and(|said| {
-                said.starts_with(&format!("5-hour limit: {five_hour}% used, resets "))
-                    && said.contains(&format!(" · Weekly limit: {weekly}% used, resets "))
-            })
-        }
+        move |cx: &mut VisualTestContext| limits_say(cx, "claude", five_hour, weekly)
     };
 
     until(&shell, cx, "pc's limits are shown", says(67, 11));

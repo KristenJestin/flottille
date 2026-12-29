@@ -6070,7 +6070,7 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
     assert_eq!(
         accounts,
         [
-            ("", "Default · 100% used", false),
+            ("", "First account · 100% used", false),
             ("Default", "100% used", false),
             ("work", "not known yet", true)
         ]
@@ -6494,6 +6494,62 @@ async fn a_session_goes_on_on_another_account_from_the_phone() {
     place.runner.refuse("agent.account", "agent a1 ended");
     let why = go(&home).await.unwrap_err();
     assert_eq!(why.to_string(), "Not continued there: agent a1 ended");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_session_and_a_codex_bot_choose_among_the_accounts_of_codex() {
+    let place = Place::new().await;
+    let on = |account: &str, title: &str, runs: bool| {
+        json!({"provider": "codex", "account": account, "title": title, "used": 22,
+            "runs": runs, "next": false, "continues": !runs})
+    };
+    let quota = waits(Some(now() + HOUR), 1);
+    let places = json!([
+        on("Default", "Codex", true),
+        on("work", "Codex · work", false)
+    ]);
+    let phone = on_a_page_at_a_limit(&place, json!({"quota": quota, "places": places})).await;
+    let page = phone.view().conversation.unwrap();
+    assert_eq!(page.runs_on.as_deref(), Some("Codex"));
+    let work = page.rooms[0].clone();
+    assert_eq!(work.label, "Continue on Codex · work");
+    place.runner.answer(
+        "agent.account",
+        json!({"on": "Codex · work", "changes": true, "now": true}),
+    );
+    phone
+        .go_on("server".to_owned(), "a1".to_owned(), work)
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("agent.account")[0]),
+        json!({"agent": "a1", "provider": "codex", "account": "work"})
+    );
+
+    let mut bot = ada(false);
+    bot["account"] = Value::Null;
+    bot["accounts"] = json!([
+        {"name": "Default", "active": false, "signed_in": true, "here": true, "used": 100},
+        {"name": "work", "active": true, "signed_in": true, "here": true, "used": 22}]);
+    place.runner.answer("bot.show", json!({"bot": bot}));
+    let settings = phone
+        .bot_settings("server".to_owned(), "b1".to_owned())
+        .await
+        .unwrap();
+    let offered: Vec<_> = settings
+        .accounts
+        .iter()
+        .map(|one| (one.title.as_str(), one.detail.as_str()))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            ("The default one", "work · 22% used"),
+            ("First account", "100% used"),
+            ("work", "22% used")
+        ]
+    );
     place.served.stop().await;
 }
 

@@ -44,7 +44,7 @@ pub struct TreeAgent {
     pub state: String,
     pub state_reason: Option<String>,
     pub provider: String,
-    /// The Claude account its tree runs on, by its name; `None` from a daemon of before.
+    /// The account it runs on, by its name; `None` from a daemon of before.
     pub account: Option<String>,
     pub model: Option<String>,
     /// The effort it runs at, when it took or was asked one.

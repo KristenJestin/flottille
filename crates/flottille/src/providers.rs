@@ -1215,7 +1215,13 @@ pub fn forget_limits(daemon: &Daemon, name: &str, account: Option<&str>) {
 /// reset since: what was used of them says nothing of the new ones. `None` when there is none.
 fn limits(daemon: &Daemon, check: &Check, settings: &Settings) -> Option<Vec<Value>> {
     let name = check.provider.name;
-    let account = crate::accounts::counted(name, Some(settings.active_account(name)));
+    limits_on(daemon, check, settings.active_account(name))
+}
+
+/// The same of its `account`.
+fn limits_on(daemon: &Daemon, check: &Check, account: &str) -> Option<Vec<Value>> {
+    let name = check.provider.name;
+    let account = crate::accounts::counted(name, Some(account));
     let kept = daemon.provider_limits.lock().unwrap();
     let now = now_ms();
     let windows: Vec<Value> = kept
@@ -2505,6 +2511,13 @@ fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failur
             entry["images"] = json!(takes_images(daemon, check.provider.name));
             entry["limits"] = json!(limits(daemon, check, &settings));
             entry["accounts"] = crate::accounts::listed(check.provider.name, &settings);
+            for account in entry["accounts"].as_array_mut().into_iter().flatten() {
+                let name = account["name"].as_str().unwrap_or_default();
+                if let Some(limits) = limits_on(daemon, check, name) {
+                    account["limits"] = json!(limits);
+                }
+            }
+            entry["sign_in"] = crate::accounts::sign_in(check.provider.name);
             entry
         })
         .collect();

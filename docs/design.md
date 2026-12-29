@@ -1985,22 +1985,30 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   name (`Claude`), its version as a tag (the path of its program in the version's tooltip), and
   one line saying its state once: `Ready · signed in` (or `signed in with an API key`), `Not
   signed in: run claude login` (the command in a block to copy), `Not found on this machine` with
-  a link to how to install it, `Off: sessions that run keep running`; under it, for a provider whose
-  account gives its usage limits (Codex, Claude: the active account's), one line: `5-hour limit: 67% used, resets at 13:00 ·
-  Weekly limit: 11% used, resets Monday 28 December, 09:00`; a warning is one faint line
+  a link to how to install it, `Off: sessions that run keep running`; its usage limits are its
+  accounts' (below), but on a machine of before, whose row says the active account's on one line; a warning is one faint line
   with its icon; Check again, secondary, in the section's header. It names no file of the
-  configuration, no path of a login file, no environment variable. **Claude accounts** (a count;
-  "Each account is a folder where Claude Code keeps its sign-in. New sessions start on the one you
-  choose; a running session keeps its own.", `docs/agents.md`, "Accounts"; #1772): New account,
-  secondary, in the header, opens a dialog (Name, Folder, Add); one row per account, its name, its
-  folder from `~` as a tag and one line, `Signed in` or `Not signed in: run this in a terminal,
-  then /login` with the command that signs it in (`CLAUDE_CONFIG_DIR=<folder> claude`) in a block to
-  copy, which unfolds while it is not signed in and folds away once it is; a row's "⋯" holds
-  Remove… (a confirmation), the first account has none; once there are two, **New sessions start
-  on**, a select of the accounts, unfolds above the rows. While a sign-in variable is set where
-  Flottille runs, one line above them says that every session signs in with it, whichever account
-  it starts on (its name, never its value). A session's root line in the rail says
-  the account it keeps after its model (`claude · Fable · Work 1`) once there is one to tell apart.
+  configuration, no path of a login file, no environment variable. **Accounts**
+  ("Each account is a folder where its program keeps a sign-in. New sessions of a program start on
+  its default account; a running session keeps its own.", `docs/agents.md`, "Accounts"; #1772,
+  #2652): one list for each program that is on and has accounts, under its name (a count) with its
+  own **Add an account**, secondary, whose dialog knows its program (Name, Folder, Add, and the
+  command that signs the account in, `CODEX_HOME=<folder> codex login`, with its copy button, which
+  unfolds once there is a folder and follows it); one row per account, its name, its folder from `~`
+  as a tag and one line, `Signed in` or `Not signed in: run this in a terminal` with that command in
+  a block to copy, which unfolds while it is not signed in and folds away once it is; under it one
+  bar for each limit the account has, and no other (some plans have the week alone), with its words
+  (`Weekly limit: 22% used, resets at 13:00`), once a session on it said them; a row's "⋯" holds
+  Remove… (a confirmation), the first account has none. Once a program has two, the one its new
+  sessions start on is marked **Default** and the others offer **Make default**, quiet. The first
+  account, `Default` for the daemon and the command line, is shown as **First account** by the window
+  and the phone wherever it is named, so that Default says one thing. While a sign-in variable is set
+  where Flottille runs, one line above the list of its program says that every session of it signs in
+  with it, whichever account it starts on (its name, never its value). A program turned off takes its
+  list away; with none on, a dashed line says so. A machine whose Flottille is too old to say how to
+  sign in or the limits of each account has Claude's list alone, without bars. A session's root line
+  in the rail says the account it keeps after its model (`codex · GPT · Work 1`) once there is one to
+  tell apart.
   **New sessions** ("What a
   session starts on when its project says nothing and you pick nothing: left alone, the provider's
   own recommendation."): one `ModelChoice` (rule 15), the provider and its model in one select and

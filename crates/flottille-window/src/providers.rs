@@ -83,9 +83,11 @@ pub struct Provider {
     /// Whether its agents take images in a prompt, as the last that started said; `None` before
     /// one did.
     pub images: Option<bool>,
-    /// Its program's accounts (Claude's), the first one first; `None` for a provider without
+    /// Its program's accounts, the first one first; `None` for a provider without
     /// accounts, or a daemon of before.
     pub accounts: Option<Vec<crate::accounts::Account>>,
+    /// How the user signs in to one of them.
+    pub sign_in: crate::accounts::SignIn,
     /// The windows of its account's usage limits; null for a provider that gives none, or a
     /// daemon of before.
     pub limits: Value,
@@ -217,6 +219,7 @@ impl Provider {
             accounts: entry["accounts"]
                 .as_array()
                 .map(|accounts| accounts.iter().map(crate::accounts::Account::of).collect()),
+            sign_in: crate::accounts::SignIn::of(&entry["sign_in"]),
             limits: entry["limits"].clone(),
         }
     }
@@ -304,8 +307,18 @@ impl Provider {
         }
     }
 
-    /// The command that signs its program in.
+    /// Whether each of its accounts says its own limits: its row then says none.
+    pub fn accounts_say_limits(&self) -> bool {
+        let mut accounts = self.accounts.iter().flatten();
+        accounts.any(|account| !account.limits.is_empty())
+    }
+
+    /// The command that signs its program in, on the account new sessions start on.
     pub fn sign_in_command(&self) -> String {
+        let active = self.accounts.iter().flatten().find(|one| one.active);
+        if let Some(account) = active.filter(|account| !account.first()) {
+            return account.sign_in_command(&self.sign_in);
+        }
         match self.program.as_str() {
             "opencode" => "opencode auth login".into(),
             program => format!("{program} login"),

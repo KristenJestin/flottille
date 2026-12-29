@@ -1013,7 +1013,7 @@ The user chooses the account of its provider a bot runs on (#2574; Claude and Co
 `flottille bot set --account <name>`. Each is offered with how much of it is used, once a session on
 it said it. With one account there is nothing to choose, and nothing is shown.
 
-- **The active one**, by default, whichever it is: a bot that names none follows it when the user
+- **The active one**, by default, whichever it is ("The default one" in the window and on the phone): a bot that names none follows it when the user
   makes another one active, where a running session keeps its own. A bot made before this setting
   keeps the account it was on, which its settings then name when it is not the active one.
 - **It stays the same bot**: its id, its conversation, its memory and its tasks; its agent goes on
