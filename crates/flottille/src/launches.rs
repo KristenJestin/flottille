@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flottille_core::agent::{Agent, GateMode};
+use flottille_core::agent::{Agent, GateMode, TreeAccounts};
 use flottille_core::approval::{self, Judgement, Kind, Request, RequestState};
 use flottille_core::project::Project;
 pub(crate) use flottille_core::store::Launch;
@@ -285,6 +285,7 @@ pub async fn launch(
         }
     };
     let (tree, mode) = mode_sent(daemon, caller);
+    let accounts = agents::launches_on(daemon, caller);
     let mut message = LaunchAsk {
         launch: launch.clone(),
         caller: caller.id.clone(),
@@ -307,7 +308,8 @@ pub async fn launch(
         depth: caller.depth,
         copied,
         tools: crate::across::carried(daemon, caller),
-        account: caller.account.clone(),
+        account: accounts.account,
+        accounts: accounts.others,
         bot: crate::bots::carried(daemon, &caller.id),
         task: asked.task,
         starts: crate::starts::bounded(&starts),
@@ -429,8 +431,20 @@ fn starts_of(asked: &Value) -> Vec<LaunchStart> {
     serde_json::from_value(asked["starts"].clone()).unwrap_or_default()
 }
 
-/// Sends a launch, and gives what that machine judged of it. One of before knows no start, and
-/// refuses the whole message for it: it is sent again without, its workspace the same.
+/// The accounts of the caller's tree, as its launch names them; none for a machine of before the
+/// accounts, whose launch runs on the active ones here.
+fn accounts_of(asked: &LaunchAsk) -> Option<TreeAccounts> {
+    let named = asked.account.is_some() || !asked.accounts.is_empty();
+    named.then(|| TreeAccounts {
+        account: asked.account.clone(),
+        others: asked.accounts.clone(),
+    })
+}
+
+/// Sends a launch, and gives what that machine judged of it. One of before knows no account but
+/// Claude's, or no start either, and refuses the whole message for it: it is sent again without the
+/// accounts of the providers the launch is not on, then without the starts, its workspace the same. The
+/// account it runs on is never dropped in silence: such a machine has none of that name.
 async fn launch_judged(
     remote: &Remote,
     link: &Link,
@@ -438,15 +452,28 @@ async fn launch_judged(
 ) -> Result<Value, LinkError> {
     let message =
         |asked: &LaunchAsk| Message::Machine(MachineMessage::Launch(Box::new(asked.clone())));
-    match remote.send(link, &message(asked)).await {
-        Err(LinkError::Declined { reason, .. })
-            if reason == UNKNOWN_MESSAGE && !asked.starts.is_empty() =>
-        {
-            asked.starts.clear();
-            remote.send(link, &message(asked)).await
-        }
-        judged => judged,
+    let unknown = |judged: &Result<Value, LinkError>| matches!(judged, Err(LinkError::Declined { reason, .. }) if reason == UNKNOWN_MESSAGE);
+    let mut judged = remote.send(link, &message(asked)).await;
+    let own = asked.provider.clone();
+    if unknown(&judged) && asked.accounts.keys().any(|provider| *provider != own) {
+        asked.accounts.retain(|provider, _| *provider == own);
+        judged = remote.send(link, &message(asked)).await;
     }
+    if unknown(&judged)
+        && let Some(account) = asked.accounts.get(&own)
+        && let Err(LinkError::Declined { reason, .. }) = &mut judged
+    {
+        *reason = format!(
+            "its Flottille is too old to run a session on {}: update it",
+            crate::quota::account_said(&own, account)
+        );
+        return judged;
+    }
+    if unknown(&judged) && !asked.starts.is_empty() {
+        asked.starts.clear();
+        judged = remote.send(link, &message(asked)).await;
+    }
+    judged
 }
 
 /// The branch each repository of `launch`, sent here, started from, by its path.
@@ -1059,7 +1086,11 @@ async fn judged(
     if !offered.agents.contains(&asked.provider) {
         return Err(format!("{} is not signed in on {here}", asked.provider));
     }
-    crate::providers::choose(
+    let accounts = match accounts_of(&asked) {
+        Some(accounts) => accounts,
+        None => crate::accounts::active_tree(&daemon.paths).map_err(|failure| failure.message)?,
+    };
+    crate::providers::choose_on(
         daemon,
         &project,
         crate::providers::Asked {
@@ -1067,6 +1098,7 @@ async fn judged(
             model: asked.model.clone(),
             effort: asked.effort.clone(),
         },
+        &accounts,
     )
     .map_err(|failure| failure.message)?;
     if let Some(role) = &asked.role
@@ -1581,8 +1613,8 @@ async fn with_agent(
             launched_by: pilot,
             led,
             launched: None,
-            // The account of the caller's tree, by its name: this machine's of that name.
-            account: asked.account.clone(),
+            // The accounts of the caller's tree, by their names: this machine's of those names.
+            account: accounts_of(&asked),
         },
     )
     .map_err(|failure| failure.message)?;
@@ -2442,6 +2474,31 @@ pub(crate) fn started_here(daemon: &Daemon, agent: &str) -> bool {
 mod tests {
     use super::*;
     use flottille_core::workspace::{Base, Workspace, Worktree};
+
+    #[test]
+    fn a_launch_that_names_one_account_alone_keeps_it() {
+        let asked = |said: Value| -> LaunchAsk {
+            let mut whole = json!({"launch": "l", "caller": "c", "tree": "c", "kind": "led",
+                "project": "app", "title": "T", "brief": "B", "provider": "codex",
+                "mode": "auto", "branch": "b", "repositories": ["."]});
+            whole
+                .as_object_mut()
+                .unwrap()
+                .extend(said.as_object().unwrap().clone());
+            serde_json::from_value(whole).unwrap()
+        };
+        assert_eq!(accounts_of(&asked(json!({}))), None);
+        let codex = accounts_of(&asked(json!({"accounts": {"codex": "Team"}}))).unwrap();
+        assert_eq!(
+            (codex.on("codex"), codex.on("claude")),
+            (Some("Team"), None)
+        );
+        let claude = accounts_of(&asked(json!({"account": "Work"}))).unwrap();
+        assert_eq!(
+            (claude.on("codex"), claude.on("claude")),
+            (None, Some("Work"))
+        );
+    }
 
     #[test]
     fn a_runner_s_full_is_taken_and_no_other_role_s() {

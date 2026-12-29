@@ -1030,7 +1030,7 @@ fn quota_reset(daemon: &Daemon, routine: &Routine, now: u64) -> Option<(u64, &'s
         },
     )
     .ok()?;
-    let active = crate::accounts::active(&daemon.paths).ok();
+    let active = crate::accounts::active(&daemon.paths, provider.name).ok();
     let account = crate::accounts::counted(provider.name, active.as_deref());
     let reset = crate::quota::reset_of(daemon, provider.name, &account, choices.model.as_ref())?;
     let until = reset.saturating_add(crate::quota::MARGIN_MS);

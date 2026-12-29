@@ -78,7 +78,7 @@ pub fn run(paths: &Paths) -> Result<ExitCode, Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     let bridge = Bridge {
-        paths: paths.clone(),
+        folders: codex::Folders::given(paths),
         out: tokio::io::stdout(),
         codex: None,
         preparing: None,
@@ -98,7 +98,8 @@ pub fn run(paths: &Paths) -> Result<ExitCode, Box<dyn std::error::Error>> {
 }
 
 struct Bridge {
-    paths: Paths,
+    /// The folders of the account it runs on.
+    folders: codex::Folders,
     out: tokio::io::Stdout,
     codex: Option<Codex>,
     /// The session whose `codex` starts once its configuration and catalogue are ready.
@@ -340,17 +341,19 @@ impl Bridge {
                 .as_str()
                 .filter(|id| claude::is_session_id(id))
                 .ok_or_else(|| invalid("not a session id of the Codex bridge".into()))?;
-            if let Ok(breach) = std::fs::read_to_string(codex::breaches(&self.paths).join(thread)) {
+            if let Ok(breach) =
+                std::fs::read_to_string(codex::breaches(&self.folders.paths).join(thread))
+            {
                 return Err((INTERNAL, breach));
             }
             Some(thread.to_owned())
         } else {
             None
         };
-        let paths = self.paths.clone();
+        let folders = self.folders.clone();
         let folder = PathBuf::from(cwd);
         self.preparing = Some(Preparing {
-            ready: crate::timings::spawn_blocking(move || codex::prepare(&paths, Some(&folder))),
+            ready: crate::timings::spawn_blocking(move || codex::prepare(&folders, Some(&folder))),
             cwd: cwd.to_owned(),
             opening: Opening {
                 id: id.clone(),
@@ -381,7 +384,7 @@ impl Bridge {
         let Preparing { cwd, opening, .. } = preparing;
         let mut child = Command::new(&program)
             .args(codex::ARGUMENTS)
-            .envs(codex::environment(&self.paths))
+            .envs(self.folders.environment())
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -699,7 +702,7 @@ impl Bridge {
                     return;
                 };
                 codex.ignored.add(ignored);
-                codex::keep_ignored(&self.paths, &codex.program, &codex.ignored);
+                codex::keep_ignored(&self.folders.paths, &codex.program, &codex.ignored);
                 let Some(why) = codex.ignored.refusal() else {
                     return;
                 };
@@ -777,7 +780,7 @@ impl Bridge {
             .as_ref()
             .filter(|c| claude::is_session_id(&c.thread))
         {
-            let marks = codex::breaches(&self.paths);
+            let marks = codex::breaches(&self.folders.paths);
             let _ = std::fs::create_dir_all(&marks)
                 .and_then(|()| std::fs::write(marks.join(&codex.thread), &breach));
         }
@@ -1017,7 +1020,7 @@ impl Bridge {
             Waiting::Account(opening) => {
                 // Codex says what it ignores as it starts: this one ignores nothing.
                 if let Some(codex) = self.codex.as_ref().filter(|c| c.ignored.is_empty()) {
-                    codex::keep_ignored(&self.paths, &codex.program, &codex.ignored);
+                    codex::keep_ignored(&self.folders.paths, &codex.program, &codex.ignored);
                 }
                 let account = &result["account"];
                 if account.is_null() && result["requiresOpenaiAuth"] == true {
@@ -1147,8 +1150,8 @@ impl Bridge {
 /// Deletes a thread of Flottille's Codex with Codex's own `thread/delete`, which removes its
 /// rollouts and its rows in Codex's databases under Codex's locks: a `codex app-server` started
 /// bare for that alone, with no thread of its own and no turn.
-pub fn delete_thread(paths: &Paths, thread: &str) -> Result<(), String> {
-    let mut server = Server::start(paths, Duration::from_secs(30))?;
+pub fn delete_thread(folders: &codex::Folders, thread: &str) -> Result<(), String> {
+    let mut server = Server::start(folders, Duration::from_secs(30))?;
     let deleted = server
         .request("initialize", initialize_params())
         .and_then(|_| server.write(json!({"method": "initialized"})))
@@ -1160,13 +1163,13 @@ pub fn delete_thread(paths: &Paths, thread: &str) -> Result<(), String> {
 /// The options a session of Flottille's Codex would offer, its models and the efforts of its
 /// default one, read with `model/list` from a `codex app-server` started bare for that alone:
 /// its account read as a session's is, and no thread, no turn (`docs/agents.md`, "The models").
-pub fn list_models(paths: &Paths, limit: Duration) -> Result<Value, String> {
-    let mut server = Server::start(paths, limit)?;
+pub fn list_models(folders: &codex::Folders, limit: Duration) -> Result<Value, String> {
+    let mut server = Server::start(folders, limit)?;
     let listed = (|| {
         server.request("initialize", initialize_params())?;
         server.write(json!({"method": "initialized"}))?;
         let read = server.request("account/read", json!({}))?;
-        codex::keep_ignored(paths, &server.program, &server.ignored);
+        codex::keep_ignored(&folders.paths, &server.program, &server.ignored);
         if let Some(why) = server.ignored.refusal() {
             return Err(why);
         }
@@ -1200,8 +1203,8 @@ pub fn list_models(paths: &Paths, limit: Duration) -> Result<Value, String> {
 
 /// The windows of the usage limits of Codex's account, read from a `codex app-server` started bare
 /// for that alone: no thread and no turn, so nothing of the quota.
-pub fn read_limits(paths: &Paths, limit: Duration) -> Result<Value, String> {
-    let mut server = Server::start(paths, limit)?;
+pub fn read_limits(folders: &codex::Folders, limit: Duration) -> Result<Value, String> {
+    let mut server = Server::start(folders, limit)?;
     let read = server
         .request("initialize", initialize_params())
         .and_then(|_| server.write(json!({"method": "initialized"})))
@@ -1227,14 +1230,14 @@ pub struct Server {
 }
 
 impl Server {
-    fn start(paths: &Paths, limit: Duration) -> Result<Server, String> {
-        let program = codex::prepare(paths, None)?;
+    fn start(folders: &codex::Folders, limit: Duration) -> Result<Server, String> {
+        let program = codex::prepare(folders, None)?;
         let mut command = std::process::Command::new(&program);
         codex::withhold(&mut command);
         command
             .args(codex::ARGUMENTS)
-            .envs(codex::environment(paths))
-            .current_dir(codex::folder(paths).join("home"))
+            .envs(folders.environment())
+            .current_dir(codex::folder(&folders.paths).join("home"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

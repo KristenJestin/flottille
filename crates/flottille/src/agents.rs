@@ -11,7 +11,9 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use flottille_core::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used, new_id};
+use flottille_core::agent::{
+    Agent, AgentState, Choices, GateMode, TreeAccounts, TurnUsage, Used, new_id,
+};
 use flottille_core::approval::{self, Seen};
 use flottille_core::pasted;
 use flottille_core::paths::ensure_private_dir;
@@ -238,7 +240,8 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
         )?;
         Ok(((), event))
     })?;
-    let mut sent = json!({"agent": agent.to_json(), "after": after, "delivery": delivery});
+    let mut sent =
+        json!({"agent": crate::accounts::to_json(&agent), "after": after, "delivery": delivery});
     say_what_it_waits_for(daemon, &agent.id, &mut sent);
     Ok(sent)
 }
@@ -390,7 +393,9 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     let taken = store.take_command(&agent.id, &id, asked.message.trim())?;
                     Ok((taken, None))
                 })? {
-                    return Ok(json!({"agent": agent.to_json(), "after": after, "delivery": id}));
+                    return Ok(
+                        json!({"agent": crate::accounts::to_json(&agent), "after": after, "delivery": id}),
+                    );
                 }
                 // Taken, it is run to its end, or again if the daemon stops before
                 // (`extensions::resume_commands`).
@@ -412,7 +417,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 }
                 let done = done?;
                 return Ok(
-                    json!({"agent": agent.to_json(), "after": after, "delivery": null,
+                    json!({"agent": crate::accounts::to_json(&agent), "after": after, "delivery": null,
                     "command": done}),
                 );
             }
@@ -500,7 +505,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 })?;
             }
             user_wrote(daemon, &agent.id);
-            let mut sent = json!({"agent": agent.to_json(), "after": after, "delivery": delivery});
+            let mut sent = json!({"agent": crate::accounts::to_json(&agent), "after": after, "delivery": delivery});
             say_what_it_waits_for(daemon, &agent.id, &mut sent);
             Ok(sent)
         }
@@ -562,7 +567,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             refuse_final(&agent)?;
             tree::stop_tree(daemon, &agent.id, "stopped by the user");
             let agent = find(daemon, &agent.id)?;
-            Ok(json!({"agent": agent.to_json()}))
+            Ok(json!({"agent": crate::accounts::to_json(&agent)}))
         }
         "agent.reload_tools" => {
             let asked: AgentName = serde_json::from_value(params)?;
@@ -582,7 +587,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             // go at once, or once the turn that runs ended.
             tell(daemon, &agent.id, Order::Ring);
             let after_turn = agent.state == AgentState::Working;
-            Ok(json!({"agent": agent.to_json(), "after_turn": after_turn}))
+            Ok(json!({"agent": crate::accounts::to_json(&agent), "after_turn": after_turn}))
         }
         "agent.resume" => {
             let asked: AgentName = serde_json::from_value(params)?;
@@ -625,7 +630,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 )],
             );
             tell_resumed(daemon, &agent, ended_at, failed.as_deref());
-            Ok(json!({"agent": agent.to_json()}))
+            Ok(json!({"agent": crate::accounts::to_json(&agent)}))
         }
         "agent.rename" => {
             let asked: flottille_core::protocol::AgentRename = serde_json::from_value(params)?;
@@ -642,7 +647,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let asked: AgentName = serde_json::from_value(params)?;
             let mut agent = tree::detach(daemon, &asked.agent)?;
             agent.gate_mode = crate::judge::mode(daemon, &agent.id);
-            let mut shown = agent.to_json();
+            let mut shown = crate::accounts::to_json(&agent);
             shown["led_by"] = Value::Null;
             Ok(json!({"agent": shown}))
         }
@@ -683,7 +688,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             // Only the user's door reaches this method: no tool of an agent changes a mode.
             let (agent, told) = put_in_mode(daemon, &agent, mode)?;
             crate::across::reached(daemon, &agent.id, told).await;
-            Ok(json!({"agent": agent.to_json()}))
+            Ok(json!({"agent": crate::accounts::to_json(&agent)}))
         }
         "agent.pin" => {
             #[derive(serde::Deserialize)]
@@ -717,7 +722,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             }
             let mut agent = find(daemon, &agent.id)?;
             agent.gate_mode = crate::judge::mode(daemon, &agent.id);
-            Ok(json!({"agent": agent.to_json()}))
+            Ok(json!({"agent": crate::accounts::to_json(&agent)}))
         }
         "agent.options" => {
             #[derive(serde::Deserialize)]
@@ -889,7 +894,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let agent = find(daemon, &asked.agent)?;
             refuse_final(&agent)?;
             let after_turn = crate::compaction::ask(daemon, &agent)?;
-            Ok(json!({"agent": agent.to_json(), "after_turn": after_turn}))
+            Ok(json!({"agent": crate::accounts::to_json(&agent), "after_turn": after_turn}))
         }
         "agent.cancel" => {
             let asked: AgentName = serde_json::from_value(params)?;
@@ -908,7 +913,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let sent = task.is_some_and(|task| task.send(Order::Cancel(answer)).is_ok());
             // Answered by the task at once: it never waits on the agent to do so.
             let cancelled = sent && answered.await.unwrap_or(false);
-            Ok(json!({"agent": agent.to_json(), "cancelled": cancelled}))
+            Ok(json!({"agent": crate::accounts::to_json(&agent), "cancelled": cancelled}))
         }
         "agent.show" => {
             let asked: AgentShow = serde_json::from_value(params)?;
@@ -931,7 +936,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     break (page.events, page.more);
                 }
             };
-            let mut shown = agent.to_json();
+            let mut shown = crate::accounts::to_json(&agent);
             // The one the user chose, which it takes with its next turn.
             if let Some(next) = daemon.read(|store| store.next(&agent.id))?
                 && next.provider.is_none()
@@ -1401,7 +1406,7 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
     {
         deliveries::forget_images(&daemon.paths, &agent.id);
     }
-    Ok(json!({"agent": agent.to_json(), "after": after}))
+    Ok(json!({"agent": crate::accounts::to_json(&agent), "after": after}))
 }
 
 /// What a new agent is made of.
@@ -1432,9 +1437,9 @@ pub struct New {
     /// An extension launches it (`docs/extensions.md`, "Agents an extension launches"): its
     /// instructions and tools are the extension's, never the workspace's files.
     pub launched: Option<Launched>,
-    /// The Claude account it runs on, when its launch names one (a launch of another machine);
-    /// else its parent's or its launcher's, and a root the user starts the active one.
-    pub account: Option<String>,
+    /// The accounts its tree runs on, when its launch names them (a launch of another machine);
+    /// else its parent's or its launcher's, and a root the user starts the active ones.
+    pub account: Option<TreeAccounts>,
 }
 
 /// What an extension says of an agent it launches.
@@ -1647,8 +1652,14 @@ pub fn made(
         new.preparing,
         new.launched.as_ref().and_then(|l| l.at.as_deref()),
     )?;
+    let accounts = match new.account.clone() {
+        Some(accounts) => accounts,
+        None => tree_accounts(daemon, new.parent.as_ref().map(|(parent, _)| parent))
+            .or_else(|| tree_accounts(daemon, new.launched_by.as_ref()))
+            .map_or_else(|| crate::accounts::active_tree(&daemon.paths), Ok)?,
+    };
     // Refused now rather than failed later: the user can act on it before anything is written.
-    let (provider, chosen) = providers::choose(
+    let (provider, chosen) = providers::choose_on(
         daemon,
         project,
         providers::Asked {
@@ -1656,13 +1667,8 @@ pub fn made(
             model: new.model,
             effort: new.effort,
         },
+        &accounts,
     )?;
-    let account = match new.account.clone() {
-        Some(account) => account,
-        None => tree_account(daemon, new.parent.as_ref().map(|(parent, _)| parent))
-            .or_else(|| tree_account(daemon, new.launched_by.as_ref()))
-            .map_or_else(|| crate::accounts::active(&daemon.paths), Ok)?,
-    };
     let now = now_ms();
     let depth = new.parent.as_ref().map_or(0, |(_, depth)| depth + 1);
     let at_depth_limit = depth >= DEPTH_LIMIT;
@@ -1778,22 +1784,39 @@ pub fn made(
         detached_from: None,
         routine: None,
         titled_by: None,
-        account: Some(account),
+        account: accounts.account,
+        other_accounts: accounts.others,
     };
     Ok(agent)
 }
 
-/// The Claude account of the tree of the agent `id`, a child's parent or a session's launcher: its
-/// own, which it took from its tree, and the first account for one of before, which ran on it.
-/// None for an agent of another machine stood in for here, whose launch names the account.
-fn tree_account(daemon: &Daemon, id: Option<&String>) -> Option<String> {
+/// The accounts of the tree of the agent `id`, a child's parent or a session's launcher: its own,
+/// which it took from its tree, and the first ones for one of before, which ran on them. None for an
+/// agent of another machine stood in for here, whose launch names the accounts.
+fn tree_accounts(daemon: &Daemon, id: Option<&String>) -> Option<TreeAccounts> {
     let id = id.filter(|id| !crate::across::is_stand_in(id))?;
     let agent = daemon.read(|store| store.agent(id)).ok().flatten()?;
-    Some(
-        agent
-            .account
-            .unwrap_or_else(|| flottille_core::provider::DEFAULT_ACCOUNT.to_owned()),
-    )
+    let mut accounts = launches_on(daemon, &agent);
+    accounts
+        .account
+        .get_or_insert_with(|| flottille_core::provider::DEFAULT_ACCOUNT.to_owned());
+    Some(accounts)
+}
+
+/// The accounts what `agent` launches runs on: its tree's. A bot lasts, and its settings name the
+/// account of its own provider alone: with the others it follows the active one, at each launch.
+pub(crate) fn launches_on(daemon: &Daemon, agent: &Agent) -> TreeAccounts {
+    let own = agent.accounts();
+    if !crate::bots::is_bot(daemon, &agent.id) {
+        return own;
+    }
+    let Ok(mut accounts) = crate::accounts::active_tree(&daemon.paths) else {
+        return own;
+    };
+    if crate::accounts::has(&agent.provider) {
+        accounts.set(&agent.provider, &crate::accounts::of(agent));
+    }
+    accounts
 }
 
 /// Starts the ended `agent` again on its own session: the write of `agent.resume`. The room of
@@ -1896,7 +1919,7 @@ pub fn change_options(
     // An agent between turns takes them now; one in a turn, once it ended.
     tell(daemon, &agent.id, Order::Ring);
     let agent = find(daemon, &agent.id)?;
-    let mut answer = json!({"agent": agent.to_json(), "after": after});
+    let mut answer = json!({"agent": crate::accounts::to_json(&agent), "after": after});
     if let Some(dropped) = checked.dropped {
         answer["dropped"] = dropped.into();
     }
@@ -1979,8 +2002,10 @@ fn moving<'a>(daemon: &Daemon, agent: &Agent, next: &'a Next) -> Move<'a> {
             model: None,
             effort: None,
         };
+        let mut accounts = agent.accounts();
+        accounts.set(name, &next.account);
         chosen = projects::load_project(daemon, &agent.project)
-            .and_then(|project| providers::choose(daemon, &project, asked))
+            .and_then(|project| providers::choose_on(daemon, &project, asked, &accounts))
             .map(|(_, chosen)| chosen)
             .unwrap_or_default();
         if let (Ok(was), Some(now)) = (providers::of(agent), providers::get(name)) {
@@ -1994,7 +2019,7 @@ fn moving<'a>(daemon: &Daemon, agent: &Agent, next: &'a Next) -> Move<'a> {
     let back = said.then(|| {
         let own = Next {
             provider: None,
-            account: crate::accounts::counted(&agent.provider, agent.account.as_deref()),
+            account: crate::accounts::of(agent),
         };
         pending(agent, Some(&own))
     });
@@ -2146,7 +2171,7 @@ async fn on_place(
         .ok()
         .flatten()
         .is_some_and(|former| {
-            let own = crate::accounts::counted(&former.provider, former.account.as_deref());
+            let own = crate::accounts::of_former(&former);
             former.native_id.is_some()
                 && next.provider.as_ref().unwrap_or(&agent.provider) == &former.provider
                 && next.account == own
@@ -2408,7 +2433,8 @@ async fn agent_task(daemon: Arc<Daemon>, id: String, orders: mpsc::UnboundedRece
     }
     if let Ok(provider) = providers::of(&agent) {
         if let Some(native) = &agent.native_id {
-            (provider.forget_session)(&daemon.paths, native);
+            let account = agent.account_on(provider.name);
+            (provider.forget_session)(&daemon.paths, account, native);
         }
         (provider.forget_agent)(&daemon.paths, &agent.id);
     }
@@ -2449,7 +2475,7 @@ pub fn forget_kept_sessions(daemon: &Daemon) {
         crate::drafts::forget_session(daemon, &agent.id);
         let paths = daemon.paths.clone();
         crate::timings::spawn_blocking(move || {
-            (provider.forget_session)(&paths, &native);
+            (provider.forget_session)(&paths, agent.account_on(provider.name), &native);
             (provider.forget_agent)(&paths, &agent.id);
             deliveries::forget_images(&paths, &agent.id);
         });
@@ -2795,8 +2821,8 @@ async fn process(
     // Checked at every start, a replacement's included: the user may have disabled the provider
     // since the agent was made.
     // Its version may be asked, which can take seconds: off the daemon's thread.
-    let paths = daemon.paths.clone();
-    crate::timings::spawn_blocking(move || providers::startable(&paths, provider))
+    let (paths, account) = (daemon.paths.clone(), crate::accounts::of(agent));
+    crate::timings::spawn_blocking(move || providers::startable(&paths, provider, Some(&account)))
         .await
         .map_err(|e| e.to_string())??;
     // The spawn waits for the child to enter its folder: it is seen to answer first, an order to
@@ -2905,7 +2931,7 @@ async fn process(
         daemon: daemon.clone(),
         agent: agent.id.clone(),
         provider,
-        account: agent.account.clone(),
+        account: crate::accounts::of(agent),
         pid,
         speech: Speech::new(Secrets::new(&env, &[])),
         env,
@@ -2961,6 +2987,8 @@ async fn process(
         // Not an end: the session stays, its process goes as after an idle release, and the
         // state line says why until the next prompt starts it again.
         Ok(Exit::TurnFailed(said)) => {
+            let account = crate::accounts::of(agent);
+            let said = crate::accounts::expired(&daemon.paths, provider, &account, said);
             stop(&mut child, pid).await;
             // A prompt the session never took (a login refused when it opened) waits for the
             // user with the line: queued, the loop would start the process for it at once.
@@ -2972,7 +3000,7 @@ async fn process(
                 daemon,
                 &agent.id,
                 AgentState::Idle,
-                Some(said.to_owned()),
+                Some(said.clone()),
                 Some(("agent.released", json!({"reason": "failed"}))),
             );
             // Told not to write: nothing it sends starts the child until the user acts.
@@ -3283,7 +3311,7 @@ fn chosen_since(daemon: &Daemon, id: &str) -> String {
     let Some(agent) = agent else {
         return "it is gone".to_owned();
     };
-    let own = crate::accounts::counted(&agent.provider, agent.account.as_deref());
+    let own = crate::accounts::of(&agent);
     match next {
         None => format!(
             "you stayed on {}",
@@ -3451,7 +3479,11 @@ fn renew(
     let Ok(Some(before)) = daemon.read(|store| store.agent(id)) else {
         return Renewed::Gone;
     };
-    let replaced = providers::of(&before).ok().zip(before.native_id.clone());
+    // The session it had, with its provider and the account it ran on.
+    let replaced = providers::of(&before)
+        .ok()
+        .zip(before.native_id.clone())
+        .map(|(provider, native)| (provider, crate::accounts::of(&before), native));
     let former = daemon.read(|store| store.former(id)).ok().flatten();
     // A bot's compaction loses nothing that waits: its new session waits on its questions. Nor does
     // a change of account, which nothing of the agent's asked.
@@ -3559,11 +3591,12 @@ fn renew(
     let kept = kept.and_then(|former| former.native_id);
     let old = former.and_then(|former| {
         let provider = providers::get(&former.provider)?;
-        Some((provider, former.native_id?))
+        let account = crate::accounts::of_former(&former);
+        Some((provider, account, former.native_id?))
     });
-    for (provider, native) in replaced.into_iter().chain(old) {
+    for (provider, account, native) in replaced.into_iter().chain(old) {
         if Some(&native) != kept.as_ref() && Some(&native) != agent.native_id.as_ref() {
-            (provider.forget_session)(&daemon.paths, &native);
+            (provider.forget_session)(&daemon.paths, Some(&account), &native);
         }
     }
     deliveries::ring(daemon, id);
@@ -3589,7 +3622,7 @@ fn forget_former(daemon: &Daemon, id: &str) {
         return;
     };
     if let Some(native) = &former.native_id {
-        (provider.forget_session)(&daemon.paths, native);
+        (provider.forget_session)(&daemon.paths, former.account_there(), native);
     }
     let now = daemon.read(|store| store.agent(id)).ok().flatten();
     if now.is_some_and(|agent| agent.provider != former.provider) {
@@ -3613,7 +3646,7 @@ fn rest_unopened(daemon: &Arc<Daemon>, id: &str, why: &str) {
     if agent.state.is_final() {
         return;
     }
-    let own = crate::accounts::counted(&agent.provider, agent.account.as_deref());
+    let own = crate::accounts::of(&agent);
     let on = crate::quota::account_said(&agent.provider, &own);
     let why = secrets::mask(why, &std::env::vars_os().collect());
     let said = format!("{NOT_STARTED}{on}: {why}");
@@ -3689,7 +3722,7 @@ struct Recorder {
     agent: String,
     provider: &'static Provider,
     /// The account its process runs on.
-    account: Option<String>,
+    account: String,
     pid: u32,
     /// Secrets of the daemon's environment are masked out of what the agent says and does.
     env: BTreeMap<OsString, OsString>,
@@ -3836,6 +3869,15 @@ impl Drop for Recorder {
 }
 
 impl Recorder {
+    /// What its session offers is kept for the provider's active account alone: each account has its
+    /// own.
+    fn learn(&self, options: &Value, fresh: bool, own_effort: bool) {
+        let active = crate::accounts::active(&self.daemon.paths, self.provider.name);
+        if self.account.is_empty() || active.is_ok_and(|active| active == self.account) {
+            providers::learn(&self.daemon, self.provider, options, fresh, own_effort);
+        }
+    }
+
     fn record(&self, name: &str, mut data: Value, activity: bool) {
         data["agent"] = self.agent.as_str().into();
         self.daemon.say(&self.agent, name, data, activity);
@@ -3924,10 +3966,7 @@ impl Recorder {
                 purpose: Some(purpose.as_str().to_owned()),
                 review: review.clone(),
                 filled: Some(filled),
-                account: Some(crate::accounts::counted(
-                    &agent.provider,
-                    agent.account.as_deref(),
-                )),
+                account: Some(crate::accounts::of(&agent)),
             })
             .collect();
         if let Err(error) = self
@@ -4004,7 +4043,7 @@ impl acp::Events for Recorder {
         }
         // Of the provider's account, not of the conversation.
         if name == acp::PROVIDER_LIMITS {
-            let account = self.account.as_deref();
+            let account = Some(self.account.as_str());
             providers::limited(&self.daemon, self.provider, account, &data["limits"]);
             return;
         }
@@ -4097,7 +4136,7 @@ impl acp::Events for Recorder {
         refused: Vec<String>,
     ) {
         // The efforts the model has now are the provider's to learn again.
-        providers::learn(&self.daemon, self.provider, options, false, false);
+        self.learn(options, false, false);
         let offered = options
             .as_array()
             .into_iter()
@@ -4227,7 +4266,7 @@ impl acp::Events for Recorder {
     }
 
     fn offered(&self, options: &Value, fresh: bool, own_effort: bool) {
-        providers::learn(&self.daemon, self.provider, options, fresh, own_effort);
+        self.learn(options, fresh, own_effort);
     }
 
     fn opened(

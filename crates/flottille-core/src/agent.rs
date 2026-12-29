@@ -1,6 +1,7 @@
 //! An agent: one agent session run over ACP, in a place, with what it was started with frozen
 //! (`docs/agents.md`). What the store keeps and the protocol shows.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -96,11 +97,15 @@ pub struct Agent {
     /// is cleared; `None` for a session never detached.
     #[serde(default)]
     pub detached_from: Option<String>,
-    /// The Claude account its tree runs on, by its name (`docs/agents.md`, "Accounts"): a root's
-    /// is the account active when it started, a child's and a session an agent started their
-    /// launcher's. `None` for an agent of before, which runs on the first account.
+    /// The account its tree runs on with [`FIRST_WITH_ACCOUNTS`], by its name (`docs/agents.md`,
+    /// "Accounts"): a root's is the account active when it started, a child's and a session an agent
+    /// started their launcher's. `None` for an agent of before, which runs on the first account.
+    /// Read by [`Agent::account_on`], which knows the other providers' too.
     #[serde(default)]
     pub account: Option<String>,
+    /// The same with each other provider, by the provider's name, when it is not the first account.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other_accounts: BTreeMap<String, String>,
     /// The routine whose run started this session, by its id, while the session is the
     /// routine's: it lives in its project's Routines tab, no row of the user's sessions. `None`
     /// for any other session, and for a run the user wrote to, which is theirs from then on
@@ -111,6 +116,40 @@ pub struct Agent {
     pub instructions: String,
     /// The exact names of its tools, frozen at creation (the prompt cache depends on it).
     pub tools: Vec<String>,
+}
+
+/// The provider whose account the store keeps in the agent's own row, `account`, as every Flottille
+/// since the first accounts reads it, on an agent of any provider: its children on that one take it.
+/// The other providers' are kept beside it.
+pub const FIRST_WITH_ACCOUNTS: &str = "claude";
+
+/// The accounts a tree runs on, one for each provider, by their names: what an agent takes from its
+/// launcher's, whichever provider it runs on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TreeAccounts {
+    pub account: Option<String>,
+    pub others: BTreeMap<String, String>,
+}
+
+impl TreeAccounts {
+    /// The one with `provider`: `None` when nothing says it, which is the first account.
+    pub fn on(&self, provider: &str) -> Option<&str> {
+        if provider == FIRST_WITH_ACCOUNTS {
+            return self.account.as_deref();
+        }
+        self.others.get(provider).map(String::as_str)
+    }
+
+    /// `account` is the one with `provider` from now on.
+    pub fn set(&mut self, provider: &str, account: &str) {
+        if provider == FIRST_WITH_ACCOUNTS {
+            self.account = Some(account.to_owned());
+        } else if account.is_empty() || account == crate::provider::DEFAULT_ACCOUNT {
+            self.others.remove(provider);
+        } else {
+            self.others.insert(provider.to_owned(), account.to_owned());
+        }
+    }
 }
 
 /// A session's mode (`docs/design.md` §7): in Ask a call to judge comes to the user; in Auto the
@@ -197,8 +236,8 @@ pub struct TurnUsage {
     /// What filled its agent's context at its end; `None` for a turn of the judge or the
     /// compactor, which have none of their own, and for a row recorded before.
     pub filled: Option<crate::usage::Filled>,
-    /// The Claude account it ran on, by its name; empty for another provider's turn; `None` for a
-    /// row recorded before the account was.
+    /// The account it ran on, by its name; empty for a provider that has none; `None` for a row
+    /// recorded before the account was.
     pub account: Option<String>,
 }
 
@@ -262,6 +301,23 @@ impl Agent {
         self.parent
             .as_deref()
             .filter(|parent| !parent.contains('@'))
+    }
+
+    /// The accounts of its tree.
+    pub fn accounts(&self) -> TreeAccounts {
+        TreeAccounts {
+            account: self.account.clone(),
+            others: self.other_accounts.clone(),
+        }
+    }
+
+    /// The account of its tree with `provider`, its own or another: `None` when nothing says it,
+    /// which is the first account.
+    pub fn account_on(&self, provider: &str) -> Option<&str> {
+        if provider == FIRST_WITH_ACCOUNTS {
+            return self.account.as_deref();
+        }
+        self.other_accounts.get(provider).map(String::as_str)
     }
 
     pub fn to_json(&self) -> serde_json::Value {

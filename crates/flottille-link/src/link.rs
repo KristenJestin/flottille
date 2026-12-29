@@ -424,6 +424,10 @@ pub struct LaunchAsk {
     /// whose launch runs on the receiver's active account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The same of each other provider, by the provider's name, when it is not the first account: a
+    /// machine of before, which has a single one of them, reads every launch that names none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub accounts: std::collections::BTreeMap<String, String>,
     /// The caller is a bot (`docs/bots.md`, "The sessions it launches"): the session it leads
     /// wakes it as one of its machine's does. Left out for any other caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1556,8 +1560,8 @@ fn answer(answered: Result<Value, String>) -> Vec<u8> {
 }
 
 /// Whether a test makes this machine one of before for the machine messages it names: in a test
-/// build only, the kinds `FLOTTILLE_TEST_UNKNOWN_MESSAGES` lists (`faces,routines`) are refused as
-/// a machine that does not know them refuses them.
+/// build only, the kinds `FLOTTILLE_TEST_UNKNOWN_MESSAGES` lists (`faces,routines`), and those with a
+/// field it lists (`launch.accounts`), are refused as a machine that does not know them refuses them.
 fn refused_as_before(frame: &serde_json::Map<String, Value>) -> bool {
     if !cfg!(debug_assertions) {
         return false;
@@ -1568,8 +1572,15 @@ fn refused_as_before(frame: &serde_json::Map<String, Value>) -> bool {
     let kinds = kinds.to_string_lossy().into_owned();
     frame["machine"]
         .as_object()
-        .and_then(|message| message.keys().next())
-        .is_some_and(|kind| kinds.split(',').any(|refused| refused == kind))
+        .and_then(|message| message.iter().next())
+        .is_some_and(|(kind, said)| {
+            kinds
+                .split(',')
+                .any(|refused| match refused.split_once('.') {
+                    Some((of, field)) => of == kind && said.get(field).is_some(),
+                    None => refused == kind,
+                })
+        })
 }
 
 #[cfg(test)]

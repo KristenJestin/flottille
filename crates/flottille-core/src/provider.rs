@@ -53,9 +53,17 @@ pub const SMALLEST: [(&str, &str); 1] = [("claude", "haiku")];
 /// (`docs/agents.md`, "Accounts").
 pub const DEFAULT_ACCOUNT: &str = "Default";
 
-/// The providers that have accounts the user adds: a folder each, where the program keeps its
-/// sign-in.
-pub const WITH_ACCOUNTS: [&str; 1] = ["claude"];
+/// The accounts of one provider (`docs/agents.md`, "Accounts"), as its table holds them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Accounts {
+    /// Those the user added (`[[<provider>.accounts]]`), after its first one.
+    pub added: Vec<Account>,
+    /// The one new sessions start on (`account`); none is the first one.
+    pub active: Option<String>,
+    /// The folders of those the user removed (`removed_folders`): their sign-in may still be there,
+    /// so the gate keeps guarding each while it is on the disk.
+    pub removed_folders: Vec<std::path::PathBuf>,
+}
 
 /// An account the user added: its name, and the folder its program keeps its sign-in in.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -119,13 +127,8 @@ pub struct Settings {
     /// How the user wants sessions titled (`new_session_title_rule`), in their words; none keeps
     /// Flottille's guidance alone. A project's `title_rule` replaces it.
     pub new_session_title_rule: Option<String>,
-    /// Claude's accounts the user added (`[[claude.accounts]]`), after its first one.
-    pub accounts: Vec<Account>,
-    /// The account new sessions start on (`account` under `[claude]`); none is the first one.
-    pub account: Option<String>,
-    /// The folders of accounts the user removed (`removed_folders` under `[claude]`): their sign-in
-    /// may still be there, so the gate keeps guarding each while it is on the disk.
-    pub removed_folders: Vec<std::path::PathBuf>,
+    /// The accounts of each provider whose table names some, by the provider's name.
+    pub accounts: BTreeMap<&'static str, Accounts>,
 }
 
 /// The provider, model and effort a new session starts on, as `[new_session]` holds them. The
@@ -244,9 +247,7 @@ impl Default for Settings {
             new_session: None,
             new_session_mode: GateMode::default(),
             new_session_title_rule: None,
-            accounts: Vec::new(),
-            account: None,
-            removed_folders: Vec::new(),
+            accounts: BTreeMap::new(),
         }
     }
 }
@@ -256,9 +257,19 @@ impl Settings {
         self.enabled.get(name).copied().unwrap_or(false)
     }
 
-    /// The name of the account new sessions start on.
-    pub fn active_account(&self) -> &str {
-        self.account.as_deref().unwrap_or(DEFAULT_ACCOUNT)
+    /// The accounts of `provider` the user added.
+    pub fn added_accounts(&self, provider: &str) -> &[Account] {
+        self.accounts
+            .get(provider)
+            .map_or(&[], |accounts| &accounts.added)
+    }
+
+    /// The name of the account new sessions of `provider` start on.
+    pub fn active_account(&self, provider: &str) -> &str {
+        self.accounts
+            .get(provider)
+            .and_then(|accounts| accounts.active.as_deref())
+            .unwrap_or(DEFAULT_ACCOUNT)
     }
 
     /// Whether the user allows the provider's agents on a version other than the qualified one.
@@ -385,9 +396,6 @@ impl Settings {
                 || entry.accounts.is_some()
                 || entry.removed_folders.is_some()
             {
-                if !WITH_ACCOUNTS.contains(known) {
-                    return Err(refuse(format!("{name}: only Claude has accounts")));
-                }
                 let mut accounts: Vec<Account> = Vec::new();
                 for account in entry.accounts.unwrap_or_default() {
                     if let Some(why) = refuse_account(&accounts, &account.name, &account.folder) {
@@ -403,9 +411,12 @@ impl Settings {
                         "{name}.account: there is no account named {active}"
                     )));
                 }
-                settings.accounts = accounts;
-                settings.removed_folders = entry.removed_folders.unwrap_or_default();
-                settings.account = entry.account.filter(|active| active != DEFAULT_ACCOUNT);
+                let of_provider = Accounts {
+                    added: accounts,
+                    active: entry.account.filter(|active| active != DEFAULT_ACCOUNT),
+                    removed_folders: entry.removed_folders.unwrap_or_default(),
+                };
+                settings.accounts.insert(known, of_provider);
             }
             for (key, given, kept) in [
                 (
@@ -450,7 +461,7 @@ impl Settings {
     }
 }
 
-/// The folders of Claude's accounts that `text` names, added and removed, read without checking
+/// The folders of the accounts that `text` names, every provider's, added and removed, read without checking
 /// anything else of it: what the gate keeps guarding when the file cannot be read as settings.
 /// When it is not TOML at all, every full path it quotes is taken for one: the file holds no
 /// other.
@@ -464,22 +475,20 @@ pub fn account_folders_of(text: &str) -> Vec<std::path::PathBuf> {
             .map(std::path::PathBuf::from)
             .collect();
     };
-    let Some(claude) = table.get("claude").and_then(toml::Value::as_table) else {
-        return Vec::new();
-    };
-    let added = claude
-        .get("accounts")
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|account| account.get("folder")?.as_str());
-    let removed = claude
-        .get("removed_folders")
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(toml::Value::as_str);
-    added.chain(removed).map(std::path::PathBuf::from).collect()
+    let mut folders = Vec::new();
+    for provider in table.values() {
+        let list = |key: &str| {
+            provider
+                .get(key)
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+        };
+        let added = list("accounts").filter_map(|account| account.get("folder")?.as_str());
+        let removed = list("removed_folders").filter_map(toml::Value::as_str);
+        folders.extend(added.chain(removed).map(std::path::PathBuf::from));
+    }
+    folders
 }
 
 /// `$XDG_CONFIG_HOME/flottille/providers.toml`.
@@ -893,6 +902,31 @@ mod tests {
             other.contains("opencode.accept_tools: only Codex"),
             "{other}"
         );
+    }
+
+    #[test]
+    fn two_programs_may_each_have_an_account_of_the_same_name() {
+        // A full path is said another way on Windows.
+        let [a, b, c] = match cfg!(windows) {
+            true => ["C:/a", "C:/b", "C:/c"],
+            false => ["/a", "/b", "/c"],
+        };
+        let text = format!(
+            "[claude]\naccount = \"Work\"\n[[claude.accounts]]\nname = \"Work\"\n\
+             folder = \"{a}\"\n[codex]\nremoved_folders = [\"{c}\"]\n[[codex.accounts]]\n\
+             name = \"Work\"\nfolder = \"{b}\"\n"
+        );
+        let settings = Settings::parse(&text).unwrap();
+        assert_eq!(settings.active_account("claude"), "Work");
+        assert_eq!(settings.active_account("codex"), DEFAULT_ACCOUNT);
+        assert_eq!(settings.added_accounts("claude")[0].folder.as_os_str(), a);
+        assert_eq!(settings.added_accounts("codex")[0].folder.as_os_str(), b);
+        assert!(settings.added_accounts("opencode").is_empty());
+        let mut folders = account_folders_of(&text);
+        folders.sort();
+        assert_eq!(folders, [a, b, c].map(std::path::PathBuf::from));
+        // Of a file that is no settings, each program's all the same.
+        assert_eq!(account_folders_of(&format!("{text}[gemini]\n")).len(), 3);
     }
 
     #[test]

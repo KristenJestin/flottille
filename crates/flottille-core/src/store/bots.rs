@@ -257,8 +257,9 @@ impl Store {
     /// sessions holds them.
     pub fn bot_records(&self) -> Result<Vec<crate::agent::Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {} FROM agents WHERE id IN (SELECT id FROM bots) ORDER BY created_at, id",
-            super::AGENT_COLUMNS
+            "SELECT {}, {} FROM agents WHERE id IN (SELECT id FROM bots) ORDER BY created_at, id",
+            super::AGENT_COLUMNS,
+            super::OTHER_ACCOUNTS
         ))?;
         let rows = statement.query_map([], super::agent_row)?;
         rows.map(|row| row?).collect()
@@ -656,6 +657,7 @@ mod tests {
             led: false,
             detached_from: None,
             account: None,
+            other_accounts: Default::default(),
             routine: None,
             pinned: false,
             instructions: String::new(),

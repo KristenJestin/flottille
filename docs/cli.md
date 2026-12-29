@@ -248,7 +248,7 @@ The window's **Settings › General › Check Flottille** shows the same checks 
 Each provider, whether its agents can run, the Auto judge (`docs/design.md` §7.1), said
 picked by Flottille until you saw its notice in the window, and what a new session starts on. `--json` prints `provider.list`'s
 answer, the judge's `"picked": true` while it is so. Under a provider whose account has usage limits
-and says them (Codex, Claude for its active account), what is used of each and when it resets, once a session said them.
+and says them (Codex and Claude, for their active account), what is used of each and when it resets, once a session said them.
 
 ```
 $ flottille provider list
@@ -2140,7 +2140,7 @@ merged, and what a review cost: how many, one on average, its agents and efforts
 a merged task. `--since` reads from a number of days back (`7d`) or from a day (`2026-11-01`), the
 last 30 days without; `--project` keeps one project; `--by` splits the tokens by `day` (the
 default), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
-`session`, `review`, `judge`, `compaction`, `routine`, `memory`, `bot`), `account` (the Claude account the
+`session`, `review`, `judge`, `compaction`, `routine`, `memory`, `bot`), `account` (the account the
 turn ran on, `docs/agents.md`, "Accounts") or `session` (the 20 costliest,
 the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
 by the second. A part whose prompts were all too short for the model to cache says so instead of

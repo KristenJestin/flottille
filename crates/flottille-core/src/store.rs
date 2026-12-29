@@ -1,7 +1,7 @@
 //! The store: one SQLite file, its schema brought up to date by numbered migrations.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,7 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used, WAITS_FOR_ITS_LEAD};
+use crate::agent::{
+    Agent, AgentState, Choices, FIRST_WITH_ACCOUNTS, GateMode, TreeAccounts, TurnUsage, Used,
+    WAITS_FOR_ITS_LEAD,
+};
 use crate::approval::{
     Decision, Delivery, Exception, Forward, Judgement, Kind, Leave, Request, RequestState, Scope,
     Seen,
@@ -2266,6 +2269,23 @@ const REMOTE_CHILDREN_DEPTH: &str = "
     WHERE placed.id = agents.id AND placed.level > agents.depth;
 ";
 
+/// The accounts of an agent's tree with the providers other than the one the column `account` is of
+/// (`agent::FIRST_WITH_ACCOUNTS`), when they are not the first ones (`docs/agents.md`, "Accounts").
+/// Made at every open, never as a numbered migration, so that a former build still opens the store:
+/// it runs every other provider on its first account, and reads none of this.
+const AGENT_ACCOUNTS: &str = "
+    CREATE TABLE IF NOT EXISTS agent_accounts (
+        agent    TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+        provider TEXT NOT NULL,
+        account  TEXT NOT NULL,
+        PRIMARY KEY (agent, provider)
+    ) STRICT;
+";
+
+/// The column after `AGENT_COLUMNS` in a row read by `agent_row`: those accounts, in JSON.
+const OTHER_ACCOUNTS: &str = "(SELECT json_group_object(provider, account) FROM agent_accounts \
+     WHERE agent_accounts.agent = agents.id)";
+
 const REQUEST_COLUMNS: &str = "number, agent, call_key, tool, arguments, shown, reasons, sensitive, \
     identity, held_by, forwards, state, decision, created_at, decided_at, kind, says, judgement, place, digest, \
      does";
@@ -2366,6 +2386,8 @@ pub struct Next {
 pub struct Former {
     pub provider: String,
     pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other_accounts: BTreeMap<String, String>,
     /// `None` when it had none that knew the conversation: it starts there anew.
     pub native_id: Option<String>,
     agent_version: Option<String>,
@@ -2376,6 +2398,16 @@ pub struct Former {
     /// [`Move::back`], once it has it again.
     #[serde(default)]
     back: Option<Value>,
+}
+
+impl Former {
+    /// The account it ran on there: `None` when nothing says it, which is the first one.
+    pub fn account_there(&self) -> Option<&str> {
+        match self.provider == FIRST_WITH_ACCOUNTS {
+            true => self.account.as_deref(),
+            false => self.other_accounts.get(&self.provider).map(String::as_str),
+        }
+    }
 }
 
 /// An agent runs somewhere else from now on ([`Renewal::to`], [`Store::take_next`]).
@@ -3134,6 +3166,7 @@ impl Store {
                 agent.pinned,
             ],
         )?;
+        set_other_accounts_in(&transaction, &agent.id, &agent.other_accounts)?;
         // A child of a session that may write nothing may write nothing either, whatever becomes
         // of its parent (a detach): the flag is its own.
         transaction.execute(
@@ -3153,9 +3186,9 @@ impl Store {
     }
 
     pub fn agent(&self, id: &str) -> Result<Option<Agent>> {
-        let mut statement = self
-            .connection
-            .prepare_cached(&format!("SELECT {AGENT_COLUMNS} FROM agents WHERE id = ?1"))?;
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE id = ?1"
+        ))?;
         let agent = statement
             .query_row(params![id], agent_row)
             .optional()?
@@ -3167,7 +3200,7 @@ impl Store {
     /// ([`Store::keep_stand_in`]) is none of this machine's: only its id finds it.
     pub fn agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
              ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
@@ -3184,7 +3217,7 @@ impl Store {
     ) -> Result<Vec<Agent>> {
         let (at, id) = after.unwrap_or((0, ""));
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
              AND (?1 IS NULL OR project = ?1) AND (created_at, id) > (?2, ?3) \
              ORDER BY created_at, id LIMIT ?4"
         ))?;
@@ -3197,7 +3230,7 @@ impl Store {
     /// The agents that have not ended, the stand-ins of other machines' agents among them.
     pub fn live_agents_and_stand_ins(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE state NOT IN ('ended', 'failed') \
              AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
@@ -3218,7 +3251,7 @@ impl Store {
 
     pub fn live_agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE state NOT IN ('ended', 'failed') \
              AND id NOT LIKE '%@%' AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
@@ -3228,7 +3261,7 @@ impl Store {
     /// The agents of `ids` that are this machine's, the oldest first, in one query.
     pub fn agents_of(&self, ids: &[String]) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT value FROM json_each(?1)) \
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE id IN (SELECT value FROM json_each(?1)) \
              AND id NOT LIKE '%@%' AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map(params![serde_json::to_string(ids)?], agent_row)?;
@@ -3264,7 +3297,7 @@ impl Store {
     /// out. One query, however many ended.
     pub fn ended_roots(&self, project: Option<&str>, limit: usize) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE state IN ('ended', 'failed') \
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE state IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
              AND (?1 IS NULL OR project = ?1) AND {NOT_A_BOT} \
              AND ((reopens = 1 AND native_id IS NOT NULL) OR id IN ( \
@@ -3301,7 +3334,7 @@ impl Store {
     /// The roots of this machine (or of `project`) not in a final state, the oldest first.
     pub fn live_roots(&self, project: Option<&str>) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE state NOT IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
              AND (?1 IS NULL OR project = ?1) AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
@@ -3315,7 +3348,7 @@ impl Store {
     /// `reopens`, no other child is.
     pub fn kept_sessions(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE state IN ('ended', 'failed') \
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE state IN ('ended', 'failed') \
              AND parent IS NULL AND reopens = 1 AND native_id IS NOT NULL AND {NOT_A_BOT} \
              ORDER BY created_at, id"
         ))?;
@@ -5750,6 +5783,21 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// `provider` has accounts, the first of them named `first`: what a build from before it had any
+    /// kept of it with no account's name was the first one's.
+    pub fn name_first_account(&self, provider: &str, first: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE OR REPLACE quota_limits SET account = ?2 WHERE provider = ?1 AND account = ''",
+            params![provider, first],
+        )?;
+        self.connection.execute(
+            "UPDATE agents SET next_account = ?2 WHERE next_account = '' \
+             AND coalesce(next_provider, provider) = ?1",
+            params![provider, first],
+        )?;
+        Ok(())
+    }
+
     /// The usage limits reached, those over a moment ago included.
     pub fn quota_limits(&self) -> Result<Vec<QuotaLimit>> {
         quota_limits_in(&self.connection)
@@ -7985,7 +8033,7 @@ impl Store {
     /// The agents a parent launched, the oldest first.
     pub fn children(&self, parent: &str) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE parent = ?1 ORDER BY created_at, id"
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE parent = ?1 ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map(params![parent], agent_row)?;
         rows.map(|row| row?).collect()
@@ -8185,15 +8233,15 @@ impl Store {
     /// Asks that the agent run on `next` once its turn ended, or nowhere else any more when it is
     /// there: whether it is to change. `next.provider` names another provider than its own.
     pub fn ask_next(&mut self, id: &str, next: &Next) -> Result<bool> {
+        let Some((provider, accounts)) = accounts_in(&self.connection, id)? else {
+            return Ok(false);
+        };
+        let first = crate::provider::DEFAULT_ACCOUNT;
+        let there = next.provider.is_none()
+            && (next.account.is_empty() || accounts.on(&provider).unwrap_or(first) == next.account);
         self.connection.execute(
-            "UPDATE agents SET next_provider = ?4, next_account = CASE WHEN ?4 IS NULL \
-             AND (?2 = '' OR coalesce(account, ?3) = ?2) THEN NULL ELSE ?2 END WHERE id = ?1",
-            params![
-                id,
-                next.account,
-                crate::provider::DEFAULT_ACCOUNT,
-                next.provider
-            ],
+            "UPDATE agents SET next_provider = ?2, next_account = ?3 WHERE id = ?1",
+            params![id, next.provider, (!there).then_some(&next.account)],
         )?;
         Ok(self.next(id)?.is_some())
     }
@@ -9284,7 +9332,7 @@ fn agents_below_sql(seeds: &str) -> String {
          SELECT a.id FROM agents a JOIN tree t ON a.parent = t.id \
          OR (a.led = 1 AND a.launched_by = t.id AND a.id NOT LIKE '%@%' \
          AND (a.parent IS NULL OR a.parent LIKE '%@%'))) \
-         SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT id FROM tree) \
+         SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE id IN (SELECT id FROM tree) \
          ORDER BY created_at, id"
     )
 }
@@ -9596,6 +9644,10 @@ fn agent_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Agent>> {
         account: text(40)?,
         routine: text(41)?,
         pinned: row.get(42)?,
+        other_accounts: match serde_json::from_str(&row.get::<_, String>(43)?) {
+            Ok(accounts) => accounts,
+            Err(error) => return Ok(Err(error.into())),
+        },
     }))
 }
 
@@ -9765,7 +9817,9 @@ fn former_in(connection: &Connection, id: &str) -> Result<Option<Former>> {
 /// that does, where it runs alone, unless something is `kept` already, which stands.
 fn had_in(connection: &Connection, id: &str, kept: bool) -> Result<Option<Former>> {
     let agent = connection
-        .prepare_cached(&format!("SELECT {AGENT_COLUMNS} FROM agents WHERE id = ?1"))?
+        .prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE id = ?1"
+        ))?
         .query_row(params![id], agent_row)
         .optional()?
         .transpose()?;
@@ -9780,6 +9834,7 @@ fn had_in(connection: &Connection, id: &str, kept: bool) -> Result<Option<Former
     Ok(Some(Former {
         provider: agent.provider,
         account: agent.account,
+        other_accounts: agent.other_accounts,
         native_id,
         agent_version: agent.agent_version,
         images: agent.images,
@@ -9841,7 +9896,43 @@ fn return_to_in(connection: &Connection, id: &str, former: &Former) -> Result<()
             serde_json::to_string(&former.tools)?
         ],
     )?;
+    set_other_accounts_in(connection, id, &former.other_accounts)
+}
+
+/// The accounts of the agent's tree with the other providers are `accounts`.
+fn set_other_accounts_in(
+    connection: &Connection,
+    id: &str,
+    accounts: &BTreeMap<String, String>,
+) -> Result<()> {
+    connection
+        .prepare_cached("DELETE FROM agent_accounts WHERE agent = ?1")?
+        .execute(params![id])?;
+    for (provider, account) in accounts {
+        connection
+            .prepare_cached(
+                "INSERT INTO agent_accounts (agent, provider, account) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![id, provider, account])?;
+    }
     Ok(())
+}
+
+/// The provider of the agent and the accounts of its tree.
+fn accounts_in(connection: &Connection, id: &str) -> Result<Option<(String, TreeAccounts)>> {
+    let read = connection
+        .prepare_cached(&format!(
+            "SELECT provider, account, {OTHER_ACCOUNTS} FROM agents WHERE id = ?1"
+        ))?
+        .query_row(params![id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+        })
+        .optional()?;
+    let Some((provider, account, others)) = read else {
+        return Ok(None);
+    };
+    let others = serde_json::from_str(&others)?;
+    Ok(Some((provider, TreeAccounts { account, others })))
 }
 
 /// Its `agent.account_changed` as it is back on `former`, for an agent whose conversation says it.
@@ -9877,13 +9968,23 @@ fn next_in(connection: &Connection, id: &str) -> Result<Option<Next>> {
 
 /// The agent runs on `to` from now on: it no longer waits for the limit of the account it had. With
 /// another provider nothing of the old one's session is left in it: its model, its version, the
-/// pictures it takes are the new one's to say. A provider that has one account leaves the agent the
-/// name of its Claude account, which those it starts take. The events of it.
+/// pictures it takes are the new one's to say. The accounts of its tree with the other providers stay
+/// as they are, which those it starts take. The events of it.
 fn take_next_in(connection: &Connection, id: &str, to: &Move) -> Result<Vec<Event>> {
+    if !to.next.account.is_empty()
+        && let Some((provider, mut accounts)) = accounts_in(connection, id)?
+    {
+        let provider = to.next.provider.as_deref().unwrap_or(&provider);
+        accounts.set(provider, &to.next.account);
+        connection.execute(
+            "UPDATE agents SET account = ?2 WHERE id = ?1",
+            params![id, accounts.account],
+        )?;
+        set_other_accounts_in(connection, id, &accounts.others)?;
+    }
     connection.execute(
-        "UPDATE agents SET account = CASE WHEN ?2 = '' THEN account ELSE ?2 END, \
-         next_account = NULL, next_provider = NULL WHERE id = ?1",
-        params![id, to.next.account],
+        "UPDATE agents SET next_account = NULL, next_provider = NULL WHERE id = ?1",
+        params![id],
     )?;
     if let Some(provider) = &to.next.provider {
         connection.execute(
@@ -10021,6 +10122,7 @@ fn migrate_with(
         transaction.execute_batch(migration)?;
     }
     transaction.execute_batch(EXTENSION_MIGRATIONS)?;
+    transaction.execute_batch(AGENT_ACCOUNTS)?;
     transaction.execute_batch(REMOTE_CHILDREN_DEPTH)?;
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS named_migrations (name TEXT PRIMARY KEY) STRICT;",
@@ -11564,6 +11666,7 @@ mod tests {
             routine: None,
             titled_by: None,
             account: None,
+            other_accounts: Default::default(),
         }
     }
 
@@ -13395,7 +13498,55 @@ mod tests {
         assert_eq!(moved.account.as_deref(), Some("work"), "its children's");
         assert_eq!(events.last().unwrap().name, "agent.account_changed");
         // Back to where it is, which has no account to name.
-        assert!(store.ask_next(&agent.id, &work).is_ok_and(|asked| !asked));
+        assert!(store.ask_next(&agent.id, &on("")).is_ok_and(|asked| !asked));
+
+        // An account of that provider's is no other's: the names may be the same.
+        let there = on("work");
+        assert!(store.ask_next(&agent.id, &there).unwrap());
+        let (moved, _) = store
+            .renew_agent(&Renewal {
+                to: Some(&to(&there)),
+                ..renewal(&agent.id, "its account was changed")
+            })
+            .unwrap();
+        assert_eq!(moved.account_on("codex"), Some("work"));
+        assert_eq!(moved.account_on("claude"), Some("work"));
+        assert!(store.ask_next(&agent.id, &on("Default")).unwrap());
+        let first = on("Default");
+        store.take_next(&agent.id, &to(&first)).unwrap();
+        let now = store.agent(&agent.id).unwrap().unwrap();
+        assert_eq!(now.account_on("codex"), None, "the first one");
+        assert_eq!(now.account_on("claude"), Some("work"));
+    }
+
+    /// What a build from before Codex had accounts kept of it is the first one's.
+    #[test]
+    fn a_limit_kept_with_no_account_is_the_first_one_s() {
+        let mut store = Store::open_in_memory().unwrap();
+        let limit = QuotaLimit {
+            provider: "codex".into(),
+            account: String::new(),
+            model: String::new(),
+            reset_at: Some(5),
+            since: 1,
+            seq: 1,
+            windows: json!([]),
+            tries: 0,
+            try_at: None,
+            over_at: None,
+            passed_at: None,
+        };
+        let kept = limit.clone();
+        store
+            .change_quota_limit(("codex", "", ""), json!({}), "", |_| Some(kept))
+            .unwrap();
+        for _ in 0..2 {
+            store.name_first_account("codex", "Default").unwrap();
+            let limits = store.quota_limits().unwrap();
+            assert_eq!(limits.len(), 1);
+            assert_eq!(limits[0].account, "Default");
+            assert_eq!(limits[0].reset_at, Some(5));
+        }
     }
 
     #[test]

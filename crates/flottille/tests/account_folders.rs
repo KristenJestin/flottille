@@ -135,6 +135,50 @@ fn an_account_s_folder_is_a_login_s_place_in_every_mode() {
     }
 }
 
+/// #2652: a Codex account's, as Claude's: from the moment it is added, and once removed too. So is
+/// the folder the daemon's own `$CODEX_HOME` names.
+#[test]
+fn a_codex_account_s_folder_is_a_login_s_place_in_every_mode() {
+    for mode in ["auto", "full"] {
+        let user = User::with_fake_agent().with_allowing_judge();
+        let folder = |name: &str| {
+            let folder = user.path(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("auth.json"), SECRET).unwrap();
+            folder
+        };
+        let (own, account) = (folder("codex-main"), folder("codex-work"));
+        let own_text = own.to_str().unwrap().to_owned();
+        let user = user.with_env("CODEX_HOME", &own_text);
+        let (mcp, _) = session(&user, mode);
+        let guarded = |folder: &Path| {
+            let login = folder.join("auth.json");
+            for (tool, args) in [
+                ("fs_read", json!({"path": login})),
+                ("run", json!({"line": format!("cat {}", login.display())})),
+                (
+                    "fs_write",
+                    json!({"path": folder.join("config.toml"), "content": "a = 1\n"}),
+                ),
+            ] {
+                let said = refused(mcp.call(tool, args.clone()));
+                assert!(said.contains("login"), "{mode} {args}: {said}");
+            }
+        };
+        guarded(&own);
+
+        let named = json!({"provider": "codex", "name": "Work", "folder": account});
+        user.call("provider.add_account", named).unwrap();
+        guarded(&account);
+        user.call(
+            "provider.remove_account",
+            json!({"provider": "codex", "name": "Work"}),
+        )
+        .unwrap();
+        guarded(&account);
+    }
+}
+
 /// `refused` for a read of the sign-in in `folder`.
 fn read_refused(mcp: &Mcp, folder: &Path) {
     let login = folder.join(".credentials.json");

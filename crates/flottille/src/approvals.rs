@@ -1575,6 +1575,7 @@ pub(crate) mod tests {
             routine: None,
             titled_by: None,
             account: None,
+            other_accounts: Default::default(),
         }
     }
 

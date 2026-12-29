@@ -1000,10 +1000,12 @@ pub async fn one_turn_served(
 ) -> Result<Turned, String> {
     let provider = providers::get(model.provider)
         .ok_or_else(|| format!("there is no provider {}", model.provider))?;
-    let paths = daemon.paths.clone();
-    crate::timings::spawn_blocking(move || providers::startable(&paths, provider))
-        .await
-        .map_err(|e| e.to_string())??;
+    let (paths, account) = (daemon.paths.clone(), model.account.map(str::to_owned));
+    crate::timings::spawn_blocking(move || {
+        providers::startable(&paths, provider, account.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let name = folder;
     let folder = daemon.paths.state.join(folder);
     std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make its folder: {e}"))?;
@@ -1013,7 +1015,9 @@ pub async fn one_turn_served(
         .unwrap_or_default();
     let (mut agent, meta, allowed) = prepared(provider, &folder, instructions, &served_tools);
     if let Some(account) = model.account {
-        agent.account = Some(account.to_owned());
+        let mut accounts = agent.accounts();
+        accounts.set(model.provider, account);
+        (agent.account, agent.other_accounts) = (accounts.account, accounts.others);
     }
     let launch = providers::launch(provider, &daemon.paths, &agent)?;
     let mut command = Command::new(&launch.program);
@@ -1206,7 +1210,7 @@ fn record(
                 model
                     .account
                     .map(str::to_owned)
-                    .or_else(crate::accounts::active_name)
+                    .or_else(|| crate::accounts::active_name(model.provider))
                     .as_deref(),
             )),
         })
@@ -1332,6 +1336,8 @@ pub(crate) fn prepared(
 /// A model asked one question, as its provider's bare options take an agent: no tool, its
 /// instructions, its folder.
 fn as_agent(folder: &Path, instructions: &str) -> Agent {
+    // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts").
+    let accounts = crate::accounts::active_now();
     let name = folder
         .file_name()
         .map_or("judge".into(), |name| name.to_string_lossy().into_owned());
@@ -1373,8 +1379,8 @@ fn as_agent(folder: &Path, instructions: &str) -> Agent {
         detached_from: None,
         routine: None,
         titled_by: None,
-        // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts").
-        account: crate::accounts::active_name(),
+        account: accounts.account,
+        other_accounts: accounts.others,
     }
 }
 

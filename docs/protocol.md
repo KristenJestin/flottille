@@ -2606,8 +2606,9 @@ released; its `state_reason` says why its last turn failed when that left its se
 says why). A final state is never left, but for an ended or failed root the user resumes
 (`agent.resume`).
 `provider` is the provider it runs on, until the user gives it another (`agent.account`; `docs/agents.md`, "Providers"); `account` the
-Claude account its tree runs on, by its name, for life (`docs/agents.md`, "Accounts"; `null` for
-an agent of before, which runs on the first one). `chosen` is what
+account it runs on, by its name (`docs/agents.md`, "Accounts"; `null` for an agent of before, which
+runs on the first one; for a provider with a single account, the Claude account its Claude children
+take). `other_accounts`, when there is one, names those of its tree with the other providers. `chosen` is what
 was asked, or the project's default model, `null` for the agent's default; `taken` what the agent reported
 at the last start of its process; `reopens` whether its agent offered to resume or load a session
 when it last opened one, `false` once Flottille forgot an ended root's session; `images` whether
@@ -3078,7 +3079,7 @@ wait and for a child.
 
 `{"agent", "provider", "account"?}`: this session goes on on `account` of `provider` (`docs/agents.md`, "A change
 of account"), at once when it waits at its usage limit, else with its next turn. Named where it is, a change
-that was to come is given up. `account` is named for a provider that has accounts, never chosen: left out, it is refused with those
+that was to come is given up. `account` is named for a provider that has several here, never chosen: left out, it is refused with those
 there are. Answers `{"on", "changes", "now"}`: the place as it is said, whether it is to change, and whether at once. The events
 are `agent.account_pending`, then `agent.account_changed`. Refused, naming where it can go, for a place that cannot run now or
 whose own limit is reached; for a child; and for a session that ended. A bot's is `bot.set`.
@@ -3578,12 +3579,12 @@ accepted, or a consent that no longer counts). The kind is told
 by the daemon, never read from the text; `warnings` stays an array of strings, so a client that
 knows no kinds keeps working. The window says the `sign_in` warnings under the composer's
 pickers, and the others only where the providers are looked at (Settings, `flottille providers`).
-`accounts` lists Claude's accounts on this machine (`docs/agents.md`, "Accounts"), the first one
+`accounts` lists the provider's accounts on this machine (`docs/agents.md`, "Accounts"), the first one
 first: its `name`, its `folder`, whether its sign-in file is there (`signed_in`, its presence only;
 a link to nothing is none)
 and whether it is the `active` one, which new sessions start on; `null` for a provider without
 accounts.
-`limits` lists the windows of the usage limits of its account (the active one, for Claude), as the
+`limits` lists the windows of the usage limits of its account (the active one), as the
 last session on it said them (`docs/agents.md`, "The Codex bridge", "The Claude bridge"): `minutes`, how long the window is (`300`, `10080`;
 `null` when not said), `used_percent`, the share used, and `resets_at`, when it resets in
 milliseconds since the epoch (`null` when not said). A window whose reset has passed is left out.
@@ -3694,14 +3695,15 @@ given after it. When this changes the file it emits `provider.new_session_title_
 `{"provider", "name", "folder"}`, `{"provider", "name"}`, `{"provider", "name"}`. Adds an account of
 the provider's program (its name and the full path of the folder it keeps its sign-in in), removes
 one, or chooses the active one, which new sessions start on (`docs/agents.md`, "Accounts"). The
-daemon writes `[[claude.accounts]]` and `account` under `[claude]` in `providers.toml`, keeping the
+daemon writes `[[<provider>.accounts]]` and `account` under the provider's table in `providers.toml`, keeping the
 rest of the file as `provider.enable` keeps it, and answers `{"accounts"}`, as `provider.list`
 gives them. Removing the active account makes the first one active again; a session running on
 an account keeps it, whatever becomes of it, and the bots that name none follow the active one:
 `bots` of the answer says how many are to change. When this changes the file it emits
-`provider.accounts_changed` (`docs/events.md`). `refused` for a provider without accounts (only
-Claude has them), a name that is empty or taken (`Default` is the first one's), a folder that is
-not a full path (`~/…` is the daemon's home), that another account has, or that is in or holds a
+`provider.accounts_changed` (`docs/events.md`). `refused` for a provider with a single account
+(OpenCode), a name that is empty or taken (`Default` is the first one's), a folder that is
+not a full path (`~/…` is the daemon's home), that another account has, of any
+provider, or that is in or holds a
 project, a project's workspaces, a workspace or one of Flottille's own folders (a folder is kept
 where it leads, every link followed), the removal of the first account, and the removal of an
 account a live agent or a bot runs on (the sentence names them); a removed account's folder is kept under
@@ -4475,7 +4477,8 @@ the cost per merged task (`share_of_task`, `null` with none merged too); `effort
 its agents ran at, sorted. Each of `groups`, in the order of its `key` (an empty key is a model
 not said, no tuning on, or no effort; `unknown` an effort or a purpose a turn recorded before them
 does not say), has the same parts as `total` and its own `tasks`. Split by `account`, a key is the
-name of the Claude account the turn ran on, empty for another provider's turn, `unknown` for a turn
+name of the account the turn ran on (`Codex · Work` when another provider's turns have that name
+too), empty for a provider with a single account, `unknown` for a turn
 recorded before the account was. Split by `purpose`, a key is one
 of `session`, `review`, `judge`, `compaction`, `routine`, `memory` and `bot`. Split by `model`, a row of
 Claude recorded with an alias is counted under the model it stood for when its agent's rows say it, and

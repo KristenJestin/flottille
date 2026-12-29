@@ -48,9 +48,7 @@ pub fn recognise(provider: &str, code: Option<&str>, text: &str) -> Option<&'sta
 /// Whether an agent's state line says its login is gone, or its account not there or signed out
 /// (`accounts::folder`): it waits for the user then (`agents::waits_for_the_user`).
 pub fn is_login(reason: &str) -> bool {
-    [CLAUDE_LOGIN, CODEX_LOGIN].contains(&reason)
-        || reason.starts_with(crate::accounts::NOT_THERE)
-        || reason.starts_with(crate::accounts::SIGNED_OUT)
+    [CLAUDE_LOGIN, CODEX_LOGIN].contains(&reason) || crate::accounts::is_reason(reason)
 }
 
 #[cfg(test)]

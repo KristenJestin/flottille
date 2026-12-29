@@ -243,7 +243,7 @@ fn resumes(daemon: &Daemon, agent: &Agent, wait: &QuotaWait) -> bool {
 
 /// The account `agent` runs on, as its limits are kept by.
 fn account_of(agent: &Agent) -> String {
-    crate::accounts::counted(&agent.provider, agent.account.as_deref())
+    crate::accounts::of(agent)
 }
 
 /// Whether `limit` stops the next turn of `agent`: its account's, and of the model that turn runs
@@ -1316,7 +1316,13 @@ fn go(daemon: &Arc<Daemon>, agent: &Agent, wait: &QuotaWait, words: &str) {
 /// provider gives them outside a turn: Codex, with no turn and nothing of the quota. Claude Code
 /// says them during a turn only.
 fn read_again(daemon: &Arc<Daemon>, limits: &[QuotaLimit], now: u64) {
-    if !limits.iter().any(|limit| limit.provider == "codex") {
+    let provider = &crate::codex::PROVIDER;
+    let of_it = limits
+        .iter()
+        .filter(|limit| limit.provider == provider.name);
+    let accounts: std::collections::BTreeSet<String> =
+        of_it.map(|limit| limit.account.clone()).collect();
+    if accounts.is_empty() {
         return;
     }
     let last = daemon.quota_read.load(Ordering::Relaxed);
@@ -1324,19 +1330,23 @@ fn read_again(daemon: &Arc<Daemon>, limits: &[QuotaLimit], now: u64) {
         return;
     }
     daemon.quota_read.store(now, Ordering::Relaxed);
-    let provider = &crate::codex::PROVIDER;
     // A test's stand-in for Codex is never asked.
     if crate::providers::overridden(provider).is_some() {
         return;
     }
     let daemon = daemon.clone();
     crate::timings::spawn_blocking(move || {
-        let read = crate::providers::startable(&daemon.paths, provider)
-            .and_then(|()| crate::codex_bridge::read_limits(&daemon.paths, READ_LIMIT));
-        match read {
-            Ok(windows) => crate::providers::limited(&daemon, provider, None, &windows),
-            Err(error) => {
-                eprintln!("flottille daemon: Codex's limits were not read again: {error}");
+        for account in accounts {
+            let read = crate::providers::startable(&daemon.paths, provider, Some(&account))
+                .and_then(|()| crate::codex::Folders::on(&daemon.paths, Some(&account)))
+                .and_then(|folders| crate::codex_bridge::read_limits(&folders, READ_LIMIT));
+            match read {
+                Ok(windows) => {
+                    crate::providers::limited(&daemon, provider, Some(&account), &windows);
+                }
+                Err(error) => {
+                    eprintln!("flottille daemon: Codex's limits were not read again: {error}");
+                }
             }
         }
     });

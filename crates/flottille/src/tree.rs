@@ -620,7 +620,8 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
         model: asked.model.clone(),
         effort: asked.effort.clone(),
     };
-    providers::choose(daemon, &project, asked_provider)
+    let accounts = crate::agents::launches_on(daemon, caller);
+    providers::choose_on(daemon, &project, asked_provider, &accounts)
         .map_err(|f| refused(format!("refused: {}", f.message)))?;
     // The slot is taken before anything is made: a launch refused leaves nothing behind. A
     // session for the user is no child, and counts in no cap of children.
@@ -4722,8 +4723,8 @@ pub(crate) fn summary_known(
     let mut said = json!({
         "id": agent.id,
         "provider": agent.provider,
-        // The Claude account its tree runs on, by its name (`docs/agents.md`, "Accounts").
-        "account": agent.account,
+        // The account it runs on, by its name (`docs/agents.md`, "Accounts").
+        "account": crate::accounts::shown(agent),
         // What it runs on: what it took at its last start, else what was asked.
         "model": agent.taken.model.as_ref().or(agent.chosen.model.as_ref()),
         "effort": agent.taken.effort.as_ref().or(agent.chosen.effort.as_ref()),

@@ -190,7 +190,7 @@ fn report(daemon: &Daemon, provider: &'static Provider, outcome: Result<usize, S
 async fn read(daemon: &Arc<Daemon>, provider: &'static Provider) -> Result<usize, String> {
     let before = state_of(daemon, provider);
     let paths = daemon.paths.clone();
-    crate::timings::spawn_blocking(move || providers::startable(&paths, provider))
+    crate::timings::spawn_blocking(move || providers::startable(&paths, provider, None))
         .await
         .map_err(|e| e.to_string())??;
     let options = if provider.name == crate::codex::PROVIDER.name
@@ -200,9 +200,19 @@ async fn read(daemon: &Arc<Daemon>, provider: &'static Provider) -> Result<usize
         let agent = as_agent(provider, &paths.state.join("models"));
         // Codex's own folders, and the user's login linked in them, as for a session.
         (provider.env)(&paths, &agent)?;
-        crate::timings::spawn_blocking(move || crate::codex_bridge::list_models(&paths, LIMIT))
+        let folders = crate::codex::Folders::on(&paths, agent.account_on(provider.name))?;
+        crate::timings::spawn_blocking(move || crate::codex_bridge::list_models(&folders, LIMIT))
             .await
-            .map_err(|e| e.to_string())??
+            .map_err(|e| e.to_string())?
+            .map_err(|error| match error == crate::turn_failures::CODEX_LOGIN {
+                true => crate::accounts::expired(
+                    &daemon.paths,
+                    provider,
+                    &crate::accounts::counted(provider.name, agent.account_on(provider.name)),
+                    &error,
+                ),
+                false => error,
+            })?
     } else {
         through_a_session(daemon, provider).await?
     };
@@ -307,7 +317,7 @@ async fn through_a_session(
         (provider.forget_process)(&daemon.paths, pid);
     }
     if let Some(session) = opened.lock().unwrap().take() {
-        (provider.forget_session)(&daemon.paths, &session);
+        (provider.forget_session)(&daemon.paths, agent.account_on(provider.name), &session);
     }
     (provider.forget_agent)(&daemon.paths, &agent.id);
     outcome
@@ -370,6 +380,8 @@ impl Drop for Group {
 
 /// The listing as its provider's bare options take an agent: no tool, no instructions.
 fn as_agent(provider: &Provider, folder: &Path) -> Agent {
+    // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts").
+    let accounts = crate::accounts::active_now();
     Agent {
         id: format!("models-{}", provider.name),
         provider: provider.name.into(),
@@ -408,7 +420,7 @@ fn as_agent(provider: &Provider, folder: &Path) -> Agent {
         detached_from: None,
         routine: None,
         titled_by: None,
-        // Flottille's own question runs on the active account (`docs/agents.md`, "Accounts").
-        account: crate::accounts::active_name(),
+        account: accounts.account,
+        other_accounts: accounts.others,
     }
 }

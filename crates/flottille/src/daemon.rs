@@ -246,6 +246,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     let _ = std::fs::remove_file(paths.updating());
     let mut store = opened?;
     extensions::migrate(&mut store)?;
+    crate::accounts::name_first(&store)?;
     // Before anything starts an agent: what a daemon that died left running is its own to kill.
     agents::kill_orphans(&store);
     crate::claude::forget_bridges(paths);
@@ -2534,6 +2535,7 @@ pub(crate) mod tests {
             routine: None,
             titled_by: None,
             account: None,
+            other_accounts: Default::default(),
         }
     }
 

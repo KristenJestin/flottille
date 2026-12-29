@@ -14,10 +14,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use flottille_core::agent::{Agent, Choices, GateMode};
+use flottille_core::agent::{Agent, Choices, GateMode, TreeAccounts};
 use flottille_core::paths::Paths;
 use flottille_core::project::Project;
-use flottille_core::provider::{self, Judge, NewSession, Settings, says_default};
+use flottille_core::provider::{self, DEFAULT_ACCOUNT, Judge, NewSession, Settings, says_default};
 use flottille_core::store::now_ms;
 use serde_json::{Value, json};
 
@@ -42,6 +42,9 @@ pub struct Provider {
     pub may_change: &'static str,
     /// What to do when `program` is missing.
     pub install: &'static str,
+    /// Where its program keeps its sign-in, by which it has the accounts the user adds
+    /// (`accounts.rs`); none for one Flottille knows a single account of.
+    pub accounts: Option<crate::accounts::Keeps>,
     /// Its login file, checked for presence only: never opened.
     pub login_file: fn() -> Option<PathBuf>,
     /// The variables taken for a sign-in when one is set: never read, never shown.
@@ -86,8 +89,9 @@ pub struct Provider {
     pub unready: fn() -> Option<String>,
     /// The process of that pid is gone: what Flottille kept for it goes.
     pub forget_process: fn(&Paths, u32),
-    /// A session of the agent is over (replaced, or the agent ended).
-    pub forget_session: fn(&Paths, &str),
+    /// A session of the agent, on that account (none: the first one), is over (replaced, or the
+    /// agent ended).
+    pub forget_session: fn(&Paths, Option<&str>, &str),
     /// The agent ended: what Flottille kept for it goes.
     pub forget_agent: fn(&Paths, &str),
 }
@@ -215,10 +219,16 @@ pub fn launch(provider: &Provider, paths: &Paths, agent: &Agent) -> Result<Launc
     })
 }
 
-/// Whether an agent's process may start on the provider now: a sentence saying why not.
-pub fn startable(paths: &Paths, provider: &'static Provider) -> Result<(), String> {
+/// Whether an agent's process may start on `account` of the provider now, the active one when none is
+/// named: a sentence saying why not.
+pub fn startable(
+    paths: &Paths,
+    provider: &'static Provider,
+    account: Option<&str>,
+) -> Result<(), String> {
     let settings = Settings::load(paths)?;
-    match Check::of(provider, paths, &settings, Version::Ask).why_not() {
+    let account = account.unwrap_or_else(|| settings.active_account(provider.name));
+    match Check::on(provider, paths, &settings, Version::Ask, account).why_not() {
         Some(why) => Err(format!("provider {} {why}", provider.name)),
         None => Ok(()),
     }
@@ -336,15 +346,29 @@ pub struct Check {
     pub api_key: Option<&'static str>,
     /// Every sign-in variable found set, by name, in the provider's order.
     pub api_keys: Vec<&'static str>,
+    /// The account it was looked at on, which has a catalogue of its own for Codex.
+    pub account: String,
 }
 
 impl Check {
-    /// Checks the provider, looking at its program as `look` says.
+    /// Checks the provider on its active account, looking at its program as `look` says.
     pub fn of(
         provider: &'static Provider,
         paths: &Paths,
         settings: &Settings,
         look: Version,
+    ) -> Check {
+        let active = settings.active_account(provider.name);
+        Check::on(provider, paths, settings, look, active)
+    }
+
+    /// The same, for an agent that runs on `account`.
+    pub fn on(
+        provider: &'static Provider,
+        paths: &Paths,
+        settings: &Settings,
+        look: Version,
+        account: &str,
     ) -> Check {
         let overridden = overridden(provider);
         let program = find_program(provider.program);
@@ -386,14 +410,17 @@ impl Check {
             login_present,
             api_key,
             api_keys,
+            account: account.to_owned(),
         };
         if look != Version::Skip
             && let Some(program) = check.to_find()
         {
+            let folders = codex::Folders::on(paths, Some(account))
+                .unwrap_or_else(|_| codex::Folders::first(paths));
             check.found = match look {
-                Version::Ask => Some(codex_check::ask(paths, program, false)),
-                Version::Listed => codex_check::listed_as(paths, program),
-                _ => codex_check::known_behind(paths, program, None),
+                Version::Ask => Some(codex_check::ask(&folders, program, false)),
+                Version::Listed => codex_check::listed_as(&folders, program),
+                _ => codex_check::known_behind(&folders, program, None),
             };
             check.version = check
                 .found
@@ -627,7 +654,7 @@ pub fn doctor(paths: &Paths) -> Value {
     // The user looks at what is wrong: a check that failed is made again.
     for check in checks(paths, &settings, Version::Known) {
         if let Some(program) = check.to_find().filter(|_| check.not_bare().is_some()) {
-            codex_check::ask(paths, program, true);
+            codex_check::ask(&codex::Folders::active(paths), program, true);
         }
     }
     let checks = checks(paths, &settings, Version::Ask);
@@ -735,7 +762,8 @@ pub fn first_version(text: &str) -> Option<String> {
 
 /// What a provider's models are kept under: its program file, by path and modification time,
 /// which a new version replaces (a test override for a test's), and the names of its API keys
-/// set, which decide some of the models it offers; never their values. Never `--version`: the
+/// set, which decide some of the models it offers; never their values; and the account they were read
+/// on, but for the first one, each having its own. Never `--version`: the
 /// daemon runs on one thread, and a program slow to answer would hold every client.
 pub(crate) fn models_version(check: &Check) -> Option<String> {
     let program = if check.overridden.is_some() {
@@ -746,7 +774,14 @@ pub(crate) fn models_version(check: &Check) -> Option<String> {
         let since = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?;
         format!("{} {}", program.display(), since.as_nanos())
     };
-    Some(format!("{program}; keys {}", check.api_keys.join(",")))
+    let account = match check.account.as_str() {
+        "" | DEFAULT_ACCOUNT => String::new(),
+        account => format!("; account {account}"),
+    };
+    Some(format!(
+        "{program}; keys {}{account}",
+        check.api_keys.join(",")
+    ))
 }
 
 /// The models a provider's agents last offered, each `{"id", "name", "efforts"}` (`efforts`
@@ -1180,7 +1215,7 @@ pub fn forget_limits(daemon: &Daemon, name: &str, account: Option<&str>) {
 /// reset since: what was used of them says nothing of the new ones. `None` when there is none.
 fn limits(daemon: &Daemon, check: &Check, settings: &Settings) -> Option<Vec<Value>> {
     let name = check.provider.name;
-    let account = crate::accounts::counted(name, Some(settings.active_account()));
+    let account = crate::accounts::counted(name, Some(settings.active_account(name)));
     let kept = daemon.provider_limits.lock().unwrap();
     let now = now_ms();
     let windows: Vec<Value> = kept
@@ -1447,9 +1482,24 @@ pub fn choose(
     project: &Project,
     asked: Asked,
 ) -> Result<(&'static Provider, Choices), Failure> {
+    let accounts = crate::accounts::active_tree(&daemon.paths)?;
+    choose_on(daemon, project, asked, &accounts)
+}
+
+/// The same, for an agent whose tree runs on `accounts`.
+pub fn choose_on(
+    daemon: &Daemon,
+    project: &Project,
+    asked: Asked,
+    accounts: &TreeAccounts,
+) -> Result<(&'static Provider, Choices), Failure> {
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
-    let checks = checks(&daemon.paths, &settings, Version::Known);
+    let known = |provider: &&'static Provider| {
+        let account = accounts.on(provider.name).unwrap_or(DEFAULT_ACCOUNT);
+        Check::on(provider, &daemon.paths, &settings, Version::Known, account)
+    };
+    let checks: Vec<Check> = PROVIDERS.iter().map(known).collect();
     // What the user chose for a new session (`[new_session]`) stands below the project's file and
     // above what the provider proposes: its provider only when the project names none, and only
     // while that provider is ready.
@@ -1813,6 +1863,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             // The user's choice only: no tool of an agent reaches these methods.
             let mut answer = crate::accounts::call(&daemon, method, params)?;
             answer["bots"] = crate::bots::follow_active_account(&daemon).into();
+            // Each account has its own: read again when the active one is another.
+            crate::models::check(&daemon);
             Ok(answer)
         }
         "provider.judge_noticed" => {
@@ -2452,10 +2504,7 @@ fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failur
             entry["models_learning"] = json!(crate::models::learning(check.provider.name));
             entry["images"] = json!(takes_images(daemon, check.provider.name));
             entry["limits"] = json!(limits(daemon, check, &settings));
-            entry["accounts"] = match provider::WITH_ACCOUNTS.contains(&check.provider.name) {
-                true => crate::accounts::listed(&settings),
-                false => Value::Null,
-            };
+            entry["accounts"] = crate::accounts::listed(check.provider.name, &settings);
             entry
         })
         .collect();

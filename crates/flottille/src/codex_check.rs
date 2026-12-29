@@ -27,7 +27,9 @@ use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
+use crate::codex::Folders;
 use crate::codex_bridge::{RESOURCE_TOOLS, Server};
 use crate::codex_catalogue::now;
 use crate::daemon::Daemon;
@@ -220,12 +222,20 @@ fn accepted(paths: &Paths) -> Accepted {
 }
 
 /// What a check holds for: the program, the catalogue, all that Flottille gives Codex, and what the
-/// user accepts.
-fn made_of(paths: &Paths, program: &Path) -> Value {
+/// user accepts. The catalogue by what it holds, not by its file: two accounts whose server gives
+/// them the same one share the check.
+fn made_of(folders: &Folders, program: &Path) -> Value {
+    let catalogue = std::fs::read(codex_catalogue::file(folders)).ok();
+    made_of_catalogue(&folders.paths, program, catalogue.as_deref())
+}
+
+/// The same, of what a catalogue holds.
+fn made_of_catalogue(paths: &Paths, program: &Path, catalogue: Option<&[u8]>) -> Value {
+    let catalogue = catalogue.map(|bytes| BASE64_STANDARD.encode(Sha256::digest(bytes)));
     json!({
         "check": REVISION,
         "program": codex_catalogue::identity(program),
-        "catalogue": codex_catalogue::identity(&codex_catalogue::file(paths)),
+        "catalogue": catalogue,
         "arguments": codex::ARGUMENTS,
         "configuration": codex::configuration(None),
         "environment": codex::environment(paths),
@@ -234,33 +244,84 @@ fn made_of(paths: &Paths, program: &Path) -> Value {
     })
 }
 
-/// What the last check of this process found, by the file it is kept in: for one that could not be
+/// What the checks found, one for each catalogue: accounts whose servers give them different ones do
+/// not have the check made again at each start in turn.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Kept {
+    /// The last one made.
+    #[serde(flatten)]
+    last: Found,
+    /// Those made before it on other catalogues, all else the same.
+    #[serde(default)]
+    others: Vec<Found>,
+}
+
+/// How many catalogues are kept beside the last one.
+const OTHERS: usize = 7;
+
+impl Kept {
+    fn all(self) -> impl Iterator<Item = Found> {
+        std::iter::once(self.last).chain(self.others)
+    }
+}
+
+/// What the checks of this process found, by the file they are kept in: for one that could not be
 /// written, which would be made again without end.
-static LAST: crate::locks::Lock<Option<(PathBuf, Found)>> =
+static LAST: crate::locks::Lock<Option<(PathBuf, Kept)>> =
     crate::locks::Lock::named("codex_check::LAST", None);
 
-fn keep(paths: &Paths, found: &Found) {
+/// What is kept: the file first, as another process may have made a check since.
+fn kept(paths: &Paths) -> Vec<Found> {
     let file = kept_file(paths);
-    let text = serde_json::to_string(found).expect("a check is JSON");
+    let written = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Kept>(&text).ok());
+    let last = LAST.lock().unwrap().clone();
+    let last = last.filter(|(of, _)| *of == file).map(|(_, kept)| kept);
+    written
+        .into_iter()
+        .chain(last)
+        .flat_map(Kept::all)
+        .collect()
+}
+
+/// Keeps `found`, alone when `anew`: what the others found is looked at again too.
+fn keep(paths: &Paths, found: &Found, anew: bool) {
+    let but_its_catalogue = |found: &Found| {
+        let mut made_of = found.made_of.clone();
+        if let Some(made_of) = made_of.as_object_mut() {
+            made_of.remove("catalogue");
+        }
+        made_of
+    };
+    let mut others: Vec<Found> = Vec::new();
+    for other in kept(paths).into_iter().filter(|_| !anew) {
+        let same = |one: &Found| one.made_of == other.made_of;
+        if other.complete
+            && but_its_catalogue(&other) == but_its_catalogue(found)
+            && !same(found)
+            && !others.iter().any(same)
+            && others.len() < OTHERS
+        {
+            others.push(other);
+        }
+    }
+    let kept = Kept {
+        last: found.clone(),
+        others,
+    };
+    let file = kept_file(paths);
+    let text = serde_json::to_string(&kept).expect("a check is JSON");
     if let Err(error) = codex::replace(&file, &text) {
         eprintln!("flottille: Codex's check is kept by this process only: {error}");
     }
-    *LAST.lock().unwrap() = Some((file, found.clone()));
+    *LAST.lock().unwrap() = Some((file, kept));
 }
 
 /// What was found of `program`, as long as nothing it was made of changed; `version` is what it says
 /// it is now, when that was asked. Reads files only.
-pub fn known(paths: &Paths, program: &Path, version: Option<&str>) -> Option<Found> {
-    let file = kept_file(paths);
-    let kept = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Found>(&text).ok());
-    let last = LAST.lock().unwrap().clone();
-    // The file first: another process may have made the check since.
-    let mut candidates = kept
-        .into_iter()
-        .chain(last.filter(|(of, _)| *of == file).map(|(_, found)| found));
-    let made_of = made_of(paths, program);
+pub fn known(folders: &Folders, program: &Path, version: Option<&str>) -> Option<Found> {
+    let made_of = made_of(folders, program);
     let holds = |found: &Found| {
         let serves = if found.complete { DAY } else { AGAIN };
         let recent = now()
@@ -275,33 +336,33 @@ pub fn known(paths: &Paths, program: &Path, version: Option<&str>) -> Option<Fou
         });
         recent && same_version && same_programs && found.made_of == made_of
     };
-    candidates.find(holds)
+    kept(&folders.paths).into_iter().find(holds)
 }
 
 /// `known`, of the program behind the `codex` on `PATH`; or why it was not found, or not checked.
-pub fn known_behind(paths: &Paths, on_path: &Path, version: Option<&str>) -> Option<Found> {
-    codex_program::last(paths, on_path, version)
-        .and_then(|program| known(paths, &program, version))
-        .or_else(|| known(paths, on_path, version).filter(|found| !found.complete))
+pub fn known_behind(folders: &Folders, on_path: &Path, version: Option<&str>) -> Option<Found> {
+    codex_program::last(&folders.paths, on_path, version)
+        .and_then(|program| known(folders, &program, version))
+        .or_else(|| known(folders, on_path, version).filter(|found| !found.complete))
 }
 
 /// What a list says of the `codex` on `PATH`, with its version asked.
-pub fn listed_as(paths: &Paths, on_path: &Path) -> Option<Found> {
+pub fn listed_as(folders: &Folders, on_path: &Path) -> Option<Found> {
     let version =
-        codex::make_folders(paths).and_then(|()| codex_program::version(paths, on_path, false));
+        (folders.make()).and_then(|()| codex_program::version(&folders.paths, on_path, false));
     match version {
-        Ok(version) => known_behind(paths, on_path, Some(&version)),
+        Ok(version) => known_behind(folders, on_path, Some(&version)),
         // Said while it lasts, and never kept: what an earlier check found is still true once it
         // answers.
-        Err(why) => Some(failed(paths, on_path, &why)),
+        Err(why) => Some(failed(folders, on_path, &why)),
     }
 }
 
 /// A check that could not be made to its end.
-fn failed(paths: &Paths, program: &Path, why: &str) -> Found {
+fn failed(folders: &Folders, program: &Path, why: &str) -> Found {
     Found {
         why: Some(format!("its bare mode could not be checked: {why}")),
-        made_of: made_of(paths, program),
+        made_of: made_of(folders, program),
         at: now(),
         ..Found::default()
     }
@@ -310,14 +371,15 @@ fn failed(paths: &Paths, program: &Path, why: &str) -> Found {
 /// What is known of the program behind the `codex` on `PATH`, else what a check made now finds, always
 /// when `anew`: some seconds, on a thread that may wait. One check at a time, whichever process of Flottille's asks. No Codex
 /// it starts has the user's login.
-pub fn ask(paths: &Paths, on_path: &Path, anew: bool) -> Found {
+pub fn ask(folders: &Folders, on_path: &Path, anew: bool) -> Found {
     let version =
-        codex::make_folders(paths).and_then(|()| codex_program::version(paths, on_path, anew));
+        (folders.make()).and_then(|()| codex_program::version(&folders.paths, on_path, anew));
     let found = match version {
-        Ok(version) => unbroken(paths, on_path, || {
-            made(paths, on_path, &version, anew).unwrap_or_else(|why| failed(paths, on_path, &why))
+        Ok(version) => unbroken(folders, on_path, || {
+            made(folders, on_path, &version, anew)
+                .unwrap_or_else(|why| failed(folders, on_path, &why))
         }),
-        Err(why) => failed(paths, on_path, &why),
+        Err(why) => failed(folders, on_path, &why),
     };
     if let Some(why) = &found.why {
         eprintln!("flottille: Codex cannot run bare: {why}");
@@ -326,17 +388,18 @@ pub fn ask(paths: &Paths, on_path: &Path, anew: bool) -> Found {
 }
 
 /// What `make` finds, or that it broke off: a panic says it as any other end, and is kept as one.
-fn unbroken(paths: &Paths, program: &Path, make: impl FnOnce() -> Found) -> Found {
+fn unbroken(folders: &Folders, program: &Path, make: impl FnOnce() -> Found) -> Found {
     let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make))
-        .unwrap_or_else(|_| failed(paths, program, "it broke off"));
+        .unwrap_or_else(|_| failed(folders, program, "it broke off"));
     if !found.complete {
-        keep(paths, &found);
+        keep(&folders.paths, &found, false);
     }
     found
 }
 
-fn made(paths: &Paths, on_path: &Path, version: &str, anew: bool) -> Result<Found, String> {
-    let already = || known_behind(paths, on_path, Some(version)).filter(|_| !anew);
+fn made(folders: &Folders, on_path: &Path, version: &str, anew: bool) -> Result<Found, String> {
+    let paths = &folders.paths;
+    let already = || known_behind(folders, on_path, Some(version)).filter(|_| !anew);
     if let Some(found) = already() {
         return Ok(found);
     }
@@ -349,8 +412,15 @@ fn made(paths: &Paths, on_path: &Path, version: &str, anew: bool) -> Result<Foun
         return Ok(found);
     }
     let program = &codex_program::behind(paths, on_path, version)?;
-    let catalogue = codex_catalogue::unsigned(paths, program)?;
-    let made_of = made_of(paths, program);
+    let catalogue = codex_catalogue::unsigned(folders, program)?;
+    // The catalogue was just made, and another account's check played the same one.
+    if let Some(found) = already() {
+        return Ok(found);
+    }
+    // Read once: an agent that starts meanwhile may have the server's put in its place, and what is
+    // found is of what was played.
+    let catalogue = std::fs::read(&catalogue).map_err(|e| format!("its catalogue: {e}"))?;
+    let made_of = made_of_catalogue(paths, program, Some(&catalogue));
     let home = Throwaway(root.join("check"));
     let verdict = run(paths, &home.0, program, &catalogue, accepted(paths))?;
     if !verdict.features.is_empty() {
@@ -366,7 +436,7 @@ fn made(paths: &Paths, on_path: &Path, version: &str, anew: bool) -> Result<Foun
         at: now(),
         ..verdict
     };
-    keep(paths, &found);
+    keep(paths, &found, anew);
     Ok(found)
 }
 
@@ -381,19 +451,19 @@ impl Drop for Throwaway {
 
 /// Why no session of `program`, the one behind the `codex` on `PATH`, may start, in `folder` when it
 /// is known.
-pub fn refusal(paths: &Paths, program: &Path, folder: Option<&Path>) -> Option<String> {
+pub fn refusal(folders: &Folders, program: &Path, folder: Option<&Path>) -> Option<String> {
     let on_path = match codex_program::on_path() {
         Ok(on_path) => on_path,
         Err(why) => return Some(why),
     };
-    let found = ask(paths, &on_path, false);
+    let found = ask(folders, &on_path, false);
     if let Some(why) = found.why {
         return Some(format!("Codex is not ready: {why}"));
     }
     let folder = folder?;
     // The `codex` on `PATH` is started itself when it works with the empty home, and may be a shim
     // that chooses by the folder all the same.
-    let here = codex_program::version_in(paths, program, folder);
+    let here = codex_program::version_in(&folders.paths, program, folder);
     (here != found.version).then(|| {
         format!(
             "Codex is not ready: in {}, `codex` is {}, and the one that was checked is {}: take away \
@@ -430,7 +500,7 @@ pub fn in_background(daemon: &Arc<Daemon>, program: PathBuf, anew: bool) {
     let daemon = daemon.clone();
     std::thread::spawn(move || {
         // It never unwinds (`unbroken`), so that the end is always said.
-        ask(&daemon.paths, &program, anew);
+        ask(&Folders::active(&daemon.paths), &program, anew);
         RUNNING.store(false, Ordering::SeqCst);
         said(&daemon, false);
     });
@@ -442,7 +512,7 @@ fn run(
     paths: &Paths,
     home: &Path,
     program: &Path,
-    catalogue: &Path,
+    catalogue: &[u8],
     accepted: Accepted,
 ) -> Result<Found, String> {
     let failed = |e: std::io::Error| format!("its folder: {e}");
@@ -450,6 +520,9 @@ fn run(
         std::fs::remove_dir_all(home).map_err(failed)?;
     }
     ensure_private_dir(home).map_err(|e| e.to_string())?;
+    let copy = home.join("models.json");
+    std::fs::write(&copy, catalogue).map_err(failed)?;
+    let catalogue = copy.as_path();
     let bench = Bench {
         paths,
         home,
@@ -1690,21 +1763,26 @@ mod tests {
     fn a_check_that_breaks_off_ends_as_one_that_could_not_be_made() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
-        codex::make_folders(&paths).unwrap();
+        let folders = Folders::first(&paths);
+        folders.make().unwrap();
         let program = Path::new("/invented/codex");
 
-        let found = unbroken(&paths, program, || panic!("invented"));
+        let found = unbroken(&folders, program, || panic!("invented"));
 
         assert!(found.why.as_ref().unwrap().contains("it broke off"));
         // Kept, so that a list does not start it again at once.
-        assert_eq!(known(&paths, program, Some("codex-cli 1.0.0")), Some(found));
+        assert_eq!(
+            known(&folders, program, Some("codex-cli 1.0.0")),
+            Some(found)
+        );
     }
 
     #[test]
     fn a_check_that_cannot_be_written_is_known_to_the_process_over_an_older_file() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
-        codex::make_folders(&paths).unwrap();
+        let folders = Folders::first(&paths);
+        folders.make().unwrap();
         let program = Path::new("/invented/codex");
         let older = Found {
             made_of: json!("another program"),
@@ -1712,7 +1790,7 @@ mod tests {
             at: now(),
             ..Found::default()
         };
-        keep(&paths, &older);
+        keep(&paths, &older, false);
         let folder = codex::folder(&paths);
         let mode = |mode| {
             let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
@@ -1721,13 +1799,13 @@ mod tests {
         mode(0o500);
 
         let found = Found {
-            made_of: made_of(&paths, program),
+            made_of: made_of(&folders, program),
             version: Some("codex-cli 1.0.0".into()),
             ..older
         };
-        keep(&paths, &found);
+        keep(&paths, &found, false);
 
-        let read = known(&paths, program, Some("codex-cli 1.0.0"));
+        let read = known(&folders, program, Some("codex-cli 1.0.0"));
         mode(0o700);
         assert_eq!(read, Some(found));
     }
@@ -1736,25 +1814,26 @@ mod tests {
     fn a_check_serves_a_day_at_most_and_its_version_and_programs_only() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
-        codex::make_folders(&paths).unwrap();
+        let folders = Folders::first(&paths);
+        folders.make().unwrap();
         let program = Path::new("/invented/codex");
         let behind = dir.path().join("behind");
         std::fs::write(&behind, "one").unwrap();
         let found = Found {
-            made_of: made_of(&paths, program),
+            made_of: made_of(&folders, program),
             version: Some("codex-cli 1.0.0".into()),
             programs: vec![codex_catalogue::identity(&behind)],
             complete: true,
             at: now(),
             ..Found::default()
         };
-        keep(&paths, &found);
-        assert!(known(&paths, program, Some("codex-cli 1.0.0")).is_some());
-        assert!(known(&paths, program, None).is_some());
-        assert!(known(&paths, program, Some("codex-cli 1.0.1")).is_none());
+        keep(&paths, &found, false);
+        assert!(known(&folders, program, Some("codex-cli 1.0.0")).is_some());
+        assert!(known(&folders, program, None).is_some());
+        assert!(known(&folders, program, Some("codex-cli 1.0.1")).is_none());
 
         std::fs::write(&behind, "another").unwrap();
-        assert!(known(&paths, program, None).is_none());
+        assert!(known(&folders, program, None).is_none());
 
         for at in [now() - DAY.as_secs(), now() + 60] {
             keep(
@@ -1764,9 +1843,42 @@ mod tests {
                     at,
                     ..found.clone()
                 },
+                false,
             );
-            assert!(known(&paths, program, None).is_none(), "{at}");
+            assert!(known(&folders, program, None).is_none(), "{at}");
         }
+    }
+
+    /// Two accounts, two catalogues: neither's check is made again at each start of the other.
+    #[test]
+    fn a_check_is_kept_for_each_catalogue_and_shared_by_the_accounts_given_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let program = Path::new("/invented/codex");
+        let on = |name: &str, catalogue: &str| {
+            let folders = Folders::given_as(&paths, &dir.path().join(name));
+            folders.make().unwrap();
+            std::fs::write(codex_catalogue::file(&folders), catalogue).unwrap();
+            folders
+        };
+        let (one, two, same) = (on("one", "a"), on("two", "b"), on("three", "a"));
+        let found = |folders: &Folders| Found {
+            made_of: made_of(folders, program),
+            complete: true,
+            at: now(),
+            ..Found::default()
+        };
+
+        keep(&paths, &found(&one), false);
+        assert!(known(&same, program, None).is_some(), "the same catalogue");
+        assert!(known(&two, program, None).is_none(), "never played");
+        keep(&paths, &found(&two), false);
+        assert!(known(&one, program, None).is_some());
+        assert!(known(&two, program, None).is_some());
+
+        // Asked again by the user, every one is looked at again.
+        keep(&paths, &found(&two), true);
+        assert!(known(&one, program, None).is_none());
     }
 
     #[test]

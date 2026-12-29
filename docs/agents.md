@@ -159,14 +159,23 @@ name).
 
 ## Accounts
 
-The user may have several Claude accounts (a personal one, work ones) and chooses which one the
-agents use (#1772). Flottille never chooses an account by itself: there is no automatic switch, and
+The user may have several accounts of a program (a personal one, work ones) and chooses which one
+its agents use (#1772). **Every program has its accounts by one rule and one code** (`accounts.rs`);
+what a program does its own way, it states of itself (`Provider`, its `accounts`): the variable that
+names its folder, that folder in the home, its sign-in file and the command that signs in.
+
+| | Claude | Codex (#2652) |
+|---|---|---|
+| Its folder | `$CLAUDE_CONFIG_DIR`, else `~/.claude` | `$CODEX_HOME`, else `~/.codex` |
+| Its sign-in file | `.credentials.json` | `auth.json` |
+| To sign in | `CLAUDE_CONFIG_DIR=<folder> claude`, then `/login` | `CODEX_HOME=<folder> codex login` |
+
+OpenCode's are for later (#2653): Flottille knows a single account of it. Flottille never chooses an account by itself: there is no automatic switch, and
 no agent is told of the accounts nor can change one, its own or another's (bare mode does not move).
 
-- **An account is a folder** where Claude Code keeps its sign-in (`CLAUDE_CONFIG_DIR`), and a
-  name. The first one, **Default**, is the folder Claude Code uses on its own (the daemon's
-  `$CLAUDE_CONFIG_DIR`, else `~/.claude`); the user adds the others in Settings, Agents
-  (`provider.add_account`), each kept under `[claude]` in `providers.toml`:
+- **An account is a folder** where the program keeps its sign-in, and a name. The first one,
+  **Default**, is the folder the program uses on its own; the user adds the others in Settings,
+  Agents (`provider.add_account`), each kept under its program's table in `providers.toml`:
 
   ```toml
   [claude]
@@ -175,21 +184,29 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   [[claude.accounts]]
   name = "Work 1"
   folder = "/home/user/.claude-work"
+
+  [[codex.accounts]]
+  name = "Work 1"
+  folder = "/home/user/.codex-work"
   ```
 
-  A name is said once (`Default` is taken), a folder is a full path (`~/…` is the daemon's home),
+  Two programs may each have an account of the same name: neither is ever taken for the other's. A
+  Flottille of 0.7.8 or before refuses a `[codex]` with accounts, and starts nothing until those lines
+  are taken away: going back to it, remove them first.
+
+  Within a program a name is said once (`Default` is taken), a folder is a full path (`~/…` is the daemon's home),
   kept where it leads (every link followed). A folder is refused when another account has it, or
   when it is in or holds a project, a project's workspaces or a workspace (where agents work), or
-  one of Flottille's own folders (the home itself is refused so). Flottille provides no login of its own: the user signs an account in in a terminal (`CLAUDE_CONFIG_DIR=<folder> claude`, then
-  `/login`), as the window says, and Flottille checks only that its sign-in file
-  (`<folder>/.credentials.json`) is there, never opening it. Removing an account forgets it, not
+  one of Flottille's own folders (the home itself is refused so). Flottille provides no login of its own: the user signs an account in in a terminal with the command
+  above, as the window says, and Flottille checks only that its sign-in file is there, never opening
+  it. Removing an account forgets it, not
   its folder; the first one stays. An account a live agent runs on is not removed (the refusal
   names the agents; the check and the removal are one step, no agent starting on it between). The
   folder of a removed account is kept under `removed_folders` and still guarded as a login's place:
   its sign-in may still be there, or come back with a drive that was not mounted.
-- **The active account** (`account` under `[claude]`; Default when the file says none) is the
+- **The active account** (`account` under the program's table; Default when the file says none) is the
   user's choice (`provider.set_account`), one per program. A session the user starts, or the pilot
-  door starts, runs on it. A child, and a session an agent starts, take the account of their
+  door starts, runs on it, and its tree keeps every program's active one of that moment. A child, and a session an agent starts, take the account of their
   launcher's tree; a session another machine starts here takes the account its launch names.
   A child of an agent of before the accounts runs on the first account, as its tree did. The account
   is kept in the agent (`account` of `agent.show`): a running
@@ -197,25 +214,31 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   and its page says it, until the user gives it another (`agent.account`), or a bot (`docs/bots.md`, "Its
   account"): "A change of account", below. Its helpers and the sessions it launches start on the one it is on
   then, as a launcher's; those started before keep theirs.
-- **At each start of a Claude agent's process** its account is read again on the machine it runs
-  on: Default runs as before, with nothing set; another account runs with `CLAUDE_CONFIG_DIR` set
-  to its folder there. An account this machine does not have, or whose sign-in file is not
+- **At each start of an agent's process** its account is read again on the machine it runs
+  on: Default runs as before, with nothing set; another account of Claude's runs with
+  `CLAUDE_CONFIG_DIR` set to its folder there, one of Codex's in a folder of Flottille's that links its
+  sign-in ("Bare mode for Codex", "One folder for each account"). An account this machine does not have, or whose sign-in file is not
   there, starts nothing: the agent fails, saying so (`this machine has no Claude account named
   Work 1: add it in Settings, Agents, and sign in to it`, or `this machine's Claude account Work 1
   is not signed in: sign in to it in a terminal, then start the session again`).
 - **Machines are one**: each machine has its own folders, and an account is known by its name. A
-  session started on another machine runs there on the account of that name.
+  session started on another machine runs there on the account of that name. A machine of 0.7.8 knows
+  Claude's alone: it is sent a launch without the others' names, and one that is itself on an added
+  Codex account is refused, saying that the machine must be updated.
+- **An expired sign-in** on an added account names it and its own command (`Codex's login expired on the
+  account Work: sign in again (run CODEX_HOME=… codex login)`); on the first one it is the program's line.
 - Each turn records its account (`docs/usage.md`); the usage page splits by it.
 - The Auto judge, the compactor (but for a session that changes account while the compactor's own is at its
   limit: "A change of account") and the reading of the models run on the active account, and the
   sign-in a provider's row and `flottille doctor` look for is the active account's: a user signed
   in to work accounts only gets a judge that works.
-- **An API key overrides every account**: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or
+- **An API key overrides every account** of its program: `CODEX_ACCESS_TOKEN` for Codex, as
+  `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or
   `ANTHROPIC_AUTH_TOKEN` in the daemon's environment reaches every Claude agent ("The agent's
   environment"), and Claude Code signs in with it whatever the account's folder holds. The window
   says so on the section while one is set.
 - **An account's folder is a login's place** for the gate, as `~/.claude` is, whatever its name: the
-  daemon's own `$CLAUDE_CONFIG_DIR`, every account's folder and every removed one still there, as
+  daemon's own `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME`, every account's folder and every removed one still there, as
   written and where it leads, from the moment it is added, sessions already running included. A
   `providers.toml` that cannot be read (a typo) leaves the settings last read (the daemon reads them
   at its start and again at once after each change of the accounts), with every folder the file
@@ -223,7 +246,6 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   agent never reads nor writes in it (its sign-in, its `settings.json` and hooks), in any mode,
   Full included, nor runs a line that reads every file below a folder that holds one
   (`docs/design.md` §7.1).
-- Codex keeps its sign-in in `CODEX_HOME` the same way; its accounts are for later.
 
 ## Providers
 
@@ -337,7 +359,8 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   not signed in, over time) is one line in the developer log when developer mode is on
   (`docs/developer.md`) and changes nothing: the models stay as they were, and are not asked again
   before the state of the provider changes or it is enabled again. A read is announced by
-  `provider.models_read` (`docs/events.md`). Until a listing or a session said them, they are
+  `provider.models_read` (`docs/events.md`). They are those of the program's active account, and are read again when the user makes another one
+  active; a session on another account teaches none. Until a listing or a session said them, they are
   `null`, an agent may ask any model and effort, and one its session does not offer is replaced at
   its start (below), never a failure. Once they are known, a model or an effort they do not hold is refused
   at once, naming those the provider offers. A model asked as a listed model's id without its
@@ -873,6 +896,18 @@ default environment (`core/src/thread_manager.rs:2148-2154`) until a turn gives 
     anything;
   - a login server that voids the whole login when a refresh token comes twice would sign both
     out. Whether OpenAI's ever does is not known: only a real login could tell.
+- **One folder for each account** (#2652). What is the account's alone is in a folder of its own:
+  its `CODEX_HOME` (`codex/`: the link to its sign-in, `config.toml`, Codex's threads and their
+  databases), and the catalogue OpenAI's server gives it (`catalogue/`, `models.json`,
+  `models-read.json`, `models.lock`, `models-asking.json`). `Default`'s is `<data>/agents/codex`, as it
+  always was: nothing is moved, and a session of before goes on. An added one's is
+  `<data>/agents/codex/accounts/<hash>`, the hash of its folder's path: removed and added again, under
+  whatever name, it has its threads again. Two accounts refresh their sign-in and read their catalogue
+  at the same time, neither waiting for the other. The rest is the program's, in `<data>/agents/codex`
+  for them all: the program found (`version.json`), the start check (`check.json`), the empty home
+  (`home`), the home with no login (`unsigned`), the switches it ignores and the marks of the watch,
+  which name a thread. A thread is deleted in the folder of the account it ran on; it stays when that
+  account was removed since.
 - **What it keeps**: its threads, state and logs are in `<data>/agents/codex/codex`, apart from the
   user's: each thread's rollout under `sessions/` (or `archived_sessions/`), with the raw output of
   its tools, and its rows in `state_5.sqlite` and `logs_2.sqlite`. When Flottille forgets a session
@@ -934,7 +969,7 @@ The features Codex says are on and that Flottille does not know are listed, for 
 the log, by `flottille doctor` and in `provider.list`: each release brings some.
 
 **When it runs**: not at each session. What it found is kept (`<data>/agents/codex/check.json`), a day at
-most, as long as these are the same: what `codex --version` says, asked anew each time; the program
+most, as long as these are the same (one result for each catalogue: below): what `codex --version` says, asked anew each time; the program
 Flottille starts ("Which program is started", above) and those that ran behind it; the catalogue; all that Flottille gives Codex; and what the user accepts. What
 `codex --version` said serves the 5 seconds after: the processes of one start ask one after another. One
 that does not say a version as Codex does (`codex-cli 1.2.3`, whichever it is) refuses Codex while it
@@ -947,6 +982,14 @@ started itself, and may choose by the folder. It runs again when the user asks: 
 again** on Codex's row in Settings (`provider.check`), and `flottille doctor` for one that failed. One
 that could not be made to its end (Codex did not start, or did not answer) refuses Codex too, and is
 made again after 10 minutes. However it ends, every process it started ends with it.
+
+**The check is the program's, not the account's.** It is kept by what the catalogue holds: two accounts
+given the same one share a check. When OpenAI's server gives them different ones, each catalogue is
+checked once and both results are kept (the last 8), so that no start in turn makes it again. It still
+proves what it did for one account: no session runs on a catalogue whose models were not all played.
+**Check again** forgets them all. The provider's row says what was found with the active account's; an
+agent starts, and an account is offered, by what was found of its own account's. A check plays a copy of
+the catalogue it read at its start.
 
 **What it does not see**:
 
@@ -1108,8 +1151,8 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
 - **Usage during a turn**: each `thread/tokenUsage/updated` is a `usage_update` at once, at most
   one a second; Codex gives the window's size with every one.
 - **The account's usage limits**: once the session is open, which does not wait for them,
-  `account/rateLimits/read`; its two windows (5 hours and a week: the percentage used, the reset)
-  are a `session_info_update` with `_meta.flottille.limits`, said again at the end of a turn when an
+  `account/rateLimits/read`; the windows its plan has (5 hours and a week, or the week alone, which
+  then comes first: each with its length, the percentage used, the reset) are a `session_info_update` with `_meta.flottille.limits`, said again at the end of a turn when an
   `account/rateLimits/updated` changed them. A Codex that refuses the read (`-32600`, `-32601`), or
   gives no window, says an empty list; a read that fails otherwise says nothing, and what was known
   stays. While something waits for that account's limit, the daemon reads them again every 15 minutes
@@ -1489,7 +1532,7 @@ account it runs on, never which one.
 same write its record takes the model a new session of its project gets there (`providers::choose`: the project's, the
 one set for a new session, else the one that provider recommends), and its tools by that provider's names; what
 its old session said of its model, its version and the pictures it takes goes. It keeps its instructions, its mode
-and the name of its Claude account, which its Claude children take.
+and the names of its tree's accounts with the other providers, which its children on those take.
 
 An agent that never spoke has no session to replace: only its account changes.
 

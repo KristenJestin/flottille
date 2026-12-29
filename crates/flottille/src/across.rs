@@ -4850,6 +4850,7 @@ fn stand_in_agent(
         routine: None,
         titled_by: None,
         account: None,
+        other_accounts: Default::default(),
     }
 }
 

@@ -1,54 +1,102 @@
-//! Claude's accounts (`docs/agents.md`, "Accounts"): each a folder where Claude Code keeps its
-//! sign-in (`CLAUDE_CONFIG_DIR`), by a name. The first one is the folder Claude Code uses on its
-//! own; the user adds the others and chooses the active one, which new sessions start on. A
-//! sign-in is only ever checked for its presence: its file is never opened.
+//! The accounts of each program (`docs/agents.md`, "Accounts"): each a folder where the program keeps
+//! its sign-in, by a name. The first one is the folder the program uses on its own; the user adds the
+//! others and chooses the active one, which new sessions start on. A sign-in is only ever checked for
+//! its presence: its file is never opened. What a program does its own way is what it states of itself
+//! ([`Keeps`], in its `Provider`); nothing here knows a program by its name.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
-use flottille_core::agent::{Agent, AgentState};
+use flottille_core::agent::{Agent, AgentState, FIRST_WITH_ACCOUNTS, TreeAccounts};
 use flottille_core::paths::Paths;
-use flottille_core::provider::{self, Account, DEFAULT_ACCOUNT, Settings, WITH_ACCOUNTS};
-use flottille_core::store::Next;
+use flottille_core::provider::{self, Account, Accounts, DEFAULT_ACCOUNT, Settings};
+use flottille_core::store::{Former, Next};
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
 use crate::projects::Failure;
+use crate::providers::{self, Provider};
 
-/// The file a folder of Claude Code's holds once signed in.
-const SIGN_IN: &str = ".credentials.json";
+/// Where a program keeps its sign-in, and how the user makes one there.
+pub struct Keeps {
+    /// The variable that names its folder.
+    pub variable: &'static str,
+    /// Its folder in the home when nothing names one.
+    pub folder: &'static str,
+    /// The file its folder holds once signed in.
+    pub sign_in: &'static str,
+    /// The command the user runs in a terminal to sign in, and what they do then.
+    pub command: &'static str,
+    pub then: &'static str,
+}
 
-/// The folder Claude Code keeps its sign-in in when nothing says another: the daemon's
-/// `$CLAUDE_CONFIG_DIR`, else `~/.claude`. The first account's.
-pub fn default_folder() -> Option<PathBuf> {
-    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
-        Some(dir) => Some(PathBuf::from(dir)),
-        None => Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")),
+impl Keeps {
+    /// The first account's folder: the one the daemon's own variable names, else the home's.
+    pub fn first_folder(&self) -> Option<PathBuf> {
+        match self.named_folder() {
+            Some(folder) => Some(folder),
+            None => Some(PathBuf::from(std::env::var_os("HOME")?).join(self.folder)),
+        }
+    }
+
+    fn named_folder(&self) -> Option<PathBuf> {
+        std::env::var_os(self.variable)
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_absolute())
+    }
+
+    pub fn sign_in_file(&self, folder: &Path) -> PathBuf {
+        folder.join(self.sign_in)
+    }
+
+    /// Whether the folder is signed in: its sign-in file is there, never opened. A link to nothing is
+    /// no sign-in.
+    fn signed_in(&self, folder: &Path) -> bool {
+        std::fs::metadata(self.sign_in_file(folder)).is_ok_and(|meta| meta.is_file())
+    }
+
+    /// How the user signs in, in `folder` when it is an added account's.
+    fn how(&self, folder: Option<&Path>) -> String {
+        let set = folder.map(|folder| format!("{}={} ", self.variable, folder.display()));
+        let set = set.unwrap_or_default();
+        format!("{set}{}{}", self.command, self.then)
     }
 }
 
-/// The sign-in file of a folder of Claude Code's.
-pub fn sign_in_file(folder: &Path) -> PathBuf {
-    folder.join(SIGN_IN)
+/// What the program of `provider` says of its accounts; none for one that has a single account.
+fn keeps(provider: &str) -> Option<&'static Keeps> {
+    providers::get(provider)?.accounts.as_ref()
 }
 
-/// Whether the folder is signed in: its sign-in file is there, never opened. A link to nothing is
-/// no sign-in.
-fn signed_in(folder: &Path) -> bool {
-    std::fs::metadata(sign_in_file(folder)).is_ok_and(|meta| meta.is_file())
+/// Whether the user can add accounts of `provider`.
+pub fn has(provider: &str) -> bool {
+    keeps(provider).is_some()
+}
+
+/// Why nothing is done with an account of `provider`, which has a single one.
+pub fn single(provider: &str) -> Failure {
+    let title = providers::get(provider).map_or(provider, |provider| provider.title);
+    Failure::refused(format!("{title} has a single account in Flottille"))
 }
 
 /// This machine's folders, set at the daemon's start: the gate reads the accounts from them
 /// without being given them.
 static PATHS: OnceLock<Paths> = OnceLock::new();
 
+/// The settings last read, and the folders a file that could not be read names besides.
+#[derive(Clone, Default)]
+struct Known {
+    settings: Settings,
+    folders: Vec<PathBuf>,
+}
+
 /// The state of `providers.toml` (its time and size), `None` when it is not there.
 type FileState = Option<(SystemTime, u64)>;
 
 /// What was last read of `providers.toml`: the state it was read in, and the last settings that
 /// could be read, kept while the file cannot be.
-static READ: Mutex<Option<(FileState, Settings)>> = Mutex::new(None);
+static READ: Mutex<Option<(FileState, Known)>> = Mutex::new(None);
 
 /// Sets this machine's folders: the daemon's start, once.
 pub fn init(paths: &Paths) {
@@ -62,14 +110,14 @@ pub fn init(paths: &Paths) {
 /// as settings (a typo of the user's) leaves the last settings that could be, which [`init`] read
 /// first and every change read again at once, with the folders the file names besides, read
 /// without checking the rest: the accounts' folders stay guarded.
-fn known() -> Option<Settings> {
+fn known() -> Option<Known> {
     let paths = PATHS.get()?;
     let mut read = READ.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let state = file_state(paths);
-    if let Some((was, settings)) = read.as_ref()
+    if let Some((was, known)) = read.as_ref()
         && *was == state
     {
-        return Some(settings.clone());
+        return Some(known.clone());
     }
     Some(read_again(paths, &mut read, state))
 }
@@ -83,26 +131,25 @@ fn file_state(paths: &Paths) -> FileState {
 
 /// Reads `providers.toml` into `read`, its state `state`: the last settings, and the folders the
 /// file names, when it cannot be read as settings.
-fn read_again(
-    paths: &Paths,
-    read: &mut Option<(FileState, Settings)>,
-    state: FileState,
-) -> Settings {
-    let settings = match Settings::load(paths) {
-        Ok(settings) => settings,
+fn read_again(paths: &Paths, read: &mut Option<(FileState, Known)>, state: FileState) -> Known {
+    let known = match Settings::load(paths) {
+        Ok(settings) => Known {
+            settings,
+            folders: Vec::new(),
+        },
         Err(_) => {
             let mut kept = read.take().map(|(_, last)| last).unwrap_or_default();
             let text = std::fs::read_to_string(provider::file(paths)).unwrap_or_default();
             for folder in provider::account_folders_of(&text) {
-                if !kept.removed_folders.contains(&folder) {
-                    kept.removed_folders.push(folder);
+                if !kept.folders.contains(&folder) {
+                    kept.folders.push(folder);
                 }
             }
             kept
         }
     };
-    *read = Some((state, settings.clone()));
-    settings
+    *read = Some((state, known.clone()));
+    known
 }
 
 /// Reads the settings again at once after a write of the daemon's own, which may keep the file's
@@ -116,19 +163,21 @@ fn reread() {
     read_again(paths, &mut read, state);
 }
 
-/// The folders where Claude Code keeps a sign-in other than `~/.claude`, which the gate knows by
-/// its name (`gate.rs`, "agent_folder"): the daemon's own `$CLAUDE_CONFIG_DIR` and every account's,
+/// The folders where a program keeps a sign-in other than the home's, which the gate knows by their
+/// names (`gate.rs`, "agent_folder"): the one the daemon's own variable names and every account's,
 /// each as written and where it leads. The gate treats each as `~/.claude`: a login's place.
 pub fn login_folders() -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .into_iter()
+    let programs = providers::PROVIDERS.iter();
+    let mut folders: Vec<PathBuf> = programs
+        .filter_map(|provider| provider.accounts.as_ref()?.named_folder())
         .collect();
-    if let Some(settings) = known() {
-        folders.extend(settings.accounts.into_iter().map(|account| account.folder));
-        // A removed account's sign-in may still be there, or come back with its drive: guarded.
-        folders.extend(settings.removed_folders);
+    if let Some(known) = known() {
+        for accounts in known.settings.accounts.into_values() {
+            folders.extend(accounts.added.into_iter().map(|account| account.folder));
+            // A removed account's sign-in may still be there, or come back with its drive: guarded.
+            folders.extend(accounts.removed_folders);
+        }
+        folders.extend(known.folders);
     }
     let real: Vec<PathBuf> = folders
         .iter()
@@ -140,28 +189,44 @@ pub fn login_folders() -> Vec<PathBuf> {
     folders
 }
 
-/// The folder of the active account: where Flottille's own questions run (the Auto judge, the
-/// compactor, the reading of the models), and where a sign-in is looked for.
-pub fn active_folder() -> Option<PathBuf> {
-    let settings = known();
-    let active = settings.as_ref().map(Settings::active_account);
-    settings
-        .as_ref()
-        .and_then(|settings| {
-            settings
-                .accounts
-                .iter()
-                .find(|a| Some(a.name.as_str()) == active)
-        })
+/// The folder of the active account of `provider`: where Flottille's own questions run (the Auto
+/// judge, the compactor, the reading of the models), and where a sign-in is looked for.
+fn active_folder(provider: &str) -> Option<PathBuf> {
+    let settings = known().map(|known| known.settings).unwrap_or_default();
+    let active = settings.active_account(provider);
+    let added = settings.added_accounts(provider);
+    let added = added.iter().find(|account| account.name == active);
+    added
         .map(|account| account.folder.clone())
-        .or_else(default_folder)
+        .or_else(|| keeps(provider)?.first_folder())
 }
 
-/// The name of the active account, as `providers.toml` says it now; `None` before [`init`].
-/// Flottille's own questions (the Auto judge, the compactor, the reading of the models) run on it:
-/// a user signed in to work accounts only gets a judge that works.
-pub fn active_name() -> Option<String> {
-    known().map(|settings| settings.active_account().to_owned())
+/// The sign-in file of the active account of `provider`.
+pub fn active_sign_in(provider: &str) -> Option<PathBuf> {
+    Some(keeps(provider)?.sign_in_file(&active_folder(provider)?))
+}
+
+/// The name of the active account of `provider`, as `providers.toml` says it now; `None` before
+/// [`init`]. Flottille's own questions run on it: a user signed in to work accounts only gets a judge
+/// that works.
+pub fn active_name(provider: &str) -> Option<String> {
+    known().map(|known| known.settings.active_account(provider).to_owned())
+}
+
+/// The active account of each provider, as `providers.toml` says them now: what an agent of
+/// Flottille's own questions runs on.
+pub fn active_now() -> TreeAccounts {
+    known()
+        .map(|known| all_active(&known.settings))
+        .unwrap_or_default()
+}
+
+fn all_active(settings: &Settings) -> TreeAccounts {
+    let mut accounts = TreeAccounts::default();
+    for provider in providers::PROVIDERS.iter().filter(|p| has(p.name)) {
+        accounts.set(provider.name, settings.active_account(provider.name));
+    }
+    accounts
 }
 
 /// A folder as it is on the disk: every link followed, a part that is not there yet kept as
@@ -222,12 +287,13 @@ fn misplaced(daemon: &Daemon, folder: &Path) -> Option<String> {
     None
 }
 
-/// Every account of this machine, the first one first: its name and its folder.
-fn all(settings: &Settings) -> Vec<(String, Option<PathBuf>)> {
-    std::iter::once((DEFAULT_ACCOUNT.to_owned(), default_folder()))
+/// Every account of `provider` on this machine, the first one first: its name and its folder.
+fn all(provider: &str, settings: &Settings) -> Vec<(String, Option<PathBuf>)> {
+    let first = keeps(provider).and_then(Keeps::first_folder);
+    std::iter::once((DEFAULT_ACCOUNT.to_owned(), first))
         .chain(
             settings
-                .accounts
+                .added_accounts(provider)
                 .iter()
                 .map(|account| (account.name.clone(), Some(account.folder.clone()))),
         )
@@ -237,29 +303,34 @@ fn all(settings: &Settings) -> Vec<(String, Option<PathBuf>)> {
 /// The accounts of `provider` an agent can run on now, by name. A key in the environment signs every
 /// one in as the same: one alone is then named.
 pub fn usable(paths: &Paths, provider: &str, settings: &Settings) -> Vec<String> {
-    let mut usable: Vec<String> = all(settings)
+    let mut usable: Vec<String> = all(provider, settings)
         .into_iter()
         .map(|(name, _)| name)
         .filter(|name| cannot_run(paths, provider, name).is_none())
         .collect();
-    let by_key = crate::providers::get(provider).is_some_and(|provider| {
-        let set = |key: &&str| std::env::var_os(key).is_some_and(|value| !value.is_empty());
-        provider.api_keys.iter().any(set)
-    });
-    if by_key {
+    if providers::get(provider).is_some_and(has_key) {
         usable.truncate(1);
     }
     usable
 }
 
-/// The accounts as `provider.list` gives them.
-pub fn listed(settings: &Settings) -> Value {
-    let active = settings.active_account();
+/// Whether a variable of the daemon's environment signs `provider` in, whatever the account.
+fn has_key(provider: &Provider) -> bool {
+    let set = |key: &&str| std::env::var_os(key).is_some_and(|value| !value.is_empty());
+    provider.api_keys.iter().any(set)
+}
+
+/// The accounts of `provider` as `provider.list` gives them; `null` for one that has a single one.
+pub fn listed(provider: &str, settings: &Settings) -> Value {
+    let Some(keeps) = keeps(provider) else {
+        return Value::Null;
+    };
+    let active = settings.active_account(provider);
     json!(
-        all(settings)
+        all(provider, settings)
             .into_iter()
             .map(|(name, folder)| json!({
-                "signed_in": folder.as_deref().is_some_and(signed_in),
+                "signed_in": folder.as_deref().is_some_and(|folder| keeps.signed_in(folder)),
                 "active": name == active,
                 "name": name,
                 "folder": folder,
@@ -270,19 +341,18 @@ pub fn listed(settings: &Settings) -> Value {
 
 /// Whether `provider` has more than one account on this machine: something to choose.
 pub fn several(paths: &Paths, provider: &str) -> bool {
-    WITH_ACCOUNTS.contains(&provider)
-        && Settings::load(paths).is_ok_and(|settings| !settings.accounts.is_empty())
+    has(provider)
+        && Settings::load(paths).is_ok_and(|settings| !settings.added_accounts(provider).is_empty())
 }
 
 /// The accounts of `provider` a bot may run on, as its settings offer them: each with how much of it
 /// is used, in percent, `null` until a session on it said it. `chosen` is among them when this
 /// machine no longer has it, and says so (`here`). Empty while there is nothing to choose.
 pub fn offered(daemon: &Daemon, provider: &'static str, chosen: Option<&str>) -> Value {
-    let settings = match Settings::load(&daemon.paths) {
-        Ok(settings) if WITH_ACCOUNTS.contains(&provider) => settings,
-        _ => return json!([]),
+    let Ok(settings) = Settings::load(&daemon.paths) else {
+        return json!([]);
     };
-    let Value::Array(mut offered) = listed(&settings) else {
+    let Value::Array(mut offered) = listed(provider, &settings) else {
         return json!([]);
     };
     let gone = chosen.filter(|chosen| offered.iter().all(|account| account["name"] != *chosen));
@@ -292,7 +362,7 @@ pub fn offered(daemon: &Daemon, provider: &'static str, chosen: Option<&str>) ->
     for account in &mut offered {
         let name = account["name"].as_str().unwrap_or_default().to_owned();
         account["here"] = true.into();
-        account["used"] = crate::providers::most_used(daemon, provider, &name)
+        account["used"] = providers::most_used(daemon, provider, &name)
             .max(crate::quota::spent(daemon, provider, &name, None).then_some(100))
             .into();
     }
@@ -303,72 +373,174 @@ pub fn offered(daemon: &Daemon, provider: &'static str, chosen: Option<&str>) ->
     json!(offered)
 }
 
-/// The account a new root starts on: the active one.
-pub fn active(paths: &Paths) -> Result<String, Failure> {
+/// The account a new session of `provider` starts on: the active one.
+pub fn active(paths: &Paths, provider: &str) -> Result<String, Failure> {
     Settings::load(paths)
-        .map(|settings| settings.active_account().to_owned())
+        .map(|settings| settings.active_account(provider).to_owned())
+        .map_err(|error| Failure::new("invalid-config", error))
+}
+
+/// The accounts a new root and its tree start on: each provider's active one.
+pub fn active_tree(paths: &Paths) -> Result<TreeAccounts, Failure> {
+    Settings::load(paths)
+        .map(|settings| all_active(&settings))
         .map_err(|error| Failure::new("invalid-config", error))
 }
 
 /// How the reasons an agent cannot run on its account start ([`folder`]).
-pub const NOT_THERE: &str = "this machine has no Claude account named ";
-pub const SIGNED_OUT: &str = "this machine's Claude account ";
+fn not_there(provider: &Provider) -> String {
+    format!("this machine has no {} account named ", provider.title)
+}
+
+fn signed_out(provider: &Provider) -> String {
+    format!("this machine's {} account ", provider.title)
+}
+
+/// How the line of an agent whose sign-in expired on an account the user added starts.
+fn expired_on(provider: &Provider) -> String {
+    format!("{}'s login expired on the account ", provider.title)
+}
+
+/// What says that the sign-in of `account` expired: `said`, the provider's own line, which is the first
+/// account's; for another one, its name and its own command.
+pub fn expired(paths: &Paths, provider: &Provider, account: &str, said: &str) -> String {
+    let folder = folder_of(paths, provider, Some(account)).ok().flatten();
+    match (&provider.accounts, folder) {
+        (Some(keeps), Some(folder)) => format!(
+            "{}{account}: sign in again (run {})",
+            expired_on(provider),
+            keeps.how(Some(&folder))
+        ),
+        _ => said.to_owned(),
+    }
+}
+
+/// Whether `reason` is one of those.
+pub fn is_reason(reason: &str) -> bool {
+    let programs = providers::PROVIDERS.iter().filter(|p| has(p.name));
+    programs.into_iter().any(|provider| {
+        let starts = [
+            not_there(provider),
+            signed_out(provider),
+            expired_on(provider),
+        ];
+        starts.iter().any(|start| reason.starts_with(start))
+    })
+}
+
 /// How the reason of one signed out ends, for a session.
 pub const START_AGAIN: &str = "then start the session again";
 
-/// The folder a Claude agent on `account` runs with: `None` for the first account (and an agent
-/// of before), which runs as Claude Code does on its own. Why it cannot start when this machine
+/// The folder an agent of `provider` on `account` runs with: `None` for the first account (and an
+/// agent of before), which runs as the program does on its own. Why it cannot start when this machine
 /// has no account of that name, or that account is not signed in here.
-pub fn folder(paths: &Paths, account: Option<&str>) -> Result<Option<PathBuf>, String> {
-    let Some(name) = account.filter(|name| *name != DEFAULT_ACCOUNT) else {
+pub fn folder(
+    paths: &Paths,
+    provider: &Provider,
+    account: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(folder) = folder_of(paths, provider, account)? else {
+        return Ok(None);
+    };
+    match &provider.accounts {
+        Some(keeps) if !keeps.signed_in(&folder) => Err(format!(
+            "{}{} is not signed in: sign in to it in a terminal ({}), {START_AGAIN}",
+            signed_out(provider),
+            account.unwrap_or_default(),
+            keeps.how(Some(&folder))
+        )),
+        _ => Ok(Some(folder)),
+    }
+}
+
+/// The same, signed in or not.
+pub fn folder_of(
+    paths: &Paths,
+    provider: &Provider,
+    account: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(name) = account.filter(|name| !name.is_empty() && *name != DEFAULT_ACCOUNT) else {
         return Ok(None);
     };
     let settings = Settings::load(paths)?;
-    let Some(account) = settings.accounts.iter().find(|a| a.name == name) else {
+    let added = settings.added_accounts(provider.name);
+    let Some(account) = added.iter().find(|a| a.name == name) else {
         return Err(format!(
-            "{NOT_THERE}{name}: add it in Settings, Agents, and \
-             sign in to it"
+            "{}{name}: add it in Settings, Agents, and sign in to it",
+            not_there(provider)
         ));
     };
-    if !signed_in(&account.folder) {
-        return Err(format!(
-            "{SIGNED_OUT}{name} is not signed in: sign in to it in a terminal \
-             (CLAUDE_CONFIG_DIR={} claude, then /login), {START_AGAIN}",
-            account.folder.display()
-        ));
-    }
     Ok(Some(account.folder.clone()))
 }
 
 /// Why an agent of `provider` cannot run on `account` now, `None` when it can: this machine has it,
 /// signed in, or something else signs the first one in (a variable of the environment).
 pub fn cannot_run(paths: &Paths, provider: &str, account: &str) -> Option<String> {
-    if let Err(why) = folder(paths, Some(account)) {
-        return Some(why);
-    }
-    let provider = crate::providers::get(provider)?;
-    let runs = account != DEFAULT_ACCOUNT
-        || crate::providers::overridden(provider).is_some()
-        || provider
-            .api_keys
-            .iter()
-            .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
-        || default_folder().as_deref().is_some_and(signed_in);
+    let provider = providers::get(provider)?;
+    let added = match folder(paths, provider, Some(account)) {
+        Err(why) => return Some(why),
+        Ok(folder) => folder.is_some(),
+    };
+    let keeps = provider.accounts.as_ref()?;
+    let runs = added
+        || providers::overridden(provider).is_some()
+        || has_key(provider)
+        || (keeps.first_folder()).is_some_and(|folder| keeps.signed_in(&folder));
     (!runs).then(|| {
         format!(
-            "{SIGNED_OUT}{account} is not signed in: sign in to it in a terminal (claude, then \
-             /login), {START_AGAIN}"
+            "{}{DEFAULT_ACCOUNT} is not signed in: sign in to it in a terminal ({}), {START_AGAIN}",
+            signed_out(provider),
+            keeps.how(None)
         )
     })
 }
 
-/// The account a turn of an agent on `provider` is counted on: its tree's for Claude, the first
-/// one for an agent of before; none, empty, for another provider.
+/// The account a turn of an agent on `provider` is counted on: `account`, the first one when nothing
+/// says it (an agent of before); none, empty, for a provider that has a single one.
 pub fn counted(provider: &str, account: Option<&str>) -> String {
-    match provider {
-        "claude" => account.unwrap_or(DEFAULT_ACCOUNT).to_owned(),
-        _ => String::new(),
+    match has(provider) {
+        true => account
+            .filter(|account| !account.is_empty())
+            .unwrap_or(DEFAULT_ACCOUNT)
+            .to_owned(),
+        false => String::new(),
     }
+}
+
+/// The account `agent` runs on, so counted.
+pub fn of(agent: &Agent) -> String {
+    counted(&agent.provider, agent.account_on(&agent.provider))
+}
+
+/// The account of `agent` as its line and its page give it: `null` for an agent of before. One of a
+/// provider that has a single account gives the one its tree has with the first provider that had
+/// some, as it always did.
+pub fn shown(agent: &Agent) -> Value {
+    match agent.provider == FIRST_WITH_ACCOUNTS || !has(&agent.provider) {
+        true => json!(agent.account),
+        false => json!(of(agent)),
+    }
+}
+
+/// `agent` as every answer that gives one gives it, its account the one it runs on ([`shown`]).
+pub fn to_json(agent: &Agent) -> Value {
+    let mut said = agent.to_json();
+    said["account"] = shown(agent);
+    said
+}
+
+/// The one an agent ran on before its last change.
+pub fn of_former(former: &Former) -> String {
+    counted(&former.provider, former.account_there())
+}
+
+/// Names the first account of each provider in what a build from before it had any kept of it: the
+/// daemon's start.
+pub fn name_first(store: &flottille_core::store::Store) -> flottille_core::Result<()> {
+    for provider in providers::PROVIDERS.iter().filter(|p| has(p.name)) {
+        store.name_first_account(provider.name, DEFAULT_ACCOUNT)?;
+    }
+    Ok(())
 }
 
 /// Answers `provider.add_account`, `provider.remove_account` and `provider.set_account`.
@@ -395,9 +567,9 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             ),
         ));
     }
-    if !WITH_ACCOUNTS.contains(&provider.as_str()) {
-        return Err(Failure::refused("only Claude has accounts"));
-    }
+    let Some(keeps) = keeps(&provider) else {
+        return Err(single(&provider));
+    };
     let changed = match method {
         "provider.add_account" => {
             let folder = folder.ok_or_else(|| {
@@ -418,23 +590,28 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             {
                 return Err(Failure::refused(why));
             }
+            // Whose folder it is already, whichever the program.
+            let settings = Settings::load(&daemon.paths)
+                .map_err(|error| Failure::new("invalid-config", error))?;
+            let taken = providers::PROVIDERS
+                .iter()
+                .filter(|other| has(other.name))
+                .flat_map(|other| {
+                    let accounts = all(other.name, &settings).into_iter();
+                    accounts.map(move |(name, folder)| (other, name, folder))
+                })
+                .find(|(_, _, other)| other.as_deref().is_some_and(|o| real(o) == folder));
             edit(&daemon.paths, &provider, |settings| {
-                if let Some(why) = provider::refuse_account(&settings.accounts, &name, &folder) {
+                if let Some(why) = provider::refuse_account(&settings.added, &name, &folder) {
                     return Err(Failure::refused(why));
                 }
-                let taken = default_folder()
-                    .map(|first| (DEFAULT_ACCOUNT.to_owned(), first))
-                    .into_iter()
-                    .chain(
-                        settings
-                            .accounts
-                            .iter()
-                            .map(|a| (a.name.clone(), a.folder.clone())),
-                    )
-                    .find(|(_, other)| real(other) == folder);
-                if let Some((other, _)) = taken {
+                if let Some((of, other, _)) = &taken {
+                    let of = match of.name == provider {
+                        true => String::new(),
+                        false => format!(" of {}", of.title),
+                    };
                     return Err(Failure::refused(format!(
-                        "{} is the folder of the account {other} already: each account has a \
+                        "{} is the folder of the account {other}{of} already: each account has a \
                          folder of its own",
                         folder.display()
                     )));
@@ -443,15 +620,16 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 settings
                     .removed_folders
                     .retain(|removed| real(removed) != folder);
-                settings.accounts.push(Account { name, folder });
+                settings.added.push(Account { name, folder });
                 Ok(true)
             })?
         }
         "provider.remove_account" => {
             if name == DEFAULT_ACCOUNT {
-                return Err(Failure::refused(
-                    "the first account stays: it is the folder Claude Code uses on its own",
-                ));
+                let program = keeps.command.split(' ').next().unwrap_or_default();
+                return Err(Failure::refused(format!(
+                    "the first account stays: it is the folder `{program}` uses on its own"
+                )));
             }
             // Its folder would leave the gate's guard while a session still signs in from it. The
             // check and the removal are one step under the store's lock, which an agent made
@@ -461,16 +639,20 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 .write(|store| {
                     // At rest and about to go elsewhere, one runs on the account it leaves no more.
                     let uses = |agent: &Agent, next: Option<&Next>| {
+                        let goes_to = |next: &Next| {
+                            next.provider.as_deref().unwrap_or(&agent.provider) == provider
+                                && next.account == name
+                        };
                         let leaves = agent.state == AgentState::Idle
                             && next.is_some_and(|next| {
-                                let to = next.provider.as_deref().unwrap_or(&provider);
-                                (to != provider || next.account != name)
-                                    && crate::providers::get(to).is_some_and(|to| {
+                                let to = next.provider.as_deref().unwrap_or(&agent.provider);
+                                !goes_to(next)
+                                    && providers::get(to).is_some_and(|to| {
                                         crate::places::can_run(&paths, to, &next.account)
                                     })
                             });
-                        (agent.account.as_deref() == Some(name.as_str()) && !leaves)
-                            || next.is_some_and(|next| next.account == name)
+                        (agent.account_on(&provider) == Some(name.as_str()) && !leaves)
+                            || next.is_some_and(goes_to)
                     };
                     let mut running = Vec::new();
                     for agent in store.live_agents()? {
@@ -494,11 +676,19 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     // A bot runs on its account as a session does, though no list of sessions
                     // holds it; nobody stops it, and it changes account.
                     let mut bots = Vec::new();
+                    // Of its own provider alone: with the others it follows the active one.
                     for bot in store.bot_records()? {
                         let next = store.next(&bot.id)?;
-                        if !bot.state.is_final() && uses(&bot, next.as_ref()) {
-                            let named = store.bot(&bot.id)?.map(|bot| bot.name);
-                            bots.push(format!("{} ({})", bot.id, named.unwrap_or_default()));
+                        let settings = store.bot(&bot.id)?;
+                        let named = settings
+                            .as_ref()
+                            .is_some_and(|bot| bot.account.as_deref() == Some(name.as_str()));
+                        if !bot.state.is_final()
+                            && bot.provider == provider
+                            && (named || uses(&bot, next.as_ref()))
+                        {
+                            let of = settings.map(|bot| bot.name).unwrap_or_default();
+                            bots.push(format!("{} ({of})", bot.id));
                         }
                     }
                     if !bots.is_empty() {
@@ -516,26 +706,26 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 })
                 .map_err(|error| Failure::new("unavailable", error.to_string()))??;
             // Another account may take its name.
-            crate::providers::forget_limits(daemon, &provider, Some(&name));
+            providers::forget_limits(daemon, &provider, Some(&name));
             crate::quota::account_removed(daemon, &provider, &name);
             true
         }
         _ => edit(&daemon.paths, &provider, |settings| {
-            if name != DEFAULT_ACCOUNT && !settings.accounts.iter().any(|a| a.name == name) {
+            if name != DEFAULT_ACCOUNT && !settings.added.iter().any(|a| a.name == name) {
                 return Err(no_account(&name));
             }
             let chosen = (name != DEFAULT_ACCOUNT).then_some(name);
-            if settings.account == chosen {
+            if settings.active == chosen {
                 return Ok(false);
             }
-            settings.account = chosen;
+            settings.active = chosen;
             Ok(true)
         })?,
     };
     reread();
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
-    let accounts = listed(&settings);
+    let accounts = listed(&provider, &settings);
     if changed {
         daemon
             .emit(
@@ -551,15 +741,15 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
 /// gate keeps guarding, since its sign-in may still be there.
 fn remove(paths: &Paths, provider: &str, name: &str) -> Result<bool, Failure> {
     edit(paths, provider, |settings| {
-        let Some(at) = settings.accounts.iter().position(|a| a.name == name) else {
+        let Some(at) = settings.added.iter().position(|a| a.name == name) else {
             return Err(no_account(name));
         };
-        let gone = settings.accounts.remove(at);
+        let gone = settings.added.remove(at);
         if !settings.removed_folders.contains(&gone.folder) {
             settings.removed_folders.push(gone.folder);
         }
-        if settings.account.as_deref() == Some(name) {
-            settings.account = None;
+        if settings.active.as_deref() == Some(name) {
+            settings.active = None;
         }
         Ok(true)
     })
@@ -574,11 +764,11 @@ fn no_account(name: &str) -> Failure {
 fn edit(
     paths: &Paths,
     provider: &str,
-    change: impl FnOnce(&mut Settings) -> Result<bool, Failure>,
+    change: impl FnOnce(&mut Accounts) -> Result<bool, Failure>,
 ) -> Result<bool, Failure> {
     let mut refused = None;
-    let changed = crate::providers::edit_judge(paths, |before, document| {
-        let mut settings = before.clone();
+    let changed = providers::edit_judge(paths, |before, document| {
+        let mut settings = before.accounts.get(provider).cloned().unwrap_or_default();
         match change(&mut settings) {
             Ok(false) => return false,
             Ok(true) => {}
@@ -597,7 +787,7 @@ fn edit(
             ));
             return false;
         };
-        match &settings.account {
+        match &settings.active {
             Some(active) => {
                 table.insert("account", toml_edit::value(active.as_str()));
             }
@@ -614,11 +804,11 @@ fn edit(
             }
             table.insert("removed_folders", toml_edit::value(removed));
         }
-        if settings.accounts.is_empty() {
+        if settings.added.is_empty() {
             table.remove("accounts");
         } else {
             let mut accounts = toml_edit::ArrayOfTables::new();
-            for account in &settings.accounts {
+            for account in &settings.added {
                 let mut row = toml_edit::Table::new();
                 row.insert("name", toml_edit::value(account.name.as_str()));
                 row.insert(
