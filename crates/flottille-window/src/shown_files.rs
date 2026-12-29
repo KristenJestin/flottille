@@ -339,10 +339,14 @@ pub fn open_kept(bot: &str, shown: u64, name: &str, cx: &mut App) {
 /// named it may be of another: no separator of any, no `:` (another stream of a file on Windows),
 /// nothing else Windows refuses, and no dot or space at its end, which Windows drops.
 fn copy_name(named: &str) -> String {
+    // The quote by its number: the tests that read the words of the window take one for a string's.
+    let refused = |c: char| {
+        c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '<' | '>' | '|' | '\u{22}')
+    };
     let name = attached::shown_name(named);
     let name = match name.trim_end_matches(['.', ' ']) {
         "" => "file".to_owned(),
-        name => name.replace(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c), "_"),
+        name => name.replace(refused, "_"),
     };
     let start = name.ceil_char_boundary(name.len().saturating_sub(120));
     name[start..].to_owned()

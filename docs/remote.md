@@ -973,7 +973,9 @@ too.
   system's default handler as soon as its first chunk is in, and the rest arrives into it while it
   plays. Two Opens of a link share one copy, and a whole copy is given again, never fetched again.
   A session's id that is not 1 to 64 letters, digits, `_` or `-` is never put in a file name: the
-  Open is refused. The kit has no video
+  Open is refused, and the name its machine gave is made a plain one on every system. What runs by
+  its name on this machine's system, which its machine did not know of, is shown in its folder
+  instead. The kit has no video
   element: a video plays in the user's own player, never in the window.
 
 The command line takes `--machine <name>` on every command (`FLOTTILLE_MACHINE` too). The window
