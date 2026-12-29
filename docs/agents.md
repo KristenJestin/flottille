@@ -230,9 +230,7 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
 - **Machines are one**: each machine has its own folders, and an account is known by its name. A
   session started on another machine runs there on the account of that name. A machine of 0.7.8 knows
   Claude's alone: it is sent a launch without the others' names, and one that is itself on an added
-  account of another program is refused, saying that the machine must be updated. So does a build that
-  knows Codex's and not OpenCode's: a launch on an added OpenCode account says so in a field it refuses
-  (`on_account`), where it would have run it on its first account in silence.
+  account of another program is refused, saying that the machine must be updated.
 - **An expired sign-in** on an added account names it and its own command (`Codex's login expired on the
   account Work: sign in again (run CODEX_HOME=… codex login)`); on the first one it is the program's line.
 - Each turn records its account (`docs/usage.md`); the usage page splits by it.

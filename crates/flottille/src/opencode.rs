@@ -59,7 +59,6 @@ pub static PROVIDER: Provider = Provider {
         // It reads the environment's keys first, then its own sign-ins over them, each for its model
         // provider alone.
         key_overrides: false,
-        unknown_to_some: true,
     },
     login_file,
     api_keys: &API_KEYS,

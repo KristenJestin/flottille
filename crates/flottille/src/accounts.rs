@@ -33,9 +33,6 @@ pub struct Keeps {
     /// Whether a key in the environment signs every account in, whatever its folder holds. When it does
     /// not, it only serves what an account is not signed in to by itself.
     pub key_overrides: bool,
-    /// Whether some builds read the accounts of a launch and know none of this program: they would run
-    /// it on the first one in silence, so it is sent in a way they refuse (`launches.rs`).
-    pub unknown_to_some: bool,
 }
 
 impl Keeps {

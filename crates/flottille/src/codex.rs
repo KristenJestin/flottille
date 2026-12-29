@@ -50,7 +50,6 @@ pub static PROVIDER: Provider = Provider {
         command: "codex login",
         then: "",
         key_overrides: true,
-        unknown_to_some: false,
     },
     login_file,
     api_keys: &SIGN_IN,

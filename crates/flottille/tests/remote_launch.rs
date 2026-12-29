@@ -923,7 +923,6 @@ pub(crate) fn launch_ask(launch: &str, caller: &str) -> LaunchAsk {
         tools: Vec::new(),
         account: None,
         accounts: Default::default(),
-        on_account: false,
         bot: None,
         task: None,
         starts: Vec::new(),
