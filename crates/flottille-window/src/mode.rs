@@ -10,7 +10,7 @@ use gpui_design_system::{Button, Icon, Select, SelectOption, Tone, enter, fade, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    TestSupportExt as _, WeakEntity, Window, div,
 };
 
 use crate::actions::Command;
