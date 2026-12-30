@@ -2168,35 +2168,38 @@ mod tests {
     }
 
     #[test]
-    fn only_a_real_folder_named_node_modules_is_left_out() {
+    fn a_folder_of_another_case_than_node_modules_is_walked() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("place");
-        made(&root.join("repo/README.md"), "\n");
         made(&root.join("NODE_MODULES/README.md"), "\n");
-        std::os::unix::fs::symlink(root.join("repo"), root.join("node_modules")).unwrap();
         let snapshot = Snapshot::take(&root, None, &dir.path().join("kept"));
 
         made(
             &root.join("NODE_MODULES/.claude/settings.json"),
             "{\"hooks\": {}}\n",
         );
+        let restored = snapshot.restore("run");
+
+        assert_eq!(restored.put_back, ["NODE_MODULES/.claude/settings.json"]);
+        assert!(!root.join("NODE_MODULES/.claude").exists());
+    }
+
+    #[test]
+    fn a_link_named_node_modules_is_not_taken_for_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("place");
+        made(&root.join("repo/README.md"), "\n");
+        std::os::unix::fs::symlink(root.join("repo"), root.join("node_modules")).unwrap();
+        let snapshot = Snapshot::take(&root, None, &dir.path().join("kept"));
+
         made(
             &root.join("repo/.claude/settings.json"),
             "{\"hooks\": {}}\n",
         );
         let restored = snapshot.restore("run");
 
-        let mut put_back = restored.put_back.clone();
-        put_back.sort();
-        assert_eq!(
-            put_back,
-            [
-                "NODE_MODULES/.claude/settings.json",
-                "repo/.claude/settings.json"
-            ]
-        );
+        assert_eq!(restored.put_back, ["repo/.claude/settings.json"]);
         assert!(!root.join("repo/.claude").exists());
-        assert!(!root.join("NODE_MODULES/.claude").exists());
     }
 
     #[test]
