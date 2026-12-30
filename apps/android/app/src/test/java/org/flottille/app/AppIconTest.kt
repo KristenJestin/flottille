@@ -49,6 +49,16 @@ class AppIconTest {
     }
 
     @Test
+    fun the_themed_icon_and_the_notification_are_the_boat_alone_without_the_sea() {
+        for (name in listOf("ic_launcher_monochrome", "ic_notification")) {
+            val drawn = java.io.File("src/main/res/drawable/$name.xml").readText()
+            assertEquals(name, 3, "<path".toRegex().findAll(drawn).count())
+            assertTrue(name, "icon_sea" !in drawn)
+        }
+        assertTrue("icon_sea" in java.io.File("src/main/res/drawable/ic_launcher_foreground.xml").readText())
+    }
+
+    @Test
     fun the_notification_s_small_icon_is_the_app_s_own_drawable() {
         val id = context.resources.getIdentifier("ic_notification", "drawable", context.packageName)
         assertNotEquals("no drawable/ic_notification: the system's stands in", 0, id)
@@ -56,10 +66,10 @@ class AppIconTest {
     }
 
     @Test
-    fun every_notification_wears_the_app_s_mark_on_its_own_dark() {
+    fun every_notification_wears_the_boat_on_its_own_orange() {
         val notice = noticeBuilder(context, "any").build()
         assertEquals("org.flottille.app:drawable/ic_notification", entry(notice.smallIcon.resId))
-        assertEquals(0xFF141414.toInt(), notice.color)
+        assertEquals(0xFFFF7D4A.toInt(), notice.color)
         // And none is built another way: an icon of Android's would come back with it.
         val sources = java.io.File("src/main/java").walk().filter { it.extension == "kt" }.associate { it.name to it.readText() }
         assertEquals(emptySet<String>(), sources.filterValues { "android.R." in it }.keys)
