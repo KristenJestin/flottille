@@ -279,6 +279,12 @@ impl SettingsPage {
             "threshold",
         );
         let more = self.more_settings(window, cx);
+        let unready = crate::not_ready::not_ready(
+            "compaction",
+            &self.providers,
+            crate::not_ready::opens_providers(self.shell.clone()),
+            cx,
+        );
         let card = div()
             .id("compaction")
             .p(space::LG)
@@ -297,7 +303,7 @@ impl SettingsPage {
             .child(presence(
                 "compaction-summary-block",
                 some,
-                div().pt(space::MD).child(summary),
+                div().pt(space::MD).child(summary).child(unready),
             ))
             .child(presence(
                 "compaction-settings-block",

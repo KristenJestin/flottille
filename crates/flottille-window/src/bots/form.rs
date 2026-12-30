@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::look::Looks;
 use super::{ALL_PROJECTS, GATE_STAYS_YOURS, Then};
 use crate::a11y::Told as _;
-use crate::commands::boxed;
+use crate::commands::{ShellOf, boxed};
 use crate::model::Bot;
 use crate::shell::Shell;
 
@@ -234,6 +234,15 @@ impl ReadThere {
     pub(super) fn on(&mut self, machine: Option<&str>) -> bool {
         self.0 = machine.map(|machine| (machine.to_owned(), Some(Default::default())));
         machine.is_some()
+    }
+
+    /// The shell as the machine whose providers are shown asks it.
+    pub(super) fn shell_of(&self, shell: &WeakEntity<Shell>, cx: &App) -> ShellOf {
+        let machine = match &self.0 {
+            Some((machine, _)) => Some(machine.clone()),
+            None => (shell.upgrade()).and_then(|shell| shell.read(cx).machine_shown()),
+        };
+        ShellOf::on(shell.clone(), machine)
     }
 
     /// What `machine` answered: whether this dialog is on it.

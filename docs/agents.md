@@ -802,6 +802,7 @@ trust, and it is never told so (below):
 | `features.apps=false`, `features.plugins=false`, `features.remote_plugin=false`, `features.tool_suggest=false`, `features.skill_mcp_dependency_install=false` | Apps and plugins, whose tools and MCP servers they bring, `codex_apps` among them (`codex-mcp/src/mcp/mod.rs:344-346`), the plugins' Git sync at start (`core-plugins/src/startup_sync.rs:30,77-106`), and installs. |
 | `features.hooks=false` | Hooks of any configuration (`hooks/src/engine/discovery.rs:128-186`). |
 | `features.stable_environment_tools=false`, `features.code_mode=false`, `features.code_mode_only=false` | Tools offered without an environment (`core/src/tools/spec_plan.rs:1155-1156`), and code mode, as far as a switch goes (the catalogue does the rest, below). |
+| `features.<name>=false`, for each feature that is on and that Flottille does not know | What a new version adds, whatever it is ("The start check", below). |
 | `model_catalog_json="<data>/agents/codex/models.json"` | The tools the catalogue gives the models (below). |
 
 **The model catalogue** (`codex_catalogue.rs`) decides which tools of its own Codex offers a model
@@ -1020,8 +1021,21 @@ seen) is let through the same way: a new address that harms nothing does not wai
 Flottille. Nothing else can be accepted: not a file changed or read, nor a check that could not be made.
 The refused row in Settings gives the lines to write, to copy.
 
-The features Codex says are on and that Flottille does not know are listed, for information only, in
-the log, by `flottille doctor` and in `provider.list`: each release brings some.
+**What a new version adds is turned off.** Before it plays, the check asks the program for its features
+(`codex features list`, with the switches above and no login; it asks for nothing on the network), and
+turns off those that are on and that Flottille does not know (`KNOWN_FEATURES`), by the list Codex gives
+and no name written here. Codex is then checked, and started for every session, with these off: the list
+is kept with what the check found, so it is asked at each check and not at each start. The log names
+them. 0.180.0 brings `statsig_gates`, which asks for `ab.chatgpt.com` and
+`chatgpt.com/backend-api/wham/statsig/bootstrap` (`core/src/statsig.rs`) and, off, for neither. A
+feature that has a switch above keeps it; a Codex that does not give its list is started without
+these lines. In every case the check judges what is started: a feature that stays on though it was
+turned off, and asks for an unknown address or offers an unknown tool, has Codex refused. A name
+Codex keeps on whatever its settings say, and that nothing in its source reads any more
+(`analytics_plan_history` since 0.180.0), is one Flottille knows.
+
+The features that are still on and that Flottille does not know are listed, for information only, in
+the log, by `flottille doctor` and in `provider.list`.
 
 **When it runs**: not at each session. What it found is kept (`<data>/agents/codex/check.json`), a day at
 most, as long as these are the same (one result for each catalogue: below): what `codex --version` says, asked anew each time; the program

@@ -12,7 +12,8 @@
 //! - `item`: the type of an item it says it started;
 //! - `reads_instructions`: the project's `AGENTS.md` goes with each request;
 //! - `starts_server`: it starts the MCP server of the project's `.codex/config.toml`;
-//! - `asks`: addresses it asks for beside the model's (`/backend-api/invented`);
+//! - `asks`: addresses it asks for beside the model's (`/backend-api/invented`), as each feature of
+//!   the script's `features` that is on does its own;
 //! - `leaves`: a process it leaves behind, its pid in the file `left`.
 //!
 //! While the file `hold-check` is in its folder, a turn waits. Each process of a check is a line of
@@ -107,7 +108,10 @@ pub fn serve(dir: &Path, script: &Value, settings: &toml::Table) {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 http(address, "GET", &format!("{account}wham/accounts/check"), "");
-                for asked in list(&wrong["asks"]) {
+                let on = crate::features(script, settings);
+                let brought = on.iter().filter(|feature| feature["enabled"] == true);
+                let brought = brought.flat_map(|feature| list(&feature["asks"]));
+                for asked in list(&wrong["asks"]).chain(brought) {
                     http(address, "POST", &format!("/{secret}{asked}"), "{}");
                 }
                 let state = json!({"model": params["model"], "effort": params["effort"],
@@ -142,6 +146,8 @@ pub fn serve(dir: &Path, script: &Value, settings: &toml::Table) {
                     "turn": {"id": "turn-check", "status": "completed", "error": null}}}));
                 continue;
             }
+            "experimentalFeature/list" if script["features"].is_array() => json!({"result": {
+                "nextCursor": null, "data": crate::features(script, settings)}}),
             "experimentalFeature/list" => json!({"result": {"nextCursor": null, "data": [
                 {"name": "unified_exec", "enabled": true},
                 {"name": "a_new_feature", "enabled": true},

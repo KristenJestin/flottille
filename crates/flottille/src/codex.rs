@@ -380,12 +380,15 @@ const SWITCHES: [&str; 32] = [
 const CATALOGUE: &str = "model_catalog_json";
 
 /// The `config.toml` of Flottille's Codex: every switch of the bare mode, and the edited catalogue
-/// (`codex_catalogue.rs`).
-pub fn configuration(catalogue: Option<&Path>) -> String {
+/// (`codex_catalogue.rs`), with the features Flottille does not know turned off (`off`, the check's).
+pub fn configuration(catalogue: Option<&Path>, off: &[String]) -> String {
     let mut text = String::from("# Written by Flottille at each start of its Codex.\n");
     for switch in SWITCHES {
         text.push_str(switch);
         text.push('\n');
+    }
+    for feature in off {
+        text.push_str(&format!("features.{feature}=false\n"));
     }
     if let Some(catalogue) = catalogue {
         let file = toml_edit::Value::from(catalogue.to_string_lossy().into_owned());
@@ -394,22 +397,29 @@ pub fn configuration(catalogue: Option<&Path>) -> String {
     text
 }
 
+/// Whether a switch of the bare mode sets that feature: named twice, Codex cannot read its
+/// configuration.
+pub fn sets_feature(name: &str) -> bool {
+    SWITCHES.iter().any(|switch| {
+        let key = switch.split('=').next().unwrap_or_default();
+        key.strip_prefix("features.") == Some(name)
+    })
+}
+
 /// Before each start of `codex app-server`: the program to start (`codex_program.rs`), its folders,
 /// the catalogue without its own tools and the configuration that names it, whatever Codex wrote
-/// there since. Refused unless the program was found bare with exactly these, and is the same one in
-/// `folder`, a session's (`codex_check.rs`).
+/// there since. Refused unless the program was found bare with exactly these, the features the check
+/// turned off among them, and is the same one in `folder`, a session's (`codex_check.rs`).
 pub fn prepare(folders: &Folders, folder: Option<&Path>) -> Result<PathBuf, String> {
     folders.make()?;
     let program = crate::codex_program::program(&folders.paths)?;
     let catalogue = crate::codex_catalogue::refreshed(folders, &program)?;
+    let off = crate::codex_check::passed(folders, &program, folder)?;
     replace(
         &folders.home().join("config.toml"),
-        &configuration(Some(&catalogue)),
+        &configuration(Some(&catalogue), &off),
     )?;
-    match crate::codex_check::refusal(folders, &program, folder) {
-        Some(why) => Err(why),
-        None => Ok(program),
-    }
+    Ok(program)
 }
 
 /// `file` holds `text`, whole at any moment: another `codex` may be reading it.
@@ -640,7 +650,7 @@ mod tests {
     #[test]
     fn codex_s_bare_configuration_environment_and_thread_are_exactly_these() {
         assert_eq!(ARGUMENTS, ["app-server", "--listen", "stdio://"]);
-        let text = configuration(Some(Path::new("/data/a \"b\"/models.json")));
+        let text = configuration(Some(Path::new("/data/a \"b\"/models.json")), &[]);
         let read: toml_edit::DocumentMut = text.parse().unwrap();
         assert_eq!(
             read["model_catalog_json"].as_str(),
@@ -648,7 +658,13 @@ mod tests {
         );
         assert_eq!(read["features"]["shell_tool"].as_bool(), Some(false));
         let lines: Vec<&str> = text.lines().skip(1).collect();
-        assert_eq!(configuration(None).lines().count(), lines.len());
+        assert_eq!(configuration(None, &[]).lines().count(), lines.len());
+        // The features turned off come with its own switches.
+        let off = configuration(None, &["a_new_one".into()]);
+        let off: toml_edit::DocumentMut = off.parse().unwrap();
+        assert_eq!(off["features"]["a_new_one"].as_bool(), Some(false));
+        assert_eq!(off["features"]["shell_tool"].as_bool(), Some(false));
+        assert!(sets_feature("shell_tool") && !sets_feature("shell") && !sets_feature("a_new_one"));
         assert_eq!(
             lines[..lines.len() - 1],
             [
