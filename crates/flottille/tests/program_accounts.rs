@@ -293,18 +293,15 @@ fn the_limits_last_said_of_every_account_are_kept_with_when() {
         assert!(first["limits_at"].is_u64(), "{first}");
     }
     // An account removed takes its own away: another may have its name.
+    // A session holds the account of every program its tree started with.
+    let listed = user.call("agent.list", json!({})).unwrap();
+    for agent in listed["agents"].as_array().unwrap() {
+        user.call("agent.stop", json!({"agent": agent["id"]}))
+            .unwrap();
+    }
     for (provider, ..) in PROGRAMS {
         activate(&user, provider, "Default");
         let asked = json!({"provider": provider, "name": "Work"});
-        for agent in user.call("agent.list", json!({})).unwrap()["agents"]
-            .as_array()
-            .unwrap()
-        {
-            if agent["provider"] == provider && agent["account"] == "Work" {
-                user.call("agent.stop", json!({"agent": agent["id"]}))
-                    .unwrap();
-            }
-        }
         eventually("it is removed", || {
             user.call("provider.remove_account", asked.clone()).is_ok()
         });
