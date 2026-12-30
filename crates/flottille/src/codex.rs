@@ -42,6 +42,7 @@ pub static PROVIDER: Provider = Provider {
     program: "codex",
     checked: None,
     may_change: "",
+    start_check: Some(&crate::codex_check::START_CHECK),
     install: "install Codex and sign in with it first",
     accounts: Keeps {
         variable: "CODEX_HOME",
@@ -61,7 +62,8 @@ pub static PROVIDER: Provider = Provider {
     stated_tool,
     command,
     env,
-    server: |_| None,
+    server: |_, _| None,
+    session_folder: |_, folder| folder.to_owned(),
     session_meta,
     // The server's `enabled_tools`, set when its thread starts, filter out every tool they do not
     // name.
@@ -155,12 +157,6 @@ impl Folders {
     pub fn on(paths: &Paths, account: Option<&str>) -> Result<Folders, String> {
         let folder = crate::accounts::folder_of(paths, &PROVIDER, account)?;
         Ok(Folders::of(paths, folder.as_deref()))
-    }
-
-    /// The active account.
-    pub fn active(paths: &Paths) -> Folders {
-        let active = crate::accounts::active(paths, PROVIDER.name).ok();
-        Folders::on(paths, active.as_deref()).unwrap_or_else(|_| Folders::first(paths))
     }
 
     #[cfg(test)]

@@ -2892,7 +2892,7 @@ async fn process(
     command
         .envs(launch.env.iter().map(|(name, value)| (name, value)))
         .args(&launch.args)
-        .current_dir(&agent.folder)
+        .current_dir(&launch.folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2955,6 +2955,7 @@ async fn process(
         idle_release(),
         server,
         launch.server,
+        &launch.folder,
     )
     .await;
     recorder.said();

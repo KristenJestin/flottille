@@ -21,9 +21,10 @@ use flottille_core::provider::{self, DEFAULT_ACCOUNT, Judge, NewSession, Setting
 use flottille_core::store::now_ms;
 use serde_json::{Value, json};
 
+use crate::bare_check::{self, Found, StartCheck};
 use crate::daemon::Daemon;
 use crate::projects::{self, Failure};
-use crate::{claude, codex, codex_check, opencode};
+use crate::{claude, codex, opencode};
 
 /// The name of Flottille's MCP server, the only one an agent has.
 pub const MCP_SERVER: &str = "flottille";
@@ -36,10 +37,13 @@ pub struct Provider {
     /// The command line the user installed and signed in to.
     pub program: &'static str,
     /// The version of `program` this entry was checked against; none for a program that is checked
-    /// by what it does, whatever its version (`codex_check.rs`).
+    /// by what it does, whatever its version (`start_check`).
     pub checked: Option<&'static str>,
     /// What another version may have changed, for the warning that names both.
     pub may_change: &'static str,
+    /// The check that says whether its bare mode holds, whatever its version (`docs/agents.md`, "The
+    /// start check"); none for Claude, whose other versions are a warning.
+    pub start_check: Option<&'static StartCheck>,
     /// What to do when `program` is missing.
     pub install: &'static str,
     /// Where its program keeps its sign-in, by which it has the accounts the user adds
@@ -65,7 +69,9 @@ pub struct Provider {
     /// The HTTP server its agent runs beside ACP, given a port of its own (`--port`), when what
     /// its model's provider refuses is said there alone (`opencode_events.rs`); it takes the
     /// variables of [`Provider::env`].
-    pub server: fn(&Env) -> Option<crate::opencode_events::Server>,
+    pub server: fn(&Paths, &Env) -> Option<crate::opencode_events::Server>,
+    /// The folder its process and its sessions are opened in, given the agent's.
+    pub session_folder: fn(&Paths, &Path) -> PathBuf,
     /// `_meta` of `session/new`, `session/load` and `session/resume`.
     pub session_meta: fn(&str, &[String]) -> Value,
     /// Whether a running session of its agent can take tools its role gained (`docs/tools.md`,
@@ -205,6 +211,8 @@ pub struct Launch {
     pub args: Vec<OsString>,
     /// Set on the process, after the daemon's environment less what is withheld.
     pub env: Vec<(OsString, OsString)>,
+    /// Where the process runs and its sessions are opened.
+    pub folder: PathBuf,
     /// The server it runs beside ACP, to listen to.
     pub server: Option<crate::opencode_events::Server>,
 }
@@ -219,7 +227,7 @@ pub fn launch(provider: &Provider, paths: &Paths, agent: &Agent) -> Result<Launc
         None => (provider.command)()?,
     };
     let env = (provider.env)(paths, agent)?;
-    let server = (provider.server)(&env);
+    let server = (provider.server)(paths, &env);
     if let Some(server) = &server {
         args.push(format!("--port={}", server.port()).into());
     }
@@ -227,6 +235,7 @@ pub fn launch(provider: &Provider, paths: &Paths, agent: &Agent) -> Result<Launc
         program,
         args,
         env,
+        folder: (provider.session_folder)(paths, &agent.folder),
         server,
     })
 }
@@ -344,13 +353,10 @@ pub struct Check {
     pub program: Option<PathBuf>,
     /// `None` when not asked for, or not known.
     pub version: Option<String>,
-    /// Whether `version` was read from the program: `None` then means it could not say.
-    pub version_read: bool,
-    /// What its start check found, for Codex: `None` when not looked at, or not known yet.
-    pub found: Option<codex_check::Found>,
-    /// The user allows a version other than the qualified one (`allow_unqualified_version`).
-    pub unqualified_allowed: bool,
-    /// The user allowed it for Codex, where it no longer counts.
+    /// What its start check found: `None` when it has none, or when it is not looked at, or not
+    /// known yet.
+    pub found: Option<Found>,
+    /// The user allowed any version of it (`allow_unqualified_version`), which no longer counts.
     pub old_consent: bool,
     pub login: Option<PathBuf>,
     pub login_present: bool,
@@ -385,8 +391,8 @@ impl Check {
         let overridden = overridden(provider);
         let program = find_program(provider.program);
         // A test override stands for the program: it is never asked its version.
-        // Codex's is asked anew with its start check, below: it may be a version manager's to choose.
-        let by_check = provider.name == codex::PROVIDER.name && settings.enabled(provider.name);
+        // One with a start check is asked anew with it, below: it may be a version manager's to choose.
+        let by_check = provider.start_check.is_some() && settings.enabled(provider.name);
         let asked = look != Version::Skip && overridden.is_none() && !by_check;
         let read = match (&program, asked) {
             (Some(program), true) => {
@@ -394,7 +400,6 @@ impl Check {
             }
             _ => None,
         };
-        let version_read = read.is_some();
         let version = read.flatten();
         let login = (provider.login_file)();
         // Only its presence: the file is never opened, the key never read.
@@ -414,10 +419,8 @@ impl Check {
             overridden,
             program,
             version,
-            version_read,
             found: None,
-            unqualified_allowed: settings.allows_unqualified_version(provider.name),
-            old_consent: provider.name == codex::PROVIDER.name && settings.old_codex_consent,
+            old_consent: settings.old_consent(provider.name),
             login,
             login_present,
             api_key,
@@ -425,14 +428,12 @@ impl Check {
             account: account.to_owned(),
         };
         if look != Version::Skip
-            && let Some(program) = check.to_find()
+            && let Some((start_check, program)) = check.to_find()
         {
-            let folders = codex::Folders::on(paths, Some(account))
-                .unwrap_or_else(|_| codex::Folders::first(paths));
             check.found = match look {
-                Version::Ask => Some(codex_check::ask(&folders, program, false)),
-                Version::Listed => codex_check::listed_as(&folders, program),
-                _ => codex_check::known_behind(&folders, program, None),
+                Version::Ask => Some((start_check.ask)(paths, account, program, false)),
+                Version::Listed => (start_check.listed)(paths, account, program),
+                _ => (start_check.known)(paths, account, program),
             };
             check.version = check
                 .found
@@ -442,13 +443,12 @@ impl Check {
         check
     }
 
-    /// The program whose bare mode a start check looks at: Codex's, while nothing else stops it.
-    pub fn to_find(&self) -> Option<&Path> {
-        (self.provider.name == codex::PROVIDER.name
-            && self.enabled
-            && self.overridden.is_none()
-            && (self.provider.unready)().is_none())
-        .then_some(self.program.as_deref())?
+    /// The provider's start check and the program it looks at, while nothing else stops it.
+    pub fn to_find(&self) -> Option<(&'static StartCheck, &Path)> {
+        let start_check = self.provider.start_check?;
+        let program = self.program.as_deref()?;
+        (self.enabled && self.overridden.is_none() && (self.provider.unready)().is_none())
+            .then_some((start_check, program))
     }
 
     /// Why its bare mode does not hold, as its start check found.
@@ -459,7 +459,7 @@ impl Check {
     /// The lines of `providers.toml` that accept what its start check refused.
     fn consent(&self) -> Vec<String> {
         let found = self.found.as_ref();
-        found.map_or_else(Vec::new, codex_check::Found::consent)
+        found.map_or_else(Vec::new, Found::consent)
     }
 
     /// Why its agents cannot run now, as a clause after the provider's name; `None` when they can.
@@ -483,25 +483,6 @@ impl Check {
         if let Some(why) = (provider.unready)() {
             return Some(why);
         }
-        let allow = format!(
-            "`allow_unqualified_version = true` under [{}] in providers.toml runs it anyway, at \
-             the user's own risk",
-            provider.name
-        );
-        if let Some(qualified) = self.version_refused() {
-            return Some(match &self.version {
-                Some(version) => format!(
-                    "is not ready: {} is {version}, and only {qualified} was qualified for its \
-                     bare mode ({allow})",
-                    provider.program
-                ),
-                None => format!(
-                    "is not ready: `{} --version` did not say its version, and only {qualified} \
-                     was qualified for its bare mode ({allow})",
-                    provider.program
-                ),
-            });
-        }
         if let Some(why) = self.not_bare() {
             let consent = self.consent();
             return Some(match consent.is_empty() {
@@ -517,16 +498,6 @@ impl Check {
         // A missing login is never a refusal: the provider may be signed in where the daemon
         // cannot look (the macOS Keychain, a cloud's own credentials), or need no sign-in.
         None
-    }
-
-    /// The only version its bare mode is known to hold on, when the program's, read, is another
-    /// one and the user did not allow it.
-    fn version_refused(&self) -> Option<&'static str> {
-        let refused = provider::QUALIFIED_ONLY.contains(&self.provider.name)
-            && !self.unqualified_allowed
-            && self.version_read
-            && self.version.as_deref() != self.provider.checked;
-        self.provider.checked.filter(|_| refused)
     }
 
     pub fn ready(&self) -> bool {
@@ -550,7 +521,6 @@ impl Check {
         if let Some(version) = self.version.as_deref()
             && let Some(checked) = provider.checked
             && version != checked
-            && self.version_refused().is_none()
         {
             warnings.push((
                 WarningKind::Version,
@@ -575,8 +545,9 @@ impl Check {
                 warnings.push((
                     WarningKind::BareMode,
                     format!(
-                        "Codex {does} `{}`, which Flottille does not {not} and you accepted \
+                        "{} {does} `{}`, which Flottille does not {not} and you accepted \
  (`{key}`)",
+                        provider.title,
                         accepted.join("`, `")
                     ),
                 ));
@@ -585,9 +556,11 @@ impl Check {
         if self.enabled && self.old_consent {
             warnings.push((
                 WarningKind::BareMode,
-                "`allow_unqualified_version` no longer counts for Codex: `accept_tools` and \
- `accept_addresses` name what you accept"
-                    .into(),
+                format!(
+                    "`allow_unqualified_version` no longer counts for {}: `accept_tools` and \
+                     `accept_addresses` name what you accept",
+                    provider.title
+                ),
             ));
         }
         if self.enabled
@@ -665,8 +638,10 @@ pub fn doctor(paths: &Paths) -> Value {
     };
     // The user looks at what is wrong: a check that failed is made again.
     for check in checks(paths, &settings, Version::Known) {
-        if let Some(program) = check.to_find().filter(|_| check.not_bare().is_some()) {
-            codex_check::ask(&codex::Folders::active(paths), program, true);
+        if let Some((start_check, program)) = check.to_find()
+            && check.not_bare().is_some()
+        {
+            (start_check.ask)(paths, &check.account, program, true);
         }
     }
     let checks = checks(paths, &settings, Version::Ask);
@@ -710,7 +685,7 @@ fn version_of(program: &Path, ask: bool) -> Option<Option<String>> {
     Some(version)
 }
 
-fn ask_version(program: &Path) -> Option<String> {
+pub(crate) fn ask_version(program: &Path) -> Option<String> {
     let mut child = crate::children::spawn_std(
         Command::new(program)
             .arg("--version")
@@ -1781,14 +1756,17 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             let settings = Settings::load(&daemon.paths)
                 .map_err(|error| Failure::new("invalid-config", error))?;
             let check = Check::of(provider, &daemon.paths, &settings, Version::Skip);
-            let program = check.to_find().ok_or_else(|| {
+            let (_, program) = check.to_find().ok_or_else(|| {
                 Failure::refused(match check.why_not() {
                     Some(why) => format!("provider {name} {why}"),
-                    None => format!("provider {name} has no start check: only Codex has one"),
+                    None => format!(
+                        "provider {name} has no start check: only OpenCode and Codex have one"
+                    ),
                 })
             })?;
             // One that runs already is as recent.
-            codex_check::in_background(&daemon, program.to_owned(), true);
+            let (account, program) = (check.account.clone(), program.to_owned());
+            bare_check::in_background(&daemon, provider, account, program, true);
             Ok(json!({"name": provider.name, "checking": true}))
         }
         "provider.set_judge" => {
@@ -2576,10 +2554,12 @@ fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failur
         .map(|check| {
             let mut entry = check.to_json();
             let to_find = check.to_find();
-            if let Some(program) = to_find.filter(|_| check.found.is_none()) {
-                codex_check::in_background(daemon, program.to_owned(), false);
+            if let Some((_, program)) = to_find.filter(|_| check.found.is_none()) {
+                let (account, program) = (check.account.clone(), program.to_owned());
+                bare_check::in_background(daemon, check.provider, account, program, false);
             }
-            entry["checking"] = json!(to_find.is_some() && codex_check::running());
+            let running = bare_check::running(check.provider.name);
+            entry["checking"] = json!(to_find.is_some() && running);
             let mut warnings = check.warnings_of_kind();
             // A listing of its models the provider refused for no login.
             warnings.extend(crate::models::refused(check).map(|line| (WarningKind::SignIn, line)));

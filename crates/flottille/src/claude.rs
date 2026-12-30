@@ -35,6 +35,7 @@ pub static PROVIDER: Provider = Provider {
     program: "claude",
     checked: Some(CLAUDE_VERSION),
     may_change: "its stream-json mode may have changed",
+    start_check: None,
     install: "install Claude Code and sign in with it first",
     accounts: Keeps {
         variable: "CLAUDE_CONFIG_DIR",
@@ -53,7 +54,8 @@ pub static PROVIDER: Provider = Provider {
     stated_tool,
     command,
     env,
-    server: |_| None,
+    server: |_, _| None,
+    session_folder: |_, folder| folder.to_owned(),
     session_meta,
     // `--allowedTools` is fixed with its process, but the tools it lacks ask permission of the
     // bridge, which the daemon answers from the role's list as it is now.

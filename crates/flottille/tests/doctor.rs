@@ -37,10 +37,7 @@ fn login(user: &User) {
 }
 
 fn opencode(user: &User, version: &str) {
-    write_script(
-        &user.path("bin/opencode"),
-        &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo '{version}'\n"),
-    );
+    user.opencode_of_version(&user.path("bin/opencode"), version);
 }
 
 /// Claude's entry of the report.
@@ -229,7 +226,8 @@ fn doctor_reports_claude_and_opencode_each_enabled_or_not_ready_or_not_by_login_
     assert_eq!(opencode["enabled"], true);
     assert_eq!(opencode["ready"], true);
     assert_eq!(opencode["program"]["version"], "1.19.0");
-    assert_eq!(opencode["program"]["checked"], "1.19.0");
+    assert_eq!(opencode["program"]["checked"], Value::Null);
+    assert_eq!(opencode["check"]["passed"], true);
     assert_eq!(opencode["login"]["present"], false);
     assert_eq!(opencode["login"]["api_key"], "OPENROUTER_API_KEY");
     assert_eq!(claude_of(&report)["login"]["present"], true);

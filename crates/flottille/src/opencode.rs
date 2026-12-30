@@ -2,9 +2,11 @@
 //! environment that leaves it nothing but Flottille's tools and instructions, and what
 //! `flottille doctor` checks.
 //!
-//! OpenCode takes its configuration from files and variables, not from the session: everything
-//! of its bare mode is in the variables the daemon sets on its process. What each one shuts, with
-//! the place in OpenCode's source that shows it, is in `docs/agents.md`.
+//! OpenCode takes its configuration from files and variables, not from the session: its bare mode is
+//! in the variables the daemon sets on its process, and in the folder its sessions are opened in,
+//! which is never the project's. What each one shuts is in `docs/agents.md`. No version of OpenCode is
+//! known to be bare: the installed one is checked by what it offers a model and does
+//! (`opencode_check.rs`).
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -17,10 +19,13 @@ use serde_json::{Value, json};
 
 use crate::accounts::Keeps;
 use crate::claude::BOUNDARY;
+use crate::opencode_check;
 use crate::providers::{self, Env, Program, Provider};
 
-/// The version of `opencode` whose bare mode was qualified (`docs/agents.md`).
-pub const OPENCODE_VERSION: &str = "1.19.0";
+/// Where the machine's administrator sets OpenCode's settings for everyone (on macOS, where they are
+/// elsewhere, no OpenCode agent runs); `FLOTTILLE_OPENCODE_MACHINE_SETTINGS` names another folder, for
+/// the tests.
+const MACHINE_SETTINGS: &str = "/etc/opencode";
 
 /// The name of the agent Flottille defines in OpenCode's configuration, its only primary one.
 const AGENT: &str = "flottille";
@@ -30,7 +35,7 @@ const TOOL_WAIT_MS: u64 = 600_000;
 
 /// The variables OpenCode's model providers take for a sign-in (`docs/agents.md`): passed to
 /// OpenCode's process, and a sign-in for `flottille doctor`. A choice the maintainer can revise.
-const API_KEYS: [&str; 10] = [
+pub const API_KEYS: [&str; 10] = [
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "OPENROUTER_API_KEY",
@@ -47,8 +52,9 @@ pub static PROVIDER: Provider = Provider {
     name: "opencode",
     title: "OpenCode",
     program: "opencode",
-    checked: Some(OPENCODE_VERSION),
-    may_change: "its bare mode was qualified on that version, and may not hold on another",
+    checked: None,
+    may_change: "",
+    start_check: Some(&opencode_check::START_CHECK),
     install: "install OpenCode and sign in with it first",
     accounts: Keeps {
         variable: "XDG_DATA_HOME",
@@ -69,7 +75,8 @@ pub static PROVIDER: Provider = Provider {
     stated_tool,
     command,
     env,
-    server: crate::opencode_events::Server::of,
+    server,
+    session_folder: |paths, _| session_folder(paths),
     session_meta,
     // Its permissions, written when its process starts, deny every tool they do not name.
     takes_new_tools: false,
@@ -87,13 +94,19 @@ pub static PROVIDER: Provider = Provider {
 
 /// Why no agent of OpenCode's runs on macOS: OpenCode takes the password of its own server, which
 /// has routes that run commands, by its environment alone, and a confined command reads that there.
-/// It would have its commands run by OpenCode, which nothing confines.
+/// It would have its commands run by OpenCode, which nothing confines. Elsewhere, none runs while the
+/// machine has OpenCode settings of its own.
 fn unready() -> Option<String> {
-    crate::confine::ENVIRONMENTS_OPEN.then(|| {
-        "is not ready on macOS yet: a confined command could read the password of the server \
-         OpenCode runs for itself, and run what it wants through it. Use Claude or Codex there"
-            .into()
-    })
+    if crate::confine::ENVIRONMENTS_OPEN {
+        return Some(
+            "is not ready on macOS yet: a confined command could read the password of the server \
+             OpenCode runs for itself, and run what it wants through it. Use Claude or Codex there"
+                .into(),
+        );
+    }
+    let folder = std::env::var_os("FLOTTILLE_OPENCODE_MACHINE_SETTINGS")
+        .map_or_else(|| PathBuf::from(MACHINE_SETTINGS), PathBuf::from);
+    machine_settings(&folder)
 }
 
 /// Whether a variable of the daemon's environment stays out of OpenCode's (`docs/agents.md`).
@@ -129,10 +142,39 @@ fn login_file() -> Option<PathBuf> {
     crate::accounts::active_sign_in(PROVIDER.name)
 }
 
+fn machine_settings(folder: &Path) -> Option<String> {
+    std::fs::symlink_metadata(folder).ok().map(|_| {
+        format!(
+            "is not ready: {} exists, and OpenCode loads the machine's settings from it (its \
+             configuration, plugins and servers), which nothing turns off in every version",
+            folder.display()
+        )
+    })
+}
+
+/// The server its ACP agent runs beside ACP, where that agent takes a port for it: 2.x takes none, and
+/// says the same by ACP (`opencode_events::retried`).
+fn server(paths: &Paths, env: &Env) -> Option<crate::opencode_events::Server> {
+    let takes_port =
+        providers::overridden(&PROVIDER).is_some() || opencode_check::takes_port(paths);
+    takes_port
+        .then(|| crate::opencode_events::Server::of(env))
+        .flatten()
+}
+
+/// The folder its process and its sessions are given in place of the agent's: its own
+/// configuration folder, empty. From the one it is given, 1.x reads `opencode.json` and runs the
+/// plugins of `.opencode` there and in every folder above, whatever its variables say; from that
+/// one alone it does not look above. The agent's folder is in its instructions, and Flottille's tools
+/// work there.
+pub fn session_folder(paths: &Paths) -> PathBuf {
+    folder(paths).join("config/opencode")
+}
+
 /// Everything Flottille keeps for OpenCode: its own configuration, state and cache folders, an
 /// empty home and an empty folder of managed settings, and the database of its sessions, whatever their
 /// account: a session holds nothing of a sign-in (`docs/agents.md`, "Bare mode for OpenCode").
-fn folder(paths: &Paths) -> PathBuf {
+pub fn folder(paths: &Paths) -> PathBuf {
     paths.data.join("agents/opencode")
 }
 
@@ -146,21 +188,45 @@ fn instructions_file(paths: &Paths, agent: &str) -> PathBuf {
 /// there and writes it back when it refreshes it: Flottille never opens it.
 fn env(paths: &Paths, agent: &Agent) -> Result<Env, String> {
     let account = crate::accounts::folder(paths, &PROVIDER, agent.account_on(PROVIDER.name))?;
+    let compaction = !crate::compaction::hands_off(paths);
+    let bare = environment(
+        paths,
+        &agent.id,
+        &agent.instructions,
+        &agent.tools,
+        compaction,
+    )?;
+    let variable = OsString::from(PROVIDER.accounts.variable);
+    let account = account.map(|folder| (variable, folder.into_os_string()));
+    Ok(bare
+        .into_iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .chain(account)
+        .collect())
+}
+
+/// The bare environment of the agent `id` on the first account, its folders made and its instructions
+/// written.
+pub fn environment(
+    paths: &Paths,
+    id: &str,
+    instructions: &str,
+    tools: &[String],
+    compaction: bool,
+) -> Result<Vec<(String, String)>, String> {
     let root = folder(paths);
     for sub in ["config", "state", "cache", "home", "managed"] {
         ensure_private_dir(&root.join(sub)).map_err(|e| e.to_string())?;
     }
     // OpenCode installs its plugin package from npm into each configuration folder it can write
     // to, at every start (`docs/agents.md`): its own is left empty and read-only.
-    let config = root.join("config/opencode");
+    let config = session_folder(paths);
     std::fs::create_dir_all(&config)
         .and_then(|()| std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o500)))
         .map_err(|e| format!("cannot make OpenCode's configuration folder: {e}"))?;
-    let file = instructions_file(paths, &agent.id);
+    let file = instructions_file(paths, id);
     ensure_private_dir(file.parent().expect("a folder")).map_err(|e| e.to_string())?;
-    let text = agent
-        .instructions
-        .replace(&format!("\n\n{BOUNDARY}\n\n"), "\n\n---\n\n");
+    let text = instructions.replace(&format!("\n\n{BOUNDARY}\n\n"), "\n\n---\n\n");
     std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -170,19 +236,15 @@ fn env(paths: &Paths, agent: &Agent) -> Result<Env, String> {
         .and_then(|mut out| out.write_all(text.as_bytes()))
         .map_err(|e| format!("cannot write the agent's instructions: {e}"))?;
     let password = password().map_err(|e| format!("cannot make OpenCode's password: {e}"))?;
-    let compaction = !crate::compaction::hands_off(paths);
-    let bare = bare(paths, &file, &password, &agent.tools, compaction)?.into_iter();
-    let variable = OsString::from(PROVIDER.accounts.variable);
-    let account = account.map(|folder| (variable, folder.into_os_string()));
-    Ok(bare
-        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
-        .chain(account)
-        .collect())
+    bare(paths, &file, &password, tools, compaction)
 }
+
+/// The variable that holds the configuration Flottille gives OpenCode.
+pub const CONFIGURATION: &str = "OPENCODE_CONFIG_CONTENT";
 
 /// The variables of OpenCode's bare mode. `instructions` is the file of the agent's instructions;
 /// `password` closes the HTTP server `opencode acp` runs for itself to anyone without it.
-fn bare(
+pub fn bare(
     paths: &Paths,
     instructions: &Path,
     password: &str,
@@ -203,8 +265,10 @@ fn bare(
         ("OPENCODE_TEST_HOME".into(), path("home")),
         // The machine's managed settings (`/etc/opencode`), which would come after Flottille's.
         ("OPENCODE_TEST_MANAGED_CONFIG_DIR".into(), path("managed")),
-        // Its sessions, and no signed-in OpenCode account to bring an organisation's settings.
-        ("OPENCODE_DB".into(), path("opencode.db")),
+        // Its sessions, and no signed-in OpenCode account to bring an organisation's settings. Not
+        // `opencode.db`, that of older Flottilles: a session made there keeps the project for its
+        // folder, whatever the one it is opened again in (`session_folder`).
+        ("OPENCODE_DB".into(), path("sessions.db")),
         ("OPENCODE_DISABLE_PROJECT_CONFIG".into(), "1".into()),
         ("OPENCODE_DISABLE_CLAUDE_CODE".into(), "1".into()),
         ("OPENCODE_DISABLE_EXTERNAL_SKILLS".into(), "1".into()),
@@ -213,7 +277,7 @@ fn bare(
         ("OPENCODE_DISABLE_LSP_DOWNLOAD".into(), "1".into()),
         ("OPENCODE_SERVER_PASSWORD".into(), password.into()),
         (
-            "OPENCODE_CONFIG_CONTENT".into(),
+            CONFIGURATION.into(),
             config(instructions, tools, compaction)?.to_string(),
         ),
     ])
@@ -258,7 +322,8 @@ fn config(instructions: &Path, tools: &[String], compaction: bool) -> Result<Val
     Ok(config)
 }
 
-/// The permissions OpenCode names for its own tools, in OpenCode 1.19.0 (`docs/agents.md`).
+/// The permissions OpenCode names for its own tools, as seen in OpenCode 1.19.0 (`docs/agents.md`):
+/// those of another version are denied by `*`.
 const BUILT_IN: [&str; 21] = [
     "bash",
     "read",
@@ -369,7 +434,7 @@ mod tests {
                 "OPENCODE_TEST_MANAGED_CONFIG_DIR",
                 format!("{data}/managed"),
             ),
-            ("OPENCODE_DB", format!("{data}/opencode.db")),
+            ("OPENCODE_DB", format!("{data}/sessions.db")),
             ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
             ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
             ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".into()),
@@ -504,6 +569,15 @@ mod tests {
         assert!(on.get("compaction").is_none(), "{on}");
         let off = config(Path::new("/run/a.md"), &[], false).unwrap();
         assert_eq!(off["compaction"], json!({"auto": false}));
+    }
+
+    #[test]
+    fn machine_settings_of_opencode_s_make_it_unready() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(machine_settings(&dir.path().join("opencode")), None);
+        let why = machine_settings(dir.path()).unwrap();
+        assert!(why.starts_with("is not ready"), "{why}");
+        assert!(why.contains(dir.path().to_str().unwrap()), "{why}");
     }
 
     #[test]

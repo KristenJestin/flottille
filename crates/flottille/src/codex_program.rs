@@ -182,15 +182,23 @@ fn started_by(
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut group = Group::spawn(&mut command)
-        .map_err(|e| format!("cannot start {}: {e}", on_path.display()))?;
+    first_run(&mut command, is_codex)
+        .map_err(|e| format!("cannot start {}: {e}", on_path.display()))
+}
+
+/// The first program that runs behind `command`, started for that alone, and that `is_it` by itself.
+pub fn first_run(
+    command: &mut std::process::Command,
+    is_it: impl Fn(&Path) -> bool,
+) -> std::io::Result<Option<PathBuf>> {
+    let mut group = Group::spawn(command)?;
     let deadline = Instant::now() + LIMIT;
     let mut tried = BTreeSet::new();
     let found = loop {
         let last = group.ended() || Instant::now() > deadline;
         let new = group.programs().into_iter();
         let mut new = new.filter(|program| tried.insert(program.clone()));
-        let found = new.find(|program| is_codex(program));
+        let found = new.find(|program| is_it(program));
         if found.is_some() || last {
             break found;
         }

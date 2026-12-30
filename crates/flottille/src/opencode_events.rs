@@ -3,6 +3,8 @@
 //! it waits. `opencode acp` always runs that server, and its ACP agent reads the same stream of
 //! events: Flottille gives it a port, and listens there with the password it set.
 //!
+//! 2.x takes no port, and says the same in a notification of its ACP agent (`retried`).
+//!
 //! What is not understood, or not heard, changes nothing: the turn goes on as ACP says it.
 
 use std::time::Duration;
@@ -162,6 +164,35 @@ fn said(line: &[u8], session: &str, now: u64) -> Option<Said> {
     }
 }
 
+/// What an ACP `update` of OpenCode 2.x says of its session's provider: a request refused, which it sends
+/// again by itself.
+pub fn retried(update: &Value, now: u64) -> Option<Said> {
+    let retry = update.get("_meta")?.get("opencode/retry")?;
+    let error = &retry["error"];
+    let message = error["message"]
+        .as_str()
+        .unwrap_or("the request was refused");
+    let asked = error["retryAfterMs"].as_u64();
+    let next = retry["nextRetryAt"]
+        .as_str()
+        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+        .and_then(|at| u64::try_from(at.as_millisecond()).ok())
+        .map(|at| at.saturating_sub(now));
+    // As for 1.x: the turn has nothing to wait for.
+    if asked.max(next).is_some_and(|wait| wait >= STUCK_MS) {
+        return Some(Said::Limit {
+            message: message.to_owned(),
+            reset_at: asked
+                .filter(|wait| *wait > OWN_DELAY_MS)
+                .map(|wait| now + wait),
+        });
+    }
+    Some(Said::Retrying(format!(
+        "the provider is retrying (attempt {}): {message}",
+        retry["attempt"]
+    )))
+}
+
 /// A request refused, which OpenCode sends again at `next`. A usage limit it names (OpenCode's own
 /// models), or a wait longer than an agent may be quiet: the turn has nothing to wait for.
 fn retry(status: &Value, now: u64) -> Said {
@@ -201,7 +232,7 @@ mod tests {
         said(format!("data: {event}\n").as_bytes(), "ses_1", NOW)
     }
 
-    fn retried(status: Value) -> Option<Said> {
+    fn retry_heard(status: Value) -> Option<Said> {
         let mut status = status;
         status["type"] = "retry".into();
         status["attempt"] = 1.into();
@@ -216,7 +247,7 @@ mod tests {
                 "label": "subscribe", "link": "https://opencode.ai/go"}});
         let message = "Free usage exceeded, subscribe to Go".to_owned();
         assert_eq!(
-            retried(free.clone()),
+            retry_heard(free.clone()),
             Some(Said::Limit {
                 message: message.clone(),
                 reset_at: None
@@ -226,7 +257,7 @@ mod tests {
         let mut later = free;
         later["next"] = (NOW + 7_200_000).into();
         assert_eq!(
-            retried(later),
+            retry_heard(later),
             Some(Said::Limit {
                 message,
                 reset_at: Some(NOW + 7_200_000)
@@ -236,7 +267,7 @@ mod tests {
 
     #[test]
     fn the_words_of_the_paid_plan_s_limit_leave_the_workspace_s_link_out() {
-        let said = retried(json!({
+        let said = retry_heard(json!({
             "message": "5 hour usage limit reached. It will reset in 2 hours - \
                 https://opencode.ai/workspace/wrk_invented/go",
             "next": NOW + 7_200_000,
@@ -255,19 +286,45 @@ mod tests {
     fn another_provider_s_refusal_is_a_retry_unless_it_waits_too_long() {
         let short = json!({"message": "Too Many Requests", "next": NOW + 90_000});
         assert_eq!(
-            retried(short),
+            retry_heard(short),
             Some(Said::Retrying(
                 "the provider is retrying (attempt 1): Too Many Requests".into()
             ))
         );
         let long = json!({"message": "Rate limit reached", "next": NOW + 3_600_000});
         assert_eq!(
-            retried(long),
+            retry_heard(long),
             Some(Said::Limit {
                 message: "Rate limit reached".into(),
                 reset_at: Some(NOW + 3_600_000)
             })
         );
+    }
+
+    #[test]
+    fn a_retry_that_opencode_2_says_by_acp_is_heard_as_one_of_its_server() {
+        // As 2.7.0 says it.
+        let retry = |after: Value| {
+            json!({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": {
+                "attempt": 2, "nextRetryAt": "2027-01-15T08:00:04.000Z", "error": {
+                    "type": "provider.rate-limit", "message": "Too many requests", "status": 429,
+                    "retryAfterMs": after}}}})
+        };
+        assert_eq!(
+            retried(&retry(Value::Null), NOW),
+            Some(Said::Retrying(
+                "the provider is retrying (attempt 2): Too many requests".into()
+            ))
+        );
+        assert_eq!(
+            retried(&retry(json!(7_200_000)), NOW),
+            Some(Said::Limit {
+                message: "Too many requests".into(),
+                reset_at: Some(NOW + 7_200_000)
+            })
+        );
+        let other = json!({"sessionUpdate": "session_info_update", "title": "A title"});
+        assert_eq!(retried(&other, NOW), None);
     }
 
     #[test]

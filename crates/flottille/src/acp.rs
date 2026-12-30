@@ -28,6 +28,7 @@ use flottille_core::agent::{Agent, Choices, Used};
 use flottille_core::protocol::attached::Marker;
 use flottille_core::provider;
 use flottille_core::secrets::Secrets;
+use flottille_core::store::now_ms;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -246,6 +247,7 @@ pub async fn session(
     idle: Duration,
     server: Server,
     own: Option<opencode_events::Server>,
+    folder: &Path,
 ) -> Result<Exit, String> {
     let stdin = child.stdin.take().ok_or("the process has no stdin")?;
     let stdout = child.stdout.take().ok_or("the process has no stdout")?;
@@ -267,13 +269,24 @@ pub async fn session(
     let replay = Arc::new(AtomicBool::new(false));
     let (updates, answers) = (events.clone(), events.clone());
     let replaying = replay.clone();
+    // What it says of its provider by ACP, which its own server says when it is listened to.
+    let (say, by_acp) = tokio::sync::mpsc::unbounded_channel();
+    let says_by_acp = provider.name == "opencode" && own.is_none();
     let result = Client
         .builder()
         .name("flottille")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
                 let replay = replaying.load(Ordering::SeqCst);
-                if let Ok(update) = serde_json::to_value(&notification.update)
+                let update = serde_json::to_value(&notification.update);
+                if says_by_acp
+                    && !replay
+                    && let Ok(update) = &update
+                    && let Some(said) = opencode_events::retried(update, now_ms())
+                {
+                    let _ = say.send(said);
+                }
+                if let Ok(update) = update
                     && let Some((name, mut data)) = event_of(&update)
                 {
                     data.insert("replay".into(), replay.into());
@@ -299,6 +312,7 @@ pub async fn session(
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
             Ok(drive(
                 cx, agent, provider, child, &events, &replay, orders, turns, idle, &server, own,
+                by_acp, folder,
             )
             .await)
         })
@@ -315,17 +329,18 @@ pub async fn session(
 
 /// Why the agent's session did not open again, as the session loop goes on with it. Only an
 /// agent that says the session is gone (ACP's "resource not found", which both bridges answer for
-/// a session their CLI no longer has) gets a new one: anything else keeps it, since a new session
-/// throws the old one away. A login gone is said as a turn's, whether or not the process exited
-/// after it; a process that died is a death; the rest fails the agent, its session kept to be
-/// resumed.
+/// a session their CLI no longer has; OpenCode has words of its own, `turn_failures::session_gone`)
+/// gets a new one: anything else keeps it, since a new session throws the old one away. A login
+/// gone is said as a turn's, whether or not the process exited after it; a process that died is a
+/// death; the rest fails the agent, its session kept to be resumed.
 async fn not_reopened(
     child: &mut Child,
     provider: &Provider,
     error: agent_client_protocol::Error,
     verb: &str,
 ) -> Result<Exit, String> {
-    if error.code == ErrorCode::ResourceNotFound {
+    let gone = provider.name == "opencode" && crate::turn_failures::session_gone(&error);
+    if error.code == ErrorCode::ResourceNotFound || gone {
         return Ok(Exit::Unloaded(error.message));
     }
     // Before the death check: an agent that refuses the login and then exits is a login to say,
@@ -356,6 +371,8 @@ async fn drive(
     idle: Duration,
     server: &Server,
     own: Option<opencode_events::Server>,
+    by_acp: UnboundedReceiver<Said>,
+    folder: &Path,
 ) -> Result<Exit, String> {
     let acp = |error: agent_client_protocol::Error| error.to_string();
     let capabilities = ClientCapabilities::new().meta(
@@ -389,7 +406,6 @@ async fn drive(
         .as_object()
         .cloned();
     let servers = vec![mcp_server(server)];
-    let folder: &Path = &agent.folder;
     let (opened, native_id, options) = match &agent.native_id {
         Some(native) if resumes => {
             let answer = cx
@@ -593,7 +609,7 @@ async fn drive(
     // What the agent says of its provider beside ACP, when it does.
     let mut provider_says = match own {
         Some(own) => Some(own.listen(native_id.clone()).await),
-        None => None,
+        None => Some(by_acp),
     };
     // In the turn that runs: its provider's limit was reached, and it was cut for that; its
     // request was refused for a limit; the user or a delivery cut it.
@@ -717,12 +733,17 @@ async fn drive(
                             while let Some(Ok(said)) = provider_says.as_mut().map(|s| s.try_recv()) {
                                 refused |= said == Said::Refused;
                             }
+                            let limit = crate::turn_failures::limit_of(&error);
+                            refused |= limit.is_some();
                             if let Some(message) = said.filter(|_| !limited) {
                                 let name = match refused {
                                     true => "agent.provider_limit",
                                     false => "agent.provider_error",
                                 };
-                                let data = json!({"message": message, "replay": false});
+                                let mut data = json!({"message": message, "replay": false});
+                                if let Some(wait) = limit.flatten() {
+                                    data["reset_at"] = (now_ms() + wait).into();
+                                }
                                 events.conversation(name, data, true);
                             }
                             json!({"stopReason": "end_turn"})
