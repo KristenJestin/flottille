@@ -29,6 +29,7 @@ use gpui_kit::{
 use crate::a11y::Told as _;
 use crate::conversation::{VaultAsk, VaultChange, VaultProposal};
 use crate::design::Scale as _;
+use crate::sentences::say;
 use crate::session::RequestKey;
 use crate::shell::Shell;
 use crate::vault::{EVERY_PROJECT, VaultEntry};

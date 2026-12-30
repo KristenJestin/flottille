@@ -54,6 +54,7 @@ coming:
 
 connections:
   copy_to: "Copy to a machine…"
+  setting_moved: "%{action}: from %{from} to %{to}"
 
 conversation:
   sent_to: "%{from} to %{to}"

@@ -12,6 +12,7 @@ use flottille_protocol::{Event, memory_given};
 use serde_json::Value;
 
 use crate::runs::CommandRow;
+use crate::sentences::say;
 
 /// Who sent the user's messages: a role, never drawn (the bubble says it).
 pub const USER: &str = "you";

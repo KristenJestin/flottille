@@ -23,6 +23,7 @@ use super::connections::{Server, ServerSecret, command_line};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, problem_line};
+use crate::sentences::say;
 
 /// The id of the dialog's modal, the one the window's host holds.
 pub const MODAL: &str = "connection-request";
@@ -1006,10 +1007,11 @@ impl ConnectionRequest {
                             .iter()
                             .find(|(name, _)| name == action)
                             .map_or("judged", |(_, had)| had.as_str());
-                        let said = format!(
-                            "{action}: from {} to {}",
-                            setting_said(had),
-                            setting_said(setting)
+                        let said = say!(
+                            "connections.setting_moved",
+                            action = action,
+                            from = setting_said(had),
+                            to = setting_said(setting)
                         );
                         div()
                             .id(SharedString::from(format!(
