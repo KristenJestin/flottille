@@ -485,8 +485,8 @@ class SessionPageTest {
         start(phone)
         open()
         rule.onNodeWithContentDescription("Gallery").performClick()
-        // Said as a toast, and nothing joined the composer.
-        rule.onNodeWithTag("toast").assertIsDisplayed()
+        // Each said as a toast, and nothing joined the composer.
+        rule.onAllNodesWithTag("toast").assertCountEquals(2)
         rule.onNodeWithTag("attached:0").assertDoesNotExist()
     }
 

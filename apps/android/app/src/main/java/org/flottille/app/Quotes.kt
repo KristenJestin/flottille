@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.Part
@@ -58,12 +59,12 @@ internal fun QuoteFace(number: Int, passage: String, most: Dp = WORDS_MOST) {
     val palette = LocalPalette.current
     // The number changes as one before it goes: it fades from one to the other.
     Crossfade(targetState = number, animationSpec = Motion.spec(Motion.HOVER), label = "quote number") {
-        Label("Quote $it", style = Type.Label, color = palette.text)
+        Label("Quote $it", style = Type.Chip, color = palette.text)
     }
     BasicText(
         firstWords(passage),
         Modifier.widthIn(max = most),
-        style = Type.Label.copy(color = palette.faint),
+        style = Type.Chip.copy(color = palette.mute),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
@@ -93,8 +94,8 @@ internal fun QuotedText(parts: List<Part>, onPassage: ((Part) -> Unit)? = null, 
             return@associate part.chip to InlineTextContent(roomOf(face.width, face.height)) { DisableSelection { picture(part) } }
         }
         // The room of its face in the line, which the text leaves before the chip is drawn.
-        val number = measurer.measure("Quote ${part.number}", Type.Label, maxLines = 1).size
-        val words = measurer.measure(firstWords(part.quote), Type.Label, maxLines = 1).size
+        val number = measurer.measure("Quote ${part.number}", Type.Chip, maxLines = 1).size
+        val words = measurer.measure(firstWords(part.quote), Type.Chip, maxLines = 1).size
         val room = with(density) {
             // A pixel more for each: a room is cut to whole pixels.
             val width = number.width + minOf(words.width, SENT_WORDS_MOST.roundToPx()) + (Space.Sm * 2 + Space.Xs).roundToPx() + 2
@@ -105,7 +106,7 @@ internal fun QuotedText(parts: List<Part>, onPassage: ((Part) -> Unit)? = null, 
     }
     // Its first and last lines keep their whole height: with large text, a chip there would be cut.
     val lines = LineHeightStyle(LineHeightStyle.Alignment.Proportional, LineHeightStyle.Trim.None)
-    BasicText(text, style = Body.copy(color = palette.text, lineHeightStyle = lines), inlineContent = chips)
+    BasicText(text, style = Type.Body.copy(color = palette.text, lineHeightStyle = lines), inlineContent = chips)
 }
 
 /** What the chip of this part is, in the line and in what is copied of it: `Quote 1`, `Image 1`. */
@@ -116,7 +117,7 @@ private val Part.chip: String get() = if (picture.isEmpty()) "Quote $number" els
 private fun SentQuote(part: Part, onPassage: ((Part) -> Unit)?) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(Radius.Small)
     // Where it was written is not said by every message.
     val tap = if (onPassage == null || part.agent.isEmpty()) Modifier else Modifier.clickable(
         interactionSource = source,

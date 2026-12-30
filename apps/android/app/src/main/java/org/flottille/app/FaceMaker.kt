@@ -55,21 +55,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.flottille.app.face.Face
 import org.flottille.app.face.StillFace
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Group
 import org.flottille.app.ui.GroupRow
+import org.flottille.app.ui.Height
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.Leads
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.PageHead
-import org.flottille.app.ui.RowType
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Switched
 import org.flottille.app.ui.Type
@@ -146,7 +145,7 @@ internal fun FaceForm(draft: FaceDraft, id: String, enabled: Boolean, onSurprise
                     Label(it, Modifier.testTag("face-keeps"), Type.Small, palette.mute)
                 }
                 Unfolding(FaceChoice.nothingLeft.takeIf { draft.nothingLeft }) {
-                    Label(it, Modifier.testTag("face-nothing-left"), Type.Small, palette.wait)
+                    Label(it, Modifier.testTag("face-nothing-left"), Type.Small, palette.waitInk)
                 }
             }
         }
@@ -162,7 +161,7 @@ internal fun FaceForm(draft: FaceDraft, id: String, enabled: Boolean, onSurprise
                         Padlock(family, family.key in draft.locked, enabled) { draft.turn(family.key) }
                         Leads()
                     },
-                ) { Label(family.title, style = RowType.Main) }
+                ) { Label(family.title, style = Type.Body) }
             }
             GroupRow(
                 Modifier.testTag("face-mouth"),
@@ -170,7 +169,7 @@ internal fun FaceForm(draft: FaceDraft, id: String, enabled: Boolean, onSurprise
                 enabled = enabled,
                 switched = draft.look.mouth,
                 end = { Switched(draft.look.mouth) },
-            ) { Label("Mouth", style = RowType.Main) }
+            ) { Label("Mouth", style = Type.Body) }
         }
     }
 }
@@ -222,7 +221,6 @@ internal fun FacePage(draft: FaceDraft, id: String, key: String?, role: String, 
 
 /** The word under the hat its role suggests, which a screen reader hears with the hat's name. */
 private const val SUGGESTED = "Suggested"
-private val SUGGESTED_TYPE = Type.Small.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
 
 /** An option of a grid: the bot's own face with it on, ringed when it is the one chosen. */
 @Composable
@@ -231,17 +229,17 @@ private fun Option(option: FaceOption, modifier: Modifier, onChoose: () -> Unit)
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val fill by animateColorAsState(
-        if (option.chosen) palette.sel else if (pressed) palette.hover else palette.hover.copy(alpha = 0f),
+        if (option.chosen) palette.sel else if (pressed) palette.card2 else palette.card2.copy(alpha = 0f),
         Motion.spec(if (option.chosen) Motion.PANEL else Motion.HOVER),
         label = "option fill",
     )
-    val ring by animateColorAsState(if (option.chosen) palette.acc else palette.acc.copy(alpha = 0f), Motion.spec(Motion.PANEL), label = "option ring")
+    val ring by animateColorAsState(if (option.chosen) palette.focus else palette.focus.copy(alpha = 0f), Motion.spec(Motion.PANEL), label = "option ring")
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(
             modifier
                 .size(TILE)
-                .background(fill, RoundedCornerShape(10.dp))
-                .border(2.dp, ring, RoundedCornerShape(10.dp))
+                .background(fill, RoundedCornerShape(Radius.Choice))
+                .border(2.dp, ring, RoundedCornerShape(Radius.Choice))
                 .selectable(option.chosen, source, indication = null, role = Role.RadioButton, onClick = onChoose)
                 .semantics { contentDescription = if (option.suggested) "${option.label}, $SUGGESTED" else option.label },
             contentAlignment = Alignment.Center,
@@ -254,9 +252,9 @@ private fun Option(option: FaceOption, modifier: Modifier, onChoose: () -> Unit)
                         .align(Alignment.BottomCenter)
                         .wrapContentWidth(unbounded = true)
                         .offset(y = 10.dp)
-                        .background(palette.acc, RoundedCornerShape(8.dp))
+                        .background(palette.acc, RoundedCornerShape(Radius.Line))
                         .padding(horizontal = Space.Xs, vertical = 1.dp),
-                ) { Label(SUGGESTED, style = SUGGESTED_TYPE, color = palette.onAcc) }
+                ) { Label(SUGGESTED, style = Type.Small, color = palette.onAcc) }
             }
         }
     }
@@ -276,7 +274,7 @@ private fun Padlock(family: FaceFamily, locked: Boolean, enabled: Boolean = true
     val said = if (locked) "locked: “Surprise me” keeps it" else "open: “Surprise me” may change it"
     Box(
         Modifier
-            .size(40.dp)
+            .size(Height.Target)
             .background(fill, CircleShape)
             .testTag("face-lock:${family.key}")
             .toggleable(locked, source, indication = null, enabled = enabled, role = Role.Switch) { onTurn() }

@@ -6,6 +6,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import org.flottille.app.ui.Radius
 import org.flottille.core.StartPlace
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -202,7 +203,7 @@ private fun Projects(view: PhoneView, zone: ZoneId, query: String, onQuery: (Str
                             fadeOutSpec = Motion.spec(Motion.HOVER),
                         )
                         .fillMaxWidth()
-                        .background(pressFill(source), RoundedCornerShape(10.dp))
+                        .background(pressFill(source), RoundedCornerShape(Radius.Line))
                         .testTag("listed:${listed.machine}:${listed.name}")
                         .clickable(interactionSource = source, indication = null, role = Role.Button) { onPick(listed) }
                         .padding(horizontal = Space.Sm, vertical = Space.Md),
@@ -464,7 +465,7 @@ private fun NewWorkspace(choices: StartChoices, form: FormState, onCreate: (Stri
     Column(
         Modifier
             .fillMaxWidth()
-            .background(palette.card, RoundedCornerShape(12.dp))
+            .background(palette.card, RoundedCornerShape(Radius.Card))
             .padding(Space.Md)
             .testTag("new-workspace"),
         verticalArrangement = Arrangement.spacedBy(Space.Sm),

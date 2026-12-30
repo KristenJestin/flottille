@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -62,7 +63,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -80,8 +80,8 @@ enum class ButtonKind { Primary, Secondary, Ghost, Danger }
 
 /**
  * A button: its fill and ink fade over [Motion.HOVER] as it is pressed or disabled, and it sinks
- * to [Motion.PRESSED] over [Motion.PRESS]. Its label is always visible. A [compact] one is the size
- * of a line of small words, for a button inside one.
+ * to [Motion.PRESSED] over [Motion.PRESS]. Its label is always visible. A [compact] one is drawn the
+ * size of a line of small words, for a button inside one; what is tapped is [Height.Target] all the same.
  */
 @Composable
 fun FButton(
@@ -98,7 +98,7 @@ fun FButton(
     val (fill, pressedFill, ink) = when (kind) {
         ButtonKind.Primary -> Triple(palette.acc, palette.acc.copy(alpha = 0.82f), palette.onAcc)
         ButtonKind.Secondary -> Triple(palette.card2, palette.sel, palette.text)
-        ButtonKind.Ghost -> Triple(palette.bg.copy(alpha = 0f), palette.hover, palette.mute)
+        ButtonKind.Ghost -> Triple(palette.bg.copy(alpha = 0f), palette.card2, palette.mute)
         ButtonKind.Danger -> Triple(palette.fail, palette.fail.copy(alpha = 0.82f), palette.onFail)
     }
     val background by animateColorAsState(if (pressed) pressedFill else fill, Motion.spec(Motion.HOVER), label = "button fill")
@@ -106,21 +106,30 @@ fun FButton(
     val inked by animateColorAsState(ink, Motion.spec(Motion.HOVER), label = "button ink")
     val enabledAlpha by animateFloatAsState(if (enabled) 1f else 0.45f, Motion.spec(Motion.HOVER), label = "button enabled")
     val size by animateFloatAsState(if (pressed && enabled) Motion.PRESSED else 1f, Motion.spec(Motion.PRESS), label = "button size")
+    // What is tapped is this one; a compact button is drawn lower than it, in its middle.
     Box(
         modifier
-            .graphicsLayer {
-                scaleX = size
-                scaleY = size
-            }
-            .alpha(enabledAlpha)
-            .background(background, RoundedCornerShape(10.dp))
             .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .then(if (compact) Modifier.heightIn(min = 32.dp).padding(horizontal = Space.Sm) else Modifier.padding(horizontal = Space.Lg, vertical = Space.Md)),
+            .heightIn(min = if (compact) Height.Target else Height.Button)
+            .widthIn(min = Height.Target),
         contentAlignment = Alignment.Center,
+        propagateMinConstraints = !compact,
     ) {
-        // A label that changes (Start, Starting…) cross-fades, never jumps.
-        Crossfade(targetState = text, animationSpec = Motion.spec(Motion.HOVER), label = "button label") { shown ->
-            Label(shown, style = (if (compact) Type.Label else Type.Body).copy(fontWeight = FontWeight.Medium), color = inked)
+        Box(
+            Modifier
+                .graphicsLayer {
+                    scaleX = size
+                    scaleY = size
+                }
+                .alpha(enabledAlpha)
+                .background(background, RoundedCornerShape(if (compact) Radius.Line else Radius.Button))
+                .then(if (compact) Modifier.heightIn(min = 34.dp).padding(horizontal = Space.Snug) else Modifier.padding(horizontal = Space.Xl, vertical = Space.Snug)),
+            contentAlignment = Alignment.Center,
+        ) {
+            // A label that changes (Start, Starting…) cross-fades, never jumps.
+            Crossfade(targetState = text, animationSpec = Motion.spec(Motion.HOVER), label = "button label") { shown ->
+                Label(shown, style = if (compact) Type.Label.copy(fontWeight = Type.Button.fontWeight) else Type.Button, color = inked)
+            }
         }
     }
 }
@@ -133,13 +142,13 @@ fun FButton(
 fun Choice(text: String, chosen: Boolean, onChoose: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val palette = LocalPalette.current
     val fill by animateColorAsState(if (chosen) palette.sel else palette.card, Motion.spec(Motion.PANEL), label = "choice fill")
-    val ring by animateColorAsState(if (chosen) palette.acc else palette.line, Motion.spec(Motion.PANEL), label = "choice ring")
+    val ring by animateColorAsState(if (chosen) palette.focus else palette.line, Motion.spec(Motion.PANEL), label = "choice ring")
     val enabledAlpha by animateFloatAsState(if (enabled) 1f else 0.45f, Motion.spec(Motion.HOVER), label = "choice enabled")
     Box(
         modifier
             .alpha(enabledAlpha)
-            .background(fill, RoundedCornerShape(10.dp))
-            .border(BorderStroke(1.dp, ring), RoundedCornerShape(10.dp))
+            .background(fill, RoundedCornerShape(Radius.Choice))
+            .border(BorderStroke(1.dp, ring), RoundedCornerShape(Radius.Choice))
             .semantics { selected = chosen }
             .clickable(
                 role = Role.RadioButton,
@@ -148,7 +157,8 @@ fun Choice(text: String, chosen: Boolean, onChoose: () -> Unit, modifier: Modifi
                 enabled = enabled,
                 onClick = onChoose,
             )
-            .padding(horizontal = Space.Lg, vertical = Space.Md),
+            .heightIn(min = Height.Button)
+            .padding(horizontal = Space.Lg, vertical = Space.Snug),
         contentAlignment = Alignment.Center,
     ) {
         Label(text, color = if (chosen) palette.text else palette.mute)
@@ -170,7 +180,7 @@ fun Field(
 ) {
     val palette = LocalPalette.current
     var focused by remember { mutableStateOf(false) }
-    val ring by animateColorAsState(if (focused) palette.acc else palette.line2, Motion.spec(Motion.HOVER), label = "field ring")
+    val ring by animateColorAsState(if (focused) palette.focus else palette.line2, Motion.spec(Motion.HOVER), label = "field ring")
     val shown by animateFloatAsState(if (enabled) 1f else 0.45f, Motion.spec(Motion.HOVER), label = "field enabled")
     Column(modifier.alpha(shown), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
         Label(label, style = Type.Label, color = palette.mute)
@@ -181,14 +191,14 @@ fun Field(
             singleLine = singleLine,
             maxLines = maxLines,
             textStyle = Type.Body.copy(color = palette.text),
-            cursorBrush = SolidColor(palette.acc),
+            cursorBrush = SolidColor(palette.accInk),
             visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = if (hidden) KeyboardType.Password else KeyboardType.Text),
             modifier = Modifier
                 .testTag(tag)
                 .fillMaxWidth()
-                .background(palette.field, RoundedCornerShape(10.dp))
-                .border(BorderStroke(1.dp, ring), RoundedCornerShape(10.dp))
+                .background(palette.field, RoundedCornerShape(Radius.Button))
+                .border(BorderStroke(1.dp, ring), RoundedCornerShape(Radius.Button))
                 .padding(horizontal = Space.Md, vertical = Space.Md)
                 .onFocusChanged { focused = it.isFocused },
         )
@@ -221,11 +231,11 @@ fun Unfold(animated: Boolean, modifier: Modifier = Modifier, content: @Composabl
 fun Tag(
     text: String,
     modifier: Modifier = Modifier,
-    vertical: Dp = 2.dp,
+    vertical: Dp = Space.Hair,
     ink: Color = LocalPalette.current.mute,
     fill: Color = LocalPalette.current.card2,
 ) {
-    Box(modifier.background(fill, RoundedCornerShape(6.dp)).padding(horizontal = Space.Sm, vertical = vertical)) {
+    Box(modifier.background(fill, RoundedCornerShape(Radius.Small)).padding(horizontal = Space.Sm, vertical = vertical)) {
         Label(text, style = Type.Small, color = ink)
     }
 }
@@ -254,18 +264,28 @@ fun Message(text: String?, modifier: Modifier = Modifier, tag: String = "message
         val fill by animateColorAsState(if (red) palette.failBg else palette.card, Motion.spec(Motion.HOVER), label = "message fill")
         val line by animateColorAsState(if (red) palette.failLine else palette.line, Motion.spec(Motion.HOVER), label = "message line")
         val ink by animateColorAsState(if (red) palette.fail else palette.text, Motion.spec(Motion.HOVER), label = "message ink")
-        Box(
-            Modifier
-                .padding(vertical = Space.Xs)
-                .fillMaxWidth()
-                .background(fill, RoundedCornerShape(10.dp))
-                .border(BorderStroke(1.dp, line), RoundedCornerShape(10.dp))
-                .padding(Space.Md)
-                .testTag(tag)
-                .semantics { set(FillColour, fill) },
-        ) {
-            Label(shown, style = Type.Label, color = ink)
-        }
+        MessageCard(shown, fill, line, ink, tag, Modifier.padding(vertical = Space.Xs).fillMaxWidth())
+    }
+}
+
+/** The card of a [Message] and of a toast, which [onClose] gives a cross. */
+@Composable
+internal fun MessageCard(words: String, fill: Color, line: Color, ink: Color, tag: String, modifier: Modifier = Modifier, onClose: (() -> Unit)? = null) {
+    val shape = RoundedCornerShape(Radius.Card)
+    Row(
+        modifier
+            .background(fill, shape)
+            .border(BorderStroke(1.dp, line), shape)
+            .testTag(tag)
+            .semantics { set(FillColour, fill) },
+    ) {
+        Label(
+            words,
+            Modifier.weight(1f, fill = false).padding(start = Space.Roomy, top = Space.Md, end = if (onClose == null) Space.Roomy else 0.dp, bottom = Space.Md),
+            style = Type.Label,
+            color = ink,
+        )
+        if (onClose != null) IconButton(Icons.Close, "Close", onClose, Modifier.testTag("$tag-close"))
     }
 }
 
@@ -316,10 +336,10 @@ fun Confirm(
                         exit = scaleOut(Motion.spec(Motion.MODAL), targetScale = 0.96f),
                     )
                     .padding(Space.Xl)
-                    .background(palette.card, RoundedCornerShape(16.dp))
-                    .border(BorderStroke(1.dp, palette.line2), RoundedCornerShape(16.dp))
+                    .background(palette.bg, RoundedCornerShape(Radius.Dialog))
+                    .border(BorderStroke(1.dp, palette.line2), RoundedCornerShape(Radius.Dialog))
                     .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
-                    .padding(Space.Xl),
+                    .padding(Space.Xxl),
                 verticalArrangement = Arrangement.spacedBy(Space.Md),
             ) {
                 Label(title, style = Type.Title)
@@ -336,9 +356,10 @@ fun Confirm(
 
 
 /**
- * A button that is an icon, round: [label] is what a screen reader says of it. Its fill fades over
+ * A button that is an icon: [label] is what a screen reader says of it. Its fill fades over
  * [Motion.HOVER] as it is pressed or disabled, and it sinks to [Motion.PRESSED] over [Motion.PRESS].
- * A [ButtonKind.Primary] one is filled (Send), a [ButtonKind.Secondary] one sits on a card (Stop).
+ * A [ButtonKind.Primary] one is filled and round (Send), a [ButtonKind.Secondary] one sits on a card
+ * (Stop). One of another [size] is drawn at it, [at] a side of what is tapped, [Height.Target] always.
  */
 @Composable
 fun IconButton(
@@ -348,7 +369,8 @@ fun IconButton(
     modifier: Modifier = Modifier,
     kind: ButtonKind = ButtonKind.Ghost,
     enabled: Boolean = true,
-    size: Dp = 44.dp,
+    size: Dp = Height.Target,
+    at: Alignment = Alignment.Center,
 ) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
@@ -364,18 +386,24 @@ fun IconButton(
     val scale by animateFloatAsState(if (pressed && enabled) Motion.PRESSED else 1f, Motion.spec(Motion.PRESS), label = "icon button size")
     Box(
         modifier
-            .size(size)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .alpha(enabledAlpha)
-            .background(background, CircleShape)
+            .size(Height.Target)
             .semantics { contentDescription = label }
             .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+        contentAlignment = at,
     ) {
-        Glyph(icon, ink, size = 20.dp)
+        Box(
+            Modifier
+                .size(size)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .alpha(enabledAlpha)
+                .background(background, if (kind == ButtonKind.Primary || size < Height.Target) CircleShape else RoundedCornerShape(Radius.Choice)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(icon, ink, size = 20.dp)
+        }
     }
 }
 
@@ -415,8 +443,8 @@ fun Sheet(
                         exit = slideOutVertically(Motion.spec(Motion.PANEL)) { it },
                     )
                     .fillMaxWidth()
-                    .toastAbove(tallest = 600.dp)
-                    .background(palette.bg, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .underToasts(tallest = 600.dp)
+                    .background(palette.bg, RoundedCornerShape(topStart = Radius.Sheet, topEnd = Radius.Sheet))
                     // A tap on the panel is not one on the scrim; with no semantics, its rows stay their own.
                     .pointerInput(Unit) { detectTapGestures { } }
                     .testTag(tag)
@@ -424,13 +452,13 @@ fun Sheet(
                     .padding(bottom = Space.Lg),
             ) {
                 Box(Modifier.fillMaxWidth().padding(top = Space.Sm), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(width = 32.dp, height = 4.dp).background(palette.line2, RoundedCornerShape(2.dp)))
+                    Box(Modifier.size(width = 32.dp, height = 4.dp).background(palette.line2, CircleShape))
                 }
                 Row(
-                    Modifier.fillMaxWidth().padding(start = Space.Xl - Space.Xs, end = Space.Sm),
+                    Modifier.fillMaxWidth().padding(start = Space.Xl, end = Space.Sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Label(title, style = Type.Body.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
+                    Label(title, style = Type.Title, modifier = Modifier.weight(1f))
                     if (aside != null) Label(aside, style = Type.Small, color = palette.faint)
                     IconButton(Icons.Close, "Close", onClose)
                 }
@@ -450,14 +478,15 @@ fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit, tag: Strin
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val fill by animateColorAsState(if (pressed) palette.hover else palette.hover.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "switch row fill")
+    val fill by animateColorAsState(if (pressed) palette.card2 else palette.card2.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "switch row fill")
     Row(
         modifier
             .fillMaxWidth()
             .background(fill)
             .toggleable(value = on, interactionSource = source, indication = null, role = Role.Switch, onValueChange = onChange)
             .testTag(tag)
-            .padding(horizontal = Space.Xl - Space.Xs, vertical = Space.Md),
+            .heightIn(min = Height.Line)
+            .padding(horizontal = Space.Xl, vertical = Space.Snug),
         horizontalArrangement = Arrangement.spacedBy(Space.Md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -470,13 +499,13 @@ fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit, tag: Strin
 @Composable
 fun Switched(on: Boolean) {
     val palette = LocalPalette.current
-    val track by animateColorAsState(if (on) palette.acc else palette.line2, Motion.spec(Motion.PANEL), label = "switch track")
-    val thumb by animateDpAsState(if (on) 18.dp else 2.dp, Motion.spec(Motion.PANEL), label = "switch thumb")
-    val knob by animateColorAsState(if (on) palette.onAcc else palette.text, Motion.spec(Motion.PANEL), label = "switch knob")
-    Box(Modifier.size(width = 40.dp, height = 24.dp).background(track, CircleShape)) {
+    val track by animateColorAsState(if (on) palette.acc else palette.card2, Motion.spec(Motion.PANEL), label = "switch track")
+    val thumb by animateDpAsState(if (on) 22.dp else 4.dp, Motion.spec(Motion.PANEL), label = "switch thumb")
+    val knob by animateColorAsState(if (on) palette.onAcc else palette.mute, Motion.spec(Motion.PANEL), label = "switch knob")
+    Box(Modifier.size(width = 46.dp, height = 28.dp).background(track, CircleShape)) {
         Box(
             Modifier
-                .offset(x = thumb, y = 2.dp)
+                .offset(x = thumb, y = 4.dp)
                 .size(20.dp)
                 .background(knob, CircleShape),
         )

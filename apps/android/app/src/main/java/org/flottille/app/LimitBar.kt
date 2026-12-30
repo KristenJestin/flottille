@@ -75,11 +75,13 @@ import kotlinx.coroutines.launch
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Glyph
+import org.flottille.app.ui.Height
 import org.flottille.app.ui.IconButton
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.LimitAct
@@ -225,6 +227,7 @@ private fun Waiting(key: SessionKey, said: String?, read: suspend () -> List<Wai
                     .clickable(interactionSource = source, indication = null, role = Role.Button) { open = !open }
                     .testTag("limit-waiting-open")
                     .semantics { stateDescription = if (open) "Unfolded" else "Folded" }
+                    .heightIn(min = Height.Target)
                     .padding(vertical = Space.Xs),
                 horizontalArrangement = Arrangement.spacedBy(Space.Xs),
                 verticalAlignment = Alignment.CenterVertically,
@@ -244,8 +247,8 @@ private fun Waiting(key: SessionKey, said: String?, read: suspend () -> List<Wai
                         .fillMaxWidth()
                         .padding(top = Space.Xs)
                         .heightIn(max = 240.dp)
-                        .background(palette.card, RoundedCornerShape(8.dp))
-                        .border(1.dp, palette.line, RoundedCornerShape(8.dp))
+                        .background(palette.card, RoundedCornerShape(Radius.Line))
+                        .border(1.dp, palette.line, RoundedCornerShape(Radius.Line))
                         .animateContentSize(Motion.spec(Motion.PANEL))
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = Space.Md, vertical = Space.Xs)
@@ -274,14 +277,14 @@ internal fun Rooms(rooms: List<Room>, tag: String, onGo: (Room) -> Unit) {
         val palette = LocalPalette.current
         val source = remember { MutableInteractionSource() }
         val pressed by source.collectIsPressedAsState()
-        val fill by animateColorAsState(if (pressed) palette.hover else palette.hover.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "room fill")
+        val fill by animateColorAsState(if (pressed) palette.card2 else palette.card2.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "room fill")
         Row(
             Modifier
                 .fillMaxWidth()
                 .background(fill)
                 .clickable(interactionSource = source, indication = null, role = Role.Button) { onGo(room) }
                 .testTag("$tag:${room.provider}:${room.account}")
-                .padding(horizontal = Space.Xl - Space.Xs, vertical = Space.Md),
+                .padding(horizontal = Space.Xl, vertical = Space.Md),
             horizontalArrangement = Arrangement.spacedBy(Space.Md),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -295,7 +298,7 @@ internal fun Rooms(rooms: List<Room>, tag: String, onGo: (Room) -> Unit) {
 }
 
 /** How round the bar's top is. */
-private val Round = 10.dp
+private val Round = Radius.Card
 
 @Composable
 private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit, onMore: (() -> Unit)?) {
@@ -308,7 +311,7 @@ private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit,
     Row(
         Modifier
             // A little in from the composer it stands on.
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = Space.Roomy)
             .fillMaxWidth()
             .background(fill, RoundedCornerShape(topStart = Round, topEnd = Round))
             // Its bottom edge is the composer's.
@@ -327,7 +330,7 @@ private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit,
             }
             .testTag("limit-bar")
             .animateContentSize(Motion.spec(Motion.PANEL))
-            .padding(start = Space.Md, top = 3.dp, end = Space.Xs, bottom = 3.dp),
+            .padding(start = Space.Md, end = Space.Xs),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
         Box(Modifier.heightIn(min = LINE), contentAlignment = Alignment.Center) {
@@ -362,7 +365,7 @@ private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit,
                             Label(title, Modifier.testTag("limit-title"), style = style, color = if (closes) palette.mute else palette.text)
                         }
                         if (detail.isNotEmpty()) {
-                            Label(detail, Modifier.padding(end = Space.Sm, bottom = 5.dp).testTag("limit-detail"), style = Type.Label, color = palette.mute)
+                            Label(detail, Modifier.padding(end = Space.Sm, bottom = Space.Xs).testTag("limit-detail"), style = Type.Label, color = palette.mute)
                         }
                     }
                 }
@@ -371,14 +374,14 @@ private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit,
                 val act = bar.act
                 if (act != null && (closes || !readOnly)) {
                     if (closes) {
-                        IconButton(Icons.Close, bar.button, { onAct(act) }, Modifier.testTag("limit-close"), size = LINE)
+                        IconButton(Icons.Close, bar.button, { onAct(act) }, Modifier.testTag("limit-close"))
                     } else {
                         FButton(bar.button, { onAct(act) }, Modifier.testTag("limit-act"), kind = ButtonKind.Ghost, enabled = bar.enabled, compact = true)
                     }
                 }
             },
         )
-        Folded(onMore) { more -> IconButton(Icons.More, "Where it can go on", more, Modifier.testTag("limit-more"), size = LINE) }
+        Folded(onMore) { more -> IconButton(Icons.More, "Where it can go on", more, Modifier.testTag("limit-more")) }
     }
 }
 
@@ -394,8 +397,8 @@ private fun <T : Any> Folded(what: T?, content: @Composable (T) -> Unit) {
     ) { last?.let { content(it) } }
 }
 
-/** The height of the bar's first line, its button's too: a tap reaches it over 48 dp, as Compose widens it. */
-private val LINE = 32.dp
+/** The height of the bar's first line, its button's too. */
+private val LINE = Height.Target
 
 @Composable
 private fun moving(to: Color, label: String) = animateColorAsState(to, Motion.spec(Motion.PANEL), label = label)
@@ -441,7 +444,7 @@ internal fun rememberLimits(phone: Phone?, view: PhoneView, now: Long, zone: Zon
 @Composable
 internal fun LimitLineCard(line: LimitLine, modifier: Modifier) {
     val palette = LocalPalette.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(Radius.Line)
     var open by rememberSaveable(line.key) { mutableStateOf(false) }
     val unfolds = line.rooms.isNotEmpty()
     val source = remember { MutableInteractionSource() }
@@ -459,10 +462,11 @@ internal fun LimitLineCard(line: LimitLine, modifier: Modifier) {
             .testTag("limit-line:${line.key}")
             .semantics(mergeDescendants = true) {}
             .animateContentSize(Motion.spec(Motion.PANEL))
-            .padding(horizontal = 10.dp, vertical = Space.Sm),
+            .then(if (unfolds) Modifier.heightIn(min = Height.Target) else Modifier)
+            .padding(horizontal = Space.Snug, vertical = Space.Sm),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
-        Glyph(Icons.Clock, palette.pend, Modifier.padding(top = 2.dp), size = 14.dp)
+        Glyph(Icons.Clock, palette.pend, Modifier.padding(top = Space.Hair), size = 14.dp)
         Column(Modifier.weight(1f)) {
             Label(line.title, style = Type.Label.copy(fontWeight = FontWeight.Medium))
             for (words in listOf(line.who, line.until)) {
@@ -480,7 +484,7 @@ internal fun LimitLineCard(line: LimitLine, modifier: Modifier) {
                 }
             }
         }
-        if (unfolds) Box(Modifier.padding(top = 4.dp).rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
+        if (unfolds) Box(Modifier.padding(top = Space.Xs).rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
     }
 }
 
