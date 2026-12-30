@@ -1226,8 +1226,6 @@ pub(crate) mod tests {
 
     /// What confines a git reads the user's `ssh` configuration, which may never answer: a git of
     /// an agent's line waits for a thread of its own for it, and its caller's goes on.
-    // It asks for a confinement, which Linux alone has (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_git_of_an_agent_s_line_is_confined_off_its_caller_s_thread() {
         let dir = tempfile::tempdir().unwrap();
