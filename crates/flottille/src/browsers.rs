@@ -40,7 +40,7 @@ pub fn base() -> Option<&'static Path> {
 
 /// The folders on the way to [`base`] that every confined command has kept where they are, as the
 /// ones on the way to `~/.ssh` (`pushed::pinned`).
-// Asked by the confinement, which Linux alone has.
+// Asked by the confinement of Linux alone: macOS works the ways out itself.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn pinned() -> &'static [PathBuf] {
     WAYS.get().map(Vec::as_slice).unwrap_or_default()
@@ -53,7 +53,7 @@ pub fn pinned() -> &'static [PathBuf] {
 pub struct Folder(PathBuf);
 
 impl Folder {
-    // Asked by the confinement, which Linux alone has.
+    // Given back by the confinement of Linux alone.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn path(&self) -> &Path {
         &self.0

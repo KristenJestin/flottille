@@ -95,8 +95,9 @@ child, and a child never asks the user anything: what it needs goes to its paren
   state in `$XDG_STATE_HOME/flottille` (or `$XDG_DATA_HOME`), configuration in
   `$XDG_CONFIG_HOME/flottille`. The folder is checked to be owned by the user. It runs on Linux and
   macOS, with the same folders in the home where no variable is set; what macOS does not have yet
-  (a sandbox, notifications, sounds) is refused or said, never skipped in silence
-  (`docs/vault.md`, "Where nothing is confined").
+  (a push of an agent's, a connection's program, notifications, sounds) is refused or said, never
+  skipped in silence, and its runs and git are confined by its own sandbox (`docs/vault.md`, "The
+  sandbox of macOS").
 - **The socket protocol is the API.** JSON request/response plus a subscription for events.
   It is written so that the same protocol can later travel over the network (see section 12):
   every request is self-contained, identifiers are opaque strings, nothing depends on sharing a

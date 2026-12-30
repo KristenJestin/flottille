@@ -402,6 +402,8 @@ static LAST: Mutex<Option<String>> = Mutex::new(None);
 /// `ssh` cannot refuse here ([`refusable`]): the line is the run's own output, which it can write,
 /// and the daemon reads the machine for it.
 pub async fn said(file: &Path, confined: bool) -> Option<String> {
+    // Only a namespace of Linux's shows a run other owners than the machine's.
+    let confined = confined && cfg!(target_os = "linux");
     let looked = file.to_owned();
     let (machine, gap) = tokio::task::spawn_blocking(move || {
         let found = walk(&system(), crate::pushed::account(), 0, false).found;

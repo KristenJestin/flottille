@@ -10,7 +10,10 @@ macOS; the rest of this page says Linux's. **macOS** has no subreaper: what is o
 with `libproc` (a process's start in microseconds since 1970, its session, its program, the sockets of
 the user's own) and `sysctl` (its words and its environment, but for the system's own programs). It
 has no pidfd: a process is held by its pid and its start, read again right before each signal, and
-macOS gives a pid again only once it went through all the others.
+macOS gives a pid again only once it went through all the others. When a run is stopped, what one of
+its living children started in a session of its own is known by the run's marker, or, for one of the
+system's own programs, whose environment macOS tells nobody, by that session alone, read off the
+run's lineage just before.
 
 ## Waited for by knowing, not by guessing
 

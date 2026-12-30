@@ -148,6 +148,16 @@ fn carries(pid: u32, run: &str) -> bool {
     started_with(pid, MARKER, run.as_bytes())
 }
 
+/// [`carries`], or nobody can say: macOS tells no environment of a program of its own (`sleep`,
+/// `perl`). Only of a process whose session was read off the living lineage of the run a moment
+/// before, which is the proof then.
+fn carries_or_untold(pid: u32, run: &str) -> bool {
+    carries(pid, run)
+        || (cfg!(target_os = "macos")
+            && flottille_system::processes::environment(pid)
+                .is_some_and(|told| !told.contains(&b'=')))
+}
+
 /// Whether the environment `pid` started with sets `name` to `value`.
 fn started_with(pid: u32, name: &str, value: &[u8]) -> bool {
     let Some(environ) = flottille_system::processes::environment(pid) else {
@@ -244,7 +254,7 @@ fn end_left_now(started: &Started, run: &str, grace: Duration) {
                 started.sessions.contains(&process.session)
                     && process.started >= started.at
                     && !process.ended
-                    && carries(*pid, run)
+                    && carries_or_untold(*pid, run)
             })
             .map(|(pid, process)| (pid, process.started))
             .collect()
@@ -254,7 +264,7 @@ fn end_left_now(started: &Started, run: &str, grace: Duration) {
             return;
         };
         // Read again now that the descriptor holds it: still the process that was chosen.
-        if start_time(pid) == Some(at) && carries(pid, run) {
+        if start_time(pid) == Some(at) && carries_or_untold(pid, run) {
             held.signal(signal);
         }
     };

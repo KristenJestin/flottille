@@ -3280,6 +3280,14 @@ async fn follow(
         let said = format!("\nflottille: {said}\n");
         going.output.lock().unwrap().push(said.as_bytes());
     }
+    // A tool that cannot work confined is said to be one: its own words blame something else.
+    if going.confined
+        && status.is_some_and(|status| !status.success())
+        && let Some(said) = crate::confine::cannot_work(&going.run.line, &masked_output(&going))
+    {
+        let said = format!("\nflottille: {said}.\n");
+        going.output.lock().unwrap().push(said.as_bytes());
+    }
     let end = match status {
         Some(status) => End {
             state: RunState::Exited,
@@ -5645,8 +5653,6 @@ mod tests {
     use super::*;
 
     /// git, as a test runs it: none of the machine's configuration.
-    // Of the tests Linux alone has.
-    #[cfg(target_os = "linux")]
     fn test_git(folder: &Path) -> std::process::Command {
         let mut git = std::process::Command::new("git");
         git.current_dir(folder)
@@ -5656,8 +5662,6 @@ mod tests {
         git
     }
 
-    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_run_in_a_pull_request_s_copy_runs_none_of_the_user_s_filters() {
         let dir = tempfile::tempdir().unwrap();

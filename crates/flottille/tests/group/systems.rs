@@ -10,3 +10,8 @@ mod common;
 
 #[path = "../every_system.rs"]
 mod every_system;
+
+// Of the sandbox of macOS, which only a Mac has.
+#[cfg(target_os = "macos")]
+#[path = "../mac_sandbox.rs"]
+mod mac_sandbox;
