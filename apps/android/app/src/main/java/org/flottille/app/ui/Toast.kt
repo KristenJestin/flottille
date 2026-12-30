@@ -1,124 +1,121 @@
 package org.flottille.app.ui
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.offset
-import kotlin.math.max
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
-/**
- * Where a toast stands (#2576): over the controls at the bottom of the screen, never on them. The
- * screens say where theirs start, by [toastOver] and [toastAbove]; the toast stands over the highest.
- */
-class ToastPlace {
-    /** The bottom of the screen, above the system's bar and the keyboard, and the room over it. */
-    internal var floor by mutableFloatStateOf(0f)
-    internal var tall by mutableIntStateOf(0)
+/** A result, said over the page: what [failed] in red, what went well as a quiet card. */
+internal class Toast(val words: String, val failed: Boolean) {
+    /** It unfolds as it comes and folds away as it leaves. */
+    val shown = MutableTransitionState(false).apply { targetState = true }
+    val leaving get() = !shown.targetState
 
-    /** How high the toast is now, as it unfolds and folds away. */
+    fun leave() {
+        shown.targetState = false
+    }
+}
+
+/** The app's toasts, the newest first, [MOST] at a time. */
+class Toasts {
+    internal val all = mutableStateListOf<Toast>()
+
+    /** How high they are together now, as they unfold and fold away. */
     internal var height by mutableIntStateOf(0)
 
-    /** The edges it stands over, from the top of the screen: of the pages, and of the open sheets. */
-    internal val pages = mutableStateMapOf<Any, Float>()
-    internal val sheets = mutableStateMapOf<Any, Float>()
+    /** Says [words] over the others; the same words already there make way for them, and so does the oldest. */
+    fun say(words: String, failed: Boolean = true) {
+        all.filter { it.words == words }.forEach { it.leave() }
+        all.add(0, Toast(words, failed))
+        all.filter { !it.leaving }.drop(MOST).forEach { it.leave() }
+    }
 
-    /** How far the highest of [edges] is over the bottom of the screen. */
-    internal fun lift(edges: Map<Any, Float>): Float = edges.values.minOrNull()?.let { (floor - it).coerceAtLeast(0f) } ?: 0f
-
-    /** The room the toast takes, with the gap over and under it, which come and go with it. */
-    internal fun room(density: Density): Int = height + minOf(height, with(density) { Space.Lg.roundToPx() } * 2)
+    private companion object {
+        const val MOST = 3
+    }
 }
 
-/** The app's [ToastPlace]. */
-val LocalToastPlace = staticCompositionLocalOf { ToastPlace() }
+/** The app's [Toasts]. */
+val LocalToasts = staticCompositionLocalOf { Toasts() }
 
-/** A result, as a toast that says [words], drawn over the screens: it moves with what it stands over. */
+/** How long a toast stays, unless its cross takes it away. */
+private const val TOAST_MILLIS = 5_000L
+
+/**
+ * The toasts at the top of the screen, one under the other, over whatever is there: each as wide as its
+ * words, in the middle, so that a short one leaves the buttons at both ends of the page's head.
+ */
 @Composable
-fun ToastOver(words: String?, failed: Boolean) {
-    val place = LocalToastPlace.current
-    val lift by animateFloatAsState(max(place.lift(place.pages), place.lift(place.sheets)), Motion.spec(Motion.PANEL), label = "toast lift")
-    Box(
-        Modifier.fillMaxSize().onGloballyPositioned {
-            place.floor = it.positionInRoot().y + it.size.height
-            place.tall = it.size.height
-        },
-    ) {
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .offset {
-                    // A sheet that rises pushes it: it is never behind the sheet's own edge.
-                    val up = Space.Lg.roundToPx() + max(lift, place.lift(place.sheets)).toInt()
-                    IntOffset(0, -up.coerceAtMost((place.tall - place.height).coerceAtLeast(0)))
+internal fun ToastStack(modifier: Modifier = Modifier) {
+    val toasts = LocalToasts.current
+    val palette = LocalPalette.current
+    val shape = RoundedCornerShape(Radius.Card)
+    Column(modifier.fillMaxWidth().testTag("toasts").padding(horizontal = Space.Md).onSizeChanged { toasts.height = it.height }, horizontalAlignment = Alignment.CenterHorizontally) {
+        toasts.all.toList().forEach { toast ->
+            key(toast) {
+                LaunchedEffect(toast) {
+                    delay(TOAST_MILLIS)
+                    toast.leave()
                 }
-                .padding(horizontal = Space.Lg)
-                .onSizeChanged { place.height = it.height },
-        ) { Message(words, tag = "toast", failed = failed) }
-        Said(words, atOnce = failed)
+                if (toast.leaving && toast.shown.isIdle) LaunchedEffect(toast) { toasts.all.remove(toast) }
+                AnimatedVisibility(
+                    toast.shown,
+                    // Not cut to what is unfolded: its shadow is around it.
+                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER), clip = false),
+                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL), clip = false),
+                ) {
+                    Box(Modifier.padding(top = Space.Sm)) {
+                        MessageCard(
+                            toast.words,
+                            fill = if (toast.failed) palette.failBg else palette.card,
+                            line = if (toast.failed) palette.failLine else palette.line,
+                            ink = if (toast.failed) palette.fail else palette.text,
+                            tag = "toast",
+                            modifier = Modifier.shadow(14.dp, shape, ambientColor = palette.shade, spotColor = palette.shade),
+                            onClose = toast::leave,
+                        )
+                    }
+                }
+                Said(toast.words.takeUnless { toast.leaving }, atOnce = toast.failed)
+            }
+        }
     }
 }
 
 /**
- * The part of a page over its controls at the bottom (a composer, a bar of buttons): the toast
- * stands at the bottom of it, and what it holds makes room meanwhile, so that the last of it stays
- * in sight. A page that is no longer [shown] has no say.
+ * A panel at the bottom of the screen, [tallest] at most: one that would go under the toasts is
+ * shorter while they are there, so its title and Close stay in sight.
  */
 @Composable
-fun Modifier.toastOver(shown: Boolean = true): Modifier {
-    val place = LocalToastPlace.current
-    return edge(place, place.pages, shown) { it.size.height.toFloat() }.layout { measurable, constraints ->
-        // None to make for a toast that a sheet holds higher.
-        val higher = (place.lift(place.sheets) - place.lift(place.pages)).coerceAtLeast(0f).toInt()
-        val room = (place.room(this) - higher).coerceIn(0, constraints.maxHeight)
-        val held = measurable.measure(constraints.offset(vertical = -room))
-        layout(held.width, held.height + room) { held.place(0, 0) }
-    }
-}
-
-/**
- * A panel at the bottom of the screen, [tallest] at most: the toast stands over it. One that leaves
- * no room over it gives the toast its room while it is there, so its title and Close stay in sight.
- */
-@Composable
-internal fun Modifier.toastAbove(tallest: Dp): Modifier {
-    val place = LocalToastPlace.current
-    return edge(place, place.sheets, true) { 0f }.layout { measurable, constraints ->
-        val most = minOf(tallest.roundToPx(), constraints.maxHeight - place.room(this)).coerceAtLeast(0)
+internal fun Modifier.underToasts(tallest: Dp): Modifier {
+    val toasts = LocalToasts.current
+    return layout { measurable, constraints ->
+        val most = minOf(tallest.roundToPx(), constraints.maxHeight - toasts.height).coerceAtLeast(0)
         val panel = measurable.measure(constraints.copy(minHeight = 0, maxHeight = most))
         layout(panel.width, panel.height) { panel.place(0, 0) }
     }
-}
-
-/** Keeps in [edges] where this is on the screen, [down] from its own top, while it is [shown]. */
-@Composable
-private fun Modifier.edge(
-    place: ToastPlace,
-    edges: MutableMap<Any, Float>,
-    shown: Boolean,
-    down: (LayoutCoordinates) -> Float,
-): Modifier {
-    val mine = remember { Any() }
-    DisposableEffect(place, shown) { onDispose { edges.remove(mine) } }
-    return if (shown) onGloballyPositioned { edges[mine] = it.positionInRoot().y + down(it) } else this
 }

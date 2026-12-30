@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -54,9 +55,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneId
@@ -70,11 +71,14 @@ import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Field
 import org.flottille.app.ui.Glyph
+import org.flottille.app.ui.Height
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
+import org.flottille.app.ui.LocalToasts
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Said
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
@@ -222,6 +226,7 @@ internal fun BotMenus(
 @Composable
 private fun BotMenu(visible: Boolean, work: Boolean, onClose: () -> Unit, onEntry: (String) -> Unit, onWork: (Boolean) -> Unit) {
     val palette = LocalPalette.current
+    val toasts = LocalToasts.current
     if (visible) BackHandler(onBack = onClose)
     AnimatedVisibility(visible, enter = fadeIn(Motion.spec(Motion.PANEL)), exit = fadeOut(Motion.spec(Motion.PANEL))) {
         Box(Modifier.fillMaxSize()) {
@@ -235,14 +240,16 @@ private fun BotMenu(visible: Boolean, work: Boolean, onClose: () -> Unit, onEntr
                 Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 52.dp, end = Space.Sm)
+                    // Under the toasts while there are some: none is over an entry.
+                    .offset { IntOffset(0, (toasts.height + (Space.Sm - 52.dp).roundToPx()).coerceAtLeast(0)) }
                     .animateEnterExit(
                         enter = scaleIn(Motion.spec(Motion.PANEL), initialScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f)),
                         exit = scaleOut(Motion.spec(Motion.PANEL), targetScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f)),
                     )
                     .width(248.dp)
-                    .background(palette.card, RoundedCornerShape(10.dp))
-                    .border(1.dp, palette.line2, RoundedCornerShape(10.dp))
-                    .padding(4.dp)
+                    .background(palette.card, RoundedCornerShape(Radius.Card))
+                    .border(1.dp, palette.line2, RoundedCornerShape(Radius.Card))
+                    .padding(Space.Xs)
                     .testTag("bot-menu"),
             ) {
                 MenuEntry(Icons.Gear, SETTINGS_ENTRY, "settings", onEntry)
@@ -250,7 +257,7 @@ private fun BotMenu(visible: Boolean, work: Boolean, onClose: () -> Unit, onEntr
                 MenuEntry(Icons.Text, MEMORY_ENTRY, "memory", onEntry)
                 SwitchRow(SHOW_WORK, on = work, onChange = onWork, tag = "bot-menu:work")
                 MenuEntry(Icons.Check, MARK_DEFAULT, "default", onEntry)
-                Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(palette.line))
+                Box(Modifier.padding(vertical = Space.Xs).fillMaxWidth().height(1.dp).background(palette.line))
                 MenuEntry(Icons.Trash, REMOVE_BOT, "remove", onEntry, danger = true)
             }
         }
@@ -263,7 +270,7 @@ private fun MenuEntry(icon: ImageVector, text: String, tag: String, onEntry: (St
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val fill by animateColorAsState(if (pressed) palette.hover else palette.hover.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "menu entry fill")
+    val fill by animateColorAsState(if (pressed) palette.card2 else palette.card2.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "menu entry fill")
     val ink by animateColorAsState(
         when {
             pressed && danger -> palette.fail
@@ -276,8 +283,8 @@ private fun MenuEntry(icon: ImageVector, text: String, tag: String, onEntry: (St
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
-            .background(fill, RoundedCornerShape(6.dp))
+            .heightIn(min = Height.Line)
+            .background(fill, RoundedCornerShape(Radius.Line))
             .clickable(interactionSource = source, indication = null, role = Role.Button) { onEntry(tag) }
             .testTag("bot-menu:$tag")
             .padding(horizontal = Space.Md),
@@ -293,7 +300,7 @@ private fun MenuEntry(icon: ImageVector, text: String, tag: String, onEntry: (St
 @Composable
 private fun Scrolled(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.Xl - Space.Xs),
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.Xl),
         verticalArrangement = Arrangement.spacedBy(Space.Md),
         content = content,
     )
@@ -501,7 +508,7 @@ private fun BotSettingsSheet(
     Sheet(visible = visible, title = "${bot.name}'s settings", tag = "bot-settings", onClose = close) {
         Crossfade(form, animationSpec = Motion.spec(Motion.HOVER), label = "bot settings read") { asked ->
             if (asked == null) {
-                Label("Reading its settings…", Modifier.padding(horizontal = Space.Xl - Space.Xs, vertical = Space.Md), color = palette.mute)
+                Label("Reading its settings…", Modifier.padding(horizontal = Space.Xl, vertical = Space.Md), color = palette.mute)
                 return@Crossfade
             }
             val settings = asked.was
@@ -616,11 +623,11 @@ private fun NotebookSheet(phone: Phone, bot: Bot, visible: Boolean, onClose: () 
                             read,
                             Modifier
                                 .fillMaxWidth()
-                                .background(palette.field, RoundedCornerShape(8.dp))
-                                .border(1.dp, palette.line, RoundedCornerShape(8.dp))
+                                .background(palette.field, RoundedCornerShape(Radius.Line))
+                                .border(1.dp, palette.line, RoundedCornerShape(Radius.Line))
                                 .padding(Space.Md)
                                 .testTag("bot-notebook-text"),
-                            style = Type.Label.copy(color = palette.text, fontFamily = FontFamily.Monospace),
+                            style = Type.Code.copy(color = palette.text),
                         )
                     }
                 }
@@ -711,7 +718,7 @@ private fun MemoryRow(entry: MemoryEntry, onRemove: () -> Unit) {
     val palette = LocalPalette.current
     Column(
         Modifier.fillMaxWidth().testTag("memory:${entry.id}").semantics(mergeDescendants = true) {}.padding(vertical = Space.Xs),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(Space.Hair),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

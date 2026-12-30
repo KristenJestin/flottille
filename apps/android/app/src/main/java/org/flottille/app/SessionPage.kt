@@ -106,13 +106,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicLong
@@ -131,11 +129,14 @@ import org.flottille.app.ui.FButton
 import org.flottille.app.ui.FillColour
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Field
+import org.flottille.app.ui.Height
 import org.flottille.app.ui.IconButton
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
+import org.flottille.app.ui.Mono
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Said
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
@@ -143,7 +144,6 @@ import org.flottille.app.ui.SwitchRow
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
 import org.flottille.app.ui.Unfold
-import org.flottille.app.ui.toastOver
 import org.flottille.core.Ask
 import org.flottille.core.Blocked
 import org.flottille.core.Child
@@ -619,7 +619,7 @@ fun SessionPage(
             // Whom it waits on, since when; it needs nothing of the user (`docs/design.md` §10).
             WaitLine(row?.blocked, zone, now())
             if (page != null) RunsSection(page.runs, view.tunnels.filter { it.machine == key.machine }, opening)
-            Box(Modifier.weight(1f).fillMaxWidth().toastOver(shown = follows)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (page == null) {
                     Label(
                         if (online) "Loading the conversation…" else "This machine is not reachable.",
@@ -754,7 +754,7 @@ fun SessionPage(
             SwitchRow(PIN_ENTRY, on = row?.pinned == true, onChange = { pin(it) }, tag = "pin")
             page?.runsOn?.let {
                 Crossfade(it, animationSpec = Motion.spec(Motion.HOVER), label = "runs on") { said ->
-                    Label("Runs on $said", Modifier.padding(horizontal = Space.Xl - Space.Xs, vertical = Space.Sm).testTag("session-runs-on"), style = Type.Small, color = palette.mute)
+                    Label("Runs on $said", Modifier.padding(horizontal = Space.Xl, vertical = Space.Sm).testTag("session-runs-on"), style = Type.Small, color = palette.mute)
                 }
             }
             Rooms(page?.rooms.orEmpty(), tag = "session-room") { goOn(it) }
@@ -855,7 +855,7 @@ private fun WaitLine(blocked: Blocked?, zone: ZoneId, now: Long) {
         ) {
             Person(palette.away, Modifier.size(16.dp))
             Crossfade(wait.waitLine(now, zone) to wait.comesBack(), Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "wait words") { (line, back) ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.Hair)) {
                     BasicText(line, Modifier.testTag("blocked-words"), style = Type.Label.copy(color = palette.away, fontWeight = FontWeight.Medium))
                     Label(back, style = Type.Small, color = palette.faint)
                 }
@@ -883,7 +883,7 @@ internal fun offlineSentence(name: String, machine: org.flottille.core.Machine?,
 internal fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.graphics.Color {
     val palette = LocalPalette.current
     val pressed by source.collectIsPressedAsState()
-    val fill by animateColorAsState(if (pressed) palette.hover else palette.hover.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "pressed fill")
+    val fill by animateColorAsState(if (pressed) palette.card2 else palette.card2.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "pressed fill")
     return fill
 }
 
@@ -917,7 +917,7 @@ private fun Header(
     val palette = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = Space.Xs, end = Space.Xs).testTag("top-bar"),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.Hair),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("page-back"))
@@ -933,7 +933,7 @@ private fun Header(
                 BasicText(
                     it,
                     Modifier.testTag("page-title"),
-                    style = Type.Body.copy(fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = palette.text),
+                    style = Type.Title.copy(color = palette.text),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -961,7 +961,7 @@ private fun Header(
         ) {
             var shown by remember { mutableStateOf(mode.orEmpty()) }
             if (mode != null) shown = mode
-            ModeChip(shown, onMode, Modifier.padding(horizontal = 2.dp))
+            ModeChip(shown, onMode, Modifier.padding(horizontal = Space.Hair))
         }
         AnimatedVisibility(
             visible = onTree != null,
@@ -974,7 +974,7 @@ private fun Header(
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 10.dp, end = 10.dp)
+                        .padding(top = Space.Snug, end = Space.Snug)
                         .size(7.dp)
                         .alpha(dot)
                         .background(palette.wait, CircleShape),
@@ -990,13 +990,13 @@ private fun Header(
             val source = remember { MutableInteractionSource() }
             Row(
                 Modifier
-                    .heightIn(min = 40.dp)
-                    .background(pressedFill(source), RoundedCornerShape(8.dp))
+                    .heightIn(min = Height.Target)
+                    .background(pressedFill(source), RoundedCornerShape(Radius.Line))
                     .testTag("open-rail")
                     .semantics(mergeDescendants = true) { contentDescription = "Show the rail: ${railCounts(railTasks, railAgents)}" }
                     .clickable(interactionSource = source, indication = null, role = Role.Button) { onRail?.invoke() }
                     .padding(horizontal = Space.Sm),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(Space.Tight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // The prototype's: how many tasks, then the spinner and how many agents while some run.
@@ -1009,7 +1009,7 @@ private fun Header(
                     enter = fadeIn(Motion.spec(Motion.ENTER)) + expandHorizontally(Motion.spec(Motion.ENTER)),
                     exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkHorizontally(Motion.spec(Motion.PANEL)),
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.Xs), verticalAlignment = Alignment.CenterVertically) {
                         Spinner()
                         Crossfade(railAgents, animationSpec = Motion.spec(Motion.HOVER), label = "rail agents") {
                             Label("$it", Modifier.testTag("open-rail-agents"), style = Type.Small, color = palette.mute)
@@ -1335,8 +1335,8 @@ private fun ConversationList(
                     fadeOutSpec = Motion.spec(Motion.HOVER),
                 )
                 val light by animateFloatAsState(if (row.key == lit) 1f else 0f, Motion.spec(Motion.PANEL), label = "lit")
-                val shine = palette.acc
-                val lights = Modifier.drawBehind { if (light > 0f) drawRoundRect(shine.copy(alpha = 0.14f * light), cornerRadius = CornerRadius(8.dp.toPx())) }
+                val shine = palette.text
+                val lights = Modifier.drawBehind { if (light > 0f) drawRoundRect(shine.copy(alpha = 0.14f * light), cornerRadius = CornerRadius(Radius.Line.toPx())) }
                 val over = (row as? Item.Line)?.let { stamps[it.block.key] }
                 // The tag is on what unfolds: the row's own size is what grows.
                 Unfold(animated, move.then(if (over == null) lights else Modifier).then(if (row.key == lit) Modifier.semantics { selected = true } else Modifier).testTag(if (row is Item.Line) "line:${row.block.key}" else "line:${row.key}")) {
@@ -1394,13 +1394,14 @@ private fun ConversationList(
             val fill by animateColorAsState(if (pressed) palette.mute else palette.text, Motion.spec(Motion.HOVER), label = "new messages fill")
             Row(
                 Modifier
-                    .background(fill, RoundedCornerShape(18.dp))
+                    .background(fill, CircleShape)
                     .testTag("new-messages")
                     .clickable(interactionSource = source, indication = null, role = Role.Button) {
                         seen = last
                         scope.launch { state.animateScrollToItem((state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
                     }
-                    .padding(horizontal = Space.Md, vertical = Space.Sm),
+                    .heightIn(min = Height.Target)
+                    .padding(horizontal = Space.Lg, vertical = Space.Sm),
                 horizontalArrangement = Arrangement.spacedBy(Space.Xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1416,7 +1417,7 @@ private fun ConversationList(
 private fun TimeTold(said: String, id: String) {
     // Today's becomes yesterday's.
     Crossfade(said, Modifier.padding(top = Space.Lg, bottom = Space.Xs), Motion.spec(Motion.HOVER), "time told") {
-        Label(it, Modifier.testTag("told-at:$id"), style = Type.Small.copy(fontFamily = FontFamily.Monospace), color = LocalPalette.current.faint)
+        Label(it, Modifier.testTag("told-at:$id"), style = Type.Small.copy(fontFamily = Mono), color = LocalPalette.current.faint)
     }
 }
 
@@ -1527,9 +1528,9 @@ private fun Bubble(
         Box(Modifier.fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
             Column(
                 Modifier
-                    .background(palette.card2, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 4.dp, bottomStart = 16.dp))
+                    .background(palette.card2, Radius.Bubble)
                     .testTag("entry:$id")
-                    .padding(horizontal = Space.Md, vertical = 9.dp),
+                    .padding(horizontal = Space.Roomy, vertical = Space.Snug),
             ) {
                 if (entry.parts.isNotEmpty()) {
                     Selectable(onCopied = onCopied, onQuote = quote) {
@@ -1580,7 +1581,7 @@ private fun StepsView(steps: List<Entry>, open: Boolean, onToggle: () -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .clickable(role = Role.Button, indication = null, interactionSource = source, onClick = onToggle)
-                .padding(vertical = 6.dp),
+                .heightIn(min = Height.Target),
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1593,7 +1594,7 @@ private fun StepsView(steps: List<Entry>, open: Boolean, onToggle: () -> Unit) {
             enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
             exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
         ) {
-            Column(Modifier.padding(start = Space.Xl, top = 2.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
+            Column(Modifier.padding(start = Space.Xl, top = Space.Hair, bottom = Space.Tight), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
                 steps.forEach { step ->
                     Label(step.text, style = Type.Small, color = palette.faint, modifier = Modifier.testTag("entry:${step.seq}"))
                 }
@@ -1634,16 +1635,17 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(palette.card, RoundedCornerShape(12.dp))
-                .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(12.dp)),
+                .background(palette.card, RoundedCornerShape(Radius.Card))
+                .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(Radius.Card)),
         ) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(press, RoundedCornerShape(12.dp))
+                    .background(press, RoundedCornerShape(Radius.Card))
                     .testTag("delivery:$id")
                     .clickable(enabled = foldable, role = Role.Button, indication = null, interactionSource = source, onClick = onToggle)
-                    .padding(horizontal = Space.Md, vertical = 9.dp),
+                    .heightIn(min = Height.Target)
+                    .padding(horizontal = Space.Md, vertical = Space.Snug),
                 horizontalArrangement = Arrangement.spacedBy(Space.Sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1663,11 +1665,11 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
                 enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
                 exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
             ) {
-                val body = Modifier.padding(start = 36.dp, end = Space.Md, bottom = 10.dp).testTag("delivery-body:$id")
+                val body = Modifier.padding(start = 36.dp, end = Space.Md, bottom = Space.Snug).testTag("delivery-body:$id")
                 if (memory) {
                     GivenList(entry.given, body)
                 } else {
-                    Label(entry.text, style = Type.Label.copy(lineHeight = 19.sp), color = palette.mute, modifier = body)
+                    Label(entry.text, style = Type.Label, color = palette.mute, modifier = body)
                 }
             }
         }
@@ -1678,7 +1680,7 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
 @Composable
 private fun GivenList(lines: List<GivenLine>, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
-    val style = Type.Label.copy(lineHeight = 19.sp)
+    val style = Type.Label
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
         lines.forEach { line ->
             when (line.kind) {
@@ -1705,7 +1707,7 @@ private fun RequestRecord(request: Request, allowed: Boolean) {
     Row(
         Modifier
             .fillMaxWidth()
-            .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(14.dp))
+            .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(Radius.Card))
             .testTag("request-record:${request.number}")
             .padding(horizontal = Space.Md, vertical = Space.Sm),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
@@ -1763,8 +1765,8 @@ private fun TreeRow(title: String, line: String, depth: Int, waits: Boolean, end
                     drawLine(palette.line2, androidx.compose.ui.geometry.Offset(x, size.height / 2), androidx.compose.ui.geometry.Offset(x + 10.dp.toPx(), size.height / 2), stroke)
                 }
             }
-            .padding(start = indent.dp, end = 20.dp, top = Space.Sm, bottom = Space.Sm),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(start = indent.dp, end = Space.Xl, top = Space.Sm, bottom = Space.Sm),
+        horizontalArrangement = Arrangement.spacedBy(Space.Snug),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TreeMark(waits, ended)
@@ -1772,7 +1774,7 @@ private fun TreeRow(title: String, line: String, depth: Int, waits: Boolean, end
             BasicText(title, style = Type.Body.copy(fontWeight = FontWeight.Medium, color = palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicText(
                 if (waits) "waits for you · $line" else line,
-                style = Type.Small.copy(color = if (waits) palette.wait else palette.faint),
+                style = Type.Small.copy(color = if (waits) palette.waitInk else palette.faint),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1806,7 +1808,8 @@ private fun TreeRows(title: String, agent: String, working: Boolean, children: L
                         .background(pressedFill(source))
                         .testTag("tree-ended")
                         .clickable(role = Role.Button, indication = null, interactionSource = source) { showEnded = !showEnded }
-                        .padding(start = 44.dp, end = 20.dp, top = 10.dp, bottom = 10.dp),
+                        .heightIn(min = Height.Target)
+                        .padding(start = 44.dp, end = Space.Xl, top = Space.Snug, bottom = Space.Snug),
                     horizontalArrangement = Arrangement.spacedBy(Space.Sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1868,18 +1871,18 @@ private fun SendingMessages(sending: List<Sending>, said: String) {
                 Box(Modifier.fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
                     Column(
                         Modifier
-                            .background(palette.card2, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 4.dp, bottomStart = 16.dp))
+                            .background(palette.card2, Radius.Bubble)
                             .testTag("sending:${message.id}")
-                            .padding(horizontal = Space.Md, vertical = 9.dp),
+                            .padding(horizontal = Space.Roomy, vertical = Space.Snug),
                         horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(Space.Xs),
                     ) {
                         when {
                             message.parts.any { it.number != 0 } -> QuotedText(message.parts)
                             message.parts.isNotEmpty() -> Label(message.parts.single().words)
                         }
                         Crossfade(targetState = said, animationSpec = Motion.spec(Motion.HOVER), label = "sending said") {
-                            Label(it, style = Type.Small, color = palette.faint)
+                            Label(it, style = Type.Small, color = palette.mute)
                         }
                     }
                 }
@@ -1975,20 +1978,20 @@ private fun Composer(
         Modifier
             .fillMaxWidth()
             .background(palette.side)
-            .padding(start = 10.dp, end = 10.dp, top = Space.Sm, bottom = Space.Sm),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(start = Space.Snug, end = Space.Snug, top = Space.Sm, bottom = Space.Sm),
+        verticalArrangement = Arrangement.spacedBy(Space.Tight),
     ) {
         ComposerStatus(page.working, waiting, page.tidying)
         // Measured after the field and Send, in what is left: they keep their place on a short screen.
         AttachmentStrip(attached, onRemove = { attached.remove(it) }, Modifier.weight(1f, fill = false))
         Row(
             Modifier.fillMaxWidth().testTag("composer-bar"),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(Space.Hair),
             verticalAlignment = Alignment.Bottom,
         ) {
-            IconButton(Icons.Image, "Gallery", { pictures.gallery(::attach) }, size = 40.dp)
-            IconButton(Icons.Camera, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } }, size = 40.dp)
-            IconButton(Icons.Attach, "Attach files", { pictures.files(::attach) }, size = 40.dp)
+            IconButton(Icons.Image, "Gallery", { pictures.gallery(::attach) })
+            IconButton(Icons.Camera, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } })
+            IconButton(Icons.Attach, "Attach files", { pictures.files(::attach) })
             Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, write, quotes, placeholder) }
             // Stop takes Send's place while a turn runs and Send has nothing to send.
             Crossfade(targetState = page.working && !canSend, animationSpec = Motion.spec(Motion.PANEL), label = "send or stop") { stop ->
@@ -2028,8 +2031,8 @@ private fun ComposerStatus(working: Boolean, waiting: Int, tidying: String?) {
         exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp).testTag("composer-status"),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = Space.Tight).testTag("composer-status"),
+            horizontalArrangement = Arrangement.spacedBy(Space.Tight),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (working) Spinner()
@@ -2065,15 +2068,16 @@ private fun MessageField(text: String, onChange: (String) -> Unit, quotes: Mutab
     val palette = LocalPalette.current
     var focused by remember { mutableStateOf(false) }
     val words = remember { FocusRequester() }
-    val ring by animateColorAsState(if (focused) palette.faint else palette.line2, Motion.spec(Motion.HOVER), label = "composer ring")
+    val ring by animateColorAsState(if (focused) palette.focus else palette.line2, Motion.spec(Motion.HOVER), label = "composer ring")
     Column(
         Modifier
             .fillMaxWidth()
             .testTag("composer-field")
-            .background(palette.field, RoundedCornerShape(20.dp))
-            .border(BorderStroke(1.dp, ring), RoundedCornerShape(20.dp))
+            .background(palette.field, RoundedCornerShape(Radius.Dialog))
+            .border(BorderStroke(1.dp, ring), RoundedCornerShape(Radius.Dialog))
             .onFocusChanged { focused = it.hasFocus }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .heightIn(min = Height.Target)
+            .padding(horizontal = Space.Roomy, vertical = Space.Snug),
         verticalArrangement = Arrangement.spacedBy(Space.Xs),
     ) {
         BasicTextField(
@@ -2081,7 +2085,7 @@ private fun MessageField(text: String, onChange: (String) -> Unit, quotes: Mutab
             onValueChange = onChange,
             maxLines = 6,
             textStyle = Type.Body.copy(color = palette.text),
-            cursorBrush = SolidColor(palette.acc),
+            cursorBrush = SolidColor(palette.accInk),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("composer")
@@ -2191,11 +2195,11 @@ private fun AttachmentTile(attachment: Attachment, index: Int, onRemove: () -> U
     val look = attachment.look
     val alpha by animateFloatAsState(if (look != null) 1f else 0f, Motion.spec(Motion.ENTER), label = "attachment")
     Column(modifier.width(84.dp).testTag("attached:$index")) {
-        Box(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(10.dp)).background(palette.card2)) {
+        Box(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(Radius.Line)).background(palette.card2)) {
             if (look != null) Image(look, null, Modifier.fillMaxSize().alpha(alpha), contentScale = ContentScale.Crop)
             if (picture.file) {
                 Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Glyph(Icons.File, palette.faint, size = 18.dp)
+                    Glyph(Icons.File, palette.mute, size = 18.dp)
                     BasicText(typeOf(picture.name), style = Type.Small.copy(color = palette.text), maxLines = 1)
                 }
             }
@@ -2203,14 +2207,15 @@ private fun AttachmentTile(attachment: Attachment, index: Int, onRemove: () -> U
                 Icons.Close,
                 "Remove",
                 onRemove,
-                modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).testTag("remove:$index"),
+                modifier = Modifier.align(Alignment.TopEnd).testTag("remove:$index"),
                 kind = ButtonKind.Secondary,
                 size = 28.dp,
+                at = Alignment.TopEnd,
             )
         }
         BasicText(
             picture.name.ifEmpty { if (picture.file) "file" else "picture" },
-            Modifier.padding(top = 2.dp),
+            Modifier.padding(top = Space.Hair),
             style = Type.Small.copy(color = palette.text),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -2247,13 +2252,14 @@ private fun ModeChip(mode: String, onOpen: () -> Unit, modifier: Modifier = Modi
     val name = Modes.firstOrNull { it.first == mode }?.second ?: "Mode"
     Row(
         modifier
-            .background(fill, RoundedCornerShape(16.dp))
-            .border(BorderStroke(1.dp, ring), RoundedCornerShape(16.dp))
+            .background(fill, CircleShape)
+            .border(BorderStroke(1.dp, ring), CircleShape)
             .testTag("mode")
             .semantics { set(FillColour, fill) }
             .clickable(role = Role.Button, indication = null, interactionSource = source, onClick = onOpen)
-            .padding(start = Space.Md, end = Space.Sm, top = 6.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .heightIn(min = Height.Target)
+            .padding(start = Space.Md, end = Space.Sm),
+        horizontalArrangement = Arrangement.spacedBy(Space.Tight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Label("Mode", style = Type.Small, color = palette.faint)
@@ -2292,11 +2298,11 @@ private fun ModeChoices(mode: String, onChoose: (String) -> Unit) {
                         .testTag("mode:$value")
                         .semantics { selected = chosen }
                         .clickable(role = Role.RadioButton, indication = null, interactionSource = source) { onChoose(value) }
-                        .padding(horizontal = 20.dp, vertical = Space.Md),
+                        .padding(horizontal = Space.Xl, vertical = Space.Md),
                     horizontalArrangement = Arrangement.spacedBy(Space.Md),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Box(Modifier.padding(top = 2.dp).size(18.dp).border(BorderStroke(1.5.dp, ring), CircleShape), contentAlignment = Alignment.Center) {
+                    Box(Modifier.padding(top = Space.Hair).size(18.dp).border(BorderStroke(1.5.dp, ring), CircleShape), contentAlignment = Alignment.Center) {
                         Box(
                             Modifier
                                 .size(9.dp)
@@ -2318,7 +2324,7 @@ private fun ModeChoices(mode: String, onChoose: (String) -> Unit) {
             "Applies to this session, its helpers and its child sessions. Full asks you to confirm it.",
             style = Type.Small,
             color = palette.faint,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = Space.Sm),
+            modifier = Modifier.padding(horizontal = Space.Xl, vertical = Space.Sm),
         )
     }
 }
@@ -2411,8 +2417,8 @@ private fun QuoteChip(quoting: Quoting, number: Int, before: FocusRequester, onG
             Row(
                 Modifier
                     .align(Alignment.CenterVertically)
-                    .background(palette.card2, RoundedCornerShape(6.dp))
-                    .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(6.dp))
+                    .background(palette.card2, RoundedCornerShape(Radius.Small))
+                    .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(Radius.Small))
                     .testTag("quote:${quoting.id}")
                     .padding(start = Space.Sm),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2428,7 +2434,7 @@ private fun QuoteChip(quoting: Quoting, number: Int, before: FocusRequester, onG
                 readOnly = quoting.removed,
                 maxLines = 4,
                 textStyle = Type.Body.copy(color = palette.text),
-                cursorBrush = SolidColor(palette.acc),
+                cursorBrush = SolidColor(palette.accInk),
                 modifier = Modifier
                     .align(Alignment.CenterVertically)
                     .weight(1f)

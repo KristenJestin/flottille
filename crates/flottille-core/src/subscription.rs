@@ -7,6 +7,10 @@ use serde_json::Value;
 /// The time of a subscription with no deadline: far enough that the sweep never finds it due.
 pub const NO_DEADLINE: u64 = i64::MAX as u64;
 
+/// A wake nearer than this is what its agent waits for between turns; one further away is a date
+/// it keeps, and the agent is at rest. One reading for the daemon and the window.
+pub const NEAR_MS: u64 = 24 * 3_600_000;
+
 /// How many `session_send` the two sessions of a following write to each other, with no message
 /// of the user's in either, before the following pauses. The sentences that say it are in words
 /// ("fifty"), where a constant cannot build them, and a test of each refers to this one.

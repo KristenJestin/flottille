@@ -20,6 +20,16 @@ impl SessionPage {
         );
     }
 
+    /// The user removes a date the page's agent keeps, on its machine: the list follows its event.
+    pub fn remove_wake(&mut self, wake: &str, cx: &mut Context<Self>) {
+        self.perform(
+            Command::RemoveWake {
+                wake: wake.to_owned(),
+            },
+            cx,
+        );
+    }
+
     /// The user pauses, resumes or removes what the bot listens to, on the bot's machine: the list
     /// follows its event.
     pub fn act_on_listen(&mut self, listen: u64, act: ListenAct, cx: &mut Context<Self>) {

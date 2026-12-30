@@ -57,32 +57,22 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 // A page of rows: its head, its groups, their rows, and the line that fills under one.
 
-/** The three sizes of a page of rows: its title ([Type.Title]), what a row says, and what is under it or heads its group. */
-object RowType {
-    private val whole = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
-    val Main = Type.Body.copy(lineHeight = 20.sp, lineHeightStyle = whole)
-    val Head = Type.Heading.copy(lineHeight = 17.sp, lineHeightStyle = whole)
-    val Under = Type.Label.copy(lineHeight = 18.sp, lineHeightStyle = whole)
-}
-
 /** From a row's edge to its words, inside the group's own border. */
-private val Side = 15.dp
+private val Side = Space.Lg
 
-private val GroupShape = RoundedCornerShape(12.dp)
+private val GroupShape = RoundedCornerShape(Radius.Card)
 
 /** The head of a page: Back, and its title. */
 @Composable
 fun PageHead(onBack: () -> Unit, tag: String, title: @Composable () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 6.dp, top = Space.Md, end = Space.Lg, bottom = Space.Md),
+        Modifier.fillMaxWidth().padding(start = Space.Tight, top = Space.Md, end = Space.Lg, bottom = Space.Md),
         horizontalArrangement = Arrangement.spacedBy(Space.Xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -97,7 +87,7 @@ fun Group(modifier: Modifier = Modifier, label: String? = null, content: @Compos
     val palette = LocalPalette.current
     Column(modifier.fillMaxWidth()) {
         if (label != null) {
-            Label(label, Modifier.padding(start = Space.Lg, end = Space.Lg, bottom = Space.Sm), RowType.Head, palette.mute)
+            Label(label, Modifier.padding(start = Space.Lg, end = Space.Lg, bottom = Space.Sm), Type.Heading, palette.mute)
         }
         Column(
             Modifier.fillMaxWidth().clip(GroupShape).background(palette.card).border(1.dp, palette.line, GroupShape).padding(1.dp),
@@ -156,12 +146,12 @@ fun GroupRow(
                 .fillMaxWidth()
                 .heightIn(min = minHeight)
                 .alpha(shown)
-                .padding(start = Side + inset, top = 10.dp, end = Side, bottom = 10.dp),
+                .padding(start = Side + inset, top = Space.Snug, end = Side, bottom = Space.Snug),
             horizontalArrangement = Arrangement.spacedBy(Space.Md),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f), content = says)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = end)
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.Tight), verticalAlignment = Alignment.CenterVertically, content = end)
         }
     }
 }
@@ -170,7 +160,7 @@ fun GroupRow(
 @Composable
 fun Value(text: String, modifier: Modifier = Modifier, align: TextAlign = TextAlign.Start) {
     val palette = LocalPalette.current
-    Crossfade(text, modifier, Motion.spec(Motion.ENTER), label = "row value") { Label(it, style = RowType.Main.copy(textAlign = align), color = palette.mute) }
+    Crossfade(text, modifier, Motion.spec(Motion.ENTER), label = "row value") { Label(it, style = Type.Body.copy(textAlign = align), color = palette.mute) }
 }
 
 /** The row leads somewhere; [turned], what it holds is unfolded under it. */
@@ -214,7 +204,7 @@ fun <T : Any> Unfolding(value: T?, modifier: Modifier = Modifier, content: @Comp
  * they simply change.
  */
 @Composable
-fun FadingWords(words: String, moment: Any, modifier: Modifier = Modifier, style: TextStyle = RowType.Main, color: Color = LocalPalette.current.text) {
+fun FadingWords(words: String, moment: Any, modifier: Modifier = Modifier, style: TextStyle = Type.Body, color: Color = LocalPalette.current.text) {
     val said = remember { mutableMapOf<Any, Pair<String, Color>>() }
     said[moment] = words to color
     Crossfade(moment, modifier, Motion.spec(Motion.ENTER), label = "words") { shown ->
@@ -251,6 +241,8 @@ fun FillingLine(done: Float?, waits: Boolean, modifier: Modifier = Modifier) {
         if (waits) last = 1f else if (done != null) last = done
         val width by animateFloatAsState(last, tween(Motion.PANEL, easing = LinearEasing), label = "line width")
         val breath = breathing(waits)
+        // It goes on in blue, and is orange while it waits for the user.
+        val ink by animateColorAsState(if (waits) palette.wait else palette.run, Motion.spec(Motion.PANEL), label = "line ink")
         val light by rememberInfiniteTransition(label = "light").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
@@ -264,7 +256,7 @@ fun FillingLine(done: Float?, waits: Boolean, modifier: Modifier = Modifier) {
         ) {
             val filled = Size(size.width * width, size.height)
             drawRect(palette.line2)
-            drawRect(palette.acc, size = filled, alpha = breath)
+            drawRect(ink, size = filled, alpha = breath)
             if (!waits && filled.width > 0) {
                 // From before its start to after its end.
                 val at = filled.width * (2 * light - 1)

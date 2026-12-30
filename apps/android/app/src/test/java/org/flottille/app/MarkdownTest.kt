@@ -25,8 +25,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.font.FontFamily
 import org.flottille.app.ui.FlottilleTheme
+import org.flottille.app.ui.Mono
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -80,7 +80,7 @@ class MarkdownTest {
 
         val code = rule.onNodeWithTag("code-text")
         code.assert(hasText(line))
-        assertEquals(FontFamily.Monospace, layout(code).layoutInput.style.fontFamily)
+        assertEquals(Mono, layout(code).layoutInput.style.fontFamily)
         // One line, never wrapped: it scrolls instead.
         assertEquals(1, layout(code).lineCount)
         assertTrue("the line is wider than the phone", sideways("code-scroll").maxValue() > 0f)

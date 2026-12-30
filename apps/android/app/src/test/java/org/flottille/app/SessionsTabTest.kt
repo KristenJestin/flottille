@@ -16,9 +16,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import java.time.Instant
 import java.time.ZoneOffset
+import org.flottille.app.ui.Mono
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
@@ -501,7 +501,7 @@ class SessionsTabTest {
         val about = node("about:server:a2")
         assertTrue("the key is under the words", key.positionInRoot.y >= about.positionInRoot.y + about.size.height)
         assertEquals("the words start where a row with no key starts its own", node("about:server:a1").positionInRoot.x, about.positionInRoot.x)
-        assertEquals("the key starts the second line, a mono word", FontFamily.Monospace, style("key:server:a2").fontFamily)
+        assertEquals("the key starts the second line, a mono word", Mono, style("key:server:a2").fontFamily)
     }
 
     @Test

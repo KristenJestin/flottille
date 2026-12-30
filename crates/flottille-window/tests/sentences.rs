@@ -161,7 +161,7 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("sign_in.rs", 35),
     ("skills.rs", 38),
     ("state.rs", 1),
-    ("subscriptions.rs", 20),
+    ("subscriptions.rs", 18),
     ("tasks.rs", 160),
     ("teardown.rs", 7),
     ("text_viewer.rs", 4),

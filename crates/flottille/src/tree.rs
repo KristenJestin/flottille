@@ -4140,7 +4140,9 @@ fn end(daemon: &Arc<Daemon>, id: &str, state: AgentState, reason: &str) -> bool 
             json!({"agent": id, "project": agent.project, "reason": reason}),
         )],
     );
-    let _ = daemon.write(|store| Ok(((), store.supersede(id)?)));
+    // A bot comes back by itself: what its wakes told it, and no turn took, waits for it.
+    let kept = crate::bots::is_bot(daemon, id).then_some(crate::subscriptions::WAKES_TOLD);
+    let _ = daemon.write(|store| Ok(((), store.supersede(id, kept)?)));
     // Nobody is left to answer what it asked, nor to answer what it held: nobody sees them.
     let _ = daemon.write_all(|store| {
         let events = store.cancel_requests(id, &format!("agent {id} {}", state.as_str()))?;

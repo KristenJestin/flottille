@@ -1019,6 +1019,10 @@ pub enum Command {
         session: String,
         subscription: String,
     },
+    /// Removes a wake of the page's agent, which is told at its next turn.
+    RemoveWake {
+        wake: String,
+    },
     /// Pauses, resumes or removes the subscription `listen` of a bot.
     Listen {
         listen: u64,
@@ -2076,6 +2080,10 @@ pub enum Outcome {
     /// why.
     SubscriptionCancelled {
         session: String,
+        refused: Option<String>,
+    },
+    /// A wake was removed as asked, or the daemon refused with why.
+    WakeRemoved {
         refused: Option<String>,
     },
     /// A subscription of a bot was paused, resumed or removed as asked, or the daemon refused with
@@ -5561,6 +5569,15 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::SubscriptionCancelled { session, refused }
+        }
+        Command::RemoveWake { wake } => {
+            // As `wake.remove`, which a machine of before does not know.
+            let asked = json!({"subscription": wake});
+            let refused = match ask_alone(connect, "subscription.cancel", asked, bounds.quick) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::WakeRemoved { refused }
         }
         Command::Listen { listen, act } => {
             let asked = json!({"listen": listen});

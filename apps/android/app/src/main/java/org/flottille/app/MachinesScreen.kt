@@ -31,6 +31,7 @@ import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.Machine
@@ -65,12 +66,12 @@ private fun Card(tag: String, content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(palette.card, RoundedCornerShape(12.dp))
-            .border(1.dp, palette.line, RoundedCornerShape(12.dp))
+            .background(palette.card, RoundedCornerShape(Radius.Card))
+            .border(1.dp, palette.line, RoundedCornerShape(Radius.Card))
             .padding(Space.Md)
             .semantics(mergeDescendants = true) {}
             .testTag(tag),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(Space.Hair),
     ) { content() }
 }
 
@@ -81,7 +82,7 @@ private fun HubCard(hub: String, reconnecting: Boolean) {
     val ink by animateColorAsState(
         when {
             hub.isEmpty() -> palette.ok
-            reconnecting -> palette.wait
+            reconnecting -> palette.waitInk
             else -> palette.fail
         },
         Motion.spec(Motion.PANEL),
@@ -118,7 +119,7 @@ private fun MachineCard(machine: Machine, zone: ZoneId) {
         when (machine.state) {
             MachineState.Online -> palette.ok
             MachineState.Offline -> palette.fail
-            MachineState.NeedsUpdate -> palette.wait
+            MachineState.NeedsUpdate -> palette.waitInk
         },
         Motion.spec(Motion.PANEL),
         label = "machine state",

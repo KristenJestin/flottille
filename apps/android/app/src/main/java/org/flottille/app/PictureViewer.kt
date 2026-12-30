@@ -326,7 +326,7 @@ private fun Opened(viewer: PictureViewer, open: OpenPicture) {
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                     .testTag("picture-bar")
-                    .padding(horizontal = Space.Sm, vertical = 10.dp),
+                    .padding(horizontal = Space.Sm, vertical = Space.Snug),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(Icons.Close, "Close", { viewer.close() }, modifier = Modifier.testTag("picture-close"))

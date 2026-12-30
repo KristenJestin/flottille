@@ -262,7 +262,7 @@ name with it (the bot's own when they name none), unless the launch names a mode
   said idle. One rule (`going_on.rs`), the same for the session, its helpers and its child sessions,
   whatever machine runs each: **an agent goes on while it is in a turn, or itself waits for
   something that will end and wake it**.
-  - What ends: what it follows (a pull request, a ticket, a run, its own `wake`), watched here or by
+  - What ends: what it follows (a pull request, a ticket, a run, its own `wake`, however far), watched here or by
     another machine for it; the answer to its question, to a request held (here or on another
     machine: `waiting for approval #12 on server`) or to a vault ask; a task
     of its running, for six hours at most; its agents and its child sessions that go on by this same rule.
@@ -642,6 +642,32 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
 - **Removing the bot leaves its routines**, the user's: owned by nobody, made and edited by no
   agent any more, running as before, their runs waking nobody.
 
+## What is coming
+
+A date the user gives a bot ("the demo is on Monday the 11th at 2 pm") is a **wake** (`wake` with `at`,
+`docs/tools.md`, "Waking later"), never the notebook alone (#2752). Flottille keeps it, and the user
+sees it.
+
+- **Its instructions say so** (the bot role's fixed part): it sets the wake as soon as it is told and
+  answers with the date and the hour it set, which it picks when the user gave a day alone; `why` holds
+  what the day needs, a condition included; what comes before and after one meeting is two wakes, moved
+  together; woken, it looks at how things stand first, and says nothing when nothing is left to say.
+- **A wake is the bot's, not a task's**: it stands when its tasks are done or dropped. It is no
+  permission either: what the bot does once woken goes through the gate as ever.
+- **What is coming** has two parts (`bot.coming`): its wakes, by date, then what comes back, its
+  routines ("Its routines"), each with its rhythm and its next run. A routine that is paused, or that
+  runs on an event, has no date and is not in it.
+- **The user sees it** in the section **Coming up** of its page ("Its rail"), and with `flottille bot
+  coming <bot>`. A wake is theirs too: they set one, change its words or its hour, and remove it, held to
+  the bot's own limits (`wake.add`, `wake.change`, `wake.remove`). The command line does the three, the
+  window the removal, its form coming with the redesign. A removal asks first, naming it and its date.
+  The bot reads what the user did with its next turn (`wake-changed`), and nobody is woken for it. A
+  routine is changed where routines are.
+- **Machines are one**: a routine the bot made on another machine is in the list, with that machine's
+  name. That machine says the next runs of what it holds for others' bots (`coming`, `docs/remote.md`,
+  "What a machine may send"), kept while it is off; one whose time passed meanwhile is not said until it
+  is back.
+
 ## What it listens to
 
 Another program of the user's tells that something happened (a training session is over, a backup
@@ -855,7 +881,7 @@ session resumed after its cache expired**).
   changed by it.
 - **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
   `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `session_read`,
-  `routine`, `notebook`, `agent_send`, `agent_stop`, `bot_create`, `listen`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
+  `routine`, `notebook`, `wake`, `agent_send`, `agent_stop`, `bot_create`, `listen`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
   always holds or refuses on a command or a write is in their guides rather than in its
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
   digest at its most.
@@ -1482,7 +1508,7 @@ what waits for it waits there; it comes back by itself with its machine.
   fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
   fails, open by default; until the window read it, the column is not drawn. In a narrower window
-  the toggle opens the drawer. Two sections, and a third while it listens to something, **open at first, what they
+  the toggle opens the drawer. Two sections, and one more while something is coming and while it listens to something, **open at first, what they
   hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
   whatever they hold and however low the window is: a section scrolls inside past its share of the
   rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
@@ -1532,6 +1558,11 @@ what waits for it waits there; it comes back by itself with its machine.
     same row (its machine's mark, `laptop · running`), its Stop sent to that machine as the page
     sends one of this machine's. `No agent running.` while none runs. The same list gives the
     count and the toggle's words.
+  - **Coming up** (#2752, "What is coming"): there while something is: the dates it keeps, the
+    next one first, then under **Comes back**, there while it has some, its routines. A row says what
+    for, whole in its tooltip, then when (`Monday 08:30`; `every day, next on Tuesday 07:00, on server`).
+    A date has its **Remove**, which asks first, naming it and its date; its row folds away, and the
+    section with the last one.
   - **Listens to** (#2549, "What it listens to"): what it listens to, a row each, the oldest first;
     the section unfolds with the first and folds away with the last. A row says its title and its
     last sign: when it last heard something (`2 h ago`, `Now, held back by its condition`), `Nothing

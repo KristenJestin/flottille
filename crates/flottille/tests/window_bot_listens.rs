@@ -23,7 +23,7 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
-fn user() -> User {
+pub(crate) fn user() -> User {
     let user = User::with_fake_agent();
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     user
@@ -38,7 +38,7 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 }
 
 /// The bot Ada, the default one, once it answered its first message: its id and its MCP session.
-fn bot(user: &User) -> (String, Mcp) {
+pub(crate) fn bot(user: &User) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
@@ -101,7 +101,7 @@ fn number(user: &User, title: &str) -> u64 {
     titled(user, title).unwrap()["id"].as_u64().unwrap()
 }
 
-fn window<'a>(
+pub(crate) fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
@@ -117,7 +117,7 @@ fn window<'a>(
 }
 
 /// The window of the machine `machine`, which signs what it asks of the others as its device.
-fn window_signing<'a>(
+pub(crate) fn window_signing<'a>(
     machine: &Machine,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
@@ -154,7 +154,7 @@ fn window_signing<'a>(
     (shell, cx)
 }
 
-fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(crate) fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
     cx.executor().advance_clock(Duration::from_millis(16));
     cx.run_until_parked();
@@ -162,7 +162,7 @@ fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn until(
+pub(crate) fn until(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -179,13 +179,13 @@ fn until(
     }
 }
 
-fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(crate) fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     for _ in 0..80 {
         step(shell, cx);
     }
 }
 
-fn present(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
+pub(crate) fn present(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
     let id = id.into();
     cx.update(|window, _| window.try_find(id).is_some())
 }
@@ -199,12 +199,12 @@ fn height(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
     })
 }
 
-fn top(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
+pub(crate) fn top(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
     let id = id.into();
     cx.update(|window, _| f32::from(window.find(id).bounds().origin.y))
 }
 
-fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+pub(crate) fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     let id = id.into();
     cx.update(|window, _| {
         window
@@ -218,7 +218,7 @@ fn expanded(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<bool
     cx.update(|window, _| window.try_find(id).and_then(|found| found.expanded()))
 }
 
-fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+pub(crate) fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     let id = id.into();
     cx.update(|window, cx| window.click(id, cx));
     settle(shell, cx);
@@ -236,7 +236,7 @@ fn sign_is(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: u64, said: &st
     });
 }
 
-fn toasted(shell: &Entity<Shell>, cx: &mut VisualTestContext, said: &str) {
+pub(crate) fn toasted(shell: &Entity<Shell>, cx: &mut VisualTestContext, said: &str) {
     until(shell, cx, said, |cx| {
         shell.read_with(cx, |s, cx| {
             let toasts = s.toasts().read(cx).toasts();

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -41,7 +42,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -52,10 +52,13 @@ import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Glyph
+import org.flottille.app.ui.Height
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
+import org.flottille.app.ui.Mono
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
@@ -73,7 +76,7 @@ private const val SAY_AGAIN = 20_000L
 /** How much bigger the ear of a row is as something is heard. */
 private const val HIT = 0.18f
 
-private val Mono = Type.Small.copy(fontFamily = FontFamily.Monospace)
+private val Written = Type.Small.copy(fontFamily = Mono)
 
 /**
  * What a bot listens to, as its rail draws it (`docs/bots.md`, "What it listens to"): each
@@ -179,7 +182,7 @@ internal fun ListenLines(listening: Listening) {
             now = listening.now()
         }
     }
-    Column(Modifier.fillMaxWidth().testTag("bot-listens"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(Modifier.fillMaxWidth().testTag("bot-listens"), verticalArrangement = Arrangement.spacedBy(Space.Hair)) {
         Unfolding(listening.listens, id = { "${it.id}" }) { ListenLine(it, listening, now) }
         Unfolding(listOfNotNull(listening.deaf), id = { "deaf" }) {
             Changing(it, Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs).testTag("listens-deaf"), color = palette.faint)
@@ -218,11 +221,12 @@ private fun ListenLine(listen: Listen, listening: Listening, now: Long) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(pressed(source), RoundedCornerShape(8.dp))
+                .background(pressed(source), RoundedCornerShape(Radius.Line))
                 .testTag("listen-line:${listen.id}")
                 .semantics { stateDescription = if (unfolded) "Unfolded" else "Folded" }
                 .clickable(interactionSource = source, indication = null, role = Role.Button) { unfolded = !unfolded }
-                .padding(horizontal = Space.Sm, vertical = 6.dp),
+                .heightIn(min = Height.Line)
+                .padding(horizontal = Space.Sm, vertical = Space.Tight),
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -244,7 +248,7 @@ private fun ListenLine(listen: Listen, listening: Listening, now: Long) {
                                 tag,
                                 Modifier.testTag("listen-tag:${listen.id}"),
                                 vertical = 0.dp,
-                                ink = if (sign.isEmpty()) palette.mute else palette.wait,
+                                ink = if (sign.isEmpty()) palette.mute else palette.waitInk,
                                 fill = if (sign.isEmpty()) palette.card2 else palette.waitBg,
                             )
                         }
@@ -265,9 +269,9 @@ private fun ListenBody(listen: Listen, said: ListenSaid, listening: Listening) {
     val id = listen.id
     Column(Modifier.fillMaxWidth().padding(start = 31.dp, end = Space.Sm, bottom = Space.Sm).testTag("listen-body:$id")) {
         Heading("Listens to")
-        Changing(said.what, Modifier.testTag("listen-what:$id"), Mono, palette.text)
+        Changing(said.what, Modifier.testTag("listen-what:$id"), Written, palette.text)
         Unfolding(listOf(said.onlyWhen).filter { it.isNotEmpty() }, id = { "when" }) {
-            Changing(it, Modifier.testTag("listen-when:$id"), Mono, palette.text)
+            Changing(it, Modifier.testTag("listen-when:$id"), Written, palette.text)
         }
         Unfolding(listOf(said.note).filter { it.isNotEmpty() }, id = { "note" }) {
             Column {
@@ -320,7 +324,7 @@ private fun NoteLine(note: List<NoteWords>, modifier: Modifier) {
     Crossfade(note, animationSpec = Motion.spec(Motion.HOVER), label = "listen note") { words ->
         val text = buildAnnotatedString {
             words.forEach {
-                if (it.code) withStyle(SpanStyle(color = palette.text, fontFamily = FontFamily.Monospace)) { append(it.words) } else append(it.words)
+                if (it.code) withStyle(SpanStyle(color = palette.text, fontFamily = Mono)) { append(it.words) } else append(it.words)
             }
         }
         BasicText(text, modifier, style = Type.Small.copy(color = palette.mute))
@@ -334,10 +338,10 @@ private fun HeardLine(heard: ListenHeard, modifier: Modifier) {
     val palette = LocalPalette.current
     val ink by animateColorAsState(if (heard.held) palette.faint else palette.mute, Motion.spec(Motion.PANEL), label = "heard ink")
     FlowRow(
-        modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = 2.dp),
+        modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = Space.Hair),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Changing(heard.said, Modifier.padding(end = Space.Sm), Mono, ink)
-        Changing(heard.at, style = Mono, color = palette.faint)
+        Changing(heard.said, Modifier.padding(end = Space.Sm), Written, ink)
+        Changing(heard.at, style = Written, color = palette.faint)
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,11 +82,13 @@ import kotlinx.coroutines.launch
 import org.flottille.app.face.Face
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Glyph
+import org.flottille.app.ui.Height
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Palette
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.Bot
@@ -139,13 +142,13 @@ internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modi
 
 /**
  * A bot's avatar when its look is no face: its picture, read from its machine, fading in over its
- * colour once it is in; else its colour (the accent for an icon look) with its initial. An offline
+ * colour once it is in; else its colour (a quiet one for an icon look) with its initial. An offline
  * bot's fades back.
  */
 @Composable
 private fun PlainAvatar(phone: Phone?, bot: Bot, size: Dp, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
-    val fill by animateColorAsState(lookColour(bot.colour) ?: palette.acc, Motion.spec(Motion.PANEL), label = "avatar fill")
+    val fill by animateColorAsState(lookColour(bot.colour) ?: palette.mute, Motion.spec(Motion.PANEL), label = "avatar fill")
     val dim by animateFloatAsState(if (bot.state == "offline") 0.45f else 1f, Motion.spec(Motion.PANEL), label = "avatar dim")
     val picture by produceState<ImageBitmap?>(null, bot.machine, bot.bot, bot.picture) {
         value = if (!bot.picture || phone == null) {
@@ -174,7 +177,7 @@ private fun PlainAvatar(phone: Phone?, bot: Bot, size: Dp, modifier: Modifier = 
             } else {
                 BasicText(
                     bot.name.take(1).uppercase(),
-                    style = Type.Small.copy(fontSize = (size.value * 0.5f).sp, fontWeight = FontWeight.SemiBold, color = palette.onAcc),
+                    style = Type.Small.copy(fontSize = (size.value * 0.5f).sp, fontWeight = FontWeight.SemiBold, color = palette.bg),
                 )
             }
         }
@@ -192,10 +195,10 @@ internal fun pressed(source: MutableInteractionSource): Color {
 
 private fun stateInk(state: String, palette: Palette): Color =
     when (state) {
-        "waiting_for_you" -> palette.wait
+        "waiting_for_you" -> palette.waitInk
         "done" -> palette.ok
         "dropped" -> palette.faint
-        "in_progress" -> palette.acc
+        "in_progress" -> palette.text
         else -> palette.mute
     }
 
@@ -229,9 +232,9 @@ private fun stuck(task: Task): Boolean = task.stuckDays != null && railRank(task
 private fun railInk(task: Task, palette: Palette): Color =
     when {
         stuck(task) -> palette.fail
-        railRank(task) == 0 -> palette.wait
+        railRank(task) == 0 -> palette.waitInk
         railRank(task) == 1 -> palette.away
-        railRank(task) == 2 -> palette.acc
+        railRank(task) == 2 -> palette.text
         else -> palette.faint
     }
 
@@ -288,7 +291,7 @@ internal fun BotRail(
             Folding(open.isEmpty()) {
                 Label("No open task.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
             }
-            Column(Modifier.fillMaxWidth().testTag("bot-tasks"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.fillMaxWidth().testTag("bot-tasks"), verticalArrangement = Arrangement.spacedBy(Space.Hair)) {
                 Unfolding(open, id = { "${it.id}" }) { TaskLine(it, onOpen, onLink, onFile) }
             }
         },
@@ -407,11 +410,12 @@ private fun RailHeading(part: RailPart, unfolded: Boolean, onToggle: () -> Unit)
     Row(
         Modifier
             .fillMaxWidth()
-            .background(pressed(source), RoundedCornerShape(8.dp))
+            .background(pressed(source), RoundedCornerShape(Radius.Line))
             .testTag(part.tag)
             .semantics { stateDescription = if (unfolded) "Unfolded" else "Folded" }
             .clickable(interactionSource = source, indication = null, role = Role.Button) { onToggle() }
-            .padding(horizontal = Space.Sm, vertical = 10.dp),
+            .heightIn(min = Height.Target)
+            .padding(horizontal = Space.Sm, vertical = Space.Snug),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -427,7 +431,7 @@ private fun RailHeading(part: RailPart, unfolded: Boolean, onToggle: () -> Unit)
 @Composable
 private fun AgentLine(agent: org.flottille.core.Child) {
     val palette = LocalPalette.current
-    Column(Modifier.fillMaxWidth().testTag("rail-agent:${agent.agent}").padding(horizontal = Space.Sm, vertical = 6.dp)) {
+    Column(Modifier.fillMaxWidth().testTag("rail-agent:${agent.agent}").padding(horizontal = Space.Sm, vertical = Space.Tight)) {
         BasicText(
             agent.title.ifEmpty { agent.agent },
             style = Type.Label.copy(fontWeight = FontWeight.SemiBold, color = palette.text),
@@ -505,16 +509,18 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
     var unfolded by remember(task.id) { mutableStateOf(false) }
     val source = remember { MutableInteractionSource() }
     val ink by animateColorAsState(railInk(task, palette), Motion.spec(Motion.PANEL), label = "task state ink")
+    val dot by animateColorAsState(if (railRank(task) == 0) palette.wait else railInk(task, palette), Motion.spec(Motion.PANEL), label = "task dot")
     val turn by animateFloatAsState(if (unfolded) 90f else 0f, Motion.spec(Motion.PANEL), label = "task chevron")
     val refs = (task.tickets + task.pulls).joinToString(", ")
     Column(Modifier.fillMaxWidth().testTag("task:${task.id}")) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(pressed(source), RoundedCornerShape(8.dp))
+                .background(pressed(source), RoundedCornerShape(Radius.Line))
                 .semantics { stateDescription = if (unfolded) "Unfolded" else "Folded" }
                 .clickable(interactionSource = source, indication = null, role = Role.Button) { unfolded = !unfolded }
-                .padding(horizontal = Space.Sm, vertical = 6.dp),
+                .heightIn(min = Height.Line)
+                .padding(horizontal = Space.Sm, vertical = Space.Tight),
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -524,7 +530,7 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
                 when (rank) {
                     2 -> Spinner()
                     1 -> Person(palette.away, Modifier.testTag("task-person:${task.id}").size(12.dp))
-                    else -> Box(Modifier.size(7.dp).background(ink, CircleShape))
+                    else -> Box(Modifier.size(7.dp).background(dot, CircleShape))
                 }
             }
             Column(Modifier.weight(1f)) {
@@ -541,7 +547,7 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
                                     if (at == 0) ref else ", $ref",
                                     if (page != null) Modifier.testTag("task-ref:${task.id}:$ref").clickable(role = Role.Button) { onLink(page) } else Modifier.testTag("task-ref:${task.id}:$ref"),
                                     style = Type.Small,
-                                    color = if (page != null) palette.acc else palette.faint,
+                                    color = if (page != null) palette.text else palette.faint,
                                 )
                             }
                         }
@@ -567,8 +573,8 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
                 Unfolding(task.sessions, id = { "${it.machine}:${it.agent}" }) { SessionOfTask(task.id, it, onOpen, tag = "task-session") }
                 Unfolding(task.watches, id = { it }) { watch ->
                     Row(
-                        Modifier.padding(horizontal = Space.Xs, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Modifier.padding(horizontal = Space.Xs, vertical = Space.Xs),
+                        horizontalArrangement = Arrangement.spacedBy(Space.Tight),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Glyph(Icons.Eye, palette.faint, size = 13.dp)
@@ -576,7 +582,7 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
                     }
                 }
                 Unfolding(listOf(task).filter { it.proof.isNotEmpty() }, id = { "proof" }) {
-                    ProofLine(it, onLink, onFile, "task-proof:${task.id}", Modifier.padding(horizontal = Space.Xs, vertical = 4.dp))
+                    ProofLine(it, onLink, onFile, "task-proof:${task.id}", Modifier.padding(horizontal = Space.Xs, vertical = Space.Xs))
                 }
             }
         }
@@ -592,7 +598,7 @@ private fun ProofLine(task: Task, onLink: (String) -> Unit, onFile: (FileLink) -
     val web = task.proof.startsWith("https://") || task.proof.startsWith("http://")
     val opens = if (web || file != null) {
         Modifier
-            .background(pressed(source), RoundedCornerShape(6.dp))
+            .background(pressed(source), RoundedCornerShape(Radius.Small))
             .clickable(interactionSource = source, indication = null, role = Role.Button) { if (file != null) onFile(file) else onLink(task.proof) }
     } else {
         Modifier
@@ -600,7 +606,7 @@ private fun ProofLine(task: Task, onLink: (String) -> Unit, onFile: (FileLink) -
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(Space.Xs)) {
         Label("Proof:", style = Type.Small, color = palette.mute)
         Crossfade(task.proof, animationSpec = Motion.spec(Motion.HOVER), label = "proof") {
-            Label(it, opens.testTag(tag), style = Type.Small, color = if (web || file != null) palette.acc else palette.mute)
+            Label(it, opens.testTag(tag), style = Type.Small, color = if (web || file != null) palette.text else palette.mute)
         }
     }
 }
@@ -613,18 +619,19 @@ private fun SessionOfTask(task: Long, session: TaskSession, onOpen: (String, Str
     Row(
         Modifier
             .fillMaxWidth()
-            .background(pressed(source), RoundedCornerShape(6.dp))
+            .background(pressed(source), RoundedCornerShape(Radius.Small))
             .testTag("$tag:$task:${session.agent}")
             .semantics(mergeDescendants = true) { contentDescription = "${session.title.ifEmpty { session.agent }} · ${session.facts}" }
             .clickable(interactionSource = source, indication = null, role = Role.Button) { onOpen(session.machine, session.agent) }
-            .padding(horizontal = Space.Xs, vertical = 4.dp),
+            .heightIn(min = Height.Target)
+            .padding(horizontal = Space.Xs, vertical = Space.Xs),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText(
             session.title.ifEmpty { session.agent },
             Modifier.weight(1f, fill = false),
-            style = Type.Small.copy(color = palette.acc),
+            style = Type.Small.copy(color = palette.text),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -655,10 +662,10 @@ internal fun TaskCard(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(palette.card, RoundedCornerShape(12.dp))
+            .background(palette.card, RoundedCornerShape(Radius.Card))
             .testTag("task-card:${entry.task}")
-            .padding(horizontal = Space.Md, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = Space.Md, vertical = Space.Snug),
+        verticalArrangement = Arrangement.spacedBy(Space.Tight),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
             Crossfade(known?.title ?: entry.text, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "card title") {
@@ -674,7 +681,7 @@ internal fun TaskCard(
             }
         }
         Unfolding(listOfNotNull(known?.waitsFor), id = { "waits" }) { wait ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.Tight)) {
                 Person(palette.away, Modifier.size(14.dp))
                 Crossfade(wait.line().replaceFirstChar(Char::uppercase), animationSpec = Motion.spec(Motion.HOVER), label = "card waits") { said ->
                     WaitsWords(said, Modifier.testTag("task-card-waits:${entry.task}"))
@@ -728,17 +735,18 @@ internal fun DroppedLine(entry: Entry, task: Task?, onLink: (String) -> Unit, on
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(pressed(source), RoundedCornerShape(8.dp))
+                .background(pressed(source), RoundedCornerShape(Radius.Line))
                 .semantics(mergeDescendants = true) {
                     contentDescription = said
                     stateDescription = if (unfolded) "Unfolded" else "Folded"
                 }
                 .clickable(interactionSource = source, indication = null, role = Role.Button) { unfolded = !unfolded }
-                .padding(horizontal = Space.Sm, vertical = 6.dp)
+                .heightIn(min = Height.Target)
+                .padding(horizontal = Space.Sm, vertical = Space.Snug)
                 .testTag("dropped-line:${entry.task}"),
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         ) {
-            Box(Modifier.padding(top = 3.dp).rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
+            Box(Modifier.padding(top = Space.Xs).rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
             Crossfade(said, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "dropped said") { words ->
                 // Its lead is quiet, its title is not.
                 val cut = if (entry.summary.isEmpty()) -1 else words.indexOf(": ")
@@ -767,7 +775,7 @@ internal fun DroppedLine(entry: Entry, task: Task?, onLink: (String) -> Unit, on
                             if (at + 1 < refs.size) "$ref," else ref,
                             if (page != null) Modifier.testTag("dropped-ref:${entry.task}:$ref").clickable(role = Role.Button) { onLink(page) } else Modifier.testTag("dropped-ref:${entry.task}:$ref"),
                             style = Type.Small,
-                            color = if (page != null) palette.acc else palette.mute,
+                            color = if (page != null) palette.text else palette.mute,
                         )
                     }
                 }
@@ -797,5 +805,5 @@ internal fun DroppedLine(entry: Entry, task: Task?, onLink: (String) -> Unit, on
 @Composable
 private fun Skeleton(modifier: Modifier) {
     val palette = LocalPalette.current
-    Box(modifier.background(palette.line, RoundedCornerShape(4.dp)))
+    Box(modifier.background(palette.line, RoundedCornerShape(Radius.Small)))
 }

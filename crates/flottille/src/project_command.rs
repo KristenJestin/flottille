@@ -426,7 +426,7 @@ pub fn in_full(paths: &Paths, message: &str) -> String {
 
 /// Asks `question` on the standard input; anything but a yes refuses with `refused`, and no
 /// answer at all says `instead` too.
-fn confirm(question: &str, refused: &str, instead: &str) -> Result<()> {
+pub(crate) fn confirm(question: &str, refused: &str, instead: &str) -> Result<()> {
     eprint!("{question} [y/N] ");
     std::io::stderr().flush()?;
     let mut answer = String::new();

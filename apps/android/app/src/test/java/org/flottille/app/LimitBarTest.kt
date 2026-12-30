@@ -364,6 +364,8 @@ class LimitBarTest {
         assertEquals(listOf("server:a1" to "Claude · home"), phone.wentOn)
         rule.assertToast("Continues on Claude · home with its next turn", Palette.Light, failed = false)
 
+        // The toast leaves the page's head.
+        rule.mainClock.advanceTimeBy(6_000)
         phone.refusals["goOn"] = "Not continued there: agent a1 cannot run on Claude · home here"
         tagged("open-session-menu").performClick()
         rule.waitForIdle()

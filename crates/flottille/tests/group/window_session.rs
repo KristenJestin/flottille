@@ -27,6 +27,8 @@ mod window_accessibility;
 mod window_attachments;
 #[path = "../window_bot_chat.rs"]
 mod window_bot_chat;
+#[path = "../window_bot_coming.rs"]
+mod window_bot_coming;
 #[path = "../window_bot_conversation.rs"]
 mod window_bot_conversation;
 #[path = "../window_bot_create.rs"]

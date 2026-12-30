@@ -86,6 +86,8 @@ impl SessionPage {
         if let Some(head) = &head {
             self.bot_listens
                 .update(cx, |list, cx| list.set_bot(&head.bot.name, machine, cx));
+            self.coming
+                .update(cx, |list, cx| list.set_bot(&head.bot.name, cx));
         }
         // Once, when it becomes a bot's page: its head is set again at each change of its state.
         if let Some(shown) = head.as_ref().map(|head| head.bot.show_work) {
@@ -166,6 +168,11 @@ impl SessionPage {
     /// The bot's task `id` as its page last read it.
     pub fn bot_task(&self, id: u64, cx: &App) -> Option<crate::bot_tasks::Task> {
         self.bot_tasks.read(cx).tasks().find(id).cloned()
+    }
+
+    /// What is coming for the page's agent.
+    pub fn coming(&self) -> &Entity<crate::coming::ComingList> {
+        &self.coming
     }
 
     /// What the bot listens to, the last section of its rail.

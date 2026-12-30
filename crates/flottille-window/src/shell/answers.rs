@@ -10,6 +10,7 @@ use super::{NOT_STARTED, Selection, Shell, now_ms};
 use crate::actions::{Command, Goes, Outcome, RunFrom};
 use crate::end_led::LedEnd;
 use crate::kept::DraftKey;
+use crate::sentences::say;
 
 /// A save of a project's settings that was refused: the project, what says so when its page is
 /// gone, and why.
@@ -492,6 +493,13 @@ impl Shell {
                     );
                 }
             },
+            Outcome::WakeRemoved { refused } => {
+                let said = match refused {
+                    None => Toast::success(say!("coming.removed")),
+                    Some(why) => Toast::failure(say!("coming.not_removed")).detail(why),
+                };
+                toast(said, cx);
+            }
             Outcome::Listened { act, refused } => {
                 let (done, not_done) = act.said();
                 let said = match refused {

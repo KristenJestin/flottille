@@ -494,8 +494,8 @@ review) subscribes to it instead of reading again and again. Four parts, each it
   `checks` (all ended), `review`, `approved`, `comment`, `merged` and `closed` (`docs/forges.md`,
   "Subscriptions"), one to a ticket those of its ticket, as `commented`, `status`, `assigned` and
   `closed` (`docs/tickets.md`). No subscription reads anything of its own; it hears as often as
-  the rounds come. The **timer** of a wake is a source too: its target is the agent's reason, its
-  one event the time it asked for (`wake`, `docs/tools.md`, "Waking later").
+  the rounds come. The **timer** of a wake is a source too: its target is the agent's reason and the
+  hour it asked for, its one event that time (20 an agent at most, `wake`, `docs/tools.md`, "Waking later").
 - **A subscription** is (agent, source, target, the events chosen, whose events count, a
   deadline when the agent gave one), stored, so that it survives a restart of the daemon; nothing that happened meanwhile
   is lost, since the next round compares with what the store kept
@@ -533,10 +533,11 @@ the rounds' for a subscription that needs it.
 
 The window shows them: the session page's rail lists the session's open subscriptions, the
 agents' business more than the user's, so each takes one line (#1640): its icon, the pull request
-or the ticket (or `Wake: <why>` for a wake) cut with an ellipsis, and a Cancel that ends it through
+or the ticket cut with an ellipsis, and a Cancel that ends it through
 the daemon (`subscription.cancel`); the events, since when and until when (`until merged or
-closed`, `until closed` for a ticket, or the deadline the agent gave; when a wake is due) are in the
-title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
+closed`, `until closed` for a ticket, or the deadline the agent gave) are in the
+title's tooltip. The wakes are the user's business too, and have a section of their own above it,
+**Coming up** (#2752), there while there is one and open at first: what for, when (`Monday 08:30`), and a Remove that asks first (`docs/bots.md`, "What is coming"). The section is folded at first under its heading and its count ("Subscriptions"
 and how many are open; a click unfolds it, kept with the page as the rail's other folds are; every
 section of the rail folds so by its heading, each heading's chevron and name at the same edge, the
 others open at first, #1690; a bot's rail has Tasks and Agents alone, both open at first and

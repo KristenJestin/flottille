@@ -917,6 +917,8 @@ struct Held {
     tasks: Vec<(u64, String, Vec<String>)>,
     /// What the bot asked that waits for its answer.
     waits: Vec<String>,
+    /// The wakes it set, the next one first: a user's date is one of them.
+    dates: Vec<String>,
     /// Its agents that run, on this machine and others, with what each waits for.
     agents: Vec<String>,
     /// Its notes not filed yet, the oldest first, each with its why.
@@ -1033,9 +1035,14 @@ fn state(daemon: &Daemon, agent: &str, notes: &[Note]) -> String {
         .chain(crate::across::children_there(daemon, agent, &launches))
         .map(|line| format!("- {}", mask(&line)))
         .collect();
+    let dates = crate::subscriptions::wakes_of(daemon, agent)
+        .iter()
+        .map(|wake| format!("- {}", mask(&crate::subscriptions::wake_line(wake))))
+        .collect();
     let held = Held {
         tasks,
         waits,
+        dates,
         agents,
         notes: notes
             .iter()
@@ -1095,6 +1102,7 @@ fn fitted(held: &Held, bound: usize) -> String {
     let mut room = bound.saturating_sub(named + SAID_CHARS);
     // The most useful takes its room first.
     let waits = fit(&held.waits, &mut room);
+    let dates = fit(&held.dates, &mut room);
     let details = fit(held.tasks.iter().flat_map(|(_, _, held)| held), &mut room);
     let agents = fit(&held.agents, &mut room);
     let notes = fit(held.notes.iter().rev().map(|(text, _)| text), &mut room);
@@ -1145,6 +1153,11 @@ fn fitted(held: &Held, bound: usize) -> String {
         &held.waits[..waits],
         left_out(waits, held.waits.len())
             .map(|n| format!("{n} more: history finds what you asked")),
+    );
+    part(
+        "Your wakes, by number, which Flottille keeps (wake moves or drops one):",
+        &held.dates[..dates],
+        left_out(dates, held.dates.len()).map(|n| format!("{n} more: wake lists them")),
     );
     let first = held.notes.len() - notes;
     let kept: Vec<String> = held.notes[first..]

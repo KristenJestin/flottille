@@ -38,7 +38,6 @@ import org.flottille.app.ui.Leads
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.PageHead
-import org.flottille.app.ui.RowType
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Ticked
@@ -86,7 +85,7 @@ fun SettingsScreen(
                             GroupRow(Modifier.testTag("update-channel"), onClick = { channel = true }, end = {
                                 Value(if (updates.betas) "Beta" else "Stable")
                                 Leads()
-                            }) { Label("Channel", style = RowType.Main) }
+                            }) { Label("Channel", style = Type.Body) }
                         }
                     }
                 }
@@ -96,13 +95,13 @@ fun SettingsScreen(
                         GroupRow(Modifier.testTag("sound-row"), onClick = { hearing = true }, end = {
                             Value(sound.alone)
                             Leads()
-                        }) { Label("Sound", style = RowType.Main) }
+                        }) { Label("Sound", style = Type.Body) }
                     }
                 }
                 Entrance(2) { Devices(view) }
                 Entrance(3) {
                     Group {
-                        GroupRow(first = true, onClick = { asking = true }) { Label("Remove this phone", style = RowType.Main, color = palette.fail) }
+                        GroupRow(first = true, onClick = { asking = true }) { Label("Remove this phone", style = Type.Body, color = palette.fail) }
                     }
                 }
             }
@@ -128,12 +127,12 @@ fun SettingsScreen(
                         channel = false
                     }
                     GroupRow(Modifier.testTag("update-stable"), first = true, onClick = { choose(false) }, enabled = free, chosen = !updates.betas, end = { Ticked(!updates.betas) }) {
-                        Label("Stable", style = RowType.Main)
-                        Label("Releases only", style = RowType.Under, color = palette.mute)
+                        Label("Stable", style = Type.Body)
+                        Label("Releases only", style = Type.Label, color = palette.mute)
                     }
                     GroupRow(Modifier.testTag("update-beta"), onClick = { choose(true) }, enabled = free, chosen = updates.betas, end = { Ticked(updates.betas) }) {
-                        Label("Beta", style = RowType.Main)
-                        Label("Betas too, before each release", style = RowType.Under, color = palette.mute)
+                        Label("Beta", style = Type.Body)
+                        Label("Betas too, before each release", style = Type.Label, color = palette.mute)
                     }
                 }
             }
@@ -162,17 +161,17 @@ private fun Notifications(kept: BackgroundState, background: Background) {
     val palette = LocalPalette.current
     GroupRow(first = true, end = {
         Crossfade(kept.notifications, animationSpec = Motion.spec(Motion.HOVER), label = "notifications") { on ->
-            if (on) Label("On", style = RowType.Main, color = palette.mute) else FButton("Allow", background::allowNotifications, Modifier.testTag("background-allow"))
+            if (on) Label("On", style = Type.Body, color = palette.mute) else FButton("Allow", background::allowNotifications, Modifier.testTag("background-allow"))
         }
     }) {
-        Label("When an agent needs you", style = RowType.Main)
+        Label("When an agent needs you", style = Type.Body)
         Shown(!kept.notifications) {
-            Label("Android does not let Flottille show them.", Modifier.testTag("background-notifications"), RowType.Under, palette.mute)
+            Label("Android does not let Flottille show them.", Modifier.testTag("background-notifications"), Type.Label, palette.mute)
         }
     }
     Shown(!kept.exempted) {
         GroupRow(end = { FButton("Keep awake", background::exempt, Modifier.testTag("background-exempt")) }) {
-            Label("Android may put Flottille to sleep", Modifier.testTag("background-sleep"), RowType.Main)
+            Label("Android may put Flottille to sleep", Modifier.testTag("background-sleep"), Type.Body)
         }
     }
 }
@@ -192,13 +191,13 @@ private fun Devices(view: PhoneView) {
                         first = at == 0,
                         end = { Value(member.role.replaceFirstChar { it.uppercase() }) },
                     ) {
-                        Label(member.name, style = RowType.Main)
+                        Label(member.name, style = Type.Body)
                         val under = if (member.you) "This phone" else if (member.addedBy.isEmpty()) null else "Added by ${member.addedBy}"
-                        if (under != null) Label(under, style = RowType.Under, color = palette.mute)
+                        if (under != null) Label(under, style = Type.Label, color = palette.mute)
                     }
                 }
         }
-        Label("Add a device on your hub's host, with flottille-hub pair.", Modifier.padding(horizontal = Space.Lg), RowType.Under, palette.mute)
+        Label("Add a device on your hub's host, with flottille-hub pair.", Modifier.padding(horizontal = Space.Lg), Type.Label, palette.mute)
     }
 }
 
@@ -236,7 +235,7 @@ private fun SoundsPage(chosen: NotifySound, onBack: () -> Unit, onChoose: (Notif
                             Value(if (chosen.group == group) chosen.alone else "${singles.size}")
                             Leads(unfolded)
                         },
-                    ) { Label(group, style = RowType.Main) }
+                    ) { Label(group, style = Type.Body) }
                     Shown(unfolded) { Column { singles.forEach { SoundRow(it, it == chosen, onChoose, inset = Space.Lg) } } }
                 }
             }
@@ -247,7 +246,7 @@ private fun SoundsPage(chosen: NotifySound, onBack: () -> Unit, onChoose: (Notif
 @Composable
 private fun SoundRow(sound: NotifySound, on: Boolean, onChoose: (NotifySound) -> Unit, first: Boolean = false, inset: Dp = 0.dp) {
     GroupRow(Modifier.testTag("sound:${sound.id}"), first, { onChoose(sound) }, chosen = on, inset = inset, end = { Ticked(on) }) {
-        Label(sound.alone, style = RowType.Main)
+        Label(sound.alone, style = Type.Body)
     }
 }
 

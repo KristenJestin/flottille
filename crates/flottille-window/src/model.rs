@@ -1896,8 +1896,19 @@ impl Snapshot {
                 .filter(|command| command[key].as_str() == Some(name))
                 .count()
         };
+        // A wake a day away or more is a date its agent keeps, not what it waits for: the daemon
+        // reads it so too (`subscriptions::waiting_for`). Of the others, the next one is said.
+        let far = crate::shell::now_ms() + flottille_core::subscription::NEAR_MS;
+        let mut open: Vec<&Value> = list(answers.subscriptions, "subscriptions")
+            .iter()
+            .filter(|s| s["source"] != "timer" || s["expires_at"].as_u64().unwrap_or(0) < far)
+            .collect();
+        open.sort_by_key(|s| match s["source"] == "timer" {
+            true => s["expires_at"].as_u64().unwrap_or(0),
+            false => 0,
+        });
         // The roots whose agents wait, between turns, for what happens outside.
-        let waiting: HashSet<&str> = list(answers.subscriptions, "subscriptions")
+        let waiting: HashSet<&str> = open
             .iter()
             .filter_map(|subscription| subscription["agent"].as_str())
             .map(|agent| root_of(&parents, agent))
@@ -1914,7 +1925,7 @@ impl Snapshot {
         };
         // What each of those roots waits for, in a few words: the first of its subscriptions.
         let mut waiting_for: HashMap<&str, (String, String)> = HashMap::new();
-        for subscription in list(answers.subscriptions, "subscriptions") {
+        for subscription in open {
             let Some(agent) = subscription["agent"].as_str() else {
                 continue;
             };

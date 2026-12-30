@@ -1192,6 +1192,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list`, its tree's `vault.asks`, `subscription.list {tree}` and `run.list {tree, ended}` there, the runs' card lines left out when they would not fit a frame, then the requests past the oldest that fit, none when even one does not: a view that cannot be sent would end the ghost), and `gone` when it leaves the list. The live children the sender's agents launched on the receiver are served beside the listed sessions by their `view` alone, though no list names them (#1716): when it moves, and `gone` when they end, never an event of their conversation. The sender's root's line counts their browsers from their line there (`browsers`) as it counts those of a child of its own. Kept by the sender of the message, a ghost of 500 sessions a machine at most, a child's included. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there; one of before #1716 serves no ghost of a child, whose browsers its parent's row does not count. |
 | `close` | The user's close of a session of the receiver (`agent.stop`, as their device signed it), kept by the sender while the receiver was off. Taken when its signature is a member's that may stop a session, for the receiver, signed less than 30 days ago; served once (its nonce is remembered 30 days), and not for a session started or resumed after it was signed. |
 | `listens` | What a runner's bots listen to of what programs announce (`bots.md`, "What it listens to"): each subscription by its number, its program, the events it waits for (every one when none is named) and its condition, and `every_until`, until when one of them looks for a program's name (10 minutes at most on the receiver, whatever the clocks say); 300 subscriptions at most, each named as bugle names it. Sent after the sessions and again when it changes, kept by the receiver beside them, which hears those programs for the sender. A message of its own: a machine of before refuses it as a kind it does not know, the sender stops sending it on that link, and what is announced there wakes none of its bots. |
+| `coming` | The next runs of the routines a runner holds for bots of other machines (`bots.md`, "What is coming"): each by its bot's id and the key of the bot's machine, the routine's id, its name, its schedule and when it runs next; 500 at most. Sent after the sessions, empty too, and again when they change, kept by the receiver beside them, which says those of its own bots. A message of its own: a machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `announced` | What a program announced on the sender, to a machine whose `listens` wants it: `{"program", "events", "met", "passed", "lost"}`. `events` (`{"id", "name", "data", "at"}`, masked by the sender) are those a subscription waits for, its condition met: for each, the last five, `met` saying how many there were. `passed` are the last ones nobody waits for, three of a name and 20 at most, for the page of the bot: they alone make no message for a machine that is off. `lost` counts what the sender could not read. 512 KiB of data at most, what is `passed` left out first. Kept by the sender until it is answered, one message a program, and each event taken once by its id. Taken from any machine but a viewer, by the code that takes one announced on the receiver. Never sent to a machine that said no `listens`, one of before included. |
 | `vault_renamed` | The user renamed a vault entry of the sender's (`vault.md`, "Renaming an entry"): `{"from", "to"}`. The receiver renames the copy of it the sender shared with it, if it holds one, through the user's own rename there, its connections following; anything else is left as it is. Kept by the sender until it is answered, sent to each runner of the user's. |
 
@@ -1838,6 +1839,12 @@ As built (#818):
 - **Native**: Kotlin and Jetpack Compose for every screen. The colours, durations and easing curves
   of the kit (`gpui-design-system`, `src/motion.rs`) are copied as Compose tokens; **everything that
   moves is animated** in the app as in the window, with Compose's own animations.
+- **The look** (#2677) is in one file, `ui/Tokens.kt`: the window's colours under the kit's names for
+  their roles, Figtree for the text and DM Mono for code (`res/font`, their licences in
+  `assets/fonts`), and the phone's own sizes: text 16/23, detail 14/20, a page's title 18/23, a
+  button 46 high, a line 48, nothing that is tapped under 44, but a link within a line of words. By
+  day the orange is a fill, never a word. No screen writes a colour, a corner or a text size by hand
+  (`TokensTest`); `LookTest` draws each screen, light and dark, to `app/build/captures`.
 - **A Rust core, `flottille-mobile`**, exposed through UniFFI: the protocol client (the typed
   protocol of the preparation), the device key, joining through the hub, the member list and its
   checks, the link, the resumption after the last event seen, and a view state computed in Rust.
@@ -2241,10 +2248,11 @@ recreated.
 - **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Bot saved`) is
   said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
   and everything the core says by itself (`said`), is a failure.
-- **A toast covers no control** (#2576): it stands over the composer, over the keyboard, and over an
-  open sheet, and moves with them. The conversation makes room for it, so a request just answered
-  stays in sight. A sheet that would leave it no room gets shorter while it is there, its title and
-  Close in sight. **A control in sight that shows its new state says it alone** (the pin's switch, a
+- **The toasts stand at the top, one under the other, three at most** (#2677): the newest first, the
+  oldest making way for it; each leaves by itself, or by its cross. The same words again are one toast.
+  They stand over the top of the page and cover it meanwhile, far from the composer and from Send. A
+  bot's menu comes down under them, and a sheet that would go under them gets shorter while they are
+  there, its title and Close in sight (#2576). **A control in sight that shows its new state says it alone** (the pin's switch, a
   bot's `Show its work`, what it listens to paused or resumed): only its refusal is a toast.
 - **A screen reader says a toast as it comes** (#2594): a failure at once, over what is being said, a
   success after it. It says its words once, and nothing as the toast moves or folds away.

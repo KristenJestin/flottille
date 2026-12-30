@@ -40,15 +40,15 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
+import org.flottille.app.ui.Mono
+import org.flottille.app.ui.Radius
 import org.flottille.core.FileLink
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.tables.TableBlock
@@ -92,9 +92,6 @@ const val COPIED = "Copied"
 private val parser: Parser = Parser.builder()
     .extensions(listOf(TablesExtension.create(), StrikethroughExtension.create()))
     .build()
-
-internal val Body = Type.Body.copy(lineHeight = 22.sp)
-private val Mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp)
 
 /**
  * A message's text, as the daemon sent it (masked already), rendered as Markdown: nothing is read
@@ -169,7 +166,7 @@ private fun MarkdownBlock(node: Node, ink: Color, actions: Actions, depth: Int) 
     // Quotes and lists nest only so deep: deeper, their words are text, so that no message can
     // nest the page's drawing past what a phone's stack holds.
     if (depth >= MAX_DEPTH && (node is BlockQuote || node is BulletList || node is OrderedList)) {
-        BasicText(plainText(node), style = Body.copy(color = ink))
+        BasicText(plainText(node), style = Type.Body.copy(color = ink))
         return
     }
     when (node) {
@@ -179,7 +176,7 @@ private fun MarkdownBlock(node: Node, ink: Color, actions: Actions, depth: Int) 
                 // The window draws a picture; the phone shows its source, labelled.
                 SourceBlock("Picture", null, imageSource(only), "drawn:picture", onCopied)
             } else {
-                BasicText(inlines(node, palette, actions), style = Body.copy(color = ink))
+                BasicText(inlines(node, palette, actions), style = Type.Body.copy(color = ink))
             }
         }
         is Heading -> BasicText(inlines(node, palette, actions), style = heading(node.level).copy(color = ink))
@@ -208,7 +205,7 @@ private fun MarkdownBlock(node: Node, ink: Color, actions: Actions, depth: Int) 
             }
         }
         is IndentedCodeBlock -> SourceBlock("Code", null, node.literal.orEmpty().removeSuffix("\n"), "code", onCopied)
-        is HtmlBlock -> BasicText(node.literal.orEmpty().trimEnd(), style = Body.copy(color = ink))
+        is HtmlBlock -> BasicText(node.literal.orEmpty().trimEnd(), style = Type.Body.copy(color = ink))
         is ThematicBreak -> Box(Modifier.fillMaxWidth().height(1.dp).background(palette.line))
         is TableBlock -> Table(node, ink, actions)
         else -> MarkdownBlocks(node, ink, actions, depth)
@@ -216,9 +213,9 @@ private fun MarkdownBlock(node: Node, ink: Color, actions: Actions, depth: Int) 
 }
 
 private fun heading(level: Int): TextStyle = when (level) {
-    1 -> TextStyle(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
-    2 -> TextStyle(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
-    else -> TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+    1 -> Type.Large
+    2 -> Type.Title
+    else -> Type.Body.copy(fontWeight = FontWeight.SemiBold)
 }
 
 /** A list: each item its mark, then its blocks (a nested list among them). */
@@ -228,7 +225,7 @@ private fun ListBlock(items: List<Pair<String, Node>>, ink: Color, actions: Acti
     Column(verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
         for ((mark, item) in items) {
             Row(Modifier.fillMaxWidth()) {
-                BasicText(mark, Modifier.widthIn(min = 20.dp).padding(end = Space.Xs), style = Body.copy(color = palette.mute))
+                BasicText(mark, Modifier.widthIn(min = 20.dp).padding(end = Space.Xs), style = Type.Body.copy(color = palette.mute))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
                     if (item is ListItem) MarkdownBlocks(item, ink, actions, depth) else MarkdownBlock(item, ink, actions, depth)
                 }
@@ -245,7 +242,7 @@ private fun ListBlock(items: List<Pair<String, Node>>, ink: Color, actions: Acti
 private fun SourceBlock(label: String, meta: String?, code: String, tag: String, onCopied: () -> Unit) {
     val palette = LocalPalette.current
     val clipboard = LocalClipboardManager.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(Radius.Line)
     Column(
         Modifier
             .fillMaxWidth()
@@ -273,7 +270,7 @@ private fun SourceBlock(label: String, meta: String?, code: String, tag: String,
                 .testTag("code-scroll")
                 .padding(start = Space.Md, end = Space.Md, bottom = Space.Md),
         ) {
-            BasicText(code, Modifier.testTag("code-text"), style = Mono.copy(color = palette.text), softWrap = false)
+            BasicText(code, Modifier.testTag("code-text"), style = Type.Code.copy(color = palette.text), softWrap = false)
         }
     }
 }
@@ -285,7 +282,7 @@ private fun Table(table: TableBlock, ink: Color, actions: Actions) {
     val rows = table.children().flatMap { it.children() }.filterIsInstance<TableRow>()
         .map { row -> row.children().filterIsInstance<TableCell>() }
     val columns = rows.maxOfOrNull { it.size } ?: 0
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(Radius.Line)
     Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("table")) {
         Row(Modifier.border(1.dp, palette.line, shape)) {
             for (column in 0 until columns) {
@@ -309,7 +306,7 @@ private fun Table(table: TableBlock, ink: Color, actions: Actions) {
                                 else -> Alignment.CenterStart
                             },
                         ) {
-                            val style = Body.copy(color = ink, fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal)
+                            val style = Type.Body.copy(color = ink, fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal)
                             BasicText(cell?.let { inlines(it, palette, actions) } ?: AnnotatedString(""), style = style, softWrap = false, maxLines = 1)
                         }
                     }
@@ -324,7 +321,7 @@ private fun inlines(node: Node, palette: Palette, actions: Actions): AnnotatedSt
     buildAnnotatedString { inline(node, palette, actions) }
 
 private fun AnnotatedString.Builder.inline(node: Node, palette: Palette, actions: Actions) {
-    val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = palette.card2)
+    val code = SpanStyle(fontFamily = Mono, fontSize = Type.Code.fontSize, background = palette.card2)
     for (child in node.children()) {
         when (child) {
             is Text -> withFiles(child.literal, palette, actions) { append(it) }

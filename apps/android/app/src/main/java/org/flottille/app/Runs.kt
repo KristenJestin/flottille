@@ -31,6 +31,7 @@ import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.FileLink
@@ -88,8 +89,8 @@ private fun RunRow(run: Run, tunnel: Tunnel?, opening: Opening, modifier: Modifi
     Column(
         modifier
             .fillMaxWidth()
-            .background(palette.card, RoundedCornerShape(12.dp))
-            .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(12.dp))
+            .background(palette.card, RoundedCornerShape(Radius.Card))
+            .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(Radius.Card))
             .testTag("run:${run.run}")
             .padding(Space.Md),
         verticalArrangement = Arrangement.spacedBy(Space.Xs),
@@ -146,8 +147,8 @@ fun LinkCard(seq: Long, title: String, url: String, opening: Opening, file: File
     Column(
         Modifier
             .fillMaxWidth()
-            .background(palette.card, RoundedCornerShape(12.dp))
-            .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(12.dp))
+            .background(palette.card, RoundedCornerShape(Radius.Card))
+            .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(Radius.Card))
             .testTag("link:$seq")
             .padding(Space.Md),
         verticalArrangement = Arrangement.spacedBy(Space.Xs),

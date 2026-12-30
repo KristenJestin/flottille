@@ -614,6 +614,9 @@ pub enum SessionUpdate {
     /// A bot's page: its tasks (`bot.tasks`), read again as they change and as the sessions
     /// attached to them do.
     BotTasks(crate::bot_tasks::Tasks),
+    /// A bot's page: what is coming for it (`bot.coming`), read again as its wakes and its
+    /// routines change.
+    BotComing(Vec<crate::coming::ComingRow>),
     /// A bot's page: what it listens to (`bot.listens`), read again as it changes and as
     /// something of it is heard.
     BotListens(crate::listens::Listens),
@@ -648,6 +651,7 @@ impl SessionUpdate {
             SessionUpdate::OptionsRefused(_) => "options refused".into(),
             SessionUpdate::Browsers(_) => "browsers".into(),
             SessionUpdate::BotTasks(_) => "bot tasks".into(),
+            SessionUpdate::BotComing(_) => "coming".into(),
             SessionUpdate::BotListens(_) => "bot listens".into(),
             SessionUpdate::BrowserLive(_) => "browser live view".into(),
         }
@@ -1207,6 +1211,8 @@ struct Stale {
     tasks: bool,
     /// What a bot listens to.
     listens: bool,
+    /// What is coming for a bot.
+    coming: bool,
     /// When the first of them was marked.
     since: Option<Instant>,
 }
@@ -1462,6 +1468,7 @@ impl Link {
         if self.bot.load(Ordering::SeqCst) {
             attached = self.read_tasks(&mut conn)?;
             self.read_listens(&mut conn)?;
+            self.read_coming(&mut conn)?;
             tasks_read = true;
         }
         let mut next_commands = Instant::now() + COMMANDS_EVERY;
@@ -1520,6 +1527,9 @@ impl Link {
                 let bot_now = !tasks_read && self.bot.load(Ordering::SeqCst);
                 if stale.listens || bot_now {
                     self.read_listens(&mut conn)?;
+                }
+                if stale.coming || bot_now {
+                    self.read_coming(&mut conn)?;
                 }
                 if stale.tasks || bot_now {
                     attached = self.read_tasks(&mut conn)?;
@@ -1608,6 +1618,15 @@ impl Link {
             }
             if tasks_read && name == "bot_listen.changed" && data["bot"] == root {
                 stale.listens = true;
+                stale.since.get_or_insert_with(Instant::now);
+            }
+            // A wake of the bot's, a routine that runs or changes, here or on another machine.
+            if tasks_read
+                && ((name.starts_with("subscription.") && agent == self.root)
+                    || name.starts_with("routine.")
+                    || name == "remote.sessions")
+            {
+                stale.coming = true;
                 stale.since.get_or_insert_with(Instant::now);
             }
             // A following that pauses or resumes is the follower's subscription.
@@ -2227,6 +2246,15 @@ impl Link {
         if let Ok(answer) = conn.ask("bot.listens", json!({"bot": self.root}))? {
             let listens = crate::listens::Listens::of(&answer);
             self.send(SessionUpdate::BotListens(listens));
+        }
+        Ok(())
+    }
+
+    /// What is coming for a bot, sent. A machine of before knows none of it, as above.
+    fn read_coming(&self, conn: &mut Conn) -> Result<(), String> {
+        if let Ok(answer) = conn.ask("bot.coming", json!({"bot": self.root}))? {
+            let rows = crate::coming::ComingRow::all_of(&answer);
+            self.send(SessionUpdate::BotComing(rows));
         }
         Ok(())
     }

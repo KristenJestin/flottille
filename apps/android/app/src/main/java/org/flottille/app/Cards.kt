@@ -53,10 +53,12 @@ import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Field
+import org.flottille.app.ui.Height
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
@@ -90,19 +92,19 @@ fun RequestCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
-    val ring by animateColorAsState(if (request.base) palette.wait else palette.line, Motion.spec(Motion.PANEL), label = "request ring")
+    val ring by animateColorAsState(if (request.base) palette.wait else palette.waitLine, Motion.spec(Motion.PANEL), label = "request ring")
     Column(
         modifier
             .padding(vertical = Space.Xs)
             .fillMaxWidth()
-            .background(palette.card, RoundedCornerShape(12.dp))
-            .border(BorderStroke(1.dp, ring), RoundedCornerShape(12.dp))
+            .background(palette.waitBg, RoundedCornerShape(Radius.Question))
+            .border(BorderStroke(1.dp, ring), RoundedCornerShape(Radius.Question))
             .testTag("request:${request.number}")
-            .padding(Space.Md),
+            .padding(Space.Roomy),
         verticalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
-            Label("Request #${request.number}", style = Type.Heading, color = palette.wait, modifier = Modifier.weight(1f))
+            Label("Request #${request.number}", style = Type.Heading, color = palette.waitInk, modifier = Modifier.weight(1f))
             if (request.base) Tag("Always asks")
         }
         // The daemon's sentence first, then the call it is about, laid out.
@@ -117,7 +119,7 @@ fun RequestCard(
         if (request.why.isNotEmpty()) Label(request.why, style = Type.Small, color = palette.mute)
         if (request.source.isNotEmpty()) Label(request.source, style = Type.Small, color = palette.faint)
         if (request.base && request.always.isNotEmpty()) {
-            Label(request.always, style = Type.Label.copy(fontWeight = FontWeight.SemiBold), color = palette.wait)
+            Label(request.always, style = Type.Label.copy(fontWeight = FontWeight.SemiBold), color = palette.waitInk)
         }
         Message(refusal, tag = "request-refusal:${request.number}")
         if (!readOnly && refusal == null) {
@@ -143,7 +145,7 @@ fun RequestCard(
 @Composable
 private fun Losses(losses: List<Loss>, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.Hair)) {
         losses.forEachIndexed { at, loss ->
             if (at == 0 || losses[at - 1].heading != loss.heading) {
                 Label(loss.heading, style = Type.Small, color = if (at == 0 && loss.heading == "Lost for good") palette.fail else palette.faint)
@@ -274,7 +276,7 @@ private fun Missing(request: Request, all: String = request.missing, onRead: () 
 private fun Call(request: Request) {
     val palette = LocalPalette.current
     Column(
-        Modifier.fillMaxWidth().background(palette.card2, RoundedCornerShape(8.dp)).padding(Space.Sm),
+        Modifier.fillMaxWidth().background(palette.card2, RoundedCornerShape(Radius.Line)).padding(Space.Sm),
         verticalArrangement = Arrangement.spacedBy(Space.Xs),
     ) {
         Label(request.tool, style = Type.Label.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.testTag("call-tool:${request.number}"))
@@ -368,14 +370,14 @@ fun AskCard(
         modifier
             .padding(vertical = Space.Xs)
             .fillMaxWidth()
-            .background(palette.card, RoundedCornerShape(12.dp))
-            .border(BorderStroke(1.dp, palette.wait), RoundedCornerShape(12.dp))
+            .background(palette.waitBg, RoundedCornerShape(Radius.Question))
+            .border(BorderStroke(1.dp, palette.waitLine), RoundedCornerShape(Radius.Question))
             .testTag("ask:${ask.asked}")
-            .padding(Space.Md),
+            .padding(Space.Roomy),
         verticalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
-            Label("Asks you", style = Type.Heading, color = palette.wait, modifier = Modifier.weight(1f))
+            Label("Asks you", style = Type.Heading, color = palette.waitInk, modifier = Modifier.weight(1f))
             Tag("$answered of ${ask.questions.size} answered")
         }
         if (ask.questions.size > 1) {
@@ -492,14 +494,14 @@ private fun Dot(filled: Boolean, shown: Boolean) {
 @Composable
 private fun OptionRow(label: String, description: String, chosen: Boolean, several: Boolean, tag: String?, onClick: () -> Unit) {
     val palette = LocalPalette.current
-    val fill by animateColorAsState(if (chosen) palette.sel else palette.card, Motion.spec(Motion.PANEL), label = "option fill")
-    val ring by animateColorAsState(if (chosen) palette.acc else palette.line, Motion.spec(Motion.PANEL), label = "option ring")
+    val fill by animateColorAsState(palette.wait.copy(alpha = if (chosen) 0.15f else 0f), Motion.spec(Motion.PANEL), label = "option fill")
+    val ring by animateColorAsState(if (chosen) palette.focus else palette.line2, Motion.spec(Motion.PANEL), label = "option ring")
     val mark by animateColorAsState(if (chosen) palette.acc else palette.bg.copy(alpha = 0f), Motion.spec(Motion.PANEL), label = "option mark")
-    val shape = if (several) RoundedCornerShape(3.dp) else CircleShape
+    val shape = if (several) RoundedCornerShape(Space.Xs) else CircleShape
     val row = Modifier
         .fillMaxWidth()
-        .background(fill, RoundedCornerShape(10.dp))
-        .border(BorderStroke(1.dp, ring), RoundedCornerShape(10.dp))
+        .background(fill, RoundedCornerShape(Radius.Choice))
+        .border(BorderStroke(1.dp, ring), RoundedCornerShape(Radius.Choice))
         .then(if (tag != null) Modifier.testTag(tag) else Modifier)
         .semantics { selected = chosen }
         .then(
@@ -509,12 +511,13 @@ private fun OptionRow(label: String, description: String, chosen: Boolean, sever
                 Modifier
             },
         )
+        .heightIn(min = Height.Line)
         .padding(Space.Md)
     Row(row, horizontalArrangement = Arrangement.spacedBy(Space.Md), verticalAlignment = Alignment.Top) {
-        Box(Modifier.padding(top = 3.dp).size(14.dp).border(BorderStroke(1.5.dp, ring), shape).padding(3.dp).background(mark, shape))
-        Column(Modifier.weight(1f).alpha(if (tag == null) 0.8f else 1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Box(Modifier.padding(top = Space.Xs).size(14.dp).border(BorderStroke(1.5.dp, ring), shape).padding(3.dp).background(mark, shape))
+        Column(Modifier.weight(1f).alpha(if (tag == null) 0.8f else 1f), verticalArrangement = Arrangement.spacedBy(Space.Hair)) {
             Label(label, color = if (chosen) palette.text else palette.mute)
-            if (description.isNotEmpty()) Label(description, style = Type.Small, color = palette.faint)
+            if (description.isNotEmpty()) Label(description, style = Type.Small, color = palette.mute)
         }
     }
 }

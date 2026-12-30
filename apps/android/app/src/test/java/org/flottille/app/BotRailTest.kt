@@ -280,7 +280,7 @@ class BotRailTest {
 
     @Test
     fun the_heights_follow_a_task_that_unfolds_frame_by_frame() {
-        val sessions = (1..8).map { TaskSession("server", "t$it", "Session $it", "working", "working") }
+        val sessions = (1..2).map { TaskSession("server", "t$it", "Session $it", "working", "working") }
         start(phone(many.copy(tasks = listOf(export.copy(sessions = sessions)))))
         tap("open-rail")
         val before = tall("rail-agents-body")

@@ -19,6 +19,7 @@ pub mod check;
 mod chosen;
 pub mod claude;
 mod clock;
+pub mod coming;
 pub mod commands;
 pub mod commit_checks;
 pub mod composer;

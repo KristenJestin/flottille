@@ -1,6 +1,6 @@
 //! The rail's Subscriptions section: what the session's agents wait for outside Flottille (the
 //! next event of a pull request or a ticket, `docs/design.md` §5.6): the pull request or the
-//! ticket, a run the agent started and follows (`Run #43 of api`), or a wake the agent asked for,
+//! ticket, or a run the agent started and follows (`Run #43 of api`),
 //! each on one line with a Cancel that the daemon carries out (`subscription.cancel`); the events,
 //! since when and until when (`until merged or closed`, or the deadline the agent gave) are in the
 //! line's tooltip. They are the agents' business more than the user's: the section is folded at
@@ -24,7 +24,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::design::Scale as _;
 use crate::project::repository_label;
-use crate::session::{RAIL_LINE, RAIL_LIST_MAX, SessionPage, clock, said_at};
+use crate::session::{RAIL_LINE, RAIL_LIST_MAX, SessionPage, said_at};
 use crate::shell::now_ms;
 
 /// A subscription of the session, as `subscription.list` gives it.
@@ -34,9 +34,10 @@ pub struct SubscriptionRow {
     /// The agent it wakes.
     pub agent: String,
     /// The pull request in a few words: `#12 of api` (the project's own name for its folder);
-    /// `Ticket #5 of api` or `Ticket ABC-1` for a ticket; `Wake: <why>` for a wake.
+    /// `Ticket #5 of api` or `Ticket ABC-1` for a ticket; what for, for a wake.
     pub pull: String,
-    /// A wake the agent asked for (the source `timer`), not a pull request's events.
+    /// A wake the agent asked for (the source `timer`), not a pull request's events: it is among
+    /// what is coming (`coming.rs`), not in this list.
     pub wake: bool,
     /// The following of a session the agent started (the source `session`), or of a run it
     /// started (the source `run`): no end of its own.
@@ -70,7 +71,7 @@ impl SubscriptionRow {
             id: text(&value["id"]),
             agent: text(&value["agent"]),
             pull: match (wake, value["source"] == "tickets") {
-                (true, _) => format!("Wake: {}", text(&target["why"])),
+                (true, _) => text(&target["why"]),
                 _ if run => format!(
                     "Run {}{} of {}",
                     if target["forge"] == "github" { "" } else { "#" },
@@ -134,26 +135,18 @@ impl SubscriptionRow {
         (!self.waits.is_empty()).then(|| format!("Waits for you: {}", self.waits.join("; ")))
     }
 
-    /// What its tooltip says: the events waited for, since when and until when; when it is due
-    /// for a wake.
+    /// What its tooltip says: the events waited for, since when and until when.
     pub fn details(&self, now: u64) -> String {
-        match self.wake {
-            true => self.times(now),
-            false => format!("{} · {}", self.events.join(", "), self.times(now)),
-        }
+        format!("{} · {}", self.events.join(", "), self.times(now))
     }
 
     /// Whether its time left is drawn, and drawn again as it passes.
     fn timed(&self) -> bool {
-        !self.following && self.until.is_none()
+        !self.wake && !self.following && self.until.is_none()
     }
 
-    /// `since 14:05 · until merged or closed`; `since 14:05 · expires in 30 min` with a deadline;
-    /// `at 10:42` for a wake.
+    /// `since 14:05 · until merged or closed`; `since 14:05 · expires in 30 min` with a deadline.
     pub fn times(&self, now: u64) -> String {
-        if self.wake {
-            return format!("at {}", clock(self.expires_at));
-        }
         let since = said_at(self.created_at);
         let since = since.rsplit(", ").next().unwrap_or(&since);
         // A following has no end of its own.
@@ -202,6 +195,11 @@ impl SubscriptionList {
             open: false,
             scroll: ScrollHandle::new(),
         }
+    }
+
+    /// Those of the list: every one but the wakes.
+    fn listed(&self) -> impl Iterator<Item = &SubscriptionRow> {
+        self.rows.iter().filter(|row| !row.wake)
     }
 
     pub fn rows(&self) -> &[SubscriptionRow] {
@@ -361,8 +359,7 @@ impl SubscriptionList {
 impl Render for SubscriptionList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries: Vec<(String, SubscriptionRow)> = self
-            .rows
-            .iter()
+            .listed()
             .map(|row| (row.id.clone(), row.clone()))
             .collect();
         let at = cx.background_executor().now();
@@ -394,7 +391,7 @@ impl Render for SubscriptionList {
             })
             .collect();
         // What is open now: a row that ended is no longer counted while it folds away.
-        let count = self.rows.len();
+        let count = self.listed().count();
         let this = cx.entity().downgrade();
         let section = div()
             .id("rail-subscriptions")
@@ -476,8 +473,7 @@ mod tests {
             "created_at": 0, "expires_at": 20 * 60_000,
         }));
         assert!(wake.wake);
-        assert_eq!(wake.pull, "Wake: the deploy of api");
-        assert_eq!(wake.times(0), format!("at {}", clock(20 * 60_000)));
+        assert_eq!(wake.pull, "the deploy of api");
         assert!(!row(0).wake);
     }
 
