@@ -73,6 +73,12 @@ pub const FIELD: Pixels = px(36.);
 /// The height of a button, and the side of one that is only an icon.
 pub const BUTTON: Pixels = px(32.);
 
+/// The height of a switch.
+const SWITCH: Pixels = px(22.);
+/// Where the label of a switch starts, for what is said under it: past its track, which the kit
+/// draws 37 px wide for this height, and the gap of 10 px.
+pub const UNDER_SWITCH: Pixels = px(37. + 10.);
+
 /// A step of the scale: its size, its line and its weight.
 const fn style(step: TextStep) -> TextStyle {
     let (size, line, weight) = match step {
@@ -300,7 +306,7 @@ fn tokens() -> Tokens {
             setting: Some(px(52.)),
             // The 64 px of a page's header come with the pages: here it would push them down.
             header: None,
-            switch: Some(px(22.)),
+            switch: Some(SWITCH),
         })
         .ring(px(2.))
         .icon(px(18.))
@@ -308,7 +314,8 @@ fn tokens() -> Tokens {
             secondary: Some(Role::Card2),
             hover_over: Some(Role::Card2),
             field_over: Some(Role::Card2),
-            segment: Some(Role::Card2),
+            // The chosen fill, not the raised one: it reads on a card by day too.
+            segment: Some(Role::Sel),
             entry: Some(Role::Text),
             card_line: Some(Role::Card),
             dialog: Some(Role::Bg),

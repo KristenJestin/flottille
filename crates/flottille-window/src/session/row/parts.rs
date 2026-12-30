@@ -288,7 +288,6 @@ impl Row {
         };
         let page = self.page.clone();
         let tones = crate::waiting::held_tones(p);
-        let ink = tones.ink;
         let line = div()
             .id(ElementId::Name(format!("approval-line-{number}").into()))
             .h(px(34.))
@@ -301,7 +300,7 @@ impl Row {
             .cursor_pointer()
             .text_interface()
             .aria_label(SharedString::from(said.clone()))
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(ink))
+            .child(div().flex_none().size(px(8.)).rounded_full().bg(p.wait))
             .child(tipped_when_cut(
                 div()
                     .id(ElementId::Name(

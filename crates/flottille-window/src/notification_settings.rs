@@ -843,7 +843,7 @@ pub fn dnd_section(
                     .id(id("dnd-line"))
                     .reads(line.clone())
                     // Under the switch's label: past its track and the gap, on the scale.
-                    .pl(space::XL + space::LG)
+                    .pl(crate::design::UNDER_SWITCH)
                     .text_detail()
                     .text_color(p.mute)
                     .child(line)
