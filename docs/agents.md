@@ -251,10 +251,17 @@ changes none: neither its own, nor a running session's, nor the active one.
     a session an account that is not its machine's active one. Otherwise that machine's own active one;
     when it was for want of the launcher's, the answer says so (`It runs on the account Team, the
     default one there: server has no account Work, which you run on.`).
+  - **A default account signed out hides no other** (a computer lent for one account, whose default one
+    was never signed in). A launch that names an account signed in there runs, though that machine does
+    not offer the program, which says its default account alone (`docs/remote.md`, "Roles"). Left out, it is
+    refused with those signed in (`claude is not signed in on server. … Signed in: Studio, which account
+    names when the user asks for it`). Here, a launcher on that very account and program proves that it
+    works, whatever its files show (a keychain): its launches go on.
   - **The answer says the account** once there is one to choose (`It runs on the account Studio.`).
   - **What an agent reads of them** is in `project {"action": "machines"}`: under each machine, a line
     for each program that runs there, its accounts by their shown names, which is the default one,
-    signed in or out, at its limit until when. Never a folder, an e-mail nor anything of a sign-in: the
+    signed in or out, at its limit until when. A program that cannot run there (not enabled, not found,
+    refused by its start check) has none. Never a folder, an e-mail nor anything of a sign-in: the
     refusals name none either. A runner says them to the others in a message of its own (`accounts`,
     `docs/remote.md`).
   - **A `provider` that is none of Flottille's** is said so, with the programs that machine runs and

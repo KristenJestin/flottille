@@ -392,9 +392,9 @@ impl Launch {
         project: &flottille_core::project::Project,
     ) -> Result<crate::accounts::Runs, Outcome> {
         // A child runs on its parent's provider unless it names another.
-        let provider = self.provider.clone();
+        let provider = self.provider.as_ref().unwrap_or(&caller.provider);
         let on = providers::Asked {
-            provider: provider.or_else(|| Some(caller.provider.clone())),
+            provider: Some(provider.clone()),
             model: self.model.clone(),
             effort: self.effort.clone(),
         };
@@ -403,8 +403,19 @@ impl Launch {
             (None, true) => Default::default(),
             (None, false) => crate::accounts::followed_here(daemon, caller),
         };
-        crate::accounts::for_launch(daemon, project, on, &follows, self.account())
-            .map_err(|why| refused(format!("refused: {why}")))
+        let runs = crate::accounts::for_launch(daemon, project, on, &follows, self.account())
+            .map_err(|why| refused(format!("refused: {why}")))?;
+        // One of this machine on the same program runs on that very account: it is signed in,
+        // whatever its files show.
+        let there = crate::across::is_stand_in(&caller.id);
+        let proven = !there && *provider == caller.provider;
+        if self.account().is_none()
+            && !proven
+            && let Some(why) = crate::accounts::default_signed_out(daemon, provider, &runs)
+        {
+            return Err(refused(format!("refused: {why}")));
+        }
+        Ok(runs)
     }
 
     /// What a launch of the bot `caller` of this machine leaves out, from its task and its

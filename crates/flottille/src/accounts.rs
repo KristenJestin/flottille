@@ -523,12 +523,78 @@ pub fn to_name(daemon: &Daemon) -> Vec<OfferedAccount> {
     let Ok(settings) = Settings::load(&daemon.paths) else {
         return Vec::new();
     };
-    providers::checks(&daemon.paths, &settings, providers::Version::Skip)
-        .iter()
-        .filter(|check| check.ready())
-        .flat_map(|check| seen(daemon, check.provider, &settings))
-        .map(|(_, account)| account)
+    let mut accounts = Vec::new();
+    for provider in providers::PROVIDERS {
+        let of = seen(daemon, provider, &settings);
+        // Looked at on each account signed in: the default one, which may never have been, says
+        // nothing of the others.
+        let signed_in = of.iter().filter(|(_, account)| !account.signed_out);
+        let mut on: Vec<&str> = signed_in.map(|(key, _)| key.as_str()).collect();
+        if on.is_empty() {
+            on.push(settings.active_account(provider.name));
+        }
+        let ready = |account: &&str| {
+            let look = providers::Version::Known;
+            providers::Check::on(provider, &daemon.paths, &settings, look, account).ready()
+        };
+        if on.iter().any(ready) {
+            accounts.extend(of.into_iter().map(|(_, account)| account));
+        }
+    }
+    accounts
+}
+
+/// The programs a machine runs, by name: those it offers (`agents`), signed in on their default
+/// account, and those with another of its `accounts` signed in, which a launch may name.
+pub fn programs(agents: &[String], accounts: &[OfferedAccount]) -> Vec<String> {
+    let signed_in = |name: &str| {
+        let mut of = accounts.iter().filter(|account| account.provider == name);
+        of.any(|account| !account.signed_out)
+    };
+    let names = provider::NAMES.into_iter();
+    names
+        .filter(|name| agents.iter().any(|agent| agent == name) || signed_in(name))
+        .map(str::to_owned)
         .collect()
+}
+
+/// What the refusal of a launch on an account of `provider` signed out ends with: those signed in,
+/// nothing when there is none.
+pub fn signed_in_said(provider: &str, accounts: &[OfferedAccount]) -> String {
+    let of = accounts
+        .iter()
+        .filter(|account| account.provider == provider);
+    let names: Vec<&str> = of
+        .filter(|account| !account.signed_out)
+        .map(|account| account.name.as_str())
+        .collect();
+    match names.as_slice() {
+        [] => String::new(),
+        names => format!(
+            ". Signed in: {}, which account names when the user asks for it",
+            names.join(", ")
+        ),
+    }
+}
+
+/// Why a launch left on the first account of `provider` that shows no sign-in is refused, another one
+/// being signed in: `None` for any other. Of the first account alone, never told signed out for want
+/// of a file ([`cannot_run`]): the caller asks it where nothing says that it works.
+pub fn default_signed_out(daemon: &Daemon, provider: &str, runs: &Runs) -> Option<String> {
+    let provider = providers::get(provider)?;
+    let settings = Settings::load(&daemon.paths).ok()?;
+    let accounts = seen(daemon, provider, &settings);
+    let on = &runs.names[provider.name];
+    let (_, on) = accounts.iter().find(|(key, _)| key == on)?;
+    let shown: Vec<OfferedAccount> = accounts.iter().map(|(_, of)| of.clone()).collect();
+    let others = signed_in_said(provider.name, &shown);
+    (on.signed_out && !others.is_empty()).then(|| {
+        format!(
+            "{}{} is not signed in{others}",
+            signed_out(provider),
+            on.name
+        )
+    })
 }
 
 /// The accounts of `provider`, each by its first name, its key, and as an agent reads it.
@@ -546,7 +612,7 @@ fn seen(
         .map(|account| {
             let key = account.name;
             let signed_in = match key == DEFAULT_ACCOUNT {
-                true => first_shows_sign_in(provider),
+                true => account.signed_in || has_key(provider),
                 false => account.signed_in,
             };
             let limited = crate::quota::spent(daemon, provider.name, &key, None);
@@ -735,8 +801,13 @@ pub fn for_launch(
     let shown = shown.map(|(_, account)| account.name.clone());
     // Never the reason a session of the user's is told, which names the account's folder.
     if cannot_run(&daemon.paths, provider.name, on).is_some() {
+        let all: Vec<OfferedAccount> = accounts.iter().map(|(_, of)| of.clone()).collect();
+        let ends = match named {
+            Some(_) => leave_out.to_owned(),
+            None => signed_in_said(provider.name, &all),
+        };
         return Err(format!(
-            "{}{} is signed out: the user signs in to it in Settings › Agents{leave_out}",
+            "{}{} is signed out: the user signs in to it in Settings › Agents{ends}",
             signed_out(provider),
             shown.unwrap_or_default()
         ));

@@ -8,8 +8,8 @@ use crate::common;
 use crate::remote_bot_scope::{bot, machines_with};
 use crate::remote_bot_sessions::task_for;
 use crate::remote_launch::{
-    Machine, done, eventually, launched, pc_and_server, pc_and_server_with, refused, server_user,
-    titled,
+    Machine, done, eventually, launched, pc_and_server, pc_and_server_with, refused, runner_user,
+    server_user, titled,
 };
 
 use common::User;
@@ -516,4 +516,113 @@ fn a_program_that_is_known_and_signed_out_is_said_so() {
     );
 
     nothing_started(&pc, &server, &answer, &["codex is not signed in on server"]);
+}
+
+/// A computer lent for one account: its default one was never signed in there.
+#[test]
+fn an_account_signed_in_beside_a_default_one_signed_out_is_launched_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server(runner_user(), Some(""));
+    account(&server.user, "claude", "work");
+    show_as(&server.user, "work", "Studio");
+    let (_root, mcp) = pc.root("full");
+    let machines = || done(&mcp.call("project", json!({"action": "machines"}))).to_owned();
+    let line = "\n  accounts of claude: First account (the default one, signed out), Studio \
+                (signed in)";
+
+    eventually("its accounts", || machines().contains(line));
+    let text = machines();
+    assert!(
+        text.contains("- server: runner, online, runs claude"),
+        "{text}"
+    );
+    assert!(!text.contains("accounts of codex"), "{text}");
+    // What the window offers does not change: a session there has no account to name.
+    assert_eq!(pc.seen("server")["offers"]["agents"], json!([]));
+
+    // Left out, it is refused with those signed in; so is the default one, named.
+    for more in [json!({}), json!({"account": "First account"})] {
+        let answer = launched(&mcp, asked("led", "never", true, more));
+        let why = ["claude is not signed in on server", "Signed in: Studio"];
+        nothing_started(&pc, &server, &answer, &why);
+    }
+    let answer = launched(
+        &mcp,
+        asked("led", "never", true, json!({"account": "home"})),
+    );
+    let why = ["no Claude account named home", "First account, Studio"];
+    nothing_started(&pc, &server, &answer, &why);
+
+    for kind in ["led", "child"] {
+        let args = asked(kind, kind, true, json!({"account": "Studio"}));
+        done(&launched(&mcp, args));
+        assert_eq!(on(&server, kind), "work");
+    }
+}
+
+#[test]
+fn an_account_signed_in_beside_a_default_one_signed_out_is_launched_here() {
+    let here = with_codex(server_user(None));
+    std::fs::remove_file(here.path("home/.codex/auth.json")).unwrap();
+    let (_hub, pc, server) = pc_and_server_with("runner", here, server_user(None), Some(""));
+    account(&pc.user, "codex", "team");
+    let (_root, mcp) = pc.root("full");
+
+    let text = done(&mcp.call("project", json!({"action": "machines"}))).to_owned();
+    let line = "accounts of codex: First account (the default one, signed out), team (signed in)";
+    assert!(text.contains(line), "{text}");
+    let left_out = || {
+        launched(
+            &mcp,
+            asked("led", "never", false, json!({"provider": "codex"})),
+        )
+    };
+    let why = [
+        "Codex account First account is not signed in",
+        "Signed in: team",
+    ];
+    nothing_started(&pc, &server, &left_out(), &why);
+    // The same of a default one the user added.
+    account(&pc.user, "codex", "spare");
+    activate(&pc.user, "codex", "spare");
+    sign_out(&pc.user, "codex", "spare");
+    let why = ["Codex account spare is signed out", "Signed in: team"];
+    nothing_started(&pc, &server, &left_out(), &why);
+
+    let args = json!({"provider": "codex", "account": "team"});
+    done(&launched(&mcp, asked("led", "there", false, args)));
+    assert_eq!(on(&pc, "there"), "team");
+}
+
+/// A program its start check refuses runs nothing: none of its accounts is one to name.
+#[test]
+fn a_program_its_start_check_refuses_lists_no_account() {
+    let user = User::with_fake_codex();
+    let fake = user.path("fake");
+    std::fs::create_dir(&fake).unwrap();
+    let agent = common::fake_agent();
+    let user = with_codex(user)
+        .with_env("FLOTTILLE_AGENT_COMMAND_CLAUDE", agent.to_str().unwrap())
+        .with_env("FLOTTILLE_FAKE_AGENT_DIR", fake.to_str().unwrap());
+    user.write_providers("[claude]\nenabled = true\n[codex]\nenabled = true\n");
+    user.codex_script(json!({"check": {"tools": ["shell_of_tomorrow"]}}));
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    account(&user, "codex", "team");
+    eventually("its check", || {
+        let codex = user.call("provider.list", Value::Null).unwrap()["providers"][2].clone();
+        codex["checking"] == false && codex["ready"] == false
+    });
+    let opened = user.received_requests("session/new").len();
+    let asked = json!({"project": "app", "message": "hello", "provider": "claude"});
+    user.call("agent.start", asked).unwrap();
+    let (url, authorization) = common::mcp::server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    let machines = mcp.call("project", json!({"action": "machines"}));
+
+    let text = done(&machines);
+    assert!(text.contains("accounts of claude:"), "{text}");
+    assert!(!text.contains("accounts of codex"), "{text}");
 }

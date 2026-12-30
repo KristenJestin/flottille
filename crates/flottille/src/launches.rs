@@ -174,8 +174,9 @@ pub async fn launch(
         && let Some((_, offered)) = offers.iter().find(|(name, _)| name == machine)
     {
         let accounts = remote.accounts_of(machine);
-        let (named, programs) = (&asked.provider, &offered.agents);
-        let why = crate::accounts::no_program(named, Some(machine), programs, &accounts);
+        let programs = crate::accounts::programs(&offered.agents, &accounts);
+        let named = &asked.provider;
+        let why = crate::accounts::no_program(named, Some(machine), &programs, &accounts);
         return Err(refused(format!("refused: {why}")));
     }
     let takes = |name: &str| {
@@ -184,7 +185,12 @@ pub async fn launch(
             .find(|(offering, _)| offering == name)
             .map(|(_, offers)| {
                 // The project goes with the launch: only the agent and the slots bound it.
-                let why = offers.agent_refusal(name, Some(&asked.provider));
+                // An account named is judged there: what is offered says the default one alone.
+                let named = asked.account.is_some() && name == machine;
+                let why = match named {
+                    true => None,
+                    false => offers.agent_refusal(name, Some(&asked.provider)),
+                };
                 let full = child
                     && offers
                         .projects
@@ -217,8 +223,15 @@ pub async fn launch(
             [one] => format!("; {one} would take it"),
             [rest @ .., last] => format!("; {} and {last} would take it", rest.join(", ")),
         };
+        let signed_in = match why.contains("is not signed in on") {
+            true => {
+                let accounts = remote.accounts_of(machine);
+                crate::accounts::signed_in_said(&asked.provider, &accounts)
+            }
+            false => String::new(),
+        };
         let why = actioned(&why, machine, &asked.provider);
-        return Err(refused(format!("refused: {why}{others}")));
+        return Err(refused(format!("refused: {why}{others}{signed_in}")));
     }
     // A child counts in its parent's project cap here too, refused above it, never queued.
     let _slot = match child {
@@ -1130,21 +1143,37 @@ async fn judged(
             .await
             .unwrap_or_default()
     };
+    let accounts = crate::accounts::to_name(daemon);
     if crate::providers::get(&asked.provider).is_none() {
-        let accounts = crate::accounts::to_name(daemon);
-        let programs = &offered.agents;
+        let programs = crate::accounts::programs(&offered.agents, &accounts);
         let named = &asked.provider;
         return Err(crate::accounts::no_program(
             named,
             Some(here),
-            programs,
+            &programs,
             &accounts,
         ));
     }
-    if !offered.agents.contains(&asked.provider) {
-        return Err(format!("{} is not signed in on {here}", asked.provider));
+    let unsigned = || {
+        let signed_in = crate::accounts::signed_in_said(&asked.provider, &accounts);
+        Err(format!(
+            "{} is not signed in on {here}{signed_in}",
+            asked.provider
+        ))
+    };
+    // What is offered says the default account alone: one named is judged by itself.
+    let offers = offered.agents.contains(&asked.provider);
+    if !offers && asked.named_account.is_none() {
+        return unsigned();
     }
     let runs = runs_on(daemon, &project, &asked)?;
+    let on = runs.on.as_deref().unwrap_or_default();
+    let signed_in = accounts.iter().any(|account| {
+        account.provider == asked.provider && account.name == on && !account.signed_out
+    });
+    if !offers && !signed_in {
+        return unsigned();
+    }
     // Its card says it as the user here sees it.
     if asked.named_account.is_some() {
         asked.named_account = runs.on.clone();

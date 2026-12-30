@@ -3611,9 +3611,9 @@ fn machine_line(machine: &Value, this: bool) -> String {
         true => "online",
         false => machine["state"].as_str().unwrap_or("offline"),
     };
-    let agents: Option<Vec<&str>> = machine["offers"]["agents"]
-        .as_array()
-        .map(|agents| agents.iter().filter_map(Value::as_str).collect());
+    let offered: Option<Vec<String>> =
+        serde_json::from_value(machine["offers"]["agents"].clone()).unwrap_or_default();
+    let agents = offered.map(|agents| crate::accounts::programs(&agents, &accounts_of(machine)));
     let runs = match agents {
         _ if ["controller", "viewer"].contains(&role) => "runs no agent for the others".to_owned(),
         Some(agents) if agents.is_empty() => "no agent provider signed in".to_owned(),
