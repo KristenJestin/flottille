@@ -1,7 +1,10 @@
 //! A turn whose prompt the agent failed because the provider's login is gone: the turn fails,
 //! the session stays (`docs/agents.md`, "A failed turn"). Any other reason still fails the
 //! agent. A provider's service that is overloaded, unreachable or failing never fails a prompt:
-//! the bridges end that turn with a failure the session survives, so it has no entry here.
+//! the bridges end that turn with a failure the session survives, so it has no entry here; OpenCode
+//! fails the prompt for it, and is read by [`of_the_provider`].
+
+use agent_client_protocol::{Error, ErrorCode};
 
 /// The provider's code and words for a failed prompt: what the session's state line says when
 /// its login is gone, `None` for any other reason.
@@ -43,6 +46,25 @@ fn codex(code: Option<&str>, _text: &str) -> Option<&'static str> {
 pub fn recognise(provider: &str, code: Option<&str>, text: &str) -> Option<&'static str> {
     let (_, recogniser) = RECOGNISERS.iter().find(|(name, _)| *name == provider)?;
     recogniser(code, text)
+}
+
+/// The words of the provider that failed a prompt of `agent_provider`'s agent for good, its session
+/// as it was: OpenCode names the error of its model's (`docs/reference/acp.md`, "OpenCode"). `None`
+/// for any other failure.
+pub fn of_the_provider(agent_provider: &str, error: &Error) -> Option<String> {
+    let name = error
+        .data
+        .as_ref()
+        .and_then(|data| data["errorName"].as_str());
+    let of_its_model =
+        matches!(name, Some("APIError" | "UnknownError")) || error.code == ErrorCode::AuthRequired;
+    let words = &error.message;
+    (agent_provider == "opencode" && of_its_model).then(|| {
+        words
+            .strip_prefix("Internal error: ")
+            .unwrap_or(words)
+            .to_owned()
+    })
 }
 
 /// Whether an agent's state line says its login is gone, or its account not there or signed out
@@ -89,6 +111,27 @@ mod tests {
         assert_eq!(recognise("claude", None, "API Error: 529 Overloaded"), None);
         assert_eq!(recognise("opencode", None, "Failed to authenticate"), None);
         assert_eq!(recognise("codex", None, "the turn failed"), None);
+    }
+
+    #[test]
+    fn an_error_of_opencode_s_model_is_its_provider_s_and_keeps_its_words() {
+        let failed = |name: &str| {
+            Error::new(-32603, "Internal error: The model is not available")
+                .data(serde_json::json!({"service": "session", "errorName": name}))
+        };
+        let words = Some("The model is not available".to_owned());
+        assert_eq!(of_the_provider("opencode", &failed("APIError")), words);
+        assert_eq!(of_the_provider("opencode", &failed("UnknownError")), words);
+        let signed_out = Error::new(-32000, "Authentication required: provider");
+        assert!(of_the_provider("opencode", &signed_out).is_some());
+        // Its conversation is too long, or OpenCode itself failed: not its model's provider.
+        assert_eq!(
+            of_the_provider("opencode", &failed("ContextOverflowError")),
+            None
+        );
+        let own = Error::new(-32603, "Internal error: OpenCode service failure");
+        assert_eq!(of_the_provider("opencode", &own), None);
+        assert_eq!(of_the_provider("claude", &failed("APIError")), None);
     }
 
     #[test]

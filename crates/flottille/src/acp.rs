@@ -37,6 +37,7 @@ use crate::VERSION;
 use crate::agents::{Order, Turns};
 use crate::attached::Shown;
 use crate::deliveries::{self, Prompt};
+use crate::opencode_events::{self, Said};
 use crate::providers::{self, MCP_SERVER, Provider};
 
 /// A prompt as it may be sent: only one that starts with a delivery's marker. An agent may read a
@@ -244,6 +245,7 @@ pub async fn session(
     turns: &mut Turns,
     idle: Duration,
     server: Server,
+    own: Option<opencode_events::Server>,
 ) -> Result<Exit, String> {
     let stdin = child.stdin.take().ok_or("the process has no stdin")?;
     let stdout = child.stdout.take().ok_or("the process has no stdout")?;
@@ -296,7 +298,7 @@ pub async fn session(
         )
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
             Ok(drive(
-                cx, agent, provider, child, &events, &replay, orders, turns, idle, &server,
+                cx, agent, provider, child, &events, &replay, orders, turns, idle, &server, own,
             )
             .await)
         })
@@ -353,6 +355,7 @@ async fn drive(
     turns: &mut Turns,
     idle: Duration,
     server: &Server,
+    own: Option<opencode_events::Server>,
 ) -> Result<Exit, String> {
     let acp = |error: agent_client_protocol::Error| error.to_string();
     let capabilities = ClientCapabilities::new().meta(
@@ -587,6 +590,14 @@ async fn drive(
         takes_images,
     );
 
+    // What the agent says of its provider beside ACP, when it does.
+    let mut provider_says = match own {
+        Some(own) => Some(own.listen(native_id.clone()).await),
+        None => None,
+    };
+    // In the turn that runs: its provider's limit was reached, and it was cut for that; its
+    // request was refused for a limit; the user or a delivery cut it.
+    let (mut limited, mut refused, mut cut_short) = (false, false, false);
     let mut turn: Option<Turn> = None;
     // A compaction that came while a turn ran: its new session starts once the turn ended.
     let mut compacting: Option<Box<crate::compaction::Compacted>> = None;
@@ -681,18 +692,42 @@ async fn drive(
             given.sort_by_key(|(place, _)| *place);
             let blocks = interleaved(&text, given);
             let request = PromptRequest::new(native_id.clone(), blocks);
+            // Of the turn before.
+            while provider_says
+                .as_mut()
+                .is_some_and(|says| says.try_recv().is_ok())
+            {}
+            (limited, refused, cut_short) = (false, false, false);
             turn = Some(Box::pin(cx.send_request(request).block_task()));
         }
         tokio::select! {
             answer = async { turn.as_mut().expect("guarded").as_mut().await }, if turn.is_some() => {
                 turn = None;
                 let answer = match answer {
-                    Ok(answer) => answer,
+                    Ok(answer) => serde_json::to_value(&answer).unwrap_or_default(),
                     // A process that dies mid-turn fails its prompt first: its end is the news.
                     Err(error) => {
-                        return match tokio::time::timeout(Duration::from_secs(1), child.wait()).await {
-                            Ok(Ok(status)) => Ok(Exit::Died(status)),
-                            _ => match crate::turn_failures::recognise(
+                        let ended = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                        if let Ok(Ok(status)) = ended {
+                            return Ok(Exit::Died(status));
+                        }
+                        // The provider failed the turn, not the session, which goes on.
+                        let said = crate::turn_failures::of_the_provider(provider.name, &error);
+                        if limited || said.is_some() {
+                            while let Some(Ok(said)) = provider_says.as_mut().map(|s| s.try_recv()) {
+                                refused |= said == Said::Refused;
+                            }
+                            if let Some(message) = said.filter(|_| !limited) {
+                                let name = match refused {
+                                    true => "agent.provider_limit",
+                                    false => "agent.provider_error",
+                                };
+                                let data = json!({"message": message, "replay": false});
+                                events.conversation(name, data, true);
+                            }
+                            json!({"stopReason": "end_turn"})
+                        } else {
+                            return match crate::turn_failures::recognise(
                                 provider.name,
                                 error.data.as_ref().and_then(|data| data["code"].as_str()),
                                 &error.message,
@@ -706,8 +741,8 @@ async fn drive(
                                     Ok(Exit::TurnFailed(said))
                                 }
                                 None => Err(acp(error)),
-                            },
-                        };
+                            };
+                        }
                     }
                 };
                 turns.running = false;
@@ -715,13 +750,36 @@ async fn drive(
                 for check in events.settle() {
                     let _ = check.await;
                 }
-                let answer = serde_json::to_value(&answer).unwrap_or_default();
-                let stop = answer["stopReason"].as_str().unwrap_or("end_turn");
+                let stop = match answer["stopReason"].as_str() {
+                    // Cut for the limit alone, it ends as one the provider refused.
+                    Some("cancelled") if limited && !cut_short => "end_turn",
+                    stop => stop.unwrap_or("end_turn"),
+                };
                 events.turn_ended(
                     stop,
                     answer.get("usage").cloned().unwrap_or(Value::Null),
                     used(&answer),
                 );
+            }
+            said = async { provider_says.as_mut().expect("guarded").recv().await },
+                if turn.is_some() && !limited && provider_says.is_some() =>
+            {
+                match said {
+                    Some(Said::Retrying(message)) => {
+                        let data = json!({"message": message, "replay": false});
+                        events.conversation("agent.provider_wait", data, true);
+                    }
+                    // Asked again it would be refused again: the turn is over, and said so now.
+                    Some(Said::Limit { message, reset_at }) => {
+                        let data = json!({"message": message, "reset_at": reset_at, "replay": false});
+                        events.conversation("agent.provider_limit", data, true);
+                        limited = true;
+                        cx.send_notification(CancelNotification::new(native_id.clone()))
+                            .map_err(acp)?;
+                    }
+                    Some(Said::Refused) => refused = true,
+                    None => provider_says = None,
+                }
             }
             order = orders.recv() => match order {
                 None | Some(Order::Stop) => return Ok(Exit::Stopped),
@@ -742,6 +800,7 @@ async fn drive(
                         _ => false,
                     };
                     if turn.is_some() && cut {
+                        cut_short = true;
                         cx.send_notification(CancelNotification::new(native_id.clone()))
                             .map_err(acp)?;
                     }
@@ -749,6 +808,7 @@ async fn drive(
                 Some(Order::Cancel(answer)) => {
                     let running = turn.is_some();
                     if running {
+                        cut_short = true;
                         cx.send_notification(CancelNotification::new(native_id.clone()))
                             .map_err(acp)?;
                     }

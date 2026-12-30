@@ -2954,6 +2954,7 @@ async fn process(
         turns,
         idle_release(),
         server,
+        launch.server,
     )
     .await;
     recorder.said();

@@ -69,6 +69,7 @@ pub static PROVIDER: Provider = Provider {
     stated_tool,
     command,
     env,
+    server: crate::opencode_events::Server::of,
     session_meta,
     // Its permissions, written when its process starts, deny every tool they do not name.
     takes_new_tools: false,

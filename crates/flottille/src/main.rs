@@ -110,6 +110,7 @@ mod notification_settings;
 mod notifications;
 mod notifications_command;
 mod opencode;
+mod opencode_events;
 mod outline;
 mod people;
 mod phone;

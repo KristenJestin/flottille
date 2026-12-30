@@ -322,6 +322,9 @@ pub fn usable(paths: &Paths, provider: &Provider, settings: &Settings) -> Vec<St
         .into_iter()
         .map(|account| account.name)
         .filter(|name| cannot_run(paths, provider.name, name).is_none())
+        // Offered to move an agent to by itself: only what shows a sign-in. A person who chose it
+        // is not refused (`cannot_run`).
+        .filter(|name| name != DEFAULT_ACCOUNT || first_shows_sign_in(provider))
         .collect();
     if provider.accounts.key_overrides && has_key(provider) {
         usable.truncate(1);
@@ -611,26 +614,24 @@ pub fn folder_of(
     Ok(Some(account.folder.clone()))
 }
 
-/// Why an agent of `provider` cannot run on `account` now, `None` when it can: this machine has it,
-/// signed in, or something else signs the first one in (a variable of the environment).
+/// Why an agent of `provider` cannot run on `account` now, `None` when it can: exactly what stops a
+/// session from starting there ([`folder`]). The first account is never refused for want of a
+/// sign-in file: the program may be signed in where the daemon cannot look (the macOS Keychain, a
+/// cloud's own credentials), or need none (`docs/agents.md`, "Which programs"); only an added
+/// account's file says whether it is.
 pub fn cannot_run(paths: &Paths, provider: &str, account: &str) -> Option<String> {
-    let provider = providers::get(provider)?;
-    let added = match folder(paths, provider, Some(account)) {
-        Err(why) => return Some(why),
-        Ok(folder) => folder.is_some(),
-    };
+    folder(paths, providers::get(provider)?, Some(account)).err()
+}
+
+/// Whether the first account of `provider` shows a sign-in: its file is there, or something else
+/// signs it in (a variable of the environment).
+fn first_shows_sign_in(provider: &Provider) -> bool {
     let keeps = &provider.accounts;
-    let runs = added
-        || providers::overridden(provider).is_some()
+    providers::overridden(provider).is_some()
         || has_key(provider)
-        || (keeps.first_folder()).is_some_and(|folder| keeps.signed_in(&folder));
-    (!runs).then(|| {
-        format!(
-            "{}{DEFAULT_ACCOUNT} is not signed in: sign in to it in a terminal ({}), {START_AGAIN}",
-            signed_out(provider),
-            keeps.how(None)
-        )
-    })
+        || keeps
+            .first_folder()
+            .is_some_and(|folder| keeps.signed_in(&folder))
 }
 
 /// The account a turn is counted on: `account`, the first one when nothing says it (an agent of
