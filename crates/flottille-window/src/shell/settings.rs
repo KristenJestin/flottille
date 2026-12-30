@@ -538,6 +538,24 @@ impl Shell {
         self.settings.update(cx, |page, cx| page.reveal(at, cx));
     }
 
+    /// Opens the providers in the Settings of `machine` (`None`: this one), in front or not.
+    pub(crate) fn open_providers(
+        &mut self,
+        machine: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = crate::settings::Reveal::Providers;
+        if machine == self.machine_shown() {
+            return self.open_settings_at(at, window, cx);
+        }
+        self.open(Selection::Settings, window, cx);
+        self.choose_machine(machine.clone(), window, cx);
+        if let Some(page) = self.settings_on(&machine) {
+            page.update(cx, |page, cx| page.reveal(at, cx));
+        }
+    }
+
     /// The tab of the open project's page was chosen by the user: Progress and Routines are
     /// places of the history, and the Progress page gets the sessions and workspaces of its
     /// project.

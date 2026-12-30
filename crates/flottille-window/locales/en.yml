@@ -24,6 +24,11 @@ mode:
   auto: "Auto"
   full: "Full"
 
+models:
+  not_ready: "%{title} · not ready: %{why}"
+  checking: "%{title} · being checked before it starts"
+  open_settings: "Open Settings"
+
 settings:
   judge:
     none: "No judge"
