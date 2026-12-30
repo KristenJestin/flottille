@@ -2305,6 +2305,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bots ADD COLUMN pieces TEXT;
 "#,
     ),
+    (
+        "task_watch_waits",
+        r#"
+    -- What a watch another machine holds for a bot's task waits for (#2678, `docs/bots.md`, "What it
+    -- is doing"), as that machine last said it: JSON. NULL from a machine or a build of before.
+    ALTER TABLE task_watches ADD COLUMN waits TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

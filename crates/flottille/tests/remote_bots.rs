@@ -1304,3 +1304,38 @@ fn a_bots_new_pieces_reach_another_machine_and_its_list_stays_one_of_before_read
         eventually("the pc lists the next one", || listed(&pc, &bea).is_some());
     }
 }
+
+#[test]
+fn another_machine_s_tasks_say_what_they_are_doing() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&server.user, opened);
+    let added = Mcp::initialize(&url, &authorization).call(
+        "bot_task",
+        json!({"action": "add", "title": "Pick the colours", "state": "waiting_for_you"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+
+    let read = json_of(pc.on("server", &["bot", "tasks", "Ada", "--json"]));
+
+    assert_eq!(
+        read["open"][0]["doing"],
+        json!({"code": "you", "says": "Waits for you"}),
+        "{read}"
+    );
+}

@@ -1782,6 +1782,7 @@ mod tests {
                 task: id,
                 source: "forge".into(),
                 named: "pull request #12 of app".into(),
+                waits: serde_json::Value::Null,
             })?;
             store.ask(&approval::Request {
                 number: 0,

@@ -693,8 +693,8 @@ face do not change. `tidying` of `agent.tree` says the same.
 ### `bot_task.changed`
 
 `{"bot", "agent", "task"}` (`agent` the bot's id, `task` as `bot.tasks` gives it): the bot added,
-moved, attached sessions to, detached sessions from or reopened one of its tasks, or a watch of it
-was opened or ended (`docs/bots.md`, "Its tasks").
+moved, attached sessions to, detached sessions from or reopened one of its tasks, a watch of it
+was opened or ended (`docs/bots.md`, "Its tasks"), or what it is doing (`doing`) changed.
 
 ### `bot_listen.changed`
 
@@ -1811,12 +1811,14 @@ notifications follow it.
 
 Whether the session is blocked by someone else changed (`docs/design.md` §10, "Blocked by
 others"): it came to rest with a subscription that waits on a person, or what it waited for came,
-or it took a turn. Derived from the items the daemon keeps, never asked of the forge.
+or it took a turn; or the checks it waits for at rest changed, one more ended. Derived from the
+items the daemon keeps, never asked of the forge.
 
 | Field | |
 |---|---|
 | `agent` | |
 | `blocked` | What its line of the tree says now (`agent.tree`, `blocked`): `{"by", "why", "since"}`, or `null`. |
+| `checks` | The same of `checks`: `{"pull", "ended", "of"}`, or `null`. |
 
 #### `agent.updated`
 

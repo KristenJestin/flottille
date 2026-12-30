@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
 use crate::mcp::{Grant, Outcome};
+use crate::task_doing::{Session, Told, Waits};
 
 /// The tool only a bot has; named apart from the project's `tasks`, which are commands to run.
 pub const TOOL: &str = "bot_task";
@@ -647,7 +648,7 @@ impl Reader {
         let sessions = task
             .sessions
             .iter()
-            .map(|id| session_of(daemon, id, drawn))
+            .map(|id| session_of(daemon, id, drawn).0)
             .collect();
         Reader::with(daemon, task, sessions, drawn)
     }
@@ -1054,6 +1055,7 @@ pub fn watch_told(daemon: &Daemon, bot: &str, machine: &str, body: &str) {
             task,
             source: text("source").unwrap_or_default(),
             named: text("named").unwrap_or_default(),
+            waits: Value::Null,
         };
         let _ = daemon.write(|store| Ok((store.keep_task_watch(&watch)?, None)));
         return;
@@ -1077,11 +1079,20 @@ pub fn watch_told(daemon: &Daemon, bot: &str, machine: &str, body: &str) {
             task: task.id,
             source: text("source").unwrap_or_default(),
             named: text("named").unwrap_or_default(),
+            waits: told["waits"].clone(),
         };
+        let known = elsewhere(daemon, &task)
+            .iter()
+            .any(|kept| kept.machine == watch.machine && kept.id == watch.id);
         let _ = daemon.write(|store| {
             store.keep_task_watch(&watch)?;
             Ok(((), None::<flottille_core::protocol::Event>))
         });
+        // Listed already: what it waits for alone may change what the task is doing.
+        if known {
+            crate::task_doing::settle(daemon);
+            return;
+        }
     }
     changed(daemon, &task);
 }
@@ -1094,7 +1105,7 @@ pub fn watch_changed(daemon: &Daemon, subscription: &flottille_core::subscriptio
     };
     // A bot of another machine keeps its tasks there.
     if crate::across::is_stand_in(&subscription.agent) {
-        crate::across::tell_watch(daemon, subscription, id);
+        crate::task_doing::tell_there(daemon, subscription, id);
         return;
     }
     if let Ok(Some(task)) = daemon.read(|store| store.bot_task(id))
@@ -1122,7 +1133,7 @@ fn tell_session_watch(daemon: &Daemon, subscription: &flottille_core::subscripti
     if !crate::across::takes_session_watches(daemon, machine, session) {
         return;
     }
-    crate::across::tell_watch(daemon, subscription, OF_A_SESSION);
+    crate::across::tell_watch(daemon, subscription, OF_A_SESSION, &Waits::default());
     let mut seen = subscription.seen.clone();
     if !seen.is_object() {
         seen = json!({});
@@ -1147,7 +1158,14 @@ pub fn session_seen(daemon: &Daemon, machine: &str, session: &str) {
 
 /// Tells the window a task changed: the task as `bot.tasks` gives it.
 pub fn changed(daemon: &Daemon, task: &BotTask) {
-    let shown = shown(daemon, task, &mut Drawn::default());
+    let mut told = daemon.doing.lock().unwrap();
+    tell(daemon, task, &mut Drawn::default(), &mut told);
+}
+
+/// [`changed`], what the task is doing kept in `told` as said.
+pub fn tell(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn, told: &mut Told) {
+    let shown = shown(daemon, task, drawn);
+    told.tasks.insert(task.id, shown["doing"].clone());
     // `agent` is the bot's, so that its page's link hears it among its conversation's events.
     let _ = daemon.emit(
         "bot_task.changed",
@@ -1207,7 +1225,7 @@ pub fn launched(
 
 /// What is known of the sessions read once for a list of tasks.
 #[derive(Default)]
-struct Drawn {
+pub struct Drawn {
     elsewhere: Option<Vec<crate::across::Away>>,
     /// The roots of the trees a request held for the user waits in.
     held: Option<std::collections::HashSet<String>>,
@@ -1251,8 +1269,8 @@ fn line_facts(line: &Value) -> (Value, Value, Value) {
 
 /// An attached session as the task shows it: its title, its state, its project and model, whether
 /// it waits for the user, its pull request and its ticket, drawn from what Flottille knows of it
-/// now, on this machine or another (its ghost there).
-fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Value {
+/// now, on this machine or another (its ghost there); and what it does for the task.
+fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> (Value, Session) {
     if let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) {
         let line = crate::tree::Known::of_summaries(daemon, std::slice::from_ref(&agent))
             .ok()
@@ -1262,7 +1280,17 @@ fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Value {
         // As its own window and its machine's list say it: a question or a request for the user.
         let needs_you = !agent.state.is_final()
             && (crate::tree::asks_the_user(daemon, &agent) || drawn.held(daemon).contains(id));
-        return json!({
+        let does = Session {
+            id: agent.id.clone(),
+            needs_you,
+            works: matches!(agent.state, AgentState::Starting | AgentState::Working),
+            // What an ended one was about is read no more.
+            waits: match agent.state {
+                AgentState::Idle => Waits::of_line(&line),
+                _ => Waits::default(),
+            },
+        };
+        let shown = json!({
             "id": agent.id,
             "title": agent.title.clone().unwrap_or_else(|| agent.id.clone()),
             "state": agent.state.as_str(),
@@ -1273,11 +1301,13 @@ fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Value {
             "pull_request": pull,
             "ticket": ticket,
         });
+        return (shown, does);
     }
     match drawn
         .elsewhere(daemon)
         .iter()
         .find(|away| away.session.id == id)
+        .cloned()
     {
         // Its line as the ghost this machine keeps of it says it: what that machine's own tree
         // says, as for a session of this one, in the same words.
@@ -1292,31 +1322,69 @@ fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Value {
                 "running" => "working",
                 _ => "idle",
             };
-            json!({
+            let needs_you = away.session.state == "needs you";
+            // What a machine that is off last said of its work and its waits may be over.
+            let linked = crate::across::unreachable(daemon, &away).is_none();
+            let does = Session {
+                id: id.to_owned(),
+                needs_you,
+                works: linked && state == "working",
+                waits: match linked && state == "idle" {
+                    true => Waits::of_line(&line),
+                    false => Waits::default(),
+                },
+            };
+            let shown = json!({
                 "id": id,
                 "title": away.session.title,
                 "state": state,
-                "needs_you": away.session.state == "needs you",
+                "needs_you": needs_you,
                 "machine": away.name,
                 "project": away.session.project,
                 "model": model,
                 "pull_request": pull,
                 "ticket": ticket,
-            })
+            });
+            (shown, does)
         }
         // Gone from every list: closed and forgotten, or its machine off.
-        None => json!({"id": id, "title": id, "state": "unknown", "needs_you": false,
-            "machine": null, "project": null, "model": null, "pull_request": null,
-            "ticket": null}),
+        None => {
+            let shown = json!({"id": id, "title": id, "state": "unknown", "needs_you": false,
+                "machine": null, "project": null, "model": null, "pull_request": null,
+                "ticket": null});
+            (shown, Session::default())
+        }
     }
 }
 
+/// What the task is doing (`task_doing::of`).
+pub fn doing(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
+    let sessions = task.sessions.iter();
+    let sessions: Vec<Session> = sessions.map(|id| session_of(daemon, id, drawn).1).collect();
+    doing_with(daemon, task, &sessions)
+}
+
+fn doing_with(daemon: &Daemon, task: &BotTask, sessions: &[Session]) -> Value {
+    let mut waits: Vec<Waits> = watches(daemon, &task.bot, task.id)
+        .iter()
+        .map(|watch| Waits::of_watch(daemon, watch))
+        .collect();
+    // As the machine that holds each last said it, while it is linked.
+    waits.extend(
+        elsewhere(daemon, task)
+            .into_iter()
+            .filter(|watch| crate::across::linked(daemon, &watch.machine))
+            .filter_map(|watch| serde_json::from_value(watch.waits).ok()),
+    );
+    crate::task_doing::of(task, sessions, &waits)
+}
+
 fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
-    let sessions: Vec<Value> = task
+    let (sessions, does): (Vec<Value>, Vec<Session>) = task
         .sessions
         .iter()
         .map(|id| session_of(daemon, id, drawn))
-        .collect();
+        .unzip();
     let refs: Vec<Value> = match task.tickets.is_empty() && task.pulls.is_empty() {
         true => Vec::new(),
         false => {
@@ -1366,6 +1434,7 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         "waits_for": task.waits_for.as_ref().map(|wait| {
             json!({"by": wait.by, "why": wait.why, "since": wait.since})
         }),
+        "doing": doing_with(daemon, task, &does),
         "stuck_days": stuck_days(daemon, task, drawn),
         "created_at": task.created_at,
         "updated_at": task.updated_at,
