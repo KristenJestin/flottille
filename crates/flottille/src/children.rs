@@ -684,53 +684,126 @@ mod tests {
         assert!(descends_from(0, own));
     }
 
-    fn gone(pid: u32) -> bool {
-        for _ in 0..100 {
+    /// How long a look at a process that must end keeps looking: its end is quick, the time is for
+    /// a system whose pauses last ten times what they are asked.
+    const ENDS_WITHIN: Duration = Duration::from_secs(10);
+    /// How long a look at a process that must stay keeps looking: the kill it must not see is sent
+    /// by the call just before, so a moment is enough, and it is the same on each system.
+    const STAYS_FOR: Duration = Duration::from_secs(1);
+
+    /// Whether the process `pid` ends (or is gone) before `wait` has passed. The look ends at its
+    /// deadline, not after a number of pauses: a pause is as long as the system makes it.
+    fn ends_within(pid: u32, wait: Duration) -> bool {
+        let deadline = std::time::Instant::now() + wait;
+        loop {
             if stat(pid).is_none_or(|stat| stat.ended) {
                 return true;
             }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        false
+    }
+
+    fn gone(pid: u32) -> bool {
+        ends_within(pid, ENDS_WITHIN)
+    }
+
+    fn still_there(pid: u32) -> bool {
+        !ends_within(pid, STAYS_FOR)
+    }
+
+    /// A witness process: killed when the guard is dropped, a failing assertion included.
+    struct Witness(std::process::Child);
+
+    impl Drop for Witness {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// A process that is not a child of the test, known by its start time so that a pid taken by
+    /// another process since is never signalled.
+    struct Bystander(u32, u64);
+
+    impl Drop for Bystander {
+        fn drop(&mut self) {
+            if start_time(self.0) == Some(self.1) {
+                // SAFETY: kill has no memory precondition; the process is the one started at `1`.
+                unsafe { libc::kill(self.0 as libc::pid_t, libc::SIGKILL) };
+            }
+        }
+    }
+
+    #[test]
+    fn a_look_ends_at_its_deadline_whatever_the_pauses_and_a_process_that_ended_at_once() {
+        let witness = Witness(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .spawn()
+                .unwrap(),
+        );
+        let began = std::time::Instant::now();
+        assert!(!ends_within(witness.0.id(), Duration::from_millis(300)));
+        let looked = began.elapsed();
+        // The deadline, plus the pause that crosses it: never a number of pauses.
+        assert!(
+            looked >= Duration::from_millis(300) && looked < Duration::from_secs(3),
+            "{looked:?}"
+        );
+        assert!(still_there(witness.0.id()));
+
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        let _ = ended.wait();
+        let began = std::time::Instant::now();
+        assert!(gone(ended.id()));
+        assert!(began.elapsed() < Duration::from_secs(3));
     }
 
     #[test]
     fn a_group_led_is_ended_with_its_members_and_never_a_stranger() {
         use std::io::BufRead;
         use std::os::unix::process::CommandExt;
-        let mut leader = std::process::Command::new("sh")
-            .args(["-c", "sleep 30 & echo $!; wait"])
-            .process_group(0)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+        // Witnesses that outlive the test by far: the guards end them when it ends, however.
+        let mut leader = Witness(
+            std::process::Command::new("sh")
+                .args(["-c", "sleep 300 & echo $!; wait"])
+                .process_group(0)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
         let mut line = String::new();
-        std::io::BufReader::new(leader.stdout.take().unwrap())
+        std::io::BufReader::new(leader.0.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
         let member: u32 = line.trim().parse().unwrap();
-        let mut stranger = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let at = start_time(leader.id()).unwrap();
+        let _member = Bystander(member, start_time(member).unwrap());
+        let stranger = Witness(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        );
+        let leader_pid = leader.0.id();
+        let at = start_time(leader_pid).unwrap();
 
         // Not the process it was recorded as: nothing is signalled.
-        assert!(!end_group_led(leader.id(), at + 1));
-        assert!(!gone(leader.id()) && !gone(member));
+        assert!(!end_group_led(leader_pid, at + 1));
+        assert!(still_there(leader_pid) && still_there(member));
 
-        assert!(end_group_led(leader.id(), at));
-        let _ = leader.wait();
+        assert!(end_group_led(leader_pid, at));
+        let _ = leader.0.wait();
         assert!(gone(member), "a member of the group still runs");
         assert!(
-            !gone(stranger.id()),
+            still_there(stranger.0.id()),
             "a process of another group was killed"
         );
         // The group is empty now: its number is nobody's, and nothing answers to it.
-        assert!(!end_group_led(leader.id(), at));
-        let _ = stranger.kill();
-        let _ = stranger.wait();
+        assert!(!end_group_led(leader_pid, at));
     }
 
     /// The code of the daemon's, before its tests: what the daemon runs.
