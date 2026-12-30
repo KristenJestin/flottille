@@ -5141,6 +5141,7 @@ impl Pulls {
             .collect();
         Ok(crate::items::Listing {
             items,
+            cut: note.is_some(),
             note,
             details: true,
             log: Vec::new(),

@@ -4626,6 +4626,7 @@ pub(crate) mod tests {
             commands: vec!["look".into()],
             quotes: Vec::new(),
             seen: Default::default(),
+            came: Vec::new(),
         }
     }
 

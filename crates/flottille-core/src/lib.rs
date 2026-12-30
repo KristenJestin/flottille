@@ -2,7 +2,7 @@
 
 // Moved to the protocol crate, which the phone's core reads too and which holds no store: the
 // path stays for the daemon and the window.
-pub use flottille_protocol::{address, quote};
+pub use flottille_protocol::{address, came, quote};
 pub mod agent;
 pub mod all_machines;
 pub mod ansi;

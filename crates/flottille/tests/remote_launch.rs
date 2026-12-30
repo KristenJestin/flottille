@@ -2880,6 +2880,7 @@ fn a_second_answer_after_a_refusal_is_taken_only_as_the_one_stored() {
             body: body.into(),
             urgency: "urgent".into(),
             ended,
+            came: Vec::new(),
         }))
     };
 
@@ -2953,6 +2954,7 @@ fn a_new_refusal_after_the_launch_was_approved_is_refused_as_answered_already() 
             ),
             urgency: "urgent".into(),
             ended: true,
+            came: Vec::new(),
         }))],
     );
 

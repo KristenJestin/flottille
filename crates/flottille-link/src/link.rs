@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use flottille_protocol::came::Came;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -255,6 +256,10 @@ pub struct Deliver {
     /// Whether the session it is of has ended with it: the launch counts no more.
     #[serde(default)]
     pub ended: bool,
+    /// The things it tells, each with its source (`docs/bots.md`, "What came to it"). Left out when
+    /// there is none, and to a machine of before, which refuses it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub came: Vec<Came>,
 }
 
 /// A tool of the tree an agent of the sender called on a session it started on the receiver:

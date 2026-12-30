@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Request};
+use flottille_core::came::Came;
 use flottille_core::secrets::Secrets;
 use flottille_core::store::{AskedCall, Heard, Launch, LaunchFilter, Outgoing, now_ms};
 use flottille_link::{Call, Deliver, LinkError, MachineMessage, Message, PublicKey, Received};
@@ -954,6 +955,7 @@ fn to_stand_ins(daemon: &Arc<Daemon>, agent: &str) {
             body: body.clone(),
             urgency: approval::BETWEEN_TURNS.to_owned(),
             ended: false,
+            came: Vec::new(),
         }));
         let latest = |_: Vec<String>| body.clone();
         let _ = keep_replacing(
@@ -1098,6 +1100,7 @@ fn kept_replacing(
         body,
         urgency: urgency.to_owned(),
         ended,
+        came: Vec::new(),
     }));
     let name = launch.asked["from"]
         .as_str()
@@ -1624,6 +1627,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                 }
             };
             let plain = without_answers(&message);
+            let sourceless = without_came(&message);
             let mut sent = link.send(&Message::Machine(message)).await;
             // A machine of before #2219 knows no `answers`: the words go without it, once, under an
             // id of their own, and the bot is told what it does not close.
@@ -1643,6 +1647,13 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     }
                     answer
                 });
+            }
+            // One of before #2762 knows no `came`: the words go without it.
+            if let Err(LinkError::Declined { reason, .. }) = &sent
+                && reason == flottille_link::UNKNOWN_MESSAGE
+                && let Some(plain) = sourceless
+            {
+                sent = link.send(&Message::Machine(plain)).await;
             }
             match sent {
                 // Not taken now (that machine is stopping, or cannot store it): kept, in order.
@@ -1775,6 +1786,7 @@ async fn tell_answer(
         urgency: approval::URGENT.to_owned(),
         pictures: Vec::new(),
         source: format!("read the one you wrote to on {name} before you write to it again"),
+        came: Vec::new(),
     };
     giving(daemon, &caller.id, || give(daemon, &caller, words)).await;
 }
@@ -1844,6 +1856,7 @@ async fn tell_unsent(daemon: &Arc<Daemon>, name: &str, outgoing: &Outgoing, reas
         urgency: approval::URGENT.to_owned(),
         pictures: Vec::new(),
         source: format!("read the one you wrote to on {name} before you write to it again"),
+        came: Vec::new(),
     };
     giving(daemon, &caller.id, || give(daemon, &caller, words)).await;
 }
@@ -5359,6 +5372,7 @@ fn tell_ended(daemon: &Arc<Daemon>, machine: &str, agent: &str, id: &str) {
         body: String::new(),
         urgency: approval::BETWEEN_TURNS.to_owned(),
         ended: false,
+        came: Vec::new(),
     }));
     if let Err(why) = keep(
         daemon,
@@ -7863,9 +7877,21 @@ struct Words {
     pictures: Vec<String>,
     /// Where they are to be read once this daemon no longer holds them.
     source: String,
+    /// The things they tell.
+    came: Vec<Came>,
 }
 
 impl Words {
+    /// The things they tell, masked as the words are: a line cut there may end in the half of a
+    /// secret.
+    fn came_masked(&self, known: &Secrets) -> Vec<Came> {
+        let mask = |text: &str| match text.strip_suffix('…') {
+            Some(cut) => format!("{}…", cuts_masked(cut, known, true)),
+            None => known.mask(text),
+        };
+        self.came.iter().map(|came| came.kept(mask)).collect()
+    }
+
     /// Stored under `id` for `agent` as `body`, with `pictures`, and rung as a delivery made here
     /// would be.
     fn put(
@@ -7874,6 +7900,7 @@ impl Words {
         agent: &str,
         id: String,
         body: &str,
+        came: Vec<Came>,
         pictures: &[String],
     ) -> Option<String> {
         // The user's answer there rings no one, as here: it is read with what wakes the lead next.
@@ -7884,7 +7911,7 @@ impl Words {
                 agent,
                 &self.kind,
                 Some(id),
-                &crate::commands::Message::plain(body),
+                &crate::commands::Message::telling(body, came),
                 &self.urgency,
                 pictures.to_vec(),
             ),
@@ -7901,7 +7928,9 @@ fn give(daemon: &Arc<Daemon>, agent: &Agent, words: Words) -> Option<String> {
     let why = match known_for(daemon, agent) {
         Ok(known) => {
             let body = cuts_masked(&words.body, &known, words.cut_end);
-            return words.put(daemon, &agent.id, words.id.clone(), &body, &words.pictures);
+            let came = words.came_masked(&known);
+            let id = words.id.clone();
+            return words.put(daemon, &agent.id, id, &body, came, &words.pictures);
         }
         Err(why) => why,
     };
@@ -7914,6 +7943,7 @@ fn give(daemon: &Arc<Daemon>, agent: &Agent, words: Words) -> Option<String> {
              themselves once it answers. Should Flottille stop before, {}.",
             words.source
         ),
+        Vec::new(),
         &[],
     )?;
     let (daemon, id) = (daemon.clone(), agent.id.clone());
@@ -7926,7 +7956,8 @@ fn give(daemon: &Arc<Daemon>, agent: &Agent, words: Words) -> Option<String> {
             cuts_masked(&words.body, &known, words.cut_end)
         );
         let its = format!("{}-words", words.id);
-        words.put(&daemon, &id, its, &body, &words.pictures);
+        let came = words.came_masked(&known);
+        words.put(&daemon, &id, its, &body, came, &words.pictures);
     });
     Some(told)
 }
@@ -7973,6 +8004,21 @@ fn agent_here(daemon: &Daemon, id: &str) -> Result<Option<Agent>, Refused> {
         .map_err(|error| Refused::Now(error.to_string()))
 }
 
+/// The delivery `message` without what it says it tells; `None` for any message that says none.
+fn without_came(message: &MachineMessage) -> Option<MachineMessage> {
+    match message {
+        MachineMessage::Deliver(deliver) if !deliver.came.is_empty() => {
+            let came = Vec::new();
+            let plain = Deliver {
+                came,
+                ..(**deliver).clone()
+            };
+            Some(MachineMessage::Deliver(Box::new(plain)))
+        }
+        _ => None,
+    }
+}
+
 /// The words of `deliver`, stored under `id`: masked as an answer of that machine is (`here`), of the
 /// secrets of the agent's place too, before anything stores or shows them. A body of `LONGEST`
 /// characters may end where that machine cut it without saying (`answer_back`): its end is taken for
@@ -7986,6 +8032,7 @@ fn words_of(deliver: &Deliver, id: String, source: String) -> Words {
         urgency: deliver.urgency.clone(),
         pictures: Vec::new(),
         source,
+        came: deliver.came.clone(),
     }
 }
 
@@ -8171,6 +8218,7 @@ pub(crate) fn to_caller(daemon: &Arc<Daemon>, stand_in: &str) {
             body: crate::mcp::cut(&delivery.body, LONGEST),
             urgency: delivery.urgency.clone(),
             ended: false,
+            came: delivery.came.clone(),
         }));
         if let Err(why) = keep(daemon, machine, STOOD_IN, &name, id, &message, false, false) {
             eprintln!(
@@ -8209,6 +8257,7 @@ pub(crate) fn answer_back(daemon: &Arc<Daemon>, request: &Request, body: &str) -
         body: body.chars().take(LONGEST).collect(),
         urgency: approval::URGENT.to_owned(),
         ended: false,
+        came: Vec::new(),
     }));
     // Sent by its own route: never again with what is queued for the stand-in (`to_caller`).
     let _ = daemon.write(|store| {

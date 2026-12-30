@@ -21,6 +21,7 @@ use std::sync::atomic::Ordering;
 use flottille_core::address;
 use flottille_core::agent::{Agent, AgentState, GateMode, new_id};
 use flottille_core::approval;
+use flottille_core::came::{Came, Source};
 use flottille_core::routine::{self, Left, ResultItem, Routine, Run, Schedule};
 use flottille_core::secrets;
 use flottille_core::store::{Listed, NewRun, Store, now_ms};
@@ -28,6 +29,7 @@ use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::commands::Message;
 use crate::daemon::Daemon;
 use crate::deliveries;
 use crate::mcp::{Grant, Outcome, arguments};
@@ -562,13 +564,25 @@ fn wake_bot(daemon: &Arc<Daemon>, routine: &Routine, run: &Run) {
     {
         return;
     }
-    deliveries::deliver(
+    let news = run.summary.as_ref().or(run.why.as_ref());
+    let came = Came {
+        source: Source {
+            kind: "routine".into(),
+            project: routine.project.clone(),
+            name: routine.name.clone(),
+            what: routine.id.clone(),
+        },
+        line: news.unwrap_or(&run.outcome).clone(),
+        at: run.ended_at.unwrap_or_default(),
+    };
+    deliveries::deliver_message(
         daemon,
         bot,
         RAN,
         Some(format!("{RAN}-{}", run.id)),
-        &woken_with(routine, run),
+        &Message::telling(&woken_with(routine, run), vec![came]),
         approval::BETWEEN_TURNS,
+        Vec::new(),
     );
 }
 

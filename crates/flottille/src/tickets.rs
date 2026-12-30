@@ -4458,6 +4458,7 @@ impl Tickets {
                 }
                 return Ok(crate::items::Listing {
                     items,
+                    cut: !notes.is_empty(),
                     note: (!notes.is_empty()).then(|| notes.join("; ")),
                     details: true,
                     log,
@@ -4502,6 +4503,7 @@ impl Tickets {
         }
         Ok(crate::items::Listing {
             items,
+            cut: issues.len() >= ALL_COUNT,
             note: (issues.len() >= ALL_COUNT).then(|| {
                 format!(
                     "only the newest {ALL_COUNT} issues are listed; older ones, if any, are not"

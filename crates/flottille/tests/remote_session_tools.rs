@@ -1190,6 +1190,7 @@ fn answer_of(id: &str, number: u64, agent: &str, body: &str) -> MachineMessage {
         body: body.into(),
         urgency: "urgent".into(),
         ended: false,
+        came: Vec::new(),
     }))
 }
 

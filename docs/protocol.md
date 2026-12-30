@@ -356,6 +356,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `workspace.remove` | drive |
 | `items.list` | read |
 | `items.show` | read |
+| `items.followed` | read |
 | `items.refresh` | drive |
 | `run.list` | read |
 | `run.output` | read |
@@ -411,6 +412,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.notebook` | read |
 | `bot.tasks` | read |
 | `bot.coming` | read |
+| `bot.past` | read |
 | `bot.listens` | read |
 | `bot.listen_pause` | drive |
 | `bot.listen_resume` | drive |
@@ -2334,6 +2336,26 @@ when it could.
 `{"project", "kind", "id", "repository"?}`: the stored item whose key is `id` (`12`, `#12`,
 `ABC-1`); `not-found` when none is stored, `refused` when several repositories have one and
 `repository` does not say which.
+
+#### `items.followed`
+
+`{"project"}`: what the bots follow of the project, among what is open there, from the store: nothing
+is read.
+
+```json
+{"project": "app",
+ "open": {"pull": {"count": 12, "at_least": false}, "ticket": {"count": 1000, "at_least": true}},
+ "followed": [{"kind": "ticket", "repository": "api", "key": "263", "title": "Export the week",
+   "state": "open", "url": "https://github.com/acme/api/issues/263",
+   "updated_at": "2026-11-01T04:23:00Z", "by": ["3f9a1c2b7d04"]}]}
+```
+
+- `count` is how many are open, drafts included; `at_least` when there may be more, as a list of a
+  source was cut at its cap once, or a source was not read whole yet (`docs/items.md`). `null` while no
+  source of that kind was.
+- `followed` is each pull request and ticket a bot subscribed to, once, the last that moved first; `by`
+  is the bots, by their ids (`<bot>@<machine>` for one of another machine). `title`, `state`, `url` and
+  `updated_at` are `null` for one no round read yet.
 
 #### `items.refresh`
 
@@ -4319,6 +4341,48 @@ parts, each the next one first (`docs/bots.md`, "What is coming").
 - `machine` is the name of the other machine the routine runs on, `null` for this one.
 - `zone` is whose clocks an hour given to `wake.add` is read on, the machine's: its name, `null` when it
   has none, and how far east of UTC it is now, in seconds.
+
+#### `bot.past`
+
+`{"bot"?, "source"?, "since"?, "until"?, "before"?, "limit"?}` → `{"past": [told…], "next"}`: what came
+to a bot of this machine by itself and what came of it (`docs/bots.md`, "What came to it"), the last
+first, for the last 30 days; every bot's when `bot` is left out. `source` is `{"kind", "project"?,
+"name"?, "what"?}`, as an answer gives one, less what is not asked; `since` and `until`, in milliseconds
+and `until` excluded, make a day of the client's own; `limit` is 50 at most, and when left out; `next`
+is the `before` of the next page, `null` at the last.
+
+```json
+{"past": [{"id": "subscription-sub-9e8d7c6b5a40-1f2e", "bot": "3f9a1c2b7d04", "kind": "subscription",
+  "at": 1799046000000, "read_at": 1799046002000,
+  "things": [{"source": {"kind": "pull", "project": "app", "name": "api", "what": "12"},
+    "line": "A comment by maya: Where are the headers?",
+    "told_to": [{"agent": "3f9a1c2b7d04", "name": "Ada"}]}],
+  "turn": {"id": 48211, "began_at": 1799046002000, "ended_at": 1799046031000,
+    "did": [{"code": "wrote", "says": "Wrote to you"},
+      {"code": "failed", "why": "limit", "message": "You've hit your weekly limit",
+       "says": "Not answered: its account was at its limit"}]}}],
+ "next": "1799046000000-4182"}
+```
+
+- One entry is one telling: `kind` is its delivery's (`subscription`, `announced`, `routine-ran`), `at`
+  when it came, `read_at` when the bot read it, `null` while it waits. It may tell several `things`.
+- A `source` is its `kind`, the `project` it is of, the `name` of what says it and `what` it is about
+  there, each left out when there is none: `pull`, `ticket` and `run` (the repository as the item has it,
+  none for Jira; the number or the key), `date` (`what` the wake's id), `program` (the program, its
+  event), `routine` (its name, its id). A client leaves aside a kind it does not know.
+- `line` is one line, 200 characters at most, masked. `told_to` is every agent of this machine told the
+  same thing, by its id and its name (a session's title, or `null`), the bot itself included: within the
+  hour before or after it.
+- `turn` is the turn it went into last, `null` before that; `id` is the `seq` of its `agent.prompted`.
+  Two entries of the same `id` went into the same turn. `ended_at` is `null` while it runs.
+- `did` is all that turn did, each as "What the daemon says in a sentence" has it, always in this
+  order: `wrote` (a `tell`, or a question to the user), `moved_date` (it set, moved or dropped a wake),
+  `started_session`, `nothing` (alone, once it ended well), `failed`. `failed` has `why`: `limit`,
+  `error` (its provider's, or its program's), `stopped` (Flottille or the machine stopped while it
+  ran), `died` (its program did), `cancelled`, or the `stop_reason` of its `agent.turn_ended`; and
+  `message`, the words of who failed it, `null` when there are none.
+- What came before this was kept has one thing, whose `source` and `told_to` are `null` and whose `line`
+  is the first line of the text the bot was given, and a `null` `turn`. No `source` asked finds it.
 
 #### `bot.listens`
 

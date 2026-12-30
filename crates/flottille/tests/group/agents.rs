@@ -55,6 +55,8 @@ mod bot_memory_cli;
 mod bot_no_home;
 #[path = "../bot_notebook.rs"]
 mod bot_notebook;
+#[path = "../bot_past.rs"]
+mod bot_past;
 #[path = "../bot_proofs.rs"]
 mod bot_proofs;
 #[path = "../bot_provider.rs"]

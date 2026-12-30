@@ -694,6 +694,30 @@ sees it.
   "What a machine may send"), kept while it is off; one whose time passed meanwhile is not said until it
   is back.
 
+## What came to it
+
+**What Flottille tells a bot by itself is kept with what came of it** (#2762): a pull request or a
+ticket it follows, a run it started, a date it set, a program it listens to, a routine of its. The user
+sees why the bot woke, and what it did then, even when it said nothing (`bot.past`).
+
+- **Kept with the delivery** (`deliveries`): `came`, each thing it tells with its source, a short line
+  and when its source said it, masked before it is kept; and `turn`, the number of the `agent.prompted`
+  of the turn it went into, a prompt's or, for a note, the one that ran. A delivery given back by a turn
+  that failed goes into the next one, and says that one from then on. Nothing else is kept: who else was
+  told is who was told the same thing, and how the turn ended is read from its events, each time.
+- **How it ended** is all it did, in one order: it wrote to the user, it moved a date of its own, it
+  started a session; it had nothing to say; it failed, and why. A turn cut is `failed` beside what it did
+  before. What it does in a later turn is not said of this one: a turn tried again after a limit, or
+  taken up after a restart, is a turn of its own.
+- **30 days are answered**, a page at a time, by bot, by source and between two hours. A page reads what
+  it shows: the index `deliveries_told` holds these deliveries alone, by date.
+- **True from the version that keeps it**: what came before says its kind and its first line, and
+  nothing of it is guessed.
+- **Machines are one**: a bot's past is on its machine, read from any other as its tasks are. What
+  another machine reads for it comes with its source (`deliver`'s `came`, `docs/remote.md`). Who else was
+  told is said of the agents of the bot's own machine.
+- **Beside what is open** in a project, `items.followed` says what the bots follow there.
+
 ## What it listens to
 
 Another program of the user's tells that something happened (a training session is over, a backup

@@ -335,12 +335,14 @@ pub(crate) fn offer(
         return false;
     }
     let named = target_named(target);
+    let at = item.map_or(0, |item| item.seen_at);
     let (jobs, more) = item.map(jobs_of).unwrap_or_default();
     let told_checks = subscription.events.iter().any(|e| e == "checks")
         && found.iter().any(|e| e.kind == "checks");
     let forge = forge_of(daemon, project, repository);
     let (Some(forge), true, false) = (forge, told_checks, jobs.is_empty()) else {
-        return subscriptions::offer(daemon, subscription, &named, &found, ends.as_ref(), false);
+        let named = (named.as_str(), at);
+        return subscriptions::offer(daemon, subscription, named, &found, ends.as_ref(), false);
     };
     let item = item.cloned();
     let (daemon, subscription) = (daemon.clone(), subscription.clone());
@@ -398,7 +400,8 @@ pub(crate) fn offer(
             found.extend(later);
             ends = ends.or(ended);
         }
-        subscriptions::offer(&daemon, &subscription, &named, &found, ends.as_ref(), true);
+        let named = (named.as_str(), at);
+        subscriptions::offer(&daemon, &subscription, named, &found, ends.as_ref(), true);
         drop(reading);
     });
     false

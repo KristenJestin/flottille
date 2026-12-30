@@ -217,6 +217,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("workspace.remove", Drive),
     ("items.list", Read),
     ("items.show", Read),
+    ("items.followed", Read),
     // It reads the forges and the tracker now and stores what changed.
     ("items.refresh", Drive),
     ("run.list", Read),
@@ -279,6 +280,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("bot.tasks", Read),
     // Its wakes and its routines' next runs.
     ("bot.coming", Read),
+    // What came to it, and what came of it.
+    ("bot.past", Read),
     // What it listens to is the bot's to make and change; the user pauses and removes it.
     ("bot.listens", Read),
     ("bot.listen_pause", Drive),

@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use flottille_core::agent::{Agent, new_id};
 use flottille_core::approval;
+use flottille_core::came::{Came, Source};
 use flottille_core::secrets;
 use flottille_core::store::{Store, now_ms};
 use flottille_core::subscription::Subscription;
@@ -26,6 +27,7 @@ use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::commands::Message;
 use crate::daemon::Daemon;
 use crate::deliveries;
 use crate::mcp::{Outcome, arguments};
@@ -132,6 +134,7 @@ pub fn source_read(
     why: Option<&str>,
     runs: bool,
 ) {
+    let at = now_ms();
     for subscription in all(daemon) {
         let target = &subscription.target;
         let of_source = match (kind, subscription.source.as_str()) {
@@ -181,16 +184,18 @@ pub fn source_read(
         };
         crate::bot_tasks::watch_changed(daemon, &subscription);
         if let Some(why) = why {
+            let why = secrets::mask(&why, &std::env::vars_os().collect());
+            let news = format!("It cannot be read now: {why}");
             tell(
                 daemon,
                 &subscription,
+                (&news, at),
                 &format!(
-                    "News of the {}. It cannot be read now: {}\nFlottille tries again at each \
+                    "News of the {}. {news}\nFlottille tries again at each \
                      round and says nothing more of it until it can. You stay subscribed, but do \
                      not count on being woken by it: if your work needs it, say so to the one you \
                      work for.",
-                    named(&subscription),
-                    secrets::mask(&why, &std::env::vars_os().collect())
+                    named(&subscription)
                 ),
             );
         }
@@ -1744,11 +1749,12 @@ pub fn wakes_until(subscription: &Subscription, minutes: Option<u64>) -> String 
 /// What a source found happened to the subscription's target. The events that match are queued as
 /// one delivery, the subscription going on; an end of the target (`ends`) ends it, said whether it
 /// was waited for or not. Otherwise nothing changes. Whether a delivery was queued: the caller
-/// rings the agent (`ring` rings it at once).
+/// rings the agent (`ring` rings it at once). `at`: when the source read them, the same for every
+/// subscription that read told.
 pub fn offer(
     daemon: &Arc<Daemon>,
     subscription: &Subscription,
-    named: &str,
+    (named, at): (&str, u64),
     events: &[Event],
     ends: Option<&Event>,
     ring: bool,
@@ -1768,6 +1774,13 @@ pub fn offer(
     for event in &matched {
         body.push_str(&format!("\n{}\n", event.text));
     }
+    let unasked = ends.filter(|over| !matched.contains(over));
+    let came: Vec<Came> = matched
+        .iter()
+        .copied()
+        .chain(unasked)
+        .map(|event| came(subscription, &event.text, at))
+        .collect();
     let events = subscription.events.join(", ");
     let queued = match ends {
         Some(over) => {
@@ -1779,7 +1792,7 @@ pub fn offer(
                 )),
             }
             // A subscription the user cancelled while the source was reading wakes nobody.
-            end(daemon, subscription, "delivered") && queue(daemon, subscription, &body)
+            end(daemon, subscription, "delivered") && queue(daemon, subscription, &body, came)
         }
         None => {
             body.push_str(&format!(
@@ -1796,7 +1809,7 @@ pub fn offer(
             daemon
                 .read(|store| store.set_seen(&subscription.id, &seen))
                 .unwrap_or(false)
-                && queue(daemon, subscription, &body)
+                && queue(daemon, subscription, &body, came)
         }
     };
     if queued && ring {
@@ -1805,10 +1818,34 @@ pub fn offer(
     queued
 }
 
-/// Stores `body` for the subscription's agent, between turns, under an id of its own: a
-/// subscription delivers again and again.
-fn queue(daemon: &Daemon, subscription: &Subscription, body: &str) -> bool {
-    deliveries::queue(
+/// What its source says of the subscription's target, `line`, at `at`, as a thing that came to its
+/// agent.
+fn came(subscription: &Subscription, line: &str, at: u64) -> Came {
+    let target = &subscription.target;
+    let text = |key: &str| target[key].as_str().unwrap_or_default().to_owned();
+    let (kind, name, what) = match subscription.source.as_str() {
+        "forge" => ("pull", text("repository"), target["number"].to_string()),
+        TICKETS => ("ticket", text("repository"), text("key")),
+        RUN => ("run", text("repository"), target["run"].to_string()),
+        TIMER => ("date", String::new(), subscription.id.clone()),
+        source => (source, String::new(), text(source)),
+    };
+    Came {
+        source: Source {
+            kind: kind.to_owned(),
+            project: text("project"),
+            name,
+            what,
+        },
+        line: line.to_owned(),
+        at,
+    }
+}
+
+/// Stores `body`, which tells `came`, for the subscription's agent, between turns, under an id of
+/// its own: a subscription delivers again and again.
+fn queue(daemon: &Daemon, subscription: &Subscription, body: &str, came: Vec<Came>) -> bool {
+    deliveries::queue_message(
         daemon,
         &subscription.agent,
         "subscription",
@@ -1817,22 +1854,32 @@ fn queue(daemon: &Daemon, subscription: &Subscription, body: &str) -> bool {
             subscription.id,
             new_subscription_id()
         )),
-        body,
+        &Message::telling(body, came),
     )
     .is_some()
 }
 
-/// Delivers `body` to the agent and ends the subscription; false when it had ended meanwhile,
-/// which wakes nobody.
-pub fn delivered(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str) -> bool {
-    deliver(daemon, subscription, body, "delivered")
+/// Delivers `body`, whose news is `news`, to the agent and ends the subscription; false when it had
+/// ended meanwhile, which wakes nobody.
+pub fn delivered(
+    daemon: &Arc<Daemon>,
+    subscription: &Subscription,
+    news: &str,
+    body: &str,
+) -> bool {
+    deliver(daemon, subscription, news, body, "delivered")
 }
 
-/// Delivers `body` to the agent, the subscription going on: a run that waits on a manual step,
-/// or cannot be read.
-pub fn tell(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str) {
+/// Delivers `body`, whose news is `news`, to the agent, the subscription going on: a run that waits
+/// on a manual step, or cannot be read. `at` is the same for all that are told it.
+pub fn tell(
+    daemon: &Arc<Daemon>,
+    subscription: &Subscription,
+    (news, at): (&str, u64),
+    body: &str,
+) {
     let body = format!("{}{body}", about(subscription));
-    deliveries::deliver(
+    deliveries::deliver_message(
         daemon,
         &subscription.agent,
         "subscription",
@@ -1841,23 +1888,34 @@ pub fn tell(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str) {
             subscription.id,
             new_subscription_id()
         )),
-        &body,
+        &Message::telling(&body, vec![came(subscription, news, at)]),
         approval::BETWEEN_TURNS,
+        Vec::new(),
     );
 }
 
-fn deliver(daemon: &Arc<Daemon>, subscription: &Subscription, body: &str, why: &str) -> bool {
+fn deliver(
+    daemon: &Arc<Daemon>,
+    subscription: &Subscription,
+    news: &str,
+    body: &str,
+    why: &str,
+) -> bool {
     // A subscription the user cancelled while the source was reading wakes nobody.
     if !end(daemon, subscription, why) {
         return false;
     }
-    deliveries::deliver(
+    deliveries::deliver_message(
         daemon,
         &subscription.agent,
         "subscription",
         Some(format!("subscription-{}", subscription.id)),
-        &format!("{}{body}", about(subscription)),
+        &Message::telling(
+            &format!("{}{body}", about(subscription)),
+            vec![came(subscription, news, now_ms())],
+        ),
         approval::BETWEEN_TURNS,
+        Vec::new(),
     );
     true
 }
@@ -1884,7 +1942,7 @@ fn due(daemon: &Arc<Daemon>, subscription: &Subscription) {
             named(subscription)
         ),
     };
-    deliver(daemon, subscription, &body, "expired");
+    deliver(daemon, subscription, &body, &body, "expired");
 }
 
 /// The agent's wakes, the next one first.
@@ -2315,11 +2373,14 @@ fn wake_the_due(daemon: &Arc<Daemon>) {
 /// Tells `agent` its `wakes`, which end with it. Whether it was told: an agent that failed is not,
 /// and its wakes stay due.
 fn tell_due(daemon: &Daemon, agent: &str, wakes: &[Subscription], now: u64) -> bool {
+    let came = wakes
+        .iter()
+        .map(|wake| came(wake, why_of(wake), wake.expires_at));
     let delivery = deliveries::delivery_of(
         agent,
         "subscription",
         Some(format!("{WAKES_TOLD}due-{}", wakes[0].id)),
-        &crate::commands::Message::plain(&woken_with(wakes, now)),
+        &Message::telling(&woken_with(wakes, now), came.collect()),
         approval::BETWEEN_TURNS,
         Vec::new(),
     );

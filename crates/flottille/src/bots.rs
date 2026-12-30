@@ -231,6 +231,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             let bot = find(daemon, &asked.bot)?;
             Ok(crate::coming::of(daemon, &bot.id))
         }
+        "bot.past" => crate::bot_past::answer(daemon, params),
         "bot.listens" | "bot.listen_pause" | "bot.listen_resume" | "bot.listen_remove" => {
             crate::listens::call(daemon, method, params)
         }

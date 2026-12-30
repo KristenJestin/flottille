@@ -360,13 +360,14 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
             // A following cancelled while it was read is not written back nor said.
             if long && !unread && keep(daemon, subscription, seen_now.clone()) {
                 changed(daemon, subscription, seen_now);
+                let news = format!("It cannot be read now: {}", super::masked(&why));
                 subscriptions::tell(
                     daemon,
                     subscription,
+                    (&news, now_ms()),
                     &format!(
-                        "{head}It cannot be read now: {}\nFlottille tries again at each round \
-                         and says nothing more of it until it can; you still follow it.",
-                        super::masked(&why)
+                        "{head}{news}\nFlottille tries again at each round \
+                         and says nothing more of it until it can; you still follow it."
                     ),
                 );
             }
@@ -383,11 +384,9 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
             seconds,
             failed,
         } => {
-            let body = format!(
-                "{head}{}\nYour following of it is over.",
-                ended(&result, seconds, &failed)
-            );
-            if subscriptions::delivered(daemon, subscription, &body) {
+            let news = ended(&result, seconds, &failed);
+            let body = format!("{head}{news}\nYour following of it is over.");
+            if subscriptions::delivered(daemon, subscription, &news, &body) {
                 kept_ended(daemon, &subscription.agent, &subscription.target, &result);
             }
         }
@@ -397,13 +396,14 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
                 if !keep(daemon, subscription, seen_now) {
                     return;
                 }
+                let news = format!("It waits {}.", super::masked(&why));
                 subscriptions::tell(
                     daemon,
                     subscription,
+                    (&news, now_ms()),
                     &format!(
-                        "{head}It waits {}.\nYou still follow it: it wakes you again when it \
-                         ends.",
-                        super::masked(&why)
+                        "{head}{news}\nYou still follow it: it wakes you again when it \
+                         ends."
                     ),
                 );
             } else if unread {
