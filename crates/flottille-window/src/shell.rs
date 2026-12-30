@@ -1,4 +1,4 @@
-//! The window's frame: the top bar (the mark, search, the settings), the left tree, and the main area
+//! The window's frame: the list at the left (under a top bar while it is a drawer) and the main area
 //! showing the open page. It follows the daemon through the [`link`](crate::link) and draws
 //! again only the parts a change touches.
 
@@ -24,6 +24,7 @@ mod top_bar;
 mod update;
 
 pub use top_bar::TopBar;
+pub(crate) use top_bar::places;
 
 use crate::state::Status;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -37,13 +38,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, Modifiers, MouseButton, NavigationDirection, ParentElement, Pixels, Render,
-    Styled, Subscription, Task, WeakEntity, Window, div, px,
+    Styled, Subscription, Task, WeakEntity, Window, div,
 };
 
 use crate::actions::{Actions, Command, Pick};
 use crate::add_project::AddProject;
 use crate::arrange::{Arrangement, Change};
 use crate::chosen::Chosen;
+use crate::design;
 use crate::extensions::Registry;
 use crate::extensions::connection_request::ConnectionRequest;
 use crate::extensions::connections::ConnectionsSection;
@@ -80,8 +82,6 @@ use switcher::Switcher;
 pub const WIDE: f32 = 1240.;
 /// Below this width the left tree becomes a drawer from the left.
 pub const NARROW: f32 = 860.;
-const SIDEBAR: f32 = 280.;
-const SIDEBAR_MEDIUM: f32 = 260.;
 /// How often the times ago are looked at; a row is drawn again only when its text changes.
 const CLOCK: Duration = Duration::from_secs(30);
 /// How often at most an input at the window is told to the daemon: well within the 2 minutes the
@@ -387,7 +387,7 @@ pub struct Shell {
     run_params: Entity<crate::run_params::RunParams>,
     /// The dialog that makes a group of projects.
     group_form: Entity<GroupName>,
-    /// The sidebar's Bots section, the dialog that makes a bot, a bot's settings and its notebook.
+    /// The bots of the list, the dialog that makes a bot, a bot's settings and its notebook.
     bots_section: Entity<crate::bots::BotsSection>,
     new_bot: Entity<crate::bots::NewBot>,
     bot_settings: Entity<crate::bots::BotSettings>,
@@ -401,6 +401,8 @@ pub struct Shell {
     /// it says: a new count builds it again.
     bot_menus: HashMap<String, ((usize, bool), Entity<gpui_design_system::Menu>)>,
     bot_row_menus: HashMap<String, ((usize, bool), Entity<gpui_design_system::Menu>)>,
+    /// The sessions each bot launched, as its page lists them.
+    bot_sessions: HashMap<String, Entity<crate::bots::BotSessions>>,
     /// The projects of each bot's routines, as its machine listed them: their count is its
     /// menus' (#2042).
     bot_routines: HashMap<String, Vec<String>>,
@@ -630,7 +632,7 @@ impl Shell {
             local.clone(),
             this.clone(),
         ));
-        let sidebar = cx.new(|_| Sidebar::new(this.clone()));
+        let sidebar = cx.new(|cx| Sidebar::new(this.clone(), cx));
         let modals = cx.new(|_| Modals::new());
         {
             let (this, host) = (this.clone(), modals.downgrade());
@@ -710,7 +712,14 @@ impl Shell {
             let (this, settings, services) = (this.clone(), settings.clone(), services.clone());
             cx.new(|cx| MainArea::new(this, settings, services, cx))
         };
-        let left = cx.new(|_| Drawer::new("tree-drawer", Side::Left, px(SIDEBAR), sidebar.clone()));
+        let left = cx.new(|_| {
+            Drawer::new(
+                "tree-drawer",
+                Side::Left,
+                design::list::WIDTH,
+                sidebar.clone(),
+            )
+        });
         let toasts = cx.new(ToastStack::new);
         let connection_request = cx.new(|_| ConnectionRequest::new(this.clone().into()));
         let run_params = cx.new(|_| crate::run_params::RunParams::new());
@@ -981,6 +990,7 @@ impl Shell {
             bot_pictures: HashMap::new(),
             bot_menus: HashMap::new(),
             bot_row_menus: HashMap::new(),
+            bot_sessions: HashMap::new(),
             bot_routines: HashMap::new(),
             bot_marks: HashMap::new(),
             bot_removals: HashMap::new(),
@@ -1215,8 +1225,11 @@ impl Shell {
         if layout != Layout::Narrow {
             self.left.update(cx, |drawer, cx| drawer.close(cx));
         }
-        self.top
-            .update(cx, |top, cx| top.set_menu(layout == Layout::Narrow, cx));
+        let drawer = layout == Layout::Narrow;
+        self.top.update(cx, |top, cx| top.set_menu(drawer, cx));
+        let head = (!drawer).then(|| self.top.clone());
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_head(head, cx));
         self.main.update(cx, |main, cx| main.set_layout(layout, cx));
         cx.notify();
     }
@@ -1275,6 +1288,8 @@ impl Shell {
         if snapshot != self.snapshot {
             self.show(snapshot, window, cx);
         }
+        // When each bot last spoke is said by its day once it is over.
+        self.bots_section.update(cx, |_, cx| cx.notify());
         // A bot that waits alone says it on its row, which no field of the snapshot holds.
         if self.snapshot.bots.iter().any(|bot| bot.quota.is_some()) {
             self.mark_bots(cx);
@@ -1304,8 +1319,8 @@ impl Render for Shell {
             (judge_notice.is_some(), compaction_notice.is_some());
         let p = palette(cx);
         let side = match self.layout {
-            Layout::Wide => Some(SIDEBAR),
-            Layout::Medium => Some(SIDEBAR_MEDIUM),
+            Layout::Wide => Some(design::list::WIDTH),
+            Layout::Medium => Some(design::list::WIDTH_MEDIUM),
             Layout::Narrow => None,
         };
         let body = div()
@@ -1318,7 +1333,7 @@ impl Render for Shell {
                 d.child(
                     div()
                         .flex_none()
-                        .w(px(width))
+                        .w(width)
                         .h_full()
                         .border_r_1()
                         .border_color(p.line)
@@ -1428,7 +1443,8 @@ impl Render for Shell {
                     }
                 }
             }))
-            .child(self.top.clone())
+            // While the list is a column, its head is this one's.
+            .when(side.is_none(), |d| d.child(self.top.clone()))
             .child(body)
             .when_some(notices[0].clone(), |d, text| {
                 d.child(self.notice_card(true, judge_notice, text, cx))

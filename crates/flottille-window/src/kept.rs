@@ -259,15 +259,19 @@ impl Keeping {
 /// node that is not in it keeps its default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Folds {
-    /// Each project, by name: whether its sessions are unfolded.
+    /// Each project, by name: whether its sessions are unfolded in a window of before 0.8, whose
+    /// projects held them. This one only keeps it.
     pub projects: HashMap<String, bool>,
+    /// The user's sessions and the projects, each under its heading: whether they are unfolded.
+    pub sessions_open: Option<bool>,
+    pub projects_open: Option<bool>,
     /// The "Ended" group: whether it is unfolded.
     pub ended: Option<bool>,
     /// The projects are shown by machine, one section each, instead of in one list.
     pub by_machine: bool,
     /// Each machine's section, by its name: whether it is unfolded.
     pub machines: HashMap<String, bool>,
-    /// Each project of a machine's section, by [`machine_key`]: whether it is unfolded.
+    /// Each project of a machine's section: whether it is unfolded, in a window of before 0.8.
     pub on_machines: HashMap<String, bool>,
     /// Each shared project, by name: the machine the user chose its sessions start on (#1266).
     pub starts: HashMap<String, String>,
@@ -333,11 +337,6 @@ pub fn ask_of(key: &str) -> Option<(&str, u64)> {
     Some((agent, ask.parse().ok()?)).filter(|(agent, _)| !agent.is_empty())
 }
 
-/// What the state keeps a project of a machine's section under.
-pub fn machine_key(machine: &str, project: &str) -> String {
-    format!("{machine}\u{1f}{project}")
-}
-
 impl Folds {
     /// The sidebar as the daemon keeps it (`window.get`'s `state`).
     pub fn of(state: &Value) -> Folds {
@@ -353,6 +352,8 @@ impl Folds {
         };
         Folds {
             projects: flags("projects"),
+            sessions_open: state["sidebar"]["sessions_open"].as_bool(),
+            projects_open: state["sidebar"]["projects_open"].as_bool(),
             ended: state["sidebar"]["ended"].as_bool(),
             by_machine: state["sidebar"]["by_machine"].as_bool().unwrap_or(false),
             machines: flags("machines"),
@@ -401,8 +402,14 @@ impl Folds {
 
     pub fn to_json(&self) -> Value {
         let mut json = json!({"projects": self.projects});
-        if let Some(ended) = self.ended {
-            json["ended"] = json!(ended);
+        for (key, open) in [
+            ("sessions_open", self.sessions_open),
+            ("projects_open", self.projects_open),
+            ("ended", self.ended),
+        ] {
+            if let Some(open) = open {
+                json[key] = json!(open);
+            }
         }
         if self.by_machine {
             json["by_machine"] = json!(true);

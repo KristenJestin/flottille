@@ -1,26 +1,28 @@
-//! The "Bots" section of the list at the left: its heading, a machine's heading, a row per bot.
+//! The bots, at the head of the list at the left: a line per bot, a machine's heading.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Menu, TreeRow, changing, fade, palette, presence, space,
+    Item, Listing, Menu, changing, fade, palette, presence, selectable, space, tipped_when_cut,
+    with_menu,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
+    WeakEntity, Window, div, px,
 };
 
 use super::avatar::{avatar, face, row_face_id, same_pictures, status_mark};
 use super::{
-    ALL_HIDDEN, NEW_BOT, NO_BOT_YET, ROW_AVATAR, all_hidden_id, bot_machine_mark_id,
-    bot_row_avatar_id, bot_row_id, bot_row_line_id, bots_heading_id, bots_machine_id, new_bot_id,
-    no_bot_id, section_id,
+    ALL_HIDDEN, NO_BOT_YET, all_hidden_id, bot_machine_mark_id, bot_row_avatar_id, bot_row_id,
+    bot_row_line_id, bot_row_when_id, bots_machine_id, no_bot_id, section_id,
 };
 use crate::a11y::Told as _;
-use crate::design::Scale as _;
+use crate::design::{self, Scale as _, radius};
 use crate::face::FaceSize;
 use crate::model::{Bot, BotLook, BotStatus, Launched};
 use crate::shell::Shell;
@@ -54,8 +56,8 @@ impl PartialEq for Shown {
     }
 }
 
-/// The Bots section, above the projects: its heading is the Projects heading, with a "+" for New
-/// bot; it does not fold.
+/// The bots, at the head of the list: a line each, under no heading and never folded; the "+" that
+/// makes one is beside the window's name.
 pub struct BotsSection {
     shell: WeakEntity<Shell>,
     bots: Vec<Bot>,
@@ -326,16 +328,22 @@ fn machine_mark(
         .into_any_element()
 }
 
-/// The heading of a machine's bots while they are grouped by machine: its mark and its name, as
-/// the heading of its projects' section, greyed while it is off. It does not fold: the Bots
-/// section does not.
-fn machine_heading(home: &crate::model::Home, window: &mut Window, cx: &mut App) -> AnyElement {
+/// The heading of a machine's bots, or of its sessions (`of`), while the list is grouped by machine:
+/// its mark and its name, as the heading of its projects' section, greyed while it is off. It does
+/// not fold: the section it is in does, or has nothing to fold.
+pub(crate) fn machine_heading(
+    row: ElementId,
+    of: &'static str,
+    home: &crate::model::Home,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let (id, mark) = (
-        ElementId::Name(format!("bots-machine-mark-{}", home.machine).into()),
+        ElementId::Name(format!("{of}-machine-mark-{}", home.machine).into()),
         home.clone(),
     );
     let row = crate::tree::TreeLevel::Project
-        .row(bots_machine_id(&home.machine), home.machine.clone())
+        .row(row, home.machine.clone())
         .foldable(false)
         .leading_with(move |fill| {
             crate::tree::machine_mark(
@@ -346,7 +354,7 @@ fn machine_heading(home: &crate::model::Home, window: &mut Window, cx: &mut App)
             )
         });
     let greyed = fade(
-        ElementId::Name(format!("bots-machine-greyed-{}", home.machine).into()),
+        ElementId::Name(format!("{of}-machine-greyed-{}", home.machine).into()),
         home.offline,
         PANEL,
         window,
@@ -356,6 +364,206 @@ fn machine_heading(home: &crate::model::Home, window: &mut Window, cx: &mut App)
         .opacity(1.0 - crate::tree::GREYED * greyed)
         .child(row)
         .into_any_element()
+}
+
+/// A bot's line of the list: its picture in its seat, its name and when it last spoke, then its last
+/// words and its mark.
+struct BotLine {
+    bot: Bot,
+    picture: Option<Arc<gpui_kit::Image>>,
+    waiting: usize,
+    shown: Option<Shown>,
+    chosen: bool,
+    /// The mark of its machine, when it is another's.
+    machine: AnyElement,
+    shell: WeakEntity<Shell>,
+}
+
+impl BotLine {
+    /// What its second line says: until when it waits at its usage limit, else the last thing it said
+    /// to the user, else how many sessions it launched are open.
+    fn says(&self) -> Option<SharedString> {
+        let shown = self.shown.as_ref();
+        shown
+            .and_then(|shown| shown.waits.clone())
+            .or_else(|| self.bot.last.as_ref().map(|last| last.text.clone()))
+            .or_else(|| shown.and_then(|shown| shown.launched.said()))
+            .map(SharedString::from)
+    }
+
+    fn drawn(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let p = palette(cx);
+        let said = self.says();
+        let Self {
+            bot,
+            picture,
+            waiting,
+            shown,
+            chosen,
+            machine,
+            shell,
+        } = self;
+        let id = bot_row_id(&bot.id);
+        let part = |part: &str| ElementId::Name(format!("bot-row-{}-{part}", bot.id).into());
+        let status = shown
+            .as_ref()
+            .map_or(BotStatus::Idle, |shown| shown.status.clone());
+        // Its dot says that something waits: the click brings that card in sight (#2217).
+        let waits = status == BotStatus::NeedsYou;
+        let is_unread = shown.as_ref().is_some_and(|shown| shown.unread);
+        let mark = status_mark(
+            &format!("bot-row-{}", bot.id),
+            &status,
+            matches!(bot.look, BotLook::Face { .. }),
+            is_unread,
+            shown.as_ref().map(|shown| shown.icon.clone()),
+            window,
+            cx,
+        );
+        // A face is larger than its seat: its moves go past it, and its line does not change.
+        let seated = face(
+            &bot,
+            row_face_id(&bot.id),
+            FaceSize::Medium,
+            design::list::FACE,
+            waiting > 0,
+            window,
+            cx,
+        )
+        .map(|face| {
+            let past = px((design::list::SEAT - design::list::FACE) / 2.);
+            div()
+                .absolute()
+                .top(past)
+                .left(past)
+                .child(face)
+                .into_any_element()
+        })
+        .unwrap_or_else(|| avatar(&bot, design::list::SEAT, picture, waiting > 0, window, cx));
+        let seat = div()
+            .id(bot_row_avatar_id(&bot.id))
+            .relative()
+            .flex_none()
+            .size(px(design::list::SEAT))
+            .child(seated)
+            .test_support();
+        let name = SharedString::from(bot.name.clone());
+        let renamed = gpui_design_system::changed(&part("title"), &name, window, cx);
+        let title = tipped_when_cut(
+            div()
+                .id(part("title"))
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_interface()
+                .font_weight(design::LABEL)
+                .text_color(p.text)
+                .opacity(renamed)
+                .child(name.clone()),
+            name.clone(),
+            window,
+            cx,
+        );
+        let now = crate::shell::now_ms();
+        let when = bot
+            .last
+            .as_ref()
+            .map(|last| SharedString::from(crate::message_times::brief(last.at, now)));
+        let when_id = bot_row_when_id(&bot.id);
+        let when = gpui_design_system::presence_of(part("when-block"), when, move |when| {
+            div()
+                .id(when_id)
+                .reads(when.clone())
+                .flex_none()
+                .text_small()
+                .font_weight(gpui_kit::FontWeight::NORMAL)
+                .text_color(p.faint)
+                .child(when)
+                .test_support()
+                .into_any_element()
+        });
+        // Something not seen yet: its words are in the text's ink until they are.
+        let lit = fade(part("lit"), is_unread, PANEL, window, cx);
+        let ink = mix(p.faint_over(if chosen { 1. } else { 0. }), p.text, lit);
+        let (line_id, changes) = (bot_row_line_id(&bot.id), part("line-words"));
+        let block = ElementId::Name(format!("bot-row-line-block-{}", bot.id).into());
+        let line = gpui_design_system::presence_of(block, said, move |said| {
+            changing(changes, said, move |said| {
+                div()
+                    .id(line_id)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_detail()
+                    .text_color(ink)
+                    .reads(said.clone())
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            })
+            .into_any_element()
+        });
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(title)
+                    .child(machine)
+                    .child(div().flex_1().min_w(space::SM))
+                    .child(when),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(div().flex_1().min_w_0().child(line))
+                    .child(mark),
+            );
+        let opened = bot.id.clone();
+        let row = div()
+            .id(id)
+            .w_full()
+            .h(design::list::BOT)
+            .pl(space::SM)
+            .pr(design::step::SNUG)
+            .rounded(radius::BOT)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(space::MD)
+            .aria_label(name)
+            .aria_level(1)
+            .aria_selected(chosen)
+            .presses(move |_, window, cx| {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.open_bot(&opened, window, cx);
+                        if waits {
+                            shell.seek_waiting(&opened, cx);
+                        }
+                    })
+                    .ok();
+            })
+            .role(Role::TreeItem)
+            .child(seat)
+            .child(words);
+        let (row, lit) = match &shown {
+            Some(shown) => with_menu(row, &shown.menu, window, cx),
+            None => (row, 0.),
+        };
+        selectable(row, chosen, move |row, hover, chosen| {
+            row.bg(mix(p.hover.opacity(hover.max(lit)), p.sel, chosen))
+        })
+        .into_any_element()
+    }
 }
 
 impl Render for BotsSection {
@@ -376,134 +584,49 @@ impl Render for BotsSection {
                         Item::new(
                             ElementId::Name(format!("bot-item-{}", row.key).into()),
                             row.placement,
-                            machine_heading(&home, window, cx),
+                            machine_heading(
+                                bots_machine_id(&home.machine),
+                                "bots",
+                                &home,
+                                window,
+                                cx,
+                            ),
                         )
+                        .gap(design::list::BETWEEN)
                         .into_any_element(),
                     );
                     continue;
                 }
             };
             let picture = self.pictures.get(&bot.id).cloned();
-            let opens = self.shell.clone();
-            let id = bot.id.clone();
             let waiting = self.questions.get(&bot.id).copied().unwrap_or(0);
             let shown = self.shown.get(&bot.id).cloned();
-            let status = shown
-                .as_ref()
-                .map_or(BotStatus::Idle, |shown| shown.status.clone());
-            // Its dot says that something waits: the click brings that card in sight (#2217).
-            let waits = status == BotStatus::NeedsYou;
-            let launched = shown
-                .as_ref()
-                .map(|shown| shown.launched)
-                .unwrap_or_default();
-            let is_face = matches!(bot.look, BotLook::Face { .. });
-            let mark = status_mark(
-                &format!("bot-row-{}", bot.id),
-                &status,
-                is_face,
-                shown.as_ref().is_some_and(|shown| shown.unread),
-                shown.as_ref().map(|shown| shown.icon.clone()),
-                window,
-                cx,
-            );
-            // A face is drawn at the row's size.
-            let leading = face(
-                &bot,
-                row_face_id(&bot.id),
-                FaceSize::Row,
-                waiting > 0,
-                window,
-                cx,
-            )
-            .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, waiting > 0, window, cx));
-            // As far from the left of the chosen fill as from its top and its bottom: what the
-            // row's height leaves around it, in place of the row's own inset.
-            let inset = px((gpui_design_system::rows::TWO_LINES - ROW_AVATAR) / 2.);
-            let leading = div()
-                .id(bot_row_avatar_id(&bot.id))
-                .flex_none()
-                .ml(inset - space::SM)
-                .size(px(ROW_AVATAR))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(leading)
-                .test_support();
-            // Until when it waits at its usage limit, else how many sessions it launched are open,
-            // its state being its mark's to say (#2112):
-            // the line unfolds with the first and folds away with the last, the count cross-fading.
-            let line_id = bot_row_line_id(&bot.id);
-            let changes = ElementId::Name(format!("bot-row-sessions-{}", bot.id).into());
-            let ink = p.faint;
-            let line = gpui_design_system::presence_of(
-                ElementId::Name(format!("bot-row-line-block-{}", bot.id).into()),
-                shown
-                    .as_ref()
-                    .and_then(|shown| shown.waits.clone())
-                    .or_else(|| launched.said())
-                    .map(SharedString::from),
-                move |said| {
-                    changing(changes, said.clone(), move |count| {
-                        div()
-                            .id(line_id)
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .mono_code()
-                            .text_color(ink)
-                            .reads(count.clone())
-                            .child(count)
-                            .test_support()
-                            .into_any_element()
-                    })
-                    .into_any_element()
-                },
-            );
-            // Its machine's mark after its state's, when it is another machine's: grouped by
-            // machine, its heading says it.
             let home = home_of(&self.homes, &bot);
-            let machine = machine_mark(&bot, home.as_ref(), !self.grouped, window, cx);
-            let trailing = div().flex().items_center().child(mark).child(machine);
-            let mut line_row =
-                TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
-                    .leading(leading)
-                    .second(line)
-                    .trailing(trailing)
-                    .selected(self.selected.as_deref() == Some(bot.id.as_str()))
-                    .on_click(move |_, window, cx| {
-                        opens
-                            .update(cx, |shell, cx| {
-                                shell.open_bot(&id, window, cx);
-                                if waits {
-                                    shell.seek_waiting(&id, cx);
-                                }
-                            })
-                            .ok();
-                    });
-            if let Some(shown) = shown {
-                line_row = line_row.menu(shown.menu);
-            }
+            let line = BotLine {
+                chosen: self.selected.as_deref() == Some(bot.id.as_str()),
+                machine: machine_mark(&bot, home.as_ref(), !self.grouped, window, cx),
+                shell: self.shell.clone(),
+                bot,
+                picture,
+                waiting,
+                shown,
+            };
+            let line_row = line.drawn(window, cx);
             rows.push(
                 Item::new(
                     ElementId::Name(format!("bot-item-{}", row.key).into()),
                     row.placement,
                     line_row,
                 )
+                .gap(design::list::BETWEEN)
                 .into_any_element(),
             );
         }
-        let makes = self.shell.clone();
-        let new_bot =
-            Button::icon(new_bot_id(), Icon::Plus, NEW_BOT).on_click(move |_, window, cx| {
-                makes.update(cx, |shell, cx| shell.new_bot(window, cx)).ok();
-            });
-        let heading = crate::tree::section_heading(bots_heading_id(), "Bots", new_bot, cx);
-        // While there is no bot, a quiet line under the heading; it folds away with the first.
+        // While there is no bot, a quiet line in their place; it folds away with the first.
         let none = div()
             .id(no_bot_id())
-            .px(space::XS)
-            .pb(space::XS)
+            .px(design::step::SNUG)
+            .py(space::XS)
             .text_detail()
             .text_color(p.faint)
             .reads(NO_BOT_YET)
@@ -516,8 +639,8 @@ impl Render for BotsSection {
             self.read && !self.bots.is_empty() && !self.bots.iter().any(|bot| self.shows(&bot.id));
         let hidden_line = div()
             .id(all_hidden_id())
-            .px(space::XS)
-            .pb(space::XS)
+            .px(design::step::SNUG)
+            .py(space::XS)
             .text_detail()
             .text_color(p.faint)
             .reads(ALL_HIDDEN)
@@ -527,11 +650,9 @@ impl Render for BotsSection {
             .id(section_id())
             .flex()
             .flex_col()
-            .pb(space::SM)
-            .child(heading)
             .child(presence("bots-none-block", empty, none))
             .child(presence("bots-all-hidden-block", all_hidden, hidden_line))
-            .children(rows)
+            .child(crate::tree::lines(rows))
             .test_support()
     }
 }

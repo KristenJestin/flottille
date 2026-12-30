@@ -23,7 +23,6 @@ use flottille_window::state::AgentState;
 use flottille_window::state::icon_id;
 use flottille_window::tree::{ended_id, project_id, session_end_id, session_id, session_resume_id};
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::toggle_id;
 use gpui_kit::base::input::Position;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
@@ -536,7 +535,7 @@ fn workspace(user: &User, project: &str, name: &str) {
 const TREE: f32 = 300.;
 
 /// The folds of the left tree: what lies in one that is shut is clipped away, though drawn.
-const FOLDS: [&str; 2] = ["fold-project-app", "fold-ended"];
+const FOLDS: [&str; 2] = ["sessions-rows", "fold-ended"];
 
 /// Whether the left tree shows what is drawn at `bounds`: left of the page, and in no fold that
 /// is shut.
@@ -597,7 +596,7 @@ fn tree_of<'a>(
 }
 
 #[gpui_kit::test]
-fn a_running_agent_shows_one_spinner_on_its_own_row_and_a_folded_parent_shows_one_for_what_runs_inside(
+fn a_running_agent_shows_one_spinner_on_its_own_row_and_none_on_its_project(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -611,26 +610,6 @@ fn a_running_agent_shows_one_spinner_on_its_own_row_and_a_folded_parent_shows_on
     settle(cx);
     let project = shell.read_with(cx, |s, _| s.project("app").unwrap().clone());
     assert_eq!(running_icons(cx), 1, "its row, and not its project");
-    assert_eq!(project.read_with(cx, |p, _| p.mark()), None);
-
-    // The project folded: it shows one for what runs inside, and the row is out of sight.
-    cx.update(|window, cx| window.click(toggle_id(project_id("app")), cx));
-    settle(cx);
-    assert_eq!(
-        project.read_with(cx, |p, _| p.mark()),
-        Some(AgentState::Running)
-    );
-    assert_eq!(running_icons(cx), 1, "the project alone");
-
-    // Unfolded again, the mark goes back to the row: it goes with a fade, not at once.
-    cx.update(|window, cx| window.click(toggle_id(project_id("app")), cx));
-    moving(cx);
-    assert!(
-        running_icons(cx) >= 1,
-        "the marks are still drawn while they fold away"
-    );
-    settle(cx);
-    assert_eq!(running_icons(cx), 1, "its row, again alone");
     assert_eq!(project.read_with(cx, |p, _| p.mark()), None);
 }
 
@@ -669,9 +648,7 @@ fn ended_group(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (Vec<String
 }
 
 #[gpui_kit::test]
-fn ended_is_one_folded_group_at_the_bottom_of_the_sidebar_below_every_project(
-    cx: &mut TestAppContext,
-) {
+fn ended_is_one_folded_group_at_the_foot_of_the_users_sessions(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
     project(&user, "notes");
@@ -701,9 +678,12 @@ fn ended_is_one_folded_group_at_the_bottom_of_the_sidebar_below_every_project(
         let y = |id| window.find(id).bounds().origin.y;
         assert!(
             y(ended_id()) > y(session_id(&live_notes)),
-            "below the last project's sessions, not under a project's"
+            "below the sessions of every project"
         );
-        assert!(y(ended_id()) > y(project_id("notes")));
+        assert!(
+            y(ended_id()) < y(project_id("app")),
+            "at the foot of the sessions, over the projects"
+        );
     });
     assert!(
         !in_tree(session_id(&old_app), cx),
@@ -822,16 +802,11 @@ fn listed_in_place(
     cx: &mut VisualTestContext,
 ) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project("app")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .filter(|row| row.read(cx).place().as_deref() == place)
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("app", cx)
+            .iter()
+            .filter(|row| row.read(cx).place().as_deref() == place)
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 
@@ -1078,15 +1053,10 @@ fn start_in(user: &User, project: &str, workspace: &str, message: &str) -> Strin
 /// The sessions `project` lists in the sidebar, in the order drawn.
 fn listed(shell: &Entity<Shell>, project: &str, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project(project)
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in(project, cx)
+            .iter()
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 
@@ -1110,7 +1080,7 @@ fn bounds_of(
 }
 
 #[gpui_kit::test]
-fn a_project_lists_its_sessions_flat_by_recent_activity(cx: &mut TestAppContext) {
+fn the_sessions_are_one_flat_list_by_recent_activity(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
     workspace(&user, "app", "login");
@@ -1133,7 +1103,7 @@ fn a_project_lists_its_sessions_flat_by_recent_activity(cx: &mut TestAppContext)
     let (first_x, second_x, third_x) = (x(&first, cx), x(&second, cx), x(&third, cx));
     assert_eq!(first_x, second_x, "one level");
     assert_eq!(second_x, third_x, "one level");
-    assert!(first_x > bounds_of(project_id("app"), cx).origin.x);
+    assert_eq!(first_x, bounds_of(project_id("app"), cx).origin.x, "flush");
     assert!(y(&third, cx) < y(&second, cx) && y(&second, cx) < y(&first, cx));
 
     // A session that moves goes to the top; the others keep their order.
@@ -1164,6 +1134,11 @@ fn a_session_row_names_its_workspace_on_its_second_line(cx: &mut TestAppContext)
         Some("Workspace")
     );
     assert!(row.size.height >= px(36.), "two lines: {row:?}");
+    assert_eq!(
+        label_of(named(&format!("session-project-{id}")), cx).as_deref(),
+        Some("app"),
+        "its project, which is no heading over it"
+    );
     assert!(
         place.origin.y > row.origin.y + px(14.) && place.bottom() <= row.bottom(),
         "under the title, inside the row: {place:?} in {row:?}"
@@ -1171,20 +1146,23 @@ fn a_session_row_names_its_workspace_on_its_second_line(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn a_session_in_the_project_folder_says_main(cx: &mut TestAppContext) {
+fn a_session_in_the_project_folder_is_its_title_alone_and_its_time_says_where(
+    cx: &mut TestAppContext,
+) {
     let user = user();
     project(&user, "app");
     let id = start(&user, "app", "hello");
     let (_shell, cx) = tree_of(&user, &[&id], cx);
 
-    assert_eq!(
-        label_of(named(&format!("session-place-{id}")), cx).as_deref(),
-        Some("main")
-    );
-    assert_eq!(
-        label_of(named(&format!("session-place-icon-{id}")), cx).as_deref(),
-        Some("Project folder")
-    );
+    assert!(!has_id(named(&format!("session-line-{id}")), cx));
+    assert_eq!(bounds_of(session_id(&id), cx).size.height, px(34.));
+    // Its project is no heading over it any more: the time says it, under the pointer.
+    let when = flottille_window::tree::session_when_id(&id);
+    cx.update(|window, cx| window.hover(when.clone(), cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    let tip = gpui_kit::ElementId::Name(format!("{when}-tooltip").into());
+    assert_eq!(label_of(tip, cx).as_deref(), Some("app · main"));
 }
 
 #[gpui_kit::test]

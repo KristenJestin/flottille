@@ -300,9 +300,11 @@ fn two_projects_with_their_sessions_in_one_list_each_appear_in_the_tree(cx: &mut
         for id in [project_id("atlas"), project_id("notes")] {
             assert!(window.try_find(id.clone()).is_some(), "{id:?} is not shown");
         }
-        // One level below the project, each session on the project's guide line.
+        // The sessions of every project are one list, over the projects.
         let x = |id| window.find(id).bounds().origin.x;
-        assert!(x(session_id(&in_main)) > x(project_id("atlas")));
+        let y = |id| window.find(id).bounds().origin.y;
+        assert_eq!(x(session_id(&in_main)), x(project_id("atlas")));
+        assert!(y(session_id(&in_notes)) < y(project_id("atlas")));
         assert_eq!(
             x(session_id(&in_main)),
             x(session_id(&in_workspace)),
@@ -312,10 +314,7 @@ fn two_projects_with_their_sessions_in_one_list_each_appear_in_the_tree(cx: &mut
     let sessions_of = |project: &str, cx: &mut VisualTestContext| {
         shell.read_with(cx, |shell, cx| {
             shell
-                .project(project)
-                .unwrap()
-                .read(cx)
-                .sessions(cx)
+                .sessions_in(project, cx)
                 .iter()
                 .map(|row| row.read(cx).title().to_owned())
                 .collect::<Vec<_>>()
@@ -342,10 +341,8 @@ fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_co
     });
     assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).waiting()), 0);
 
-    // Fold the project (its chevron: its name opens its page and folds nothing).
-    cx.update(|window, cx| window.click(gpui_design_system::toggle_id(project_id("atlas")), cx));
     let project = shell.read_with(cx, |shell, _| shell.project("atlas").unwrap().clone());
-    assert!(!project.read_with(cx, |p, _| p.is_open()));
+    assert_eq!(project.read_with(cx, |p, _| p.mark()), None);
 
     send(&user, &id, "read the env");
     until(&shell, cx, "the session waits for the user", |cx| {
@@ -354,7 +351,7 @@ fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_co
     assert_eq!(
         project.read_with(cx, |p, _| p.mark()),
         Some(AgentState::NeedsYou),
-        "folding never hides what waits"
+        "its project has a dot"
     );
     assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).waiting()), 1);
     cx.update(|window, cx| window.render_frame(cx));
@@ -7986,16 +7983,11 @@ fn lead_with_two_workers<'a>(
 /// The sessions a place of the left tree lists.
 fn listed_in(shell: &Entity<Shell>, place: Place, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project("app")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .filter(|row| row.read(cx).place() == &place)
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("app", cx)
+            .iter()
+            .filter(|row| row.read(cx).place() == &place)
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 

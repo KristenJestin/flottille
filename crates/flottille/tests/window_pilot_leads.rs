@@ -195,15 +195,10 @@ fn settle(cx: &mut VisualTestContext) {
 /// The ids of the rows of the project's level, in the order drawn.
 fn listed(shell: &Entity<Shell>, project: &str, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project(project)
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in(project, cx)
+            .iter()
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 
@@ -286,13 +281,9 @@ fn the_sidebar_highlights_the_launcher_of_an_open_launch(cx: &mut TestAppContext
     });
     let highlighted = |cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, cx| {
-            s.project("atlas")
-                .and_then(|node| {
-                    node.read(cx)
-                        .sessions(cx)
-                        .into_iter()
-                        .find(|row| row.read(cx).id() == lead)
-                })
+            s.sessions_in("atlas", cx)
+                .into_iter()
+                .find(|row| row.read(cx).id() == lead)
                 .map(|row| row.read(cx).is_selected())
         })
     };

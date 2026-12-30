@@ -17,10 +17,9 @@ use flottille_window::session::SessionPage;
 use flottille_window::session_link::SessionUpdate;
 use flottille_window::shell::Selection;
 use flottille_window::state::{AgentState, icon_id};
-use flottille_window::tree::{project_id, session_id};
+use flottille_window::tree::{PROJECTS_HEADING, heading_fold_id, project_id, session_id};
 use gpui_design_system::motion::{HOVER, PANEL};
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::toggle_id;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -251,7 +250,7 @@ fn a_hover_and_a_fold_keep_their_frames(cx: &mut TestAppContext) {
 
     cx.update(|window, cx| window.hover(project_id("app"), cx));
     let hover = frames_over(HOVER, &shell, cx);
-    cx.update(|window, cx| window.click(toggle_id(project_id("app")), cx));
+    cx.update(|window, cx| window.click(heading_fold_id(PROJECTS_HEADING), cx));
     let fold = frames_over(PANEL, &shell, cx);
 
     println!("a hover in {hover} frames, a fold in {fold}");

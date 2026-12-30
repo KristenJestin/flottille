@@ -1068,16 +1068,11 @@ fn a_session_an_agent_started_is_listed_in_its_project_and_says_its_workspace(
     settle(cx);
 
     let listed: Vec<String> = shell.read_with(cx, |s, cx| {
-        s.project("app")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .filter(|row| row.read(cx).place().as_deref() == Some("w"))
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("app", cx)
+            .iter()
+            .filter(|row| row.read(cx).place().as_deref() == Some("w"))
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     });
     assert!(
         listed.contains(&docs) && listed.contains(&lead),

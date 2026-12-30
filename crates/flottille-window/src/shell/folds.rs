@@ -6,8 +6,13 @@ use gpui_kit::Context;
 
 use super::Shell;
 use crate::actions::Command;
-use crate::kept::{Folds, Written, machine_key};
+use crate::kept::{Folds, Written};
 use crate::link::Update;
+
+/// What the daemon keeps of a section `open` or not: nothing while it is as it was at first.
+fn said_folded(open: bool, last: Option<bool>) -> Option<bool> {
+    (!open || last.is_some()).then_some(open)
+}
 
 impl Shell {
     /// The window is closing, or the program is ending: what its composers hold is written to the
@@ -50,32 +55,23 @@ impl Shell {
             };
         }
         let by_machine = self.is_by_machine();
-        let exists = |name: &str| self.snapshot.projects.iter().any(|p| p.name == name);
+        let (sessions_open, projects_open) = self.sidebar.read(cx).sections_open();
         Folds {
-            projects: match by_machine {
-                true => last
-                    .projects
-                    .iter()
-                    .filter(|(name, _)| exists(name))
-                    .map(|(name, open)| (name.clone(), *open))
-                    .collect(),
-                false => self
-                    .projects
-                    .iter()
-                    .map(|(name, node)| (name.clone(), node.read(cx).is_open()))
-                    .chain(
-                        self.gone
-                            .iter()
-                            .filter(|((_, machine), _)| machine.is_none())
-                            .map(|((name, _), node)| {
-                                (
-                                    format!("{}{name}", crate::tree::GONE),
-                                    node.read(cx).is_open(),
-                                )
-                            }),
-                    )
-                    .collect(),
-            },
+            // A project holds no session any more: these are the folds of a window of before,
+            // which are kept for it, but for those of a project that is no more.
+            projects: last
+                .projects
+                .iter()
+                .filter(|(name, _)| {
+                    let name = name.strip_prefix(crate::tree::GONE).unwrap_or(name);
+                    (self.snapshot.projects.iter().any(|p| p.name == name))
+                        || self.snapshot.unconfigured.iter().any(|p| p.name == name)
+                })
+                .map(|(name, open)| (name.clone(), *open))
+                .collect(),
+            on_machines: last.on_machines.clone(),
+            sessions_open: said_folded(sessions_open, last.sessions_open),
+            projects_open: said_folded(projects_open, last.projects_open),
             by_machine: self.by_machine,
             starts: self.starts.clone(),
             rails: last.rails.clone(),
@@ -89,22 +85,6 @@ impl Shell {
                     .map(|(name, node)| (name.clone(), node.read(cx).is_open()))
                     .collect(),
                 false => last.machines.clone(),
-            },
-            on_machines: match by_machine {
-                true => self
-                    .machine_projects
-                    .iter()
-                    .map(|((name, machine), node)| {
-                        (machine_key(machine, name), node.read(cx).is_open())
-                    })
-                    .chain(self.gone.iter().filter_map(|((name, machine), node)| {
-                        let kept = format!("{}{name}", crate::tree::GONE);
-                        machine
-                            .as_deref()
-                            .map(|machine| (machine_key(machine, &kept), node.read(cx).is_open()))
-                    }))
-                    .collect(),
-                false => last.on_machines.clone(),
             },
             ended: self
                 .ended

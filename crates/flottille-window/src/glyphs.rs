@@ -134,6 +134,9 @@ impl AssetSource for Assets {
         if path == LISTENS_PATH {
             return Ok(Some(Cow::Borrowed(LISTENS_SVG)));
         }
+        if let Some(picture) = crate::project_picture::asset(path) {
+            return Ok(Some(picture));
+        }
         match Lucide.load(path)? {
             Some(found) => Ok(Some(found)),
             None => Icons.load(path),
@@ -143,6 +146,11 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = Icons.list(path)?;
         paths.extend(Lucide.list(path)?);
+        paths.extend(
+            crate::project_picture::assets()
+                .filter(|own| own.starts_with(path))
+                .map(SharedString::from),
+        );
         for own in [STOP_PATH, BLANK_PATH, SPINNER, LISTENS_PATH] {
             if own.starts_with(path) {
                 paths.push(own.into());

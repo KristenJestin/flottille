@@ -187,7 +187,7 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
         let drawn = head_colour(face.clone()).expect("a head painted");
         assert!(near(drawn, teal), "{face:?} in teal: {drawn:?}");
     }
-    assert_eq!(side(cx, row_face_id(&id)), 36.0, "36 px in its row");
+    assert_eq!(side(cx, row_face_id(&id)), 50.0, "larger than its seat");
     assert_eq!(
         side(cx, page_face_id(&id)),
         40.0,
@@ -308,7 +308,7 @@ fn a_face_an_icon_and_a_picture_are_36_px_in_a_row_that_keeps_its_height(cx: &mu
         let row = place(cx, flottille_window::bots::bot_row_id(id));
         let avatar = place(cx, flottille_window::bots::bot_row_avatar_id(id));
         assert_eq!(row.3, 43., "the row keeps its height");
-        assert_eq!((avatar.2, avatar.3), (36., 36.));
+        assert_eq!((avatar.2, avatar.3), (42., 42.));
         let inset = [
             avatar.0 - row.0,
             avatar.1 - row.1,
@@ -339,7 +339,7 @@ fn a_narrow_sidebar_cuts_the_title_before_the_face(cx: &mut TestAppContext) {
     let row = place(cx, flottille_window::bots::bot_row_id(&id));
     let face = place(cx, row_face_id(&id));
     let title = place(cx, format!("bot-row-{id}-title"));
-    assert_eq!((face.2, face.3), (36., 36.), "the face is whole");
+    assert_eq!((face.2, face.3), (50., 50.), "the face is whole");
     assert!(
         title.0 + title.2 <= row.0 + row.2,
         "the title is cut within the row: {title:?} in {row:?}"

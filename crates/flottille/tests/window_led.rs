@@ -153,15 +153,10 @@ fn started_led(user: &User) -> (String, String) {
 /// The ids of the rows of the project's level, in the order drawn.
 fn listed(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project("atlas")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("atlas", cx)
+            .iter()
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 

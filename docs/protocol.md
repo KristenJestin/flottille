@@ -1641,9 +1641,11 @@ pictures decoded and written off the runtime's threads.
 - `draft.list` answers `{"drafts": ["session:<agent>", "project:<name>",
   "machine:<machine>:session:<agent>"]}`: which composers hold one, never what.
 - `window.get` answers `{"state": {<key>: <json>}}`: the window's own state, a key-value of the
-  window's. The sidebar's folds are under `sidebar`: `{"projects": {<name>: <unfolded>},
+  window's. The sidebar's folds are under `sidebar`: `sessions_open` and `projects_open`, whether its two
+  sections are unfolded, each left out while it is as at first (unfolded); `{"projects": {<name>: <unfolded>},
   "ended": <unfolded>}`, each node as the user left it; one that is not in it keeps its default
-  (a project unfolded, the "Ended" group folded). Apart from them, a key per bot,
+  (a project unfolded, the "Ended" group folded). `projects` is what a window of before 0.8 folds,
+  whose projects held their sessions: one of now keeps it as it is. Apart from them, a key per bot,
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
   `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
   `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`, and the groups of its tasks, `tasks-to-do` and the others): whether that section of the rail

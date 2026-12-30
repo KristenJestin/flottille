@@ -114,7 +114,7 @@ list is refused (`a bot covers at least one project, or all`). `all` follows the
 as they are registered, on every machine of the user's, one added later included. **A new bot
 covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings narrow it.
 
-- **It works on the user's sessions**, those the sidebar holds: the roots the user opened, or a
+- **It works on the user's sessions**: the roots the user opened, or a
   bot launched for them, whoever opened them. A session another session launched, its helper or its
   child session, is that session's (its Agents panel), never the bot's: `sessions` does not
   list it, `bot_task` attaches none, and `session_read`, `session_send` and `agent_stop` refuse it
@@ -243,8 +243,8 @@ workspace, or on another machine, starts** (`base`: `docs/tools.md`, "Where a
 session starts"), each time: the project's base branch, fetched, a branch it names, or the project's
 main checkout `"as it is"`, since it has no place of its own; one that does not say it is refused
 with the choices, and with what that checkout is on and how far behind its base. A session it
-launches is a root of its project, in the sidebar, the user's to talk to,
-with the same page as any session; it runs on the bot's session model, on the provider its settings
+launches is a root of its project, listed in the bot's page and not in the list at the left (#2679),
+the user's to talk to, with the same page as any session; it runs on the bot's session model, on the provider its settings
 name with it (the bot's own when they name none), unless the launch names a model or a provider.
 
 - **It wakes the bot only when its work ends**: its `report` (at the end of its turn, or
@@ -1242,7 +1242,7 @@ so that a frame of it redraws it alone, not the list around it; a row drawn agai
 built drawing when its pose did not change. A page with a composer is such a view only while its `/`
 list is closed (the list is drawn over the page, deferred, only while it is open or folds away).
 With reduced motion an expression is a still, a reaction too, and a change jumps. A face is shown
-in the sidebar's rows (36 px), on its page's header (40 px) and beside a session's
+in the sidebar's rows (50 px), on its page's header (40 px) and beside a session's
 row of its child sessions (14 px, the slot's own size). New bot and its settings show the face being
 chosen, large, over the grids that choose it ("Choosing a face").
 
@@ -1424,13 +1424,16 @@ what waits for it waits there; it comes back by itself with its machine.
 
 ## In the window
 
-- A **"Bots" section heads the sidebar**, above the projects. Its heading is the Projects heading
-  (`BOTS`, the same label), with a "+" at its right, New bot; it does not fold, as Projects does
-  not. While there is no bot, a quiet line under it says `No bot yet.`, which folds away when the
-  first comes. One row per bot, two lines: its avatar at 36 px (a face tuned for that size; the
-  row stays 40 px high, with 2 px above, below and left of the avatar), its name, then how many of
-  the sessions it launched are open (`2 sessions`; the line folds away at none), its mark on the
-  right. A right click on the row opens the same menu as its page's "⋯",
+- **The bots head the list** (#2679), above the user's sessions and the projects, under no heading and
+  never folded; New bot is the "+" beside the window's name. While there is no bot, a quiet line in
+  their place says `No bot yet.`, which folds away when the first comes. A line per bot, 60 px high:
+  its picture in a seat of 42 px (a face is drawn at 50, past its seat, so that its moves have room),
+  its name and, at the right, when it last spoke (`16:52`, `Tue`, `12 Dec`), then under them **its last
+  words**: the last message it told or question it asked the user (`last` of `bot.list`,
+  `docs/protocol.md`), cut in the line, in the text's ink until they are seen, faint after. While it
+  waits at its usage limit, until when takes their place; a bot that said nothing, or of a machine of
+  before 0.8, says how many of the sessions it launched are open (`2 sessions`). Its mark is at the end
+  of that line. A right click on the row opens the same menu as its page's "⋯",
   from the same code (#2042).
 - **Its machine** (#2101): a bot of another machine says so on its row as a project's row of
   another machine does, the machine's mark (its icon in its colour, its badge, its name and state
@@ -1560,7 +1563,7 @@ what waits for it waits there; it comes back by itself with its machine.
   fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
   fails, open by default; until the window read it, the column is not drawn. In a narrower window
-  the toggle opens the drawer. Two sections, and one more while something is coming and while it listens to something, **open at first, what they
+  the toggle opens the drawer. Two sections, and one more while it launched a session, while something is coming and while it listens to something, **open at first, what they
   hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
   whatever they hold and however low the window is: a section scrolls inside past its share of the
   rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
@@ -1610,6 +1613,9 @@ what waits for it waits there; it comes back by itself with its machine.
     same row (its machine's mark, `laptop · running`), its Stop sent to that machine as the page
     sends one of this machine's. `No agent running.` while none runs. The same list gives the
     count and the toggle's words.
+  - **Sessions** (#2679): there while it launched one, on any machine, with a task or without: the
+    rows of the list at the left (the title, the place, the state, the menu of a right click), the
+    one that moved last first, then **Ended**, folded, from which one is taken up again.
   - **Coming up** (#2752, "What is coming"): there while something is: the dates it keeps, the
     next one first, then under **Comes back**, there while it has some, its routines. A row says what
     for, whole in its tooltip, then when (`Monday 08:30`; `every day, next on Tuesday 07:00, on server`).
@@ -1650,7 +1656,10 @@ what waits for it waits there; it comes back by itself with its machine.
 - **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:
   `Created by Ada`; the line unfolds and fades in with the conversation, as every line of it does.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
-- **A session it launches** has the same page as any session, in the sidebar among its project's.
+- **A session it launches** has the same page as any session, and is a line of its bot's page, under
+  its task and in **Sessions**, never of the list at the left (#2679): the bot answers for it, its line
+  having the dot while one of them needs the user, and is the chosen line while one is open. Once
+  its bot is removed, it is one of the user's sessions, as an ended one is in their Ended.
   Nothing marks it: no avatar on its row, which would read as if the bot were the one working
   (#2042); who launched it stays in the session itself. Its header says nothing of its parent, and
   its menus have no "Keep it for me".

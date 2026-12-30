@@ -168,14 +168,23 @@ fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Opti
     })
 }
 
+/// Opens the page of the bot `id`, whose rail lists the sessions it launched.
+fn on_its_page(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    let row = flottille_window::bots::bot_row_id(id);
+    until(shell, cx, "its line", |cx| present(cx, row.clone()));
+    settle(shell, cx);
+    cx.update(|window, cx| window.click(row, cx));
+}
+
 #[gpui_kit::test]
 fn a_row_of_a_session_a_bot_launched_has_no_avatar(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
-    let (_, mcp) = bot(&user);
+    let (ada, mcp) = bot(&user);
 
     let session = launched(&user, &mcp);
 
+    on_its_page(&shell, &ada, cx);
     until(&shell, cx, "its row", |cx| {
         present(cx, session_id(&session))
     });
@@ -325,9 +334,10 @@ fn a_bot_s_session_page_says_nothing_of_who_leads_it_and_its_menu_has_no_detach(
     cx: &mut TestAppContext,
 ) {
     let user = user();
-    let (_, mcp) = bot(&user);
+    let (ada, mcp) = bot(&user);
     let session = launched(&user, &mcp);
     let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, &ada, cx);
     until(&shell, cx, "its row", |cx| {
         present(cx, session_id(&session))
     });
@@ -347,6 +357,12 @@ fn a_bot_s_session_page_says_nothing_of_who_leads_it_and_its_menu_has_no_detach(
     assert!(!present(cx, "session-started-by"));
     assert!(!present(cx, "session-led-note"));
 
+    // Its row is in its bot's page.
+    on_its_page(&shell, &ada, cx);
+    until(&shell, cx, "its row", |cx| {
+        present(cx, session_id(&session))
+    });
+    settle(&shell, cx);
     cx.update(|window, cx| {
         window.click_with_options(
             session_id(&session),
@@ -363,7 +379,7 @@ fn a_bot_s_session_page_says_nothing_of_who_leads_it_and_its_menu_has_no_detach(
 #[gpui_kit::test]
 fn the_bot_s_message_in_its_session_reads_from_the_bot(cx: &mut TestAppContext) {
     let user = user();
-    let (_, mcp) = bot(&user);
+    let (ada, mcp) = bot(&user);
     let session = launched(&user, &mcp);
     let sent = mcp.call(
         "session_send",
@@ -371,6 +387,7 @@ fn the_bot_s_message_in_its_session_reads_from_the_bot(cx: &mut TestAppContext) 
     );
     assert!(!sent.error, "{}", sent.text);
     let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, &ada, cx);
     until(&shell, cx, "its row", |cx| {
         present(cx, session_id(&session))
     });

@@ -26,6 +26,27 @@ mode:
   ask_open: "Every call to judge comes to you. A command can still read the environment your other programs were started with."
   auto_open: "The judge allows a call or asks you. A command can still read the environment your other programs were started with."
 
+list:
+  sessions: "Your sessions"
+  new_session: "New session"
+  ended: "Ended"
+  projects: "Projects"
+  add_project: "Add a project"
+  new_bot: "New bot"
+  search: "Search"
+  settings: "Settings"
+  machines: "Machines"
+  services: "Services"
+  updating: "Updating the store…"
+  finishing: "Restarting in a moment…"
+  open: "The list"
+  open_waiting:
+    one: "The list · %{count} needs you"
+    other: "The list · %{count} need you"
+
+bot:
+  sessions: "Sessions"
+
 coming:
   title: "Coming up"
   comes_back: "Comes back"

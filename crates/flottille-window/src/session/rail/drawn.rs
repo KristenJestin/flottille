@@ -1071,6 +1071,23 @@ impl Render for SessionRail {
                     list: agents.into_any_element(),
                 },
             ];
+            // Its sessions are no line of the list at the left: they are here, while it has some.
+            let launched = self.bot_sessions.as_ref().map(|(list, _)| list.clone());
+            let any = launched
+                .as_ref()
+                .is_some_and(|list| !list.read(cx).is_empty(cx));
+            let launched_there = fade("rail-sessions-there", any, PANEL, window, cx);
+            if let Some(list) = launched.filter(|_| launched_there > 0.) {
+                sections.push(BotSection {
+                    name: crate::bots::sessions::SECTION,
+                    heading: crate::bots::sessions::HEADING,
+                    title: say!("bot.sessions"),
+                    count: list.read(cx).rows().len(),
+                    area: crate::bots::sessions::AREA,
+                    scroll: &self.sessions_scroll,
+                    list: list.into_any_element(),
+                });
+            }
             // What is coming is a section only while something is, as what it listens to is.
             let coming = self.dates.clone();
             let count = coming.read(cx).rows().len();
@@ -1114,7 +1131,7 @@ impl Render for SessionRail {
                 })
                 .collect();
             // Those that come and go, after the two that stay.
-            let comes_and_goes = [coming_there, there]
+            let comes_and_goes = [launched_there, coming_there, there]
                 .into_iter()
                 .filter(|there| *there > 0.);
             for (section, there) in sections.iter_mut().skip(2).zip(comes_and_goes) {

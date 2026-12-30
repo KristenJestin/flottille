@@ -210,6 +210,7 @@ pub fn header(
         bot,
         page_face_id(&bot.id),
         FaceSize::Medium,
+        PAGE_AVATAR,
         waiting,
         window,
         cx,

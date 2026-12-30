@@ -230,31 +230,21 @@ fn settle(cx: &mut VisualTestContext) {
 /// The ids of the rows of the project's level, in the order drawn.
 fn listed(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project("atlas")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("atlas", cx)
+            .iter()
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 
 /// The ids of the rows of the project's level that wait on someone else, in the order drawn.
 fn blocked(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project("atlas")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .filter(|row| row.read(cx).is_blocked())
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("atlas", cx)
+            .iter()
+            .filter(|row| row.read(cx).is_blocked())
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 
@@ -268,7 +258,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Opti
 }
 
 /// Where the rows of the project are drawn.
-const IN_PROJECT: &str = "fold-project-atlas";
+const IN_PROJECT: &str = "sessions-rows";
 
 /// Where a row of the project is drawn, `(top, height)` of its frame, `None` when it is not drawn:
 /// the frame is what the list slides, rises and folds.
@@ -488,18 +478,11 @@ fn a_folded_project_shows_its_strongest_mark_and_a_blocked_session_never_needs_y
     });
     settle(cx);
 
-    // Only a blocked session in it: the folded project says the person, never "needs you".
-    cx.update(|window, cx| {
-        window.click(
-            gpui_design_system::toggle_id(flottille_window::tree::project_id("atlas")),
-            cx,
-        )
-    });
-    settle(cx);
-    let held = shell.read_with(cx, |s, cx| s.project("atlas").unwrap().read(cx).held());
-    assert_eq!(held, Some(AgentState::Blocked));
-    let mark = shell.read_with(cx, |s, cx| s.project("atlas").unwrap().read(cx).mark());
+    // Its row says the person, and its project nothing: its dot is for what waits for the user.
+    let mark = shell.read_with(cx, |s, cx| s.session(&id).unwrap().read(cx).mark());
     assert_eq!(mark, Some(AgentState::Blocked));
+    let mark = shell.read_with(cx, |s, cx| s.project("atlas").unwrap().read(cx).mark());
+    assert_eq!(mark, None);
 
     // Maya answers: nothing is blocked, the mark is gone.
     maya_reviews(&user, &id);
@@ -507,8 +490,8 @@ fn a_folded_project_shows_its_strongest_mark_and_a_blocked_session_never_needs_y
         blocked(&shell, cx).is_empty()
     });
     settle(cx);
-    let held = shell.read_with(cx, |s, cx| s.project("atlas").unwrap().read(cx).held());
-    assert_ne!(held, Some(AgentState::Blocked));
+    let mark = shell.read_with(cx, |s, cx| s.session(&id).unwrap().read(cx).mark());
+    assert_ne!(mark, Some(AgentState::Blocked));
 }
 
 /// A pilot at rest in `atlas` and the session it leads, blocked by Maya: their ids.
