@@ -229,6 +229,8 @@ pub fn face_expression_before(expression: &str) -> &str {
 /// PNG) and never sent to an agent, or a face Flottille draws.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+// Most bots are a face, and there are few of them: a box would save nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Look {
     /// `#rrggbb`.
     Colour(String),
