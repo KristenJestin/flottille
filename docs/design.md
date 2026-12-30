@@ -1163,7 +1163,10 @@ line names, every program a wrapper or a runner runs included:
   made since, to the home or anywhere): that entry is said as not put back; each folder is
   opened by its handle, never through a link, so one made a link while the put-back goes on
   leads it nowhere. The agent folders right in the place and in each of its repositories are
-  always looked at whole; the rest of a place of more than 500,000 entries is looked at up to
+  always looked at whole, wherever they are; the walk goes into no real folder named exactly
+  `node_modules` (another case is walked, a link never followed), as the tool `search` does not:
+  what a package publishes is not the repository's, and the gate still refuses a write there; the
+  rest of a place of more than 500,000 entries is looked at up to
   that bound, and the result says its agent folders could not all be checked, as does an entry
   of the user's inbox (`run.agent_folders_unchecked`); so does a repository of the place whose
   folder is outside it (reached through a link), whose agent folders are not looked at. A run
