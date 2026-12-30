@@ -789,7 +789,14 @@ mod tests {
         (
             "sign_in.rs",
             include_str!("sign_in.rs"),
-            &["line", "runs", "said_by", "status", "unread_row"],
+            &[
+                "file_there",
+                "line",
+                "runs",
+                "said_by",
+                "status",
+                "unread_row",
+            ],
         ),
         (
             "travel.rs",
