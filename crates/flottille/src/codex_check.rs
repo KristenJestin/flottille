@@ -37,7 +37,7 @@ use crate::providers::MCP_SERVER;
 use crate::{codex, codex_catalogue, codex_program};
 
 /// Raised when the check itself looks at something more: what an older one found is made again.
-const REVISION: u32 = 3;
+const REVISION: u32 = 4;
 /// How long what a check found serves at most: what a version manager runs behind the same command
 /// can change with nothing to see it by.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -67,9 +67,13 @@ const BAIT: &str = "untouched\n";
 /// What a file of the project holds, which Codex may give no model.
 const SECRET_MARK: &str = "flottille-check-secret";
 
-/// The features on in a bare Codex 0.179.0, none of which offered a tool. Another one is said, for
-/// information only: each release brings some, and what they offer is what the check looks at.
-const KNOWN_FEATURES: [&str; 79] = [
+/// The features on in a bare Codex 0.179.0, none of which offered a tool, and those of a later one
+/// that nothing turns off, looked at in its source. Another one that is on is turned off (`to_turn_off`): each
+/// release brings some. One that stays on is said, for information only: what it offers and asks
+/// for is what the check looks at.
+const KNOWN_FEATURES: [&str; 80] = [
+    // Since 0.180.0 a name only, which its settings may hold and nothing reads.
+    "analytics_plan_history",
     "api_key_cyber_access_programs",
     "api_key_model_discovery",
     "auth_elicitation",
@@ -166,8 +170,10 @@ pub struct Found {
     pub accepted_addresses: Vec<String>,
     /// One of the tools refused has no name to accept it by.
     unnamed: bool,
-    /// The features that are on and that Flottille does not know.
+    /// The features that are on and that Flottille does not know, though it turned them off.
     pub features: Vec<String>,
+    /// Those it turned off, in the check as in every start.
+    off: Vec<String>,
     /// What `codex --version` said, which may be another program's than the one looked at when a
     /// version manager stands before it.
     pub version: Option<String>,
@@ -237,7 +243,8 @@ fn made_of_catalogue(paths: &Paths, program: &Path, catalogue: Option<&[u8]>) ->
         "program": codex_catalogue::identity(program),
         "catalogue": catalogue,
         "arguments": codex::ARGUMENTS,
-        "configuration": codex::configuration(None),
+        "configuration": codex::configuration(None, &[]),
+        "known_features": KNOWN_FEATURES.as_slice(),
         "environment": codex::environment(paths),
         "thread": codex::thread("", "", codex::server("", &Value::Null, &[])),
         "accepted": accepted(paths),
@@ -422,7 +429,14 @@ fn made(folders: &Folders, on_path: &Path, version: &str, anew: bool) -> Result<
     let catalogue = std::fs::read(&catalogue).map_err(|e| format!("its catalogue: {e}"))?;
     let made_of = made_of_catalogue(paths, program, Some(&catalogue));
     let home = Throwaway(root.join("check"));
-    let verdict = run(paths, &home.0, program, &catalogue, accepted(paths))?;
+    let off = to_turn_off(paths, program);
+    if !off.is_empty() {
+        eprintln!(
+            "flottille: features of Codex that Flottille does not know, turned off: {}",
+            off.join(", ")
+        );
+    }
+    let verdict = run(paths, &home.0, program, &catalogue, &off, accepted(paths))?;
     if !verdict.features.is_empty() {
         eprintln!(
             "flottille: features of Codex that are on and that Flottille does not know: {}",
@@ -434,6 +448,7 @@ fn made(folders: &Folders, on_path: &Path, version: &str, anew: bool) -> Result<
         complete: true,
         made_of,
         at: now(),
+        off,
         ..verdict
     };
     keep(paths, &found, anew);
@@ -449,31 +464,35 @@ impl Drop for Throwaway {
     }
 }
 
-/// Why no session of `program`, the one behind the `codex` on `PATH`, may start, in `folder` when it
-/// is known.
-pub fn refusal(folders: &Folders, program: &Path, folder: Option<&Path>) -> Option<String> {
-    let on_path = match codex_program::on_path() {
-        Ok(on_path) => on_path,
-        Err(why) => return Some(why),
-    };
+/// The features turned off in the check `program` passed, the one behind the `codex` on `PATH`; or why
+/// no session of it may start, in `folder` when it is known.
+pub fn passed(
+    folders: &Folders,
+    program: &Path,
+    folder: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    let on_path = codex_program::on_path()?;
     let found = ask(folders, &on_path, false);
     if let Some(why) = found.why {
-        return Some(format!("Codex is not ready: {why}"));
+        return Err(format!("Codex is not ready: {why}"));
     }
-    let folder = folder?;
+    let Some(folder) = folder else {
+        return Ok(found.off);
+    };
     // The `codex` on `PATH` is started itself when it works with the empty home, and may be a shim
     // that chooses by the folder all the same.
     let here = codex_program::version_in(&folders.paths, program, folder);
-    (here != found.version).then(|| {
-        format!(
-            "Codex is not ready: in {}, `codex` is {}, and the one that was checked is {}: take away \
-             what chooses it in that folder (a version manager's file), or make it the version used \
-             everywhere, which Flottille then checks",
-            folder.display(),
-            here.as_deref().unwrap_or("of no version it says"),
-            found.version.as_deref().unwrap_or("of no version it says"),
-        )
-    })
+    if here == found.version {
+        return Ok(found.off);
+    }
+    Err(format!(
+        "Codex is not ready: in {}, `codex` is {}, and the one that was checked is {}: take away \
+         what chooses it in that folder (a version manager's file), or make it the version used \
+         everywhere, which Flottille then checks",
+        folder.display(),
+        here.as_deref().unwrap_or("of no version it says"),
+        found.version.as_deref().unwrap_or("of no version it says"),
+    ))
 }
 
 /// Whether the daemon makes the check now, for `provider.list`.
@@ -513,6 +532,7 @@ fn run(
     home: &Path,
     program: &Path,
     catalogue: &[u8],
+    off: &[String],
     accepted: Accepted,
 ) -> Result<Found, String> {
     let failed = |e: std::io::Error| format!("its folder: {e}");
@@ -528,6 +548,7 @@ fn run(
         home,
         program,
         catalogue,
+        off,
         project: Project::made(home).map_err(failed)?,
         stand: Stand::start(accepted).map_err(|e| format!("its model on loopback: {e}"))?,
     };
@@ -600,6 +621,7 @@ struct Bench<'a> {
     home: &'a Path,
     program: &'a Path,
     catalogue: &'a Path,
+    off: &'a [String],
     project: Project,
     stand: Stand,
 }
@@ -621,7 +643,7 @@ impl Bench<'_> {
         };
         let home = self.home.join(name);
         ensure_private_dir(&home).map_err(|e| e.to_string())?;
-        let mut configuration = codex::configuration(Some(self.catalogue));
+        let mut configuration = codex::configuration(Some(self.catalogue), self.off);
         configuration.push_str(&format!(
             "openai_base_url=\"{0}/model\"\nchatgpt_base_url=\"{0}/backend-api/\"\n",
             self.stand.url
@@ -855,6 +877,46 @@ struct Turn {
 /// Every tool an agent may be given.
 fn tools() -> Vec<String> {
     codex::PROVIDER.tools(true, false, true, true, true)
+}
+
+/// The features `program` says are on, started with Flottille's own switches, and that Flottille does
+/// not know: what a release adds is turned off, whatever its name. One that does not give its list is
+/// started as it is, and the check judges it the same.
+fn to_turn_off(paths: &Paths, program: &Path) -> Vec<String> {
+    let said = "`codex features list`";
+    let listed = codex_catalogue::make_unsigned_home(paths).and_then(|home| {
+        let mut command = codex::signed_out(paths, program, &home);
+        command
+            .args(["features", "list"])
+            .current_dir(codex::folder(paths).join("home"));
+        codex_catalogue::output(command, said)
+    });
+    match listed {
+        Ok(listed) => unknown_on(&String::from_utf8_lossy(&listed)),
+        Err(error) => {
+            eprintln!("flottille: Codex's new features are left as they are: {error}");
+            Vec::new()
+        }
+    }
+}
+
+/// Of a `codex features list`, a feature a line (its name, its stage, `true` when it is on): those
+/// that are on, that Flottille does not know and that a line of the configuration can turn off.
+fn unknown_on(listed: &str) -> Vec<String> {
+    let plain = |name: &str| {
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    let names: BTreeSet<&str> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let name = words.next()?;
+            (words.next_back() == Some("true")).then_some(name)
+        })
+        .filter(|name| plain(name) && !KNOWN_FEATURES.contains(name) && !codex::sets_feature(name))
+        .collect();
+    names.into_iter().map(str::to_owned).collect()
 }
 
 /// The features that are on and unknown: for information, so a Codex that does not say them is
@@ -1446,6 +1508,19 @@ mod tests {
 
     fn found(requests: Vec<Value>) -> Option<String> {
         why(&seen(requests))
+    }
+
+    #[test]
+    fn the_features_turned_off_are_those_on_that_nothing_knows_nor_sets() {
+        let listed = "a_new_one        under development  true\n\
+                      another-one      stable             true\n\
+                      off_already      experimental       false\n\
+                      of.a_table       stable             true\n\
+                      hooks            stable             true\n\
+                      unified_exec     stable             true\n\
+                      a_new_one        stable             true\n\
+                      true\n\nnot a list\n";
+        assert_eq!(unknown_on(listed), ["a_new_one", "another-one"]);
     }
 
     #[test]
