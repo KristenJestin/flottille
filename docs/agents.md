@@ -1552,7 +1552,9 @@ account it runs on, never which one.
 same write its record takes the model a new session of its project gets there (`providers::choose`: the project's, the
 one set for a new session, else the one that provider recommends), and its tools by that provider's names; what
 its old session said of its model, its version and the pictures it takes goes. It keeps its instructions, its mode
-and the names of its tree's accounts with the other providers, which its children on those take.
+and the names of its tree's accounts with the other providers, which its children on those take. **A bot**
+changes its provider the same way, by its settings (`docs/bots.md`, "Its provider"): its record takes the
+model they name for it there, else the one that provider recommends.
 
 An agent that never spoke has no session to replace: only its account changes.
 

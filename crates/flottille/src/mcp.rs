@@ -1042,6 +1042,7 @@ const SERVED: [Definition; 45] = [
                 "instructions": {"type": "string", "description": "Its role: what it may do alone, and what it asks the user first."},
                 "scope": {"description": "\"all\", or a list of projects.", "anyOf": [{"type": "string", "enum": ["all"]}, {"type": "array", "items": {"type": "string"}}]},
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
+                "provider": {"type": "string", "description": "The provider it runs on; the one of new sessions when left out."},
                 "model": {"type": "string", "description": "Of the provider it runs on; its default when left out."},
                 "effort": {"type": "string"},
                 "look": {"type": "object", "description": format!(

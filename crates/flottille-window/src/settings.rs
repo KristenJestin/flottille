@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 
+use flottille_protocol::words::provider_title;
 use gpui_design_system::appearance::{self, Appearance, Source};
 use gpui_design_system::theme::Shade;
 use gpui_design_system::{
@@ -237,16 +238,6 @@ fn omarchy_refused(cx: &gpui_kit::App) -> Option<String> {
         Some(_) => why,
         None => "Not an Omarchy desktop: the window uses Flottille's colours.".to_owned(),
     })
-}
-
-/// A provider's name as the window shows it.
-fn provider_title(provider: &str) -> &str {
-    match provider {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "opencode" => "OpenCode",
-        other => other,
-    }
 }
 
 /// The compaction's row of Features.

@@ -355,24 +355,28 @@ impl Launch {
         if let Some(task) = self.task {
             self.brief = crate::bot_handoff::brief(daemon, task, &self.brief);
         }
-        // A bot's sessions run on the model its settings give them, on its own provider, unless
-        // the launch names one. Its own agents on its helpers' model, else the smallest of its
-        // provider when this machine's offers it.
+        // A bot's sessions run on the model its settings give them, on the provider they name, its
+        // own when they name none, unless the launch names one. Its own agents on its helpers'
+        // model, else the smallest of that provider when this machine's offers it.
         if self.model.is_some() || self.provider.is_some() {
             return;
         }
         let Some(models) = crate::bots::of_record(daemon, &caller.id).map(|bot| bot.models) else {
             return;
         };
-        let (model, effort) = match self.session() {
-            false => (
-                models
-                    .helpers
-                    .or_else(|| crate::bots::smallest(daemon, &caller.provider)),
-                models.helpers_effort,
+        let (provider, model, effort) = match self.session() {
+            false => {
+                let on = models.helpers_provider.as_ref().unwrap_or(&caller.provider);
+                let model = models.helpers.or_else(|| crate::bots::smallest(daemon, on));
+                (models.helpers_provider, model, models.helpers_effort)
+            }
+            true => (
+                models.sessions_provider,
+                models.sessions,
+                models.sessions_effort,
             ),
-            true => (models.sessions, models.sessions_effort),
         };
+        self.provider = provider;
         self.model = model;
         if self.effort.is_none() {
             self.effort = effort;

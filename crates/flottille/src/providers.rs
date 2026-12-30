@@ -858,6 +858,30 @@ pub(crate) fn models_of(daemon: &Daemon, provider: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// The model a provider takes when none is named, among those it listed.
+fn default_among(models: &[Value]) -> Option<&Value> {
+    models
+        .iter()
+        .find(|m| m["default"] == true && m["stands_for"].is_null())
+        .or_else(|| {
+            let stands_for = models
+                .iter()
+                .find(|m| m["id"] == provider::OWN_CHOICE)
+                .and_then(|m| m["stands_for"].as_str());
+            let ids = models.iter().filter_map(|m| m["id"].as_str());
+            let id = provider::default_model(ids, stands_for)?;
+            models.iter().find(|m| m["id"] == id)
+        })
+}
+
+/// The model `provider` takes when none is named, by its id; `None` before a session said it.
+pub fn default_model(daemon: &Daemon, provider: &str) -> Option<String> {
+    default_among(&models_of(daemon, provider))
+        .and_then(|model| model["id"].as_str())
+        .filter(|id| *id != provider::OWN_CHOICE)
+        .map(str::to_owned)
+}
+
 /// [`named`], of the models its provider listed last, read already.
 pub(crate) fn named_among(
     provider: &str,
@@ -876,17 +900,7 @@ pub(crate) fn named_among(
     let entry = match model.filter(|m| *m != provider::OWN_CHOICE) {
         Some(asked) => provider::listed_model(ids(), asked)
             .and_then(|listed| models.iter().find(|m| m["id"] == listed)),
-        None => models
-            .iter()
-            .find(|m| m["default"] == true && m["stands_for"].is_null())
-            .or_else(|| {
-                let stands_for = models
-                    .iter()
-                    .find(|m| m["id"] == provider::OWN_CHOICE)
-                    .and_then(|m| m["stands_for"].as_str());
-                let id = provider::default_model(ids(), stands_for)?;
-                models.iter().find(|m| m["id"] == id)
-            }),
+        None => default_among(models),
     };
     let model = match (model.filter(|m| *m != provider::OWN_CHOICE), entry) {
         (_, Some(entry)) => match entry["name"].as_str() {

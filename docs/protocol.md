@@ -4093,6 +4093,10 @@ result:
   used window (`null` until a session on it said it), `here` `false` for the one chosen when the
   machine no longer has it; empty while there is nothing to choose. An older machine says neither.
 
+- `models`: `{"bot", "sessions", "helpers", "bot_provider", "sessions_provider", "helpers_provider",
+  "bot_effort"?, "sessions_effort"?, "helpers_effort"?}` (`bot.create`). `bot_provider` is the
+  provider it runs on, or goes to with its next turn; the two others are `null` for the bot's own. That
+  the keys are there tells that a provider can be chosen here: an older machine says none.
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
   a colour of the palette below or any `#rrggbb`; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
@@ -4148,9 +4152,11 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 when none is given, its scope all projects, its mode the one new sessions start in. It has no
 project: its agent record runs in a folder of its own, `$XDG_DATA_HOME/flottille/bots/<id>/`, made
 now and removed with it. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
-"sessions_effort"?, "helpers_effort"?}`: the model it runs on and the defaults of the sessions
-and helpers it launches, each its provider's default when left out, and the effort of each, the
-model's own when left out (`bot.set` takes the same, whole; a new `bot` model is taken by its next process). Its agent
+"sessions_effort"?, "helpers_effort"?, "bot_provider"?, "sessions_provider"?, "helpers_provider"?}`: the model it runs on and the defaults of the sessions
+and helpers it launches, each its provider's default when left out, the effort of each, the
+model's own when left out, and the provider of each: `bot_provider` the one of new sessions when left
+out, the two others the bot's own when left out or `null`. A provider named that cannot run
+is `refused` with its reason, and so is a model it does not offer. `bot.set` takes the same, whole but for the providers. Its agent
 record is made at once, at rest: no process runs until it has something to answer.
 
 #### `bot.list`
@@ -4165,7 +4171,10 @@ another answer or an event has no `hidden`.
 
 `{"bot"}` → `{"bot"}`, with `picture` (base64 PNG) when its look is one, and `compacted_at`, when
 it was last compacted (milliseconds since the epoch; `null` before its first compaction): its
-conversation never shows it (`docs/bots.md`, "Its compaction"). `worn`: the
+conversation never shows it (`docs/bots.md`, "Its compaction"). `runs_on`: `{"provider", "model",
+"effort"}`, what it runs on now, which what its `models` say may not be until its next turn; the model and the
+effort `null` until a session said them. `accounts_by_provider`: what `accounts` says, for each provider by its
+name. `worn`: the
 `eyes`, `top`, `mark` and `temper` its face wears, or takes again when its look is no face now; `null`
 when it never had any. A daemon that says no `worn` takes no part of a face (`look`).
 
@@ -4262,7 +4271,11 @@ message for `quotes` alone. The result has
 `{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "scope"?,
 "stale_days"?, "show_work"?, "ceiling"?, "apart"?, "account"?, "default"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
 and `ceiling` 20000 at least (`invalid-params` otherwise). `default: true` unmarks the bot that was. A
-new role is taken by its next process, on the same conversation. `scope` is `"all"` or a list of
+new role is taken by its next turn, on the same conversation, and so is another model of its own.
+Of `models`, a `bot_provider` left out or `null`, and a `sessions_provider` or a `helpers_provider`
+left out, changes none: a client of 0.7.8 or before names none of them. Another `bot_provider` has it
+change place as a session does (`docs/bots.md`, "Its provider"), its `account` the active one there unless
+one is given. `scope` is `"all"` or a list of
 one or more projects registered on one of the user's machines (one that is not is `not-found`, an
 empty list `invalid-params`); the tools it brings (the forge or the tracker of a project it
 covers) are given to its live process at once. `account` is the name of an account of the bot's

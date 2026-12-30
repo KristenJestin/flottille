@@ -860,7 +860,10 @@ fn bot_show_says_the_model_the_bot_runs_on() {
     );
     let shown = user.run(&["bot", "show", "Ada"]);
     let text = String::from_utf8_lossy(&shown.stdout);
-    assert!(text.contains("Runs on: fake-small (low)"), "{text}");
+    assert!(
+        text.contains("Runs on: Claude · fake-small (low)"),
+        "{text}"
+    );
 }
 
 #[test]

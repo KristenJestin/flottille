@@ -55,6 +55,8 @@ mod bot_no_home;
 mod bot_notebook;
 #[path = "../bot_proofs.rs"]
 mod bot_proofs;
+#[path = "../bot_provider.rs"]
+mod bot_provider;
 #[path = "../bot_questions.rs"]
 mod bot_questions;
 #[path = "../bot_reads.rs"]
