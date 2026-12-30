@@ -151,6 +151,21 @@ updated. A `cursor` no answer gave is refused (`invalid-params`). A list one pag
 is said, and never takes the place of the whole one a client knew: the window keeps that one, the
 phone adds what it was given to it.
 
+### What the daemon says in a sentence
+
+What the daemon says to the user is a **code and its values**, with the sentence in English beside
+(#2678):
+
+```json
+{"code": "checks", "pull": "#12", "ended": 3, "of": 4, "says": "Waits for the checks, 3 of 4"}
+```
+
+`code` says which sentence it is, a word that never changes; the other fields are its values, each by
+its name, a time in milliseconds; `says` is the whole sentence. A client words the codes it knows in the
+user's language, from the values, and shows `says` for one it does not know. It never reads a value
+out of `says`. `null` when there is nothing to say. A task's `doing` (`bot.tasks`) is the first in this
+form.
+
 ## Methods
 
 Every method the daemon answers is in the catalogue of `flottille-protocol`
@@ -3130,7 +3145,7 @@ the session has not taken yet, `null` when nothing waits; `resumable`: whether `
 whether the process of an agent that ended is still stopping; `images`: as in the agent's full
 form; `tools_outdated`: whether its running session runs an older list of tools than its role
 has, which a restart replaces, `docs/tools.md`, "When the tools change"; `tools_reload`: whether
-a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `tidying`: only while a bot tidies its memory (`docs/bots.md`, "Its compaction"), `{"holds"}`, whether what the user writes now waits for it, and `bot.tidying` says each change; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change; `waits_for`: `null`, or while a session a bot leads is at rest, what it waits for, in words, `waiting for #12: checks`, `docs/bots.md`, "What it waits for"; a daemon of before leaves it out; `goes_on_until`: `null`, or, for one an agent of another machine launched that is at rest and goes on by the same rule, until when, in milliseconds (the largest signed 64-bit number for what ends by itself), which that agent's machine counts on; a daemon of before leaves it out); `doing` a sentence of what it does
+a reload of its tools waits for its next process, `agent.reload_tools`; `compacting`: whether Flottille's compaction of it runs, the compactor at work or the agent writing its handoff, from `agent.compacting` to `agent.compacted` or `agent.compaction_failed`; `tidying`: only while a bot tidies its memory (`docs/bots.md`, "Its compaction"), `{"holds"}`, whether what the user writes now waits for it, and `bot.tidying` says each change; `quota`: `null`, or while the root waits for its quota's reset `{"reset_at", "resume", "limited_at"}`, `resume` whether it will be resumed then, `docs/design.md` §5.9; `blocked`: `null`, or while the agent is at rest (between turns, asking nothing) and one of its open subscriptions waits on a person, `{"by", "why", "on", "since"}`: `by` the names of the people (a pull request's reviewers asked and not given yet, other than the user; a ticket's assignees other than the user), as the forge or the tracker names them, never an account id or an e-mail, `why` what for, in words (`review of #12`, `ticket ABC-1`), `on` what it is, as data to read instead of the words: `{"kind": "pull_request", "repository": "api", "number": 12}` (`repository` the repository's path in the project, as `workspace.forge` says it: #12 of another repository is not it; a daemon of before leaves it out) or `{"kind": "ticket", "key": "ABC-1"}` (the key as `why` says it, `#5` for an issue; a client of before this field reads `why` only), `since` when it came to rest with that subscription, in milliseconds; a subscription to checks, a run, a wake or a session waits on no one, `docs/design.md` §10, "Blocked by others", and `agent.blocked` says each change; `checks`: only while the agent is at rest and checks still run on the open pull request it subscribed to the checks of, else on the one its subject has, `{"pull": "#12", "ended": 3, "of": 4}`, `agent.blocked` saying each change; `waits_for`: `null`, or while a session a bot leads is at rest, what it waits for, in words, `waiting for #12: checks`, `docs/bots.md`, "What it waits for"; a daemon of before leaves it out; `goes_on_until`: `null`, or, for one an agent of another machine launched that is at rest and goes on by the same rule, until when, in milliseconds (the largest signed 64-bit number for what ends by itself), which that agent's machine counts on; a daemon of before leaves it out); `doing` a sentence of what it does
 (`working`, `idle`, `compacting the conversation`, `running \`cargo test\` for 12 min`, `waiting for approval #3`, `failed: …`);
 `waiting_on` `parent` for a child whose request or question waits for its parent, `pilot` for a
 led session whose question waits for its pilot, `user` for a root whose own does, `subscription` for an agent between turns that has an open subscription (`doing` then
@@ -4244,7 +4259,7 @@ user.
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
 "pulls", "tickets", "refs", "watches", "proof", "proof_file", "reason", "handoff", "waits_for",
-"stuck_days", "created_at", "updated_at"}`; `proof` is what proves it done, a link or the words that say it (`logo.svg`, `Report of
+"doing", "stuck_days", "created_at", "updated_at"}`; `proof` is what proves it done, a link or the words that say it (`logo.svg`, `Report of
 «Login»`), and `proof_file` the file kept of one that is no link, `null` otherwise: `{"shown",
 "name"}`, `shown` what `agent.file` serves it by and `name` its name (`docs/bots.md`, "Its tasks"); `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
 them, `refs` the same ready to be shown, each once whatever it was given by, its tickets first
@@ -4258,7 +4273,13 @@ none was asked (`{"session", "title", "state": "asked" | "written" | "none", "te
 "at"}`, `docs/bots.md`, "A stopped task's handoff"); `waits_for`
 is whom it waits for other than the user, `null` when nobody: `{"by": ["Maya"], "why": "review of #12",
 "since"}`, as a session's `blocked` says it (`since` in milliseconds), the `state` staying `in_progress`, or
-`waiting_for_you` when it waits for the user too; a daemon of before leaves it out; `stuck_days` is
+`waiting_for_you` when it waits for the user too; a daemon of before leaves it out; `doing` is what the
+task is doing, when that is sure, `null` otherwise (`docs/bots.md`, "What it is doing"; "What the daemon
+says in a sentence"), a daemon of before leaving it out: `{"code": "you"}`, `{"code": "someone", "by":
+["Maya"], "why": "review of #12", "since"}`, `{"code": "session", "session": "<id>"}`, `{"code":
+"checks", "pull": "#12", "ended": 3, "of": 4}` or `{"code": "review", "by": ["Maya"], "pull": "#12",
+"since"}`, each with its `says` (`Waits for you`, `Waits for Maya · review of #12, since 29 December`,
+`A session works on it`, `Waits for the checks, 3 of 4`); `stuck_days` is
 the days it had not moved when its bot was last woken for it, while it still has not (`Stuck
 6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
 `{"id", "title", "state", "needs_you", "machine", "project", "model", "pull_request", "ticket"}`,

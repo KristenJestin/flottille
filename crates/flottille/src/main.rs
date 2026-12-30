@@ -169,6 +169,7 @@ mod subscriptions;
 mod sweep;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod system_notifications;
+mod task_doing;
 mod tasks;
 mod test_time;
 mod tickets;

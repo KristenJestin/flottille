@@ -497,6 +497,9 @@ pub struct Daemon {
     /// Held while the notification centre is kept: the keeper and the sweep each read the events
     /// after the cursor, and two at once would each write what the other did not see.
     pub notifying: std::sync::Mutex<()>,
+    /// What was last said of what each bot's task is doing: held while it is read and told, so that
+    /// a change of the task and one of its cause at once are not told twice.
+    pub doing: std::sync::Mutex<crate::task_doing::Told>,
     /// The projects being removed: no agent, workspace or command run starts in them until they
     /// are forgotten or the removal stopped (`projects::refuse_removing`).
     pub removing_projects: Lock<HashSet<String>>,
@@ -744,6 +747,7 @@ impl Daemon {
             landing: tokio::sync::Mutex::new(()),
             making_projects: tokio::sync::Mutex::new(()),
             notifying: std::sync::Mutex::new(()),
+            doing: Default::default(),
             removing_projects: Lock::named("removing_projects", HashSet::new()),
             removing: Lock::named("removing", HashMap::new()),
             step_outputs: Lock::named("step_outputs", HashMap::new()),
@@ -1223,6 +1227,10 @@ async fn serve(
         daemon.stopping.subscribe(),
     ));
     tokio::spawn(crate::blocked::run(
+        daemon.clone(),
+        daemon.stopping.subscribe(),
+    ));
+    tokio::spawn(crate::task_doing::run(
         daemon.clone(),
         daemon.stopping.subscribe(),
     ));

@@ -531,6 +531,49 @@ fn a_watch_on_another_machine_is_listed_by_its_task_and_ends_with_it() {
 }
 
 #[test]
+fn a_watch_on_another_machine_says_what_its_task_is_doing() {
+    let (_hub, pc, server) = machines();
+    on_github(&server);
+    // The issue #5 there is `whose`: a round of its items reads it.
+    let assigned = |whose: Value, at: &str| {
+        server.user.gh_script(json!({"issues": {"acme/site": {
+            "5": {"number": 5, "title": "The docs are out of date", "state": "OPEN",
+                "body": "About it", "url": "https://github.com/acme/site/issues/5",
+                "createdAt": "2026-10-01T10:00:00Z", "updatedAt": at,
+                "labels": [], "assignees": whose, "comments": []}}}}));
+        server
+            .user
+            .call("items.refresh", json!({"project": "site"}))
+            .unwrap();
+    };
+    assigned(json!([]), "2999-01-01T00:00:00Z");
+    let (id, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let task = task_for(&mcp, "Bring the docs up to date");
+    passed(&mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "in_project": "site", "ticket": "#5", "task": task,
+            "events": ["commented"]}),
+    ));
+    eventually("the watch on the task", || {
+        !open_task(&pc, &id)["watches"][0].is_null()
+    });
+    assert!(open_task(&pc, &id)["doing"].is_null());
+
+    assigned(json!([{"login": "noor"}]), "2999-01-01T00:01:00Z");
+    eventually("whom it waits for there, said here", || {
+        open_task(&pc, &id)["doing"]["code"] == "someone"
+    });
+    let doing = open_task(&pc, &id)["doing"].clone();
+    assert_eq!(doing["by"], json!(["noor"]), "{doing}");
+    assert_eq!(doing["why"], "ticket #5", "{doing}");
+
+    assigned(json!([]), "2999-01-01T00:02:00Z");
+    eventually("it waits for nobody there, said here", || {
+        open_task(&pc, &id)["doing"].is_null()
+    });
+}
+
+#[test]
 fn a_bot_removed_leaves_its_routine_on_another_machine_unowned_and_its_watch_ended() {
     let (_hub, pc, server) = machines();
     on_github(&server);

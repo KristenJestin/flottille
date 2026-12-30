@@ -1751,14 +1751,15 @@ turn on, at once when something waits, and `--active-account` on the active one,
 
 The bot's open tasks, one a line, in the order of its rail and in its words (`docs/bots.md`, "Its
 tasks"): its number, its title, its tickets and pull requests, and where it stands, or whom it waits
-for, what for and since when. `No open task.` when there is none. `--json` prints `bot.tasks`' answer,
-which holds the tasks done and dropped too.
+for, what for and since when, or what it is doing when Flottille knows it for sure. `No open task.`
+when there is none. `--json` prints `bot.tasks`' answer, which holds the tasks done and dropped too.
 
 ```
 $ flottille bot tasks Ada
 4  Pick the colours: Waiting for you
 3  Ship the export (#12): Waits for Maya · review of #12, since 2026-12-26T14:05:00Z
 7  Fix the login (ABC-12): In progress
+8  Speed up the search (#14): Waits for the checks, 3 of 4
 ```
 
 ### `flottille bot coming <bot> [--add | --change <n> | --remove <n> [--yes]] [--at "<date> <hour>" | --minutes <m>] [--why <text>]`

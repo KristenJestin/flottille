@@ -591,6 +591,31 @@ What a task is, splitting the user's request into tasks, done only with its proo
 with its reason, and telling the user (`tell`) only what finishes or needs them, are in
 the bot role's fixed part (`crates/flottille/roles/bot.md`).
 
+### What it is doing
+
+Flottille says in a sentence what an open task is doing (`doing`, `bot.tasks`, #2678), when it knows it
+for sure from what it holds already: the task, its sessions, and the pull requests and tickets watched
+for it. No model, nothing guessed, nothing asked of a forge for it: otherwise `doing` is `null`, as it
+is once the task ended. One thing at a time, the first of these that holds:
+
+1. `you`: it is `waiting for you`, or one of its sessions asks the user something or has a request held
+   for them;
+2. `someone`: its bot says whom it waits for (`waits_for`);
+3. `session`: a session of it is in a turn;
+4. `checks`: checks still run on the open pull request a session of it at rest watches the checks of,
+   or is about, or on one its bot watches the checks of for it: how many ended, of how many;
+5. `review`: a review was asked of someone other than the user and not given yet, on a pull request
+   that a session of it at rest, or its bot for it, watches the reviews of ("Blocked by others",
+   `docs/design.md` §10);
+6. `someone` again: a ticket watched so is assigned to someone other than the user.
+
+It changes nothing of the task: not its state, not its group, not `waits_for`, which stays the bot's
+word alone. It follows by itself: `bot_task.changed` says each change of it, once. **Machines are
+one**: what a session of another machine does is read from its ghost, and the machine that holds a
+watch for the task says what it waits for (`watch-told`, `docs/remote.md`), by the same code; while
+that machine is off, what it last said of a turn, of checks or of a review is sure no more and says
+nothing.
+
 ## Tasks that do not move
 
 No task stays stuck, and none gets lost (`docs/research/bot.md`, "Tasks"). The sweep that already

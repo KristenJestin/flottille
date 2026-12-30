@@ -309,6 +309,35 @@ fn a_session_waiting_on_checks_is_waiting_not_blocked() {
 }
 
 #[test]
+fn a_session_waiting_on_checks_says_how_many_ended() {
+    let user = user();
+    fixture(&user);
+    script(&user, pull(json!([])), issue(json!([])));
+    let (id, mcp) = agent(&user);
+    subscribe(&mcp, "forge", json!({"events": ["checks"]}));
+    assert!(listed(&user, &id)["checks"].is_null());
+    let watch = user.watch(&["--after", "0"]);
+
+    let mut running = pull(json!([]));
+    let mut other = running["statusCheckRollup"][0].clone();
+    other["name"] = "test".into();
+    other["status"] = "IN_PROGRESS".into();
+    other["conclusion"] = "".into();
+    running["statusCheckRollup"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    script(&user, running, issue(json!([])));
+    a_round(&user);
+
+    let said = json!({"pull": "#12", "ended": 1, "of": 2});
+    watch.until(|e| {
+        e["name"] == "agent.blocked" && e["data"]["agent"] == id && e["data"]["checks"] == said
+    });
+    assert_eq!(listed(&user, &id)["checks"], said);
+}
+
+#[test]
 fn a_ticket_assigned_to_the_user_blocks_nothing() {
     let user = user();
     fixture(&user);

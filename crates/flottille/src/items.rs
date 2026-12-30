@@ -231,8 +231,9 @@ pub struct Items {
     /// its last round found: `items.list` says it of each source.
     mine_unknown: crate::locks::Lock<HashMap<String, String>>,
     /// Rung when items were stored or the user was learned: what blocks a session may have
-    /// changed with no event (a reviewer asked or withdrawn), which `blocked` reads again.
-    pub stored: tokio::sync::Notify,
+    /// changed with no event (a reviewer asked or withdrawn), which `blocked` and
+    /// `task_doing` read again.
+    pub stored: tokio::sync::watch::Sender<()>,
 }
 
 /// The last change of a source of GitHub that is stored.
@@ -645,7 +646,7 @@ pub(crate) async fn me_of(daemon: &Daemon, found: &forge::Forge) -> Option<Strin
     let me = forge::me(found).await;
     if let Some(me) = &me {
         daemon.items.me.lock().unwrap().insert(host, me.clone());
-        daemon.items.stored.notify_one();
+        daemon.items.stored.send_replace(());
     }
     me
 }
@@ -884,7 +885,7 @@ fn flush(
     crate::extensions::heard(daemon, &events);
     crate::automatic::heard(daemon, &events);
     crate::routines::events::heard(daemon, project, std::mem::take(heard));
-    daemon.items.stored.notify_one();
+    daemon.items.stored.send_replace(());
     Ok(true)
 }
 

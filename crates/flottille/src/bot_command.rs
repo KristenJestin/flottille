@@ -902,6 +902,16 @@ fn tasks_text(listed: &Value) -> String {
                 _ => format!("{whom}, since {since}"),
             };
         }
+        // What it is doing, in place of a state that says less.
+        if let Some(says) = task["doing"]["says"].as_str()
+            && state != "waiting_for_you"
+            && by.is_empty()
+        {
+            said = match stuck {
+                Some(_) => format!("{said}. {says}"),
+                None => says.to_owned(),
+            };
+        }
         let refs = flottille_protocol::refs::Ref::of_task(task);
         let held: Vec<String> = refs.into_iter().map(|one| one.said).collect();
         let held = match held.is_empty() {

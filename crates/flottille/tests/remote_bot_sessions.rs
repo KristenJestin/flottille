@@ -1920,3 +1920,49 @@ fn a_helper_on_another_machine_of_a_bot_s_session_counts_for_the_bot() {
         Some((Some(bot), Some("Ada".to_owned())))
     );
 }
+
+// What a task is doing is said whatever machine it, its session or its watch is on (#2678).
+
+#[test]
+fn a_session_on_another_machine_says_what_its_task_is_doing() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()).with_fake_gh(), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1,
+            "do": [{"hold": "release"}, {"say": "Working on it."}]}]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+    let doing = || the_task(&pc, &bot)["doing"].clone();
+
+    eventually("the session at work there, said here", || {
+        doing() == json!({"code": "session", "session": session, "says": "A session works on it"})
+    });
+
+    std::fs::write(server.user.path("fake/release"), "").unwrap();
+    let branch = pull_request_there(&server, &session);
+    // It waits on them there, as it was told to.
+    let (url, authorization) = server_of(&server.user, opened);
+    let subscribed = Mcp::initialize(&url, &authorization).call(
+        "forge",
+        json!({"action": "subscribe", "events": ["checks"]}),
+    );
+    assert!(!subscribed.error, "{}", subscribed.text);
+    let mut both = checks("IN_PROGRESS", "");
+    let mut ended = checks("COMPLETED", "SUCCESS")[0].clone();
+    ended["name"] = "lint".into();
+    both.as_array_mut().unwrap().push(ended);
+    forge_says(&server, pull_on(&branch, both, "2999-02-01T00:00:03Z"));
+    eventually("its checks there, said here", || {
+        doing()
+            == json!({"code": "checks", "pull": "#12", "ended": 1, "of": 2,
+                "says": "Waits for the checks, 1 of 2"})
+    });
+
+    // What a machine that is off last said may be over: nothing is sure.
+    off(&server);
+    offline(&pc, "server");
+    eventually("nothing said of a machine that is off", || {
+        doing().is_null()
+    });
+}
