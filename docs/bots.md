@@ -242,8 +242,8 @@ session starts"), each time: the project's base branch, fetched, a branch it nam
 main checkout `"as it is"`, since it has no place of its own; one that does not say it is refused
 with the choices, and with what that checkout is on and how far behind its base. A session it
 launches is a root of its project, in the sidebar, the user's to talk to,
-with the same page as any session; it runs on the bot's session model (its settings) unless the
-launch names a model or a provider.
+with the same page as any session; it runs on the bot's session model, on the provider its settings
+name with it (the bot's own when they name none), unless the launch names a model or a provider.
 
 - **It wakes the bot only when its work ends**: its `report` (at the end of its turn, or
   after a minute when it goes on: `docs/tools.md`, "Following a session"), its `ask` (the question goes to the
@@ -335,7 +335,7 @@ launch names a model or a provider.
 ## The bots it creates
 
 A bot creates a bot as the user does with New bot (`docs/research/bot.md`, "Decided", 38):
-`bot_create {name, instructions, scope?, mode?, model?, effort?, look?, first_message?, machine?}`
+`bot_create {name, instructions, scope?, mode?, provider?, model?, effort?, look?, first_message?, machine?}`
 (`docs/tools.md`, "The tree's tools") calls the very method New bot calls (`bot.create`), no
 second path, and is answered at once, judged in its mode (a card in Ask, the judge in Auto, through
 in Full), as a launch in a project of its scope is.
@@ -937,8 +937,9 @@ helpers, with a tool of their own, until then).
 - **Where and on what**: in the main checkout of the project it names, a project of the bot's
   scope (the only one of its scope when left out, "A project when a call names none"), through the same runner
   as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
-  given, else the bot's helpers' model (its settings), else the smallest of its provider when this
-  machine's provider offers it, else the provider's default; its effort the one given, else the
+  given, else the bot's helpers' model on the provider its settings name with it (the bot's own when they
+  name none), else the smallest of that provider when this
+  machine's offers it, else the provider's default; its effort the one given, else the
   helpers' effort of its settings with their model, else its provider's default.
 - **Judged as any agent** (#2223): it has the tools of a session's helper and the mode of the
   bot that launched it, through the same gate. What the gate knows as a read passes in every mode
@@ -993,9 +994,9 @@ memory stays there ("Its memory"). To make it stop working on something, the use
   palette is chosen.
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
-- **Models**: its own (the model it runs on; a new one is taken by its next process), of the
-  sessions it launches, of its agents (its helpers' model); each its provider's default when left
-  unsaid.
+- **Models**: its own (the model it runs on), of the sessions it launches, of its agents (its
+  helpers' model), each with its provider: any one enabled and ready ("Its provider"). A model left
+  alone is its provider's recommended one; sessions and helpers left alone are on the bot's own provider.
 - **Account**: the account of its provider it runs on, the active one by default ("Its account").
 - **Scope**: All projects, or a list of one or more of them, none forced ("Its scope").
 - **Tasks that do not move**: after how many days a task counts as not moving, 3 by default
@@ -1005,6 +1006,38 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Other bots**: whether it talks with the user's other bots, which it does until it is set apart
   ("Bots between them").
 - **Default**: the bot the window opens at start; one at most.
+
+## Its provider
+
+A bot runs on any provider its machine has enabled and ready, chosen with its model (#2667), one rule
+for Claude, Codex and OpenCode: in New bot, in its settings, with `flottille bot create --provider` and
+`flottille bot set --provider`, and by the bot that creates it (`bot_create`). One made with none named runs on what is
+set for new sessions; what is set later changes nothing of it.
+
+- **Its provider is its agent's** (`agents`), or the one that agent is about to go to: the settings
+  read it there (`models.bot_provider`) and keep no copy.
+- **Another model of the same provider** is taken by its next turn, in its own conversation: its
+  process is let go at rest, or as soon as its turn ended, and the next one opens the same session on the new
+  model. Never in the middle of a turn.
+- **Another provider**: the bot changes place as a session does (`docs/agents.md`, "A change of
+  account", "Another provider"). It stays the same bot (its id, its conversation, its memory, its
+  tasks, its routines, its helpers and its sessions); its agent goes on in a new session there, from
+  its last checkpoint and its latest messages, on the model its settings name. With its next turn, at once when something waits at
+  its usage limit, never in a turn, and a change wakes no bot.
+- **Its account** is one of its provider's: an account named for the one it leaves is not carried to
+  the other, which starts on its active account unless one of its own is chosen with it.
+- **A provider that cannot run** (not enabled, not ready, not signed in), or that does not offer the
+  model named, is refused with its reason, for the bot as for what it launches, and nothing changes.
+- **What it launches**: a model of its sessions or its helpers names its provider, on which they start.
+  Left alone, they start on the bot's own. A model chosen before its provider was kept is one of the
+  provider the bot ran on: it stays so when the bot goes to another.
+- **The settings say what a change does**, in one line that unfolds under the choice while it differs from what the
+  bot runs on (`runs_on` of `bot.show`): `Taken with its next turn. Its conversation goes on.`, or `It
+  moves to Codex with its next turn: same memory and tasks, starting from a summary of the
+  conversation.`
+- **On another machine**, the providers are that machine's, asked of it (`provider.list`). One too old to
+  say the provider of a bot offers the models of one alone, as before.
+- **The phone** shows the three models with their providers' names, and changes none.
 
 ## Its account
 

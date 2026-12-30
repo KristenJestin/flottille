@@ -48,6 +48,13 @@ impl Offered {
         Offered::worded(bot, ACTIVE, str::to_owned)
     }
 
+    /// The choices for the same bot if it ran on `provider`, on its active account until another is
+    /// chosen; empty for a machine of before too, which says those of its own provider alone.
+    pub fn on_provider(bot: &Value, provider: &str) -> Vec<Offered> {
+        let accounts = &bot["accounts_by_provider"][provider];
+        Offered::list(&serde_json::json!({"accounts": accounts}))
+    }
+
     fn worded(bot: &Value, first: &str, said: fn(&str) -> String) -> Vec<Offered> {
         let accounts = bot["accounts"].as_array().map_or(&[][..], Vec::as_slice);
         if accounts.is_empty() {

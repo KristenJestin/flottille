@@ -10,6 +10,16 @@ pub const TIDIES_MEMORY: &str = "Tidying its memory…";
 /// What a message to a bot says when it waits for that, in place of `Sending…`.
 pub const READ_ONCE_TIDIED: &str = "Tidying its memory, reads this right after";
 
+/// A provider's name as every client shows it; one of a later version by its own.
+pub fn provider_title(provider: &str) -> &str {
+    match provider {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        other => other,
+    }
+}
+
 /// Why a base card comes back whatever the mode, said on it.
 pub const BASE_SAYS: &str = "Flottille always asks you for this, in Ask and in Auto: it may lose \
                              work or reach what must stay private, so no judge decides it.";

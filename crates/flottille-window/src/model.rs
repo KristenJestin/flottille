@@ -100,6 +100,12 @@ pub struct Bot {
     pub bot_model: Option<String>,
     pub sessions_model: Option<String>,
     pub helpers_model: Option<String>,
+    /// The provider it runs on, as its settings say it; `None` for a machine of before, which takes
+    /// none.
+    pub bot_provider: Option<String>,
+    /// The providers of what it launches; `None` for the bot's own.
+    pub sessions_provider: Option<String>,
+    pub helpers_provider: Option<String>,
     /// The effort of each model; `None` for the model's own.
     pub bot_effort: Option<String>,
     pub sessions_effort: Option<String>,
@@ -118,6 +124,19 @@ pub struct Bot {
     pub account: Option<String>,
     /// What its settings offer for it, read with `bot.show`: empty while there is nothing to choose.
     pub accounts: Vec<flottille_protocol::accounts::Offered>,
+    /// The same on each provider of its machine, by the provider's name.
+    pub accounts_on: HashMap<String, Vec<flottille_protocol::accounts::Offered>>,
+    /// What it runs on now, which what its settings say may not be yet: `None` until `bot.show`
+    /// says it, and for a machine of before.
+    pub runs_on: Option<BotRunsOn>,
+}
+
+/// What a bot runs on now: its provider, and the model and the effort once they are known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotRunsOn {
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// What a bot's avatar is.
@@ -203,6 +222,13 @@ impl Bot {
             bot_model: value["models"]["bot"].as_str().map(str::to_owned),
             sessions_model: value["models"]["sessions"].as_str().map(str::to_owned),
             helpers_model: value["models"]["helpers"].as_str().map(str::to_owned),
+            bot_provider: value["models"]["bot_provider"].as_str().map(str::to_owned),
+            sessions_provider: value["models"]["sessions_provider"]
+                .as_str()
+                .map(str::to_owned),
+            helpers_provider: value["models"]["helpers_provider"]
+                .as_str()
+                .map(str::to_owned),
             bot_effort: value["models"]["bot_effort"].as_str().map(str::to_owned),
             sessions_effort: value["models"]["sessions_effort"]
                 .as_str()
@@ -223,6 +249,22 @@ impl Bot {
             quota: Wait::of(&value["quota"]),
             account: text("account"),
             accounts: flottille_protocol::accounts::Offered::list(value),
+            accounts_on: value["accounts_by_provider"]
+                .as_object()
+                .into_iter()
+                .flat_map(|by_provider| by_provider.keys())
+                .map(|provider| {
+                    let on = flottille_protocol::accounts::Offered::on_provider(value, provider);
+                    (provider.clone(), on)
+                })
+                .collect(),
+            runs_on: value["runs_on"]["provider"]
+                .as_str()
+                .map(|provider| BotRunsOn {
+                    provider: provider.to_owned(),
+                    model: value["runs_on"]["model"].as_str().map(str::to_owned),
+                    effort: value["runs_on"]["effort"].as_str().map(str::to_owned),
+                }),
         })
     }
 

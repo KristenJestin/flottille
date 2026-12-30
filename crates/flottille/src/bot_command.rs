@@ -3,6 +3,7 @@
 
 use clap::Subcommand;
 use flottille_core::paths::Paths;
+use flottille_protocol::words::provider_title;
 use serde_json::{Map, Value, json};
 
 use crate::client::Client;
@@ -68,6 +69,9 @@ pub enum BotAction {
         /// What it may do alone, and what it asks you first
         #[arg(long)]
         role: Option<String>,
+        /// The provider it runs on (claude, opencode, codex; default: the one of new sessions)
+        #[arg(long)]
+        provider: Option<String>,
         /// The model it runs on, the provider's default when left out
         #[arg(long)]
         model: Option<String>,
@@ -108,7 +112,11 @@ pub enum BotAction {
         /// ask, auto or full
         #[arg(long, value_parser = ["ask", "auto", "full"])]
         mode: Option<String>,
-        /// The model it runs on, taken by its next process
+        /// The provider it runs on (claude, opencode, codex): it goes on there with its next turn, on
+        /// what that provider recommends unless --model says another
+        #[arg(long)]
+        provider: Option<String>,
+        /// The model it runs on, taken by its next turn
         #[arg(long)]
         model: Option<String>,
         /// The effort of its model
@@ -329,6 +337,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             look,
             worn,
             role,
+            provider,
             model,
             effort,
             json,
@@ -354,8 +363,9 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             if let Some(picture) = picture.flatten() {
                 params["picture"] = picture.into();
             }
-            if model.is_some() || effort.is_some() {
-                params["models"] = json!({"bot": model, "bot_effort": effort});
+            if provider.is_some() || model.is_some() || effort.is_some() {
+                params["models"] =
+                    json!({"bot": model, "bot_effort": effort, "bot_provider": provider});
             }
             let made = client()?.request("bot.create", params)?;
             say(json, &made, || {
@@ -388,6 +398,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             look,
             worn,
             mode,
+            provider,
             model,
             effort,
             sessions_model,
@@ -428,23 +439,38 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             if let Some(picture) = picture.flatten() {
                 params.insert("picture".into(), json!(picture));
             }
-            if [&model, &effort, &sessions_model, &helpers_model]
+            if [&provider, &model, &effort, &sessions_model, &helpers_model]
                 .iter()
                 .any(|given| given.is_some())
             {
                 let shown = client()?.request("bot.show", json!({"bot": bot}))?;
-                let models = &shown["bot"]["models"];
-                params.insert(
-                    "models".into(),
-                    json!({
-                        "bot": model.map_or_else(|| models["bot"].clone(), Value::from),
-                        "bot_effort": effort.map_or_else(|| models["bot_effort"].clone(), Value::from),
-                        "sessions_effort": models["sessions_effort"].clone(),
-                        "helpers_effort": models["helpers_effort"].clone(),
-                        "sessions": sessions_model.map_or_else(|| models["sessions"].clone(), Value::from),
-                        "helpers": helpers_model.map_or_else(|| models["helpers"].clone(), Value::from),
-                    }),
-                );
+                let mut models = shown["bot"]["models"].clone();
+                if let Some(provider) = provider {
+                    // A machine of before would take it in silence, and change nothing.
+                    if models["bot_provider"].is_null() {
+                        return Err(format!(
+                            "the machine of {bot} chooses no provider for a bot: update Flottille there"
+                        )
+                        .into());
+                    }
+                    // Its model and its effort are the ones of the provider it leaves.
+                    if models["bot_provider"] != provider.as_str() {
+                        models["bot"] = Value::Null;
+                        models["bot_effort"] = Value::Null;
+                    }
+                    models["bot_provider"] = provider.into();
+                }
+                for (key, value) in [
+                    ("bot", model),
+                    ("bot_effort", effort),
+                    ("sessions", sessions_model),
+                    ("helpers", helpers_model),
+                ] {
+                    if let Some(value) = value {
+                        models[key] = value.into();
+                    }
+                }
+                params.insert("models".into(), models);
             }
             if let Some(scope) = scope {
                 params.insert("scope".into(), scope_of(&scope));
@@ -912,11 +938,18 @@ fn line(bot: &Value) -> String {
 
 fn shown_text(bot: &Value) -> String {
     let role = bot["role"].as_str().unwrap_or_default().trim();
+    // What it launches runs on the bot's own provider when none is named; a machine of before names
+    // none at all.
     let model = |kind: &str| {
-        bot["models"][kind]
+        let models = &bot["models"];
+        let named = models[kind].as_str().unwrap_or("the provider's default");
+        let provider = models[format!("{kind}_provider")]
             .as_str()
-            .unwrap_or("the provider's default")
-            .to_owned()
+            .or(models["bot_provider"].as_str());
+        match provider {
+            Some(provider) => format!("{} · {named}", provider_title(provider)),
+            None => named.to_owned(),
+        }
     };
     let scope = match &bot["scope"] {
         Value::String(all) if all == "all" => "all projects".to_owned(),

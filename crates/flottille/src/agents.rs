@@ -1991,7 +1991,8 @@ fn pending(agent: &Agent, next: Option<&Next>) -> Value {
 }
 
 /// `agent` running on `next` from now on: with another provider, the model a new session of its
-/// project takes there, else the one that provider recommends, and the same tools by its names.
+/// project takes there (a bot, the one its settings name), else the one that provider recommends,
+/// and the same tools by its names.
 fn moving<'a>(daemon: &Daemon, agent: &Agent, next: &'a Next) -> Move<'a> {
     let (mut chosen, mut tools) = (Choices::default(), Vec::new());
     if let Some(name) = &next.provider {
@@ -2002,10 +2003,13 @@ fn moving<'a>(daemon: &Daemon, agent: &Agent, next: &'a Next) -> Move<'a> {
         };
         let mut accounts = agent.accounts();
         accounts.set(name, &next.account);
-        chosen = projects::load_project(daemon, &agent.project)
-            .and_then(|project| providers::choose_on(daemon, &project, asked, &accounts))
-            .map(|(_, chosen)| chosen)
-            .unwrap_or_default();
+        chosen = match crate::bots::of_record(daemon, &agent.id) {
+            Some(bot) => crate::bots::runs_on(daemon, name, &bot.models),
+            None => projects::load_project(daemon, &agent.project)
+                .and_then(|project| providers::choose_on(daemon, &project, asked, &accounts))
+                .map(|(_, chosen)| chosen)
+                .unwrap_or_default(),
+        };
         if let (Ok(was), Some(now)) = (providers::of(agent), providers::get(name)) {
             let named = agent.tools.iter().filter_map(|tool| was.tool_of(tool));
             tools = named
@@ -2176,7 +2180,12 @@ async fn on_place(
         });
     let to = To { to, masks, back };
     match fresh(daemon, id, reason, false, true, Some(&to), orders).await {
-        true => Went::On,
+        true => {
+            // Another model chosen meanwhile, or gone back to the session it had, on the model of
+            // then.
+            crate::bots::settle_model(daemon, id);
+            Went::On
+        }
         false => Went::Ended,
     }
 }
@@ -2235,17 +2244,10 @@ pub fn tell(daemon: &Daemon, id: &str, order: Order) {
     }
 }
 
-/// Lets the agent's process go once it is at rest, so that its next one starts on what changed
-/// (a bot's instructions); a turn that runs ends first, and its process goes at its idle release.
+/// Lets the agent's process go, so that its next one starts on what changed (a bot's instructions,
+/// its model): at once at rest, else as soon as its turn ended, before the next one.
 pub fn release(daemon: &Daemon, id: &str) {
-    let working = daemon
-        .read(|store| store.agent(id))
-        .ok()
-        .flatten()
-        .is_some_and(|agent| matches!(agent.state, AgentState::Working | AgentState::Starting));
-    if !working {
-        tell(daemon, id, Order::Release);
-    }
+    tell(daemon, id, Order::Release);
 }
 
 /// Whether the agent's last process is still going: its task has not let its orders go.

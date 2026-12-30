@@ -6059,7 +6059,7 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
             settings.helpers_model.as_str()
         ),
         ("opus", "high", "", "haiku"),
-        "a model left alone is empty"
+        "a machine of before says no provider: a model left alone is empty"
     );
     assert_eq!(settings.machine, "server", "none named: the machine asked");
     let accounts: Vec<_> = settings

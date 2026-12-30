@@ -2231,6 +2231,15 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE agents ADD COLUMN unopened INTEGER NOT NULL DEFAULT 0;
 "#,
     ),
+    (
+        "bot_provider",
+        r#"
+    -- The providers of the sessions and of the helpers a bot launches (#2667, `docs/bots.md`, "Its
+    -- settings"): NULL for the bot's own, which its agent's row says.
+    ALTER TABLE bots ADD COLUMN session_provider TEXT;
+    ALTER TABLE bots ADD COLUMN helper_provider TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

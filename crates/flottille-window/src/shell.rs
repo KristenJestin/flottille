@@ -11670,6 +11670,7 @@ impl Shell {
         match then {
             crate::bots::Then::Created {
                 sent,
+                provider,
                 machine,
                 asked,
             } => {
@@ -11689,6 +11690,12 @@ impl Shell {
                     let name = made["bot"]["name"].as_str().unwrap_or("The bot");
                     toast(Toast::success(format!("{name} created.")), cx);
                     crate::bots::say_left_out(&sent, made, machine.as_deref(), cx);
+                    crate::bots::say_provider_left_out(
+                        provider.as_deref(),
+                        made,
+                        machine.as_deref(),
+                        cx,
+                    );
                     self.sync_bots(window, cx);
                 }
             }
@@ -11845,6 +11852,13 @@ impl Shell {
                     cx,
                 ),
             },
+            crate::bots::Then::Providers(machine) => {
+                let read = || answer.as_ref().map_err(Clone::clone);
+                self.new_bot
+                    .update(cx, |dialog, cx| dialog.providers_read(&machine, read(), cx));
+                self.bot_settings
+                    .update(cx, |dialog, cx| dialog.providers_read(&machine, read(), cx));
+            }
             crate::bots::Then::Routines(id) => {
                 // Read for the settings of that bot: they may have closed or moved on meanwhile.
                 if let Ok(listed) = answer

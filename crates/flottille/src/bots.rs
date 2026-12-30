@@ -92,8 +92,9 @@ struct Set {
     picture: Option<String>,
     #[serde(default)]
     mode: Option<String>,
+    /// [`Models`], as said: a provider left out changes none (`models_asked`).
     #[serde(default)]
-    models: Option<Models>,
+    models: Option<Value>,
     #[serde(default)]
     scope: Option<Scope>,
     #[serde(default)]
@@ -182,11 +183,23 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             }
             // The accounts it may run on, empty while there is nothing to choose. That they are said
             // tells that the account can be set here.
-            if let Some(record) = daemon.read(|store| store.agent(&bot.id))?
-                && let Some(provider) = crate::providers::get(&record.provider)
-            {
-                shown["accounts"] =
-                    crate::accounts::offered(daemon, provider.name, bot.account.as_deref());
+            // Each provider's are said too, for a form that chooses another one, and what it runs on
+            // now, which what is chosen may not be yet.
+            if let Some(record) = daemon.read(|store| store.agent(&bot.id))? {
+                let own = provider_of(&bot, &record);
+                let mut by_provider = json!({});
+                for provider in crate::providers::PROVIDERS {
+                    let its = bot.account.as_deref().filter(|_| provider.name == own);
+                    by_provider[provider.name] =
+                        crate::accounts::offered(daemon, provider.name, its);
+                }
+                shown["accounts"] = by_provider[own].clone();
+                shown["accounts_by_provider"] = by_provider;
+                shown["runs_on"] = json!({
+                    "provider": record.provider,
+                    "model": record.taken.model.as_ref().or(record.chosen.model.as_ref()),
+                    "effort": record.taken.effort.as_ref().or(record.chosen.effort.as_ref()),
+                });
             }
             // What its face wears or wore, for a form that gives it one again. That it is said, null
             // or not, tells that a part of a face can be set here.
@@ -738,14 +751,152 @@ pub fn settle(daemon: &Arc<Daemon>) {
     }
 }
 
-/// Why `bot` cannot be given `account`, one its provider has on this machine and signed in, or the
+/// The provider `bot` runs on, or is about to: the one its settings say.
+fn provider_of<'a>(bot: &'a Bot, record: &'a Agent) -> &'a str {
+    let chosen = bot.models.bot_provider.as_deref();
+    chosen.unwrap_or(&record.provider)
+}
+
+/// What a bot of these settings runs on with `provider`: its own model, else the one that provider
+/// recommends, by its name, so that a session it goes back to does not keep another.
+pub(crate) fn runs_on(daemon: &Daemon, provider: &str, models: &Models) -> Choices {
+    Choices {
+        model: models
+            .bot
+            .clone()
+            .or_else(|| crate::providers::default_model(daemon, provider)),
+        effort: models.bot_effort.clone(),
+        mode: None,
+    }
+}
+
+/// Has the bot `id`, which went to another place, run on the model its settings say now.
+pub(crate) fn settle_model(daemon: &Daemon, id: &str) {
+    let record = daemon.read(|store| store.agent(id)).ok().flatten();
+    let (Some(bot), Some(record)) = (of_record(daemon, id), record) else {
+        return;
+    };
+    let runs = runs_on(daemon, &record.provider, &bot.models);
+    let chosen = bot.models.bot.is_some() || record.chosen.model.is_some();
+    if !chosen || provider_of(&bot, &record) != record.provider || runs == record.chosen {
+        return;
+    }
+    let settled = daemon.write(|store| {
+        let change = AgentChange {
+            chosen: Some(runs),
+            ..AgentChange::default()
+        };
+        store.change_agent(id, change, None)?;
+        Ok(((), None::<flottille_core::protocol::Event>))
+    });
+    if let Err(error) = settled {
+        eprintln!("flottille daemon: bot {id}: {error}");
+    }
+}
+
+/// The models asked of a bot that has `had`: a provider left out is the one it has, for the bot, its
+/// sessions and its helpers alike, so that a client of before, which names none, changes none.
+fn models_asked(asked: Value, had: &Models) -> Result<Models, Failure> {
+    let said = |key: &str| asked.get(key).is_some();
+    let (sessions, helpers) = (said("sessions_provider"), said("helpers_provider"));
+    let mut models: Models = serde_json::from_value(asked)?;
+    if models.bot_provider.is_none() {
+        models.bot_provider.clone_from(&had.bot_provider);
+    }
+    if !sessions {
+        models.sessions_provider.clone_from(&had.sessions_provider);
+    }
+    if !helpers {
+        models.helpers_provider.clone_from(&had.helpers_provider);
+    }
+    // A model kept as the bot goes to another provider stays the one it is: of the provider it had.
+    if models.bot_provider != had.bot_provider {
+        if models.sessions.is_some()
+            && models.sessions == had.sessions
+            && models.sessions_provider.is_none()
+        {
+            models.sessions_provider.clone_from(&had.bot_provider);
+        }
+        if models.helpers.is_some()
+            && models.helpers == had.helpers
+            && models.helpers_provider.is_none()
+        {
+            models.helpers_provider.clone_from(&had.bot_provider);
+        }
+    }
+    Ok(models)
+}
+
+/// The model `model` as `provider` lists it, once `provider` can run now on `account` (the active one
+/// when none is named) and offers it with `effort`; why not, said as for a session.
+fn checked_on(
+    daemon: &Daemon,
+    provider: &str,
+    account: Option<&str>,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<Option<String>, Failure> {
+    let mut accounts = crate::accounts::active_tree(&daemon.paths)?;
+    if let Some(account) = account {
+        accounts.set(provider, account);
+    }
+    let named = model.is_some();
+    let asked = crate::providers::Asked {
+        provider: Some(provider.to_owned()),
+        model: model.or_else(|| crate::providers::default_model(daemon, provider)),
+        effort,
+    };
+    let (_, chosen) =
+        crate::providers::choose_on(daemon, &own_place(daemon, ""), asked, &accounts)?;
+    let account = crate::accounts::counted(accounts.on(provider));
+    account_checked(daemon, provider, Some(&account))?;
+    Ok(chosen.model.filter(|_| named))
+}
+
+/// Checks the models of what a bot launches, those of a provider they name and that are not what they
+/// were (`had`): one its provider does not offer would fail every launch, unsaid.
+fn launched_checked(
+    daemon: &Daemon,
+    models: &mut Models,
+    account: Option<&str>,
+    had: &Models,
+) -> Result<(), Failure> {
+    let own = models.bot_provider.clone();
+    let (sessions_effort, helpers_effort) = (&models.sessions_effort, &models.helpers_effort);
+    let was = |provider: &Option<String>| provider.clone().or_else(|| had.bot_provider.clone());
+    for (provider, model, effort, had) in [
+        (
+            &models.sessions_provider,
+            &mut models.sessions,
+            sessions_effort,
+            (&had.sessions_provider, &had.sessions, &had.sessions_effort),
+        ),
+        (
+            &models.helpers_provider,
+            &mut models.helpers,
+            helpers_effort,
+            (&had.helpers_provider, &had.helpers, &had.helpers_effort),
+        ),
+    ] {
+        let Some(named) = provider else {
+            continue;
+        };
+        if (was(provider), &*model, effort) == (was(had.0), had.1, had.2) {
+            continue;
+        }
+        let account = account.filter(|_| Some(named) == own.as_ref());
+        *model = checked_on(daemon, named, account, model.clone(), effort.clone())?;
+    }
+    Ok(())
+}
+
+/// Why a bot cannot be given `account`, one `provider` has on this machine and signed in, or the
 /// active one (`None`).
-fn account_checked(daemon: &Daemon, bot: &str, account: Option<&str>) -> Result<(), Failure> {
+fn account_checked(daemon: &Daemon, provider: &str, account: Option<&str>) -> Result<(), Failure> {
     let Some(account) = account else {
         return Ok(());
     };
-    let record = crate::agents::find(daemon, bot)?;
-    match crate::accounts::cannot_run(&daemon.paths, &record.provider, account) {
+    match crate::accounts::cannot_run(&daemon.paths, provider, account) {
         None => Ok(()),
         Some(why) => Err(Failure::refused(
             why.replace(crate::accounts::START_AGAIN, "then choose it again"),
@@ -753,16 +904,17 @@ fn account_checked(daemon: &Daemon, bot: &str, account: Option<&str>) -> Result<
     }
 }
 
-/// Has `bot` run on the account its settings say, the active one when they name none. Whether it is
-/// to change.
-fn on_its_account(daemon: &Arc<Daemon>, bot: &Bot) -> Result<bool, Failure> {
+/// Has `bot` run on the provider and the account its settings say, the active one when they name
+/// none. Whether it is to change.
+fn on_its_place(daemon: &Arc<Daemon>, bot: &Bot) -> Result<bool, Failure> {
     let record = crate::agents::find(daemon, &bot.id)?;
+    let provider = provider_of(bot, &record);
     let account = match &bot.account {
         Some(account) => account.clone(),
-        None => crate::accounts::active(&daemon.paths, &record.provider)?,
+        None => crate::accounts::active(&daemon.paths, provider)?,
     };
     let next = Next {
-        provider: None,
+        provider: (provider != record.provider).then(|| provider.to_owned()),
         account,
     };
     crate::agents::change_place(daemon, &bot.id, &next)
@@ -774,7 +926,7 @@ pub fn follow_active_account(daemon: &Arc<Daemon>) -> usize {
     let bots = daemon.read(|store| store.bots()).unwrap_or_default();
     let mut follow = 0;
     for bot in bots.iter().filter(|bot| bot.account.is_none()) {
-        match on_its_account(daemon, bot) {
+        match on_its_place(daemon, bot) {
             Ok(changes) => follow += usize::from(changes),
             Err(failure) => eprintln!("flottille daemon: bot {}: {}", bot.id, failure.message),
         }
@@ -932,7 +1084,7 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
             parent: None,
             title: None,
             brief: String::new(),
-            provider: None,
+            provider: bot.models.bot_provider.clone(),
             model: bot.models.bot.clone(),
             effort: bot.models.bot_effort.clone(),
             gate_mode: Some(bot.mode),
@@ -2010,12 +2162,24 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         created_at: now,
         updated_at: now,
     };
-    // Its record's launch checks its own model and effort against what its provider offers, once
-    // known, and refuses one it does not; the model is kept as the provider lists it.
-    let agent = record(daemon, &bot, &project)?;
-    if bot.models.bot.is_some() {
-        bot.models.bot = agent.chosen.model.clone();
+    if let Some(provider) = &bot.models.bot_provider {
+        let models = &bot.models;
+        checked_on(
+            daemon,
+            provider,
+            None,
+            models.bot.clone(),
+            models.bot_effort.clone(),
+        )?;
     }
+    // Its record's launch checks its own model and effort against what its provider offers, once
+    // known, and refuses one it does not; what it is made on is kept, the model as the provider
+    // lists it, so that its settings say it whatever is set for new sessions later.
+    let agent = record(daemon, &bot, &project)?;
+    bot.models.bot.clone_from(&agent.chosen.model);
+    bot.models.bot_effort.clone_from(&agent.chosen.effort);
+    bot.models.bot_provider = Some(agent.provider.clone());
+    launched_checked(daemon, &mut bot.models, None, &Models::default())?;
     let data = json!({"bot": bot.id, "name": bot.name});
     daemon.write(|store| {
         store.add_bot(&bot, picture.as_deref())?;
@@ -2079,28 +2243,62 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     if let Some(mode) = mode {
         bot.mode = mode;
     }
+    let had = bot.models.clone();
+    let mut models = match asked.models {
+        Some(models) => models_asked(models, &had)?,
+        None => had.clone(),
+    };
+    // Another provider: it changes place, as a session does. The account named for the one it leaves
+    // is not that one's.
+    let moves = models.bot_provider != had.bot_provider;
+    let account = match &asked.account {
+        Some(account) => account.clone(),
+        None if moves => None,
+        None => bot.account.clone(),
+    };
     // A model of its own changed: its next process opens on it.
-    let remodelled = asked.models.as_ref().is_some_and(|models| {
-        (&models.bot, &models.bot_effort) != (&bot.models.bot, &bot.models.bot_effort)
-    });
-    let mut models = asked.models;
-    // Checked as a session's model change is, against what its provider offers once known: a
-    // model or an effort it does not offer would fail its next process, unsaid.
-    if remodelled
-        && let Some(models) = models.as_mut()
-        && let Some(record) = daemon.read(|store| store.agent(&bot.id))?
-    {
+    let remodelled = (&models.bot, &models.bot_effort) != (&had.bot, &had.bot_effort);
+    let record = daemon.read(|store| store.agent(&bot.id))?;
+    // On the provider it is to run on, which is the one its process runs on unless it is about to
+    // change place.
+    let stays = record
+        .as_ref()
+        .is_some_and(|record| models.bot_provider.as_ref() == Some(&record.provider));
+    // Checked against what its provider offers once known: a model or an effort it does not offer
+    // would fail its next process, unsaid. Without another provider, as a session's model change is.
+    if let Some(record) = record.as_ref().filter(|_| remodelled && stays && !moves) {
         let checked = crate::providers::check_change(
             daemon,
-            &record,
+            record,
             models.bot.clone(),
             models.bot_effort.clone(),
         )?;
         models.bot = checked.model;
+    } else if moves || remodelled {
+        let provider = models.bot_provider.clone().unwrap_or_default();
+        models.bot = checked_on(
+            daemon,
+            &provider,
+            account.as_deref(),
+            models.bot.clone(),
+            models.bot_effort.clone(),
+        )?;
     }
-    if let Some(models) = models {
-        bot.models = models;
+    launched_checked(daemon, &mut models, account.as_deref(), &had)?;
+    // One that is about to go elsewhere takes it there (`agents::change_place`).
+    let repicked = record
+        .as_ref()
+        .filter(|record| stays && (moves || remodelled || record.pending != Choices::default()))
+        .map(|record| (runs_on(daemon, &record.provider, &models), &record.chosen))
+        .filter(|(runs, had)| runs != *had)
+        .map(|(runs, _)| runs);
+    if let (Some(provider), false) = (&models.bot_provider, moves)
+        && account != bot.account
+    {
+        account_checked(daemon, provider, account.as_deref())?;
     }
+    bot.models = models;
+    bot.account = account;
     if let Some(days) = asked.stale_days {
         if let Some(why) = bot::stale_days_refusal(days) {
             return Err(Failure::new("invalid-params", why));
@@ -2123,12 +2321,6 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     if let Some(default) = asked.default {
         bot.default = default;
     }
-    if let Some(account) = &asked.account
-        && *account != bot.account
-    {
-        account_checked(daemon, &bot.id, account.as_deref())?;
-        bot.account.clone_from(account);
-    }
     // Its instructions are its role's: a change of it is taken by its next process, which
     // starts on its conversation.
     let rewritten = asked.role.is_some();
@@ -2144,7 +2336,6 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         .read(|store| store.bots())?
         .into_iter()
         .find(|other| other.default && other.id != bot.id);
-    let record = daemon.read(|store| store.agent(&bot.id))?;
     daemon.write(|store| {
         store.update_bot(&bot, picture.as_ref().map(|p| p.as_deref()))?;
         if let Some(mode) = mode {
@@ -2157,15 +2348,11 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
                 None,
             )?;
         }
-        if remodelled && let Some(record) = store.agent(&bot.id)? {
+        if let Some(chosen) = &repicked {
             store.change_agent(
                 &bot.id,
                 AgentChange {
-                    chosen: Some(Choices {
-                        model: bot.models.bot.clone(),
-                        effort: bot.models.bot_effort.clone(),
-                        ..record.chosen
-                    }),
+                    chosen: Some(chosen.clone()),
                     pending: Some(Choices::default()),
                     ..AgentChange::default()
                 },
@@ -2189,11 +2376,11 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         }
         _ => Vec::new(),
     };
-    if rewritten || remodelled {
+    if rewritten || repicked.is_some() {
         crate::agents::release(daemon, &bot.id);
     }
-    if asked.account.is_some() {
-        on_its_account(daemon, &bot)?;
+    if moves || asked.account.is_some() {
+        on_its_place(daemon, &bot)?;
     }
     if set_apart {
         crate::across::withhold_bot_s(daemon, &bot.id);
@@ -2617,6 +2804,8 @@ struct CreateCall {
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
@@ -2802,7 +2991,8 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
         "role": crate::mcp::masked(&asked.instructions, &grant.place),
         "scope": asked.scope.unwrap_or_else(|| creator.scope.clone()),
         "mode": asked.mode.unwrap_or_else(|| creator.mode.as_str().to_owned()),
-        "models": {"bot": asked.model, "bot_effort": asked.effort},
+        "models": {"bot": asked.model, "bot_effort": asked.effort,
+            "bot_provider": asked.provider},
     });
     let made = match Box::pin(call(daemon.clone(), "bot.create", params)).await {
         Ok(made) => made,
