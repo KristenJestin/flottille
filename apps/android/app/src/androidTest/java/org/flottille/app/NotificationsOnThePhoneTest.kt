@@ -122,7 +122,7 @@ class NotificationsOnThePhoneTest {
         assertEquals(1, phone.holds)
     }
 
-    private val chime = NotifySound.of("kenney-success-chime")!!
+    private val chime = NotifySound.of("chime")!!
 
     @Test
     fun a_notification_rings_on_the_channel_of_the_sound_chosen() {
@@ -131,7 +131,7 @@ class NotificationsOnThePhoneTest {
             sounds.choose(chime)
             assertEquals(sounds.channel, told(request).channelId)
             val sound = manager.getNotificationChannel(sounds.channel).sound
-            assertEquals("android.resource://${context.packageName}/raw/kenney_success_chime", sound.toString())
+            assertEquals("android.resource://${context.packageName}/raw/chime", sound.toString())
             // Android finds a sound there.
             context.contentResolver.openAssetFileDescriptor(sound, "r")!!.use { assertTrue(it.length > 0) }
         } finally {
@@ -160,7 +160,7 @@ class NotificationsOnThePhoneTest {
             sounds.choose(chime)
             val back = manager.getNotificationChannel(sounds.channel)
             assertEquals(NotificationManager.IMPORTANCE_LOW, back.importance)
-            assertEquals("android.resource://${context.packageName}/raw/kenney_success_chime", back.sound.toString())
+            assertEquals("android.resource://${context.packageName}/raw/chime", back.sound.toString())
         } finally {
             forgetTheSound()
         }

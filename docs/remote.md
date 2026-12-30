@@ -2549,14 +2549,19 @@ core reads what each notice is about and the app draws it.
   an icon of Android's (`AppIconTest`). A bot's face is its large picture.
 - **Settings, Sound** (#2139), a page of its own: this phone's own choice, whatever its computers': **The
   phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same ones)
-  or **None**; the one tapped is heard once. The phone has one channel for them all, so a family is
-  one sound here, its *notification*. The sounds alone are in four groups (Zen, Minimal, Cinematic,
-  Kenney), each folded until a tap, but the one that holds the sound chosen. A sound this version
-  does not know is the phone's own. Android fixes a channel's sound when it is made,
+  or **None**; the one tapped is heard once. The phone has one channel for them all, so it has one
+  sound, not one for each kind. The sounds alone are in four groups (For a message, For a question,
+  For good news, For trouble), each folded until a tap, but the one that holds the sound chosen. A
+  sound this version does not know (a family or a sound of before) is the phone's own. Android
+  fixes a channel's sound when it is made,
   and gives a channel made again under an old name its old settings, so each change of sound makes a
-  channel of a new name (`needs-you`, then `needs-you-zen-1`, …), of which only the last is kept,
+  channel of a new name (`needs-you`, then `needs-you-chime-1`, …), of which only the last is kept,
   with the importance the user gave the one before; a channel that still shows a notification goes
   once it shows none.
+  The phone's copies are Ogg Vorbis, `res/raw/<name>.ogg` (`-` written `_`), made from the same WAV
+  files, and made again the same way: `ffmpeg -i <name>.wav -map_metadata -1 -c:a libvorbis -b:a 96k
+  -ac 1 -ar 44100 -flags:a +bitexact -fflags +bitexact <name>.ogg` (FFmpeg 6.1, libvorbis, mono,
+  44.1 kHz, about 96 kbit/s). `NotifySoundsTest` has each one open as a resource.
 - **Tested** on the emulator against a played core (`NotificationsOnThePhoneTest`, one test per
   scenario of the issue), the core against a hub and a runner on loopback (`mobile_core`). Not
   proved by them: a whole night in Doze on a real phone, and its battery (#823).
