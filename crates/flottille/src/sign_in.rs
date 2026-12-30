@@ -6,6 +6,10 @@
 //! the answers only (never in an event, the store or a log); a pasted code is written once to the
 //! program's input and dropped. Every program is spawned without a shell.
 //!
+//! A program of an agent signs in on its first account, as it does on its own, or on one the user added
+//! (`account`), its folder named by the program's own variable: whether that one is signed in is
+//! whether its sign-in file is there, never opened.
+//!
 //! The methods are the user's (`drive`, `docs/protocol.md`, "The sign-in methods"): no tool of an
 //! agent reaches them.
 
@@ -17,6 +21,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use flottille_core::declared::{self, ProjectTracker, RepositoryForge};
+use flottille_core::project::Project;
+use flottille_core::provider::Account;
 use flottille_core::registry::Registry;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -187,6 +193,93 @@ impl Program {
     }
 }
 
+/// Whose sign-in it is: a program's, on its first account or on one the user added.
+#[derive(Clone)]
+struct Whose {
+    program: Program,
+    added: Option<Account>,
+}
+
+/// What a sign-in is known by: its program and, for an added one, its account's name.
+type Key = (Program, Option<String>);
+
+impl Whose {
+    /// The one `asked` names.
+    fn asked(daemon: &Daemon, asked: &Named) -> Result<Whose, Failure> {
+        let program = program_of(&asked.program)?;
+        if asked.account.is_some() && !program.is_agent() {
+            return Err(Failure::new(
+                "invalid-params",
+                format!("{} has no accounts to name", program.name()),
+            ));
+        }
+        let added = crate::accounts::added(daemon, program.name(), asked.account.as_deref())?;
+        Ok(Whose { program, added })
+    }
+
+    fn key(&self) -> Key {
+        (self.program, self.account().map(str::to_owned))
+    }
+
+    /// The name of its account, when it is an added one.
+    fn account(&self) -> Option<&str> {
+        self.added.as_ref().map(|added| added.name.as_str())
+    }
+
+    /// `answer`, naming its account when it is an added one.
+    fn said(&self, mut answer: Value) -> Value {
+        if let Some(account) = self.account() {
+            answer["account"] = json!(account);
+        }
+        answer
+    }
+
+    /// As a sentence names it: `codex`, `codex (Work)`.
+    fn name(&self) -> String {
+        match self.account() {
+            Some(account) => format!("{} ({account})", self.program.name()),
+            None => self.program.name().to_owned(),
+        }
+    }
+
+    /// The variable that has the program run on its account's folder, and that folder.
+    fn folder(&self) -> Option<(&'static str, &Path)> {
+        let keeps = &crate::providers::get(self.program.name())?.accounts;
+        Some((keeps.variable, &self.added.as_ref()?.folder))
+    }
+
+    /// The sign-in file of its account, when it is an added one.
+    fn sign_in_file(&self) -> Option<PathBuf> {
+        let keeps = &crate::providers::get(self.program.name())?.accounts;
+        Some(keeps.sign_in_file(&self.added.as_ref()?.folder))
+    }
+
+    /// `line`, typed in a terminal, for its account.
+    fn typed(&self, line: &str) -> String {
+        match self.folder() {
+            Some((variable, folder)) => format!("{variable}={} {line}", folder.display()),
+            None => line.to_owned(),
+        }
+    }
+
+    /// A command of the program at `path`, on its account.
+    fn command(&self, path: &PathBuf, args: &[String]) -> tokio::process::Command {
+        let mut command = command(path, args);
+        if let Some((variable, folder)) = self.folder() {
+            command.env(variable, folder);
+        }
+        command
+    }
+
+    /// Its own status, or whether the sign-in file of an added account is there.
+    async fn status(&self, path: &PathBuf, host: Option<&str>) -> Status {
+        match self.sign_in_file() {
+            Some(file) => file_there(file).await,
+            None => status(self.program, path, host).await,
+        }
+    }
+}
+
 /// Where the sign-in finds `program`: on the daemon's PATH, or in the test's folder of programs
 /// alone when `FLOTTILLE_TEST_PROGRAMS` names one in a test build, so that no test ever runs a
 /// program the machine has installed (a release build never reads it).
@@ -271,7 +364,14 @@ async fn ran_apart(
     args: &[String],
     time: Duration,
 ) -> Result<(bool, String, String), String> {
-    let mut command = command(path, args);
+    ran_whole(command(path, args), time).await
+}
+
+/// The same of a `command` made already.
+async fn ran_whole(
+    mut command: tokio::process::Command,
+    time: Duration,
+) -> Result<(bool, String, String), String> {
     command.stdin(Stdio::null());
     let child = crate::children::spawn(&mut command).map_err(|error| error.to_string())?;
     let pid = child.id();
@@ -304,6 +404,19 @@ struct Status {
     /// Why it could not be checked (#1315): the command line's first error line, masked, or `no
     /// answer in N s`. Only a forge's or a tracker's program says one.
     problem: Option<String>,
+}
+
+/// Whether a program keeps a sign-in in `file`: its presence only.
+async fn file_there(file: PathBuf) -> Status {
+    let folder = file.parent().unwrap_or(&file).to_owned();
+    let there = held::read_in(&folder, Class::Read, move || file.exists()).await;
+    Status {
+        signed_in: there.as_ref().ok().copied(),
+        problem: there
+            .err()
+            .map(|why| masked(&format!("no answer in time: {why}"))),
+        ..unknown_status()
+    }
 }
 
 /// The account `gh auth status` names for `host`: the word after `account` on its line.
@@ -349,15 +462,7 @@ async fn status(program: Program, path: &PathBuf, host: Option<&str>) -> Status 
                     ..unknown_status()
                 };
             };
-            let folder = file.parent().unwrap_or(&file).to_owned();
-            let there = held::read_in(&folder, Class::Read, move || file.exists()).await;
-            return Status {
-                signed_in: there.as_ref().ok().copied(),
-                problem: there
-                    .err()
-                    .map(|why| masked(&format!("no answer in time: {why}"))),
-                ..unknown_status()
-            };
+            return file_there(file).await;
         }
         Program::Claude => ran(path, &args(&["auth", "status"]), time).await,
         Program::Codex => ran(path, &args(&["login", "status"]), time).await,
@@ -511,6 +616,84 @@ fn named_tokens_masked(line: &str) -> String {
     words.join(" ")
 }
 
+/// The programs the forges and the tracker of `project` need, each with its host.
+fn uses(project: &Project) -> Vec<(Program, &str)> {
+    let forges = project.repositories.iter();
+    let forges = forges.filter_map(|repository| match &repository.forge {
+        Some(forge @ RepositoryForge::Github { .. }) => Some((Program::Gh, forge.host())),
+        Some(forge) => Some((Program::Bkt, forge.host())),
+        None => None,
+    });
+    let tracker = match &project.tracker {
+        Some(ProjectTracker::Github { .. }) => Some((Program::Gh, declared::GITHUB)),
+        Some(ProjectTracker::Jira { site, .. }) => Some((Program::Acli, site.as_str())),
+        None => None,
+    };
+    forges.chain(tracker).collect()
+}
+
+/// Who needs each program: the projects, by their forges, their tracker and the provider they name;
+/// the bots, by the provider they run on and those of what they launch. Read from what is declared:
+/// no program is asked.
+struct Needs {
+    projects: Vec<(Program, String)>,
+    bots: Vec<(Program, Value)>,
+}
+
+impl Needs {
+    fn read(daemon: &Daemon) -> Needs {
+        let mut needs = Needs {
+            projects: Vec::new(),
+            bots: Vec::new(),
+        };
+        let loaded = Registry::new(&daemon.paths).load_all();
+        for project in loaded.iter().flat_map(|loaded| &loaded.projects) {
+            let used = uses(project).into_iter().map(|(program, _)| program);
+            let provider = project.provider.as_deref().and_then(Program::of);
+            needs
+                .projects
+                .extend(used.chain(provider).map(|of| (of, project.name.clone())));
+        }
+        for bot in daemon.read(|store| store.bots()).unwrap_or_default() {
+            let models = &bot.models;
+            let providers = [
+                &models.bot_provider,
+                &models.sessions_provider,
+                &models.helpers_provider,
+            ];
+            let programs = providers.into_iter().flatten();
+            let programs = programs.filter_map(|name| Program::of(name));
+            let said = json!({"id": bot.id, "name": bot.name});
+            needs.bots.extend(programs.map(|of| (of, said.clone())));
+        }
+        needs
+    }
+
+    /// Those of `program`, each once.
+    fn of(&self, program: Program) -> Value {
+        fn once<T: PartialEq>(all: &[(Program, T)], program: Program) -> Vec<&T> {
+            let mut once = Vec::new();
+            for (_, who) in all.iter().filter(|(of, _)| *of == program) {
+                if !once.contains(&who) {
+                    once.push(who);
+                }
+            }
+            once
+        }
+        json!({"projects": once(&self.projects, program), "bots": once(&self.bots, program)})
+    }
+
+    /// `rows`, each with who needs its program.
+    fn told(&self, mut rows: Value) -> Value {
+        for row in rows["programs"].as_array_mut().into_iter().flatten() {
+            if let Some(program) = row["program"].as_str().and_then(Program::of) {
+                row["needed_by"] = self.of(program);
+            }
+        }
+        rows
+    }
+}
+
 /// The hosts the projects use, by program, in the order they first use them: the programs the
 /// projects use come first among the forges, each with its first host.
 fn used_hosts(daemon: &Daemon) -> Vec<(Program, String)> {
@@ -518,23 +701,9 @@ fn used_hosts(daemon: &Daemon) -> Vec<(Program, String)> {
     let Ok(loaded) = Registry::new(&daemon.paths).load_all() else {
         return used;
     };
-    let mut push = |program: Program, host: &str| {
+    for (program, host) in loaded.projects.iter().flat_map(uses) {
         if !used.iter().any(|(known, _)| *known == program) {
             used.push((program, host.to_owned()));
-        }
-    };
-    for project in &loaded.projects {
-        for repository in &project.repositories {
-            match &repository.forge {
-                Some(forge @ RepositoryForge::Github { .. }) => push(Program::Gh, forge.host()),
-                Some(forge) => push(Program::Bkt, forge.host()),
-                None => {}
-            }
-        }
-        match &project.tracker {
-            Some(ProjectTracker::Github { .. }) => push(Program::Gh, declared::GITHUB),
-            Some(ProjectTracker::Jira { site, .. }) => push(Program::Acli, site),
-            None => {}
         }
     }
     used
@@ -583,10 +752,39 @@ struct Running {
     ended: bool,
 }
 
-/// The sign-ins running, by program: one at a time for each.
-fn running() -> &'static Mutex<HashMap<Program, Running>> {
-    static RUNNING: OnceLock<Mutex<HashMap<Program, Running>>> = OnceLock::new();
+/// The sign-ins running, by program and account: one at a time for each.
+fn running() -> &'static Mutex<HashMap<Key, Running>> {
+    static RUNNING: OnceLock<Mutex<HashMap<Key, Running>>> = OnceLock::new();
     RUNNING.get_or_init(Mutex::default)
+}
+
+/// Whether a sign-in of the program of `provider` runs for its added account `name`.
+pub fn runs_on(provider: &str, name: &str) -> bool {
+    let key = Program::of(provider).map(|program| (program, Some(name.to_owned())));
+    let running = running().lock().unwrap();
+    key.and_then(|key| running.get(&key))
+        .is_some_and(|flow| !flow.ended)
+}
+
+/// The account `name` of `provider` was removed: a sign-in that runs for it is stopped.
+pub fn account_removed(provider: &str, name: &str) {
+    let Some(program) = Program::of(provider) else {
+        return;
+    };
+    let mut running = running().lock().unwrap();
+    let flow = running.get_mut(&(program, Some(name.to_owned())));
+    if let Some(flow) = flow.filter(|flow| !flow.ended) {
+        stop(flow);
+    }
+}
+
+/// Stops a sign-in, its whole process group.
+fn stop(flow: &mut Running) {
+    flow.cancelled = true;
+    flow.input = None;
+    if flow.pid != 0 {
+        crate::agents::signal_group(flow.pid, libc::SIGKILL);
+    }
 }
 
 /// The id of the next sign-in.
@@ -609,12 +807,12 @@ fn caller(daemon: &Daemon) -> (Option<flottille_link::PublicKey>, String) {
 
 /// The refusal another caller than the one that started `flow` is given: that it runs, and from
 /// where, never what it shows.
-fn not_yours(program: Program, flow: &Running) -> Failure {
+fn not_yours(whose: &Whose, flow: &Running) -> Failure {
     Failure::new(
         "refused",
         format!(
             "a sign-in of {} runs, started from {}",
-            program.name(),
+            whose.name(),
             flow.from
         ),
     )
@@ -685,7 +883,7 @@ type Tail = Arc<Mutex<VecDeque<String>>>;
 /// Reads a stream of the sign-in line by line, keeping only the address and the code, and, of its
 /// error output (`tail`), the last lines.
 async fn read_stream(
-    program: Program,
+    key: Key,
     id: u64,
     stream: impl AsyncRead + Unpin,
     reading: Arc<Mutex<Reading>>,
@@ -703,7 +901,7 @@ async fn read_stream(
         let pasted = running()
             .lock()
             .unwrap()
-            .get(&program)
+            .get(&key)
             .filter(|flow| flow.id == id)
             .and_then(|flow| flow.pasted.clone());
         let sensitive = line.contains("://")
@@ -724,7 +922,7 @@ async fn read_stream(
             }
         }
         let mut running = running().lock().unwrap();
-        if let Some(flow) = running.get_mut(&program).filter(|flow| flow.id == id) {
+        if let Some(flow) = running.get_mut(&key).filter(|flow| flow.id == id) {
             let changed = flow.address != address || flow.code != code;
             flow.address = address;
             flow.code = code;
@@ -736,33 +934,34 @@ async fn read_stream(
 }
 
 /// The answer of a sign-in that runs: what the user needs, to this caller alone.
-fn shown(program: Program, flow: &Running) -> Value {
-    json!({
-        "program": program.name(),
+fn shown(whose: &Whose, flow: &Running) -> Value {
+    whose.said(json!({
+        "program": whose.program.name(),
         "host": flow.host,
         "running": !flow.ended,
         "address": flow.address,
         "code": flow.code,
         "asks_code": flow.asks_code && flow.input.is_some(),
         "shows_code": flow.shows_code,
-    })
+    }))
 }
 
-/// Says that `program`'s sign-in changed: its name, its host and the state only, since every
-/// event is stored (`docs/events.md`).
-fn announce(daemon: &Daemon, program: Program, host: Option<&str>, state: &str, why: Option<&str>) {
+/// Says that a program's sign-in changed: its name, its account when it is an added one, its host and
+/// the state only, since every event is stored (`docs/events.md`).
+fn announce(daemon: &Daemon, whose: &Whose, host: Option<&str>, state: &str, why: Option<&str>) {
+    let (program, account) = (whose.program, whose.account());
     LIST_CHANGES.fetch_add(1, Ordering::SeqCst);
     if matches!(state, "signed_in" | "signed_out") {
-        crate::providers::forget_limits(daemon, program.name(), None);
+        crate::providers::forget_limits(daemon, program.name(), account);
         if state == "signed_in" {
-            crate::quota::signed_in(daemon, program.name());
+            crate::quota::signed_in(daemon, program.name(), account);
         }
         // The account GitHub counts for, and what it may read, may be another's now.
         if program == Program::Gh {
             crate::forge::shared::another_account();
         }
     }
-    let mut data = json!({"program": program.name(), "host": host, "state": state});
+    let mut data = whose.said(json!({"program": program.name(), "host": host, "state": state}));
     if let Some(why) = why {
         data["why"] = json!(why);
     }
@@ -773,12 +972,17 @@ fn announce(daemon: &Daemon, program: Program, host: Option<&str>, state: &str, 
 #[serde(deny_unknown_fields)]
 struct Named {
     program: String,
+    /// One the user added, by its name; none is the first one.
+    #[serde(default)]
+    account: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Code {
     program: String,
+    #[serde(default)]
+    account: Option<String>,
     code: String,
 }
 
@@ -849,6 +1053,12 @@ struct Listed {
 }
 
 async fn listed(daemon: &Daemon, asked: Listed) -> Answer {
+    let rows = asked_rows(daemon, asked).await?;
+    // Read each time: a list given again says who needs its programs now.
+    Ok(Needs::read(daemon).told(rows))
+}
+
+async fn asked_rows(daemon: &Daemon, asked: Listed) -> Answer {
     folders_asked().await;
     if let Some(name) = asked.program {
         let program = program_of(&name)?;
@@ -922,7 +1132,7 @@ fn shown_row(
     let running = running()
         .lock()
         .unwrap()
-        .get(&program)
+        .get(&(program, None))
         .is_some_and(|flow| !flow.ended);
     let installed = found.is_some();
     json!({
@@ -946,7 +1156,8 @@ fn shown_row(
 
 /// `signin.start`: starts the program's own sign-in, and answers once it said the address (and
 /// the code it shows), or ended.
-async fn start(daemon: Arc<Daemon>, program: Program) -> Answer {
+async fn start(daemon: Arc<Daemon>, whose: Whose) -> Answer {
+    let program = whose.program;
     let host = host_of(&daemon, program);
     let path = located(program).await?;
     let (args, asks_code) = match program.sign_in(host.as_deref()) {
@@ -955,9 +1166,9 @@ async fn start(daemon: Arc<Daemon>, program: Program) -> Answer {
             return Err(Failure::new(
                 "refused",
                 format!(
-                    "{} cannot sign in without a terminal: run `{line}` in a terminal on this \
-                     machine",
-                    program.name()
+                    "{} cannot sign in without a terminal: run `{}` in a terminal on this machine",
+                    whose.name(),
+                    whose.typed(&line)
                 ),
             ));
         }
@@ -967,14 +1178,14 @@ async fn start(daemon: Arc<Daemon>, program: Program) -> Answer {
     let id = NEXT_FLOW.fetch_add(1, Ordering::Relaxed);
     let said = {
         let mut flows = running().lock().unwrap();
-        match flows.get(&program) {
+        match flows.get(&whose.key()) {
             Some(flow) if !flow.ended && flow.starter == starter => {
-                return Ok(shown(program, flow));
+                return Ok(shown(&whose, flow));
             }
-            Some(flow) if !flow.ended => return Err(not_yours(program, flow)),
+            Some(flow) if !flow.ended => return Err(not_yours(&whose, flow)),
             _ => {}
         }
-        let mut command = command(&path, &args);
+        let mut command = whose.command(&path, &args);
         command.stdin(match asks_code {
             true => Stdio::piped(),
             false => Stdio::null(),
@@ -988,15 +1199,20 @@ async fn start(daemon: Arc<Daemon>, program: Program) -> Answer {
         let said = Arc::new(Notify::new());
         let reading = Arc::new(Mutex::new(Reading::default()));
         if let Some(out) = child.stdout.take() {
-            tokio::spawn(read_stream(program, id, out, reading.clone(), None));
+            tokio::spawn(read_stream(whose.key(), id, out, reading.clone(), None));
         }
         let tail = Tail::default();
-        let errors = child
-            .stderr
-            .take()
-            .map(|err| tokio::spawn(read_stream(program, id, err, reading, Some(tail.clone()))));
+        let errors = child.stderr.take().map(|err| {
+            tokio::spawn(read_stream(
+                whose.key(),
+                id,
+                err,
+                reading,
+                Some(tail.clone()),
+            ))
+        });
         flows.insert(
-            program,
+            whose.key(),
             Running {
                 id,
                 starter,
@@ -1016,7 +1232,7 @@ async fn start(daemon: Arc<Daemon>, program: Program) -> Answer {
         );
         tokio::spawn(follow(
             daemon.clone(),
-            program,
+            whose.clone(),
             id,
             path,
             child,
@@ -1025,19 +1241,19 @@ async fn start(daemon: Arc<Daemon>, program: Program) -> Answer {
         ));
         said
     };
-    announce(&daemon, program, host.as_deref(), "started", None);
+    announce(&daemon, &whose, host.as_deref(), "started", None);
     // The answer waits for what the user needs: the address, and the code a device flow shows.
     let deadline = tokio::time::Instant::now() + SAID_TIME;
     loop {
         let notified = said.notified();
         {
             let flows = running().lock().unwrap();
-            let Some(flow) = flows.get(&program).filter(|flow| flow.id == id) else {
+            let Some(flow) = flows.get(&whose.key()).filter(|flow| flow.id == id) else {
                 break;
             };
             let ready = flow.address.is_some() && (flow.code.is_some() || !wants_code);
             if ready || flow.ended {
-                return Ok(shown(program, flow));
+                return Ok(shown(&whose, flow));
             }
         }
         if tokio::time::timeout_at(deadline, notified).await.is_err() {
@@ -1045,9 +1261,9 @@ async fn start(daemon: Arc<Daemon>, program: Program) -> Answer {
         }
     }
     let flows = running().lock().unwrap();
-    match flows.get(&program).filter(|flow| flow.id == id) {
-        Some(flow) => Ok(shown(program, flow)),
-        None => Ok(json!({"program": program.name(), "host": host, "running": false})),
+    match flows.get(&whose.key()).filter(|flow| flow.id == id) {
+        Some(flow) => Ok(shown(&whose, flow)),
+        None => Ok(whose.said(json!({"program": program.name(), "host": host, "running": false}))),
     }
 }
 
@@ -1073,13 +1289,14 @@ fn said_by(tail: &Tail) -> String {
 /// lines the program said on its error output (masked).
 async fn follow(
     daemon: Arc<Daemon>,
-    program: Program,
+    whose: Whose,
     id: u64,
     path: PathBuf,
     mut child: tokio::process::Child,
     errors: Option<tokio::task::JoinHandle<()>>,
     tail: Tail,
 ) {
+    let key = whose.key();
     let ended = tokio::time::timeout(FLOW_TIME, child.wait()).await;
     let pid = child.id();
     if ended.is_err() {
@@ -1094,7 +1311,7 @@ async fn follow(
     }
     let (host, cancelled) = {
         let mut flows = running().lock().unwrap();
-        match flows.get_mut(&program).filter(|flow| flow.id == id) {
+        match flows.get_mut(&key).filter(|flow| flow.id == id) {
             Some(flow) => {
                 flow.ended = true;
                 flow.input = None;
@@ -1106,19 +1323,22 @@ async fn follow(
     };
     let (state, why) = if cancelled {
         ("cancelled", None)
-    } else if status(program, &path, host.as_deref()).await.signed_in == Some(true) {
+    } else if (whose.added.is_none() || matches!(&ended, Ok(Ok(exit)) if exit.success()))
+        // A file an added account had before says nothing of a sign-in that failed.
+        && whose.status(&path, host.as_deref()).await.signed_in == Some(true)
+    {
         ("signed_in", None)
     } else {
         let why = match &ended {
             Err(_) => format!(
                 "{}'s sign-in took more than {} minutes",
-                program.name(),
+                whose.name(),
                 FLOW_TIME.as_secs() / 60
             ),
             Ok(Ok(exit)) if exit.success() => format!(
                 "{}'s sign-in ended, but {} does not say it is signed in{}",
-                program.name(),
-                program.name(),
+                whose.name(),
+                whose.name(),
                 host.as_deref()
                     .map(|host| format!(" to {host}"))
                     .unwrap_or_default()
@@ -1127,7 +1347,7 @@ async fn follow(
                 let said = said_by(&tail);
                 format!(
                     "{}'s sign-in ended without signing in (exit code {}){}",
-                    program.name(),
+                    whose.name(),
                     exit.code()
                         .map_or_else(|| "none".to_owned(), |code| code.to_string()),
                     if said.is_empty() {
@@ -1137,25 +1357,22 @@ async fn follow(
                     }
                 )
             }
-            Ok(Err(error)) => format!(
-                "{}'s sign-in could not be followed: {error}",
-                program.name()
-            ),
+            Ok(Err(error)) => format!("{}'s sign-in could not be followed: {error}", whose.name()),
         };
         ("failed", Some(why))
     };
     {
         // A sign-in started since, while this one's status was read, is not this one's to end.
         let mut flows = running().lock().unwrap();
-        if flows.get(&program).is_some_and(|flow| flow.id == id) {
-            flows.remove(&program);
+        if flows.get(&key).is_some_and(|flow| flow.id == id) {
+            flows.remove(&key);
         }
     }
-    announce(&daemon, program, host.as_deref(), state, why.as_deref());
+    announce(&daemon, &whose, host.as_deref(), state, why.as_deref());
 }
 
 /// `signin.code`: the code the user pasted, written once to the program's input, which closes.
-async fn code(daemon: &Daemon, program: Program, code: String) -> Answer {
+async fn code(daemon: &Daemon, whose: &Whose, code: String) -> Answer {
     let code = code.trim().to_owned();
     if code.is_empty() || code.contains(['\n', '\r']) || code.len() > 4096 {
         return Err(Failure::new(
@@ -1166,25 +1383,25 @@ async fn code(daemon: &Daemon, program: Program, code: String) -> Answer {
     let (starter, _) = caller(daemon);
     let input = {
         let mut flows = running().lock().unwrap();
-        let Some(flow) = flows.get_mut(&program).filter(|flow| !flow.ended) else {
+        let Some(flow) = flows.get_mut(&whose.key()).filter(|flow| !flow.ended) else {
             return Err(Failure::new(
                 "refused",
-                format!("{} is not signing in", program.name()),
+                format!("{} is not signing in", whose.name()),
             ));
         };
         if flow.starter != starter {
-            return Err(not_yours(program, flow));
+            return Err(not_yours(whose, flow));
         }
         if !flow.asks_code {
             return Err(Failure::new(
                 "refused",
-                format!("{}'s sign-in asks for no code", program.name()),
+                format!("{}'s sign-in asks for no code", whose.name()),
             ));
         }
         let input = flow.input.take().ok_or_else(|| {
             Failure::new(
                 "refused",
-                format!("{}'s sign-in was already given its code", program.name()),
+                format!("{}'s sign-in was already given its code", whose.name()),
             )
         })?;
         flow.pasted = Some(code.clone());
@@ -1200,35 +1417,32 @@ async fn code(daemon: &Daemon, program: Program, code: String) -> Answer {
     written.map_err(|_| {
         Failure::new(
             "unavailable",
-            format!("{}'s sign-in no longer reads its input", program.name()),
+            format!("{}'s sign-in no longer reads its input", whose.name()),
         )
     })?;
-    Ok(json!({"program": program.name()}))
+    Ok(whose.said(json!({"program": whose.program.name()})))
 }
 
 /// `signin.cancel`: stops the sign-in, its whole process group.
-fn cancel(daemon: &Daemon, program: Program) -> Answer {
+fn cancel(daemon: &Daemon, whose: &Whose) -> Answer {
     let (starter, _) = caller(daemon);
     let mut flows = running().lock().unwrap();
-    let Some(flow) = flows.get_mut(&program).filter(|flow| !flow.ended) else {
+    let Some(flow) = flows.get_mut(&whose.key()).filter(|flow| !flow.ended) else {
         return Err(Failure::new(
             "refused",
-            format!("{} is not signing in", program.name()),
+            format!("{} is not signing in", whose.name()),
         ));
     };
     if flow.starter != starter {
-        return Err(not_yours(program, flow));
+        return Err(not_yours(whose, flow));
     }
-    flow.cancelled = true;
-    flow.input = None;
-    if flow.pid != 0 {
-        crate::agents::signal_group(flow.pid, libc::SIGKILL);
-    }
-    Ok(json!({"program": program.name()}))
+    stop(flow);
+    Ok(whose.said(json!({"program": whose.program.name()})))
 }
 
 /// `signin.sign_out`: runs the program's own sign-out, then says its state.
-async fn sign_out(daemon: &Daemon, program: Program) -> Answer {
+async fn sign_out(daemon: &Daemon, whose: &Whose) -> Answer {
+    let program = whose.program;
     let host = host_of(daemon, program);
     let path = located(program).await?;
     let args = match program.sign_out(host.as_deref()) {
@@ -1237,26 +1451,26 @@ async fn sign_out(daemon: &Daemon, program: Program) -> Answer {
             return Err(Failure::new(
                 "refused",
                 format!(
-                    "{} cannot sign out without a terminal: run `{line}` in a terminal on this \
-                     machine",
-                    program.name()
+                    "{} cannot sign out without a terminal: run `{}` in a terminal on this machine",
+                    whose.name(),
+                    whose.typed(&line)
                 ),
             ));
         }
     };
-    let ended = ran(&path, &args, status_time()).await;
-    let signed_in = status(program, &path, host.as_deref()).await.signed_in;
+    let ended = ran_whole(whose.command(&path, &args), status_time()).await;
+    let signed_in = whose.status(&path, host.as_deref()).await.signed_in;
     if signed_in == Some(true) {
         let why = match ended {
-            Some((false, _)) => format!("{}'s sign-out failed", program.name()),
-            None => format!("{}'s sign-out did not end", program.name()),
-            Some((true, _)) => format!("{} still says it is signed in", program.name()),
+            Ok((false, ..)) => format!("{}'s sign-out failed", whose.name()),
+            Err(_) => format!("{}'s sign-out did not end", whose.name()),
+            Ok((true, ..)) => format!("{} still says it is signed in", whose.name()),
         };
-        announce(daemon, program, host.as_deref(), "failed", Some(&why));
+        announce(daemon, whose, host.as_deref(), "failed", Some(&why));
         return Err(Failure::new("unavailable", why));
     }
-    announce(daemon, program, host.as_deref(), "signed_out", None);
-    Ok(json!({"program": program.name(), "host": host, "signed_in": signed_in}))
+    announce(daemon, whose, host.as_deref(), "signed_out", None);
+    Ok(whose.said(json!({"program": program.name(), "host": host, "signed_in": signed_in})))
 }
 
 /// Answers `signin.list`, `signin.start`, `signin.code`, `signin.cancel` and `signin.sign_out`
@@ -1266,23 +1480,25 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     match method {
         "signin.list" => listed(&daemon, serde_json::from_value(params)?).await,
         "signin.start" => {
-            let Named { program } = serde_json::from_value(params)?;
-            start(daemon, program_of(&program)?).await
+            let whose = Whose::asked(&daemon, &serde_json::from_value(params)?)?;
+            start(daemon, whose).await
         }
         "signin.code" => {
             let Code {
                 program,
+                account,
                 code: given,
             } = serde_json::from_value(params)?;
-            code(&daemon, program_of(&program)?, given).await
+            let whose = Whose::asked(&daemon, &Named { program, account })?;
+            code(&daemon, &whose, given).await
         }
-        "signin.cancel" => {
-            let Named { program } = serde_json::from_value(params)?;
-            cancel(&daemon, program_of(&program)?)
-        }
+        "signin.cancel" => cancel(
+            &daemon,
+            &Whose::asked(&daemon, &serde_json::from_value(params)?)?,
+        ),
         "signin.sign_out" => {
-            let Named { program } = serde_json::from_value(params)?;
-            sign_out(&daemon, program_of(&program)?).await
+            let whose = Whose::asked(&daemon, &serde_json::from_value(params)?)?;
+            sign_out(&daemon, &whose).await
         }
         method => Err(Failure::new(
             "unknown-method",

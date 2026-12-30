@@ -335,22 +335,138 @@ fn has_key(provider: &Provider) -> bool {
     provider.api_keys.iter().any(set)
 }
 
-/// The accounts of `provider` as `provider.list` gives them.
-pub fn listed(provider: &str, settings: &Settings) -> Value {
+/// The accounts of `provider` as `provider.list` gives them, each with the name it is `shown` by when
+/// the user gave it one.
+pub fn listed(daemon: &Daemon, provider: &str, settings: &Settings) -> Value {
     let Some(keeps) = keeps(provider) else {
         return Value::Null;
     };
     let active = settings.active_account(provider);
-    json!(
-        all(provider, keeps, settings)
-            .into_iter()
-            .map(|account| json!({
+    let shown = daemon
+        .read(|store| store.shown_accounts(provider))
+        .unwrap_or_default();
+    let accounts = all(provider, keeps, settings).into_iter();
+    accounts
+        .map(|account| {
+            let mut said = json!({
                 "signed_in": account.signed_in,
                 "active": account.name == active,
                 "name": account.name,
                 "folder": account.folder,
-            }))
-            .collect::<Vec<_>>()
+            });
+            if let Some(shown) = shown.get(&account.name) {
+                said["shown"] = json!(shown);
+            }
+            said
+        })
+        .collect()
+}
+
+/// Whether two names of accounts read the same.
+fn same(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+}
+
+/// The account `name` of `provider` the user added; `None` for the first one, which none names too.
+pub fn added(
+    daemon: &Daemon,
+    provider: &str,
+    name: Option<&str>,
+) -> Result<Option<Account>, Failure> {
+    let Some(name) = name.filter(|name| *name != DEFAULT_ACCOUNT) else {
+        return Ok(None);
+    };
+    let settings =
+        Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
+    let mut added = settings.added_accounts(provider).iter();
+    let found = added.find(|account| account.name == name);
+    found.cloned().map(Some).ok_or_else(|| no_account(name))
+}
+
+/// `provider.rename_account`: the name an account is shown by on this machine. Its first one stays its
+/// key: agents, bots, usage and the other machines know it by it alone. None, or its own, shows it by
+/// that one again.
+pub fn rename(daemon: &Daemon, params: Value) -> Result<Value, Failure> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Asked {
+        provider: String,
+        name: String,
+        shown: String,
+    }
+    let asked: Asked = serde_json::from_value(params)?;
+    let (provider, name) = (asked.provider.as_str(), asked.name.as_str());
+    if keeps(provider).is_none() {
+        return Err(no_provider(provider));
+    }
+    added(daemon, provider, Some(name))?;
+    let settings =
+        Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
+    let shown = asked.shown.trim();
+    if shown.chars().any(char::is_control) {
+        return Err(Failure::refused(
+            "an account is shown by a name of one line",
+        ));
+    }
+    let shown = Some(shown).filter(|shown| !shown.is_empty() && *shown != name);
+    // One step: no other account takes the name between the look and the write.
+    let changed = daemon
+        .write(|store| {
+            let kept = store.shown_accounts(provider)?;
+            let first = std::iter::once(DEFAULT_ACCOUNT);
+            let names = settings.added_accounts(provider).iter();
+            let taken = shown.is_some_and(|shown| {
+                first
+                    .chain(names.map(|account| account.name.as_str()))
+                    .filter(|other| *other != name)
+                    .any(|other| {
+                        let said = flottille_protocol::accounts::said(other);
+                        let seen = kept.get(other).unwrap_or(&said);
+                        same(other, shown) || same(seen, shown)
+                    })
+            });
+            let changed = !taken && kept.get(name).map(String::as_str) != shown;
+            if changed {
+                store.show_account(provider, name, shown)?;
+            }
+            Ok(((!taken).then_some(changed), None))
+        })
+        .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+    let Some(changed) = changed else {
+        return Err(Failure::refused(format!(
+            "there is an account named or shown as {} already",
+            shown.unwrap_or_default()
+        )));
+    };
+    answered(daemon, provider, &settings, changed)
+}
+
+/// The accounts of `provider` as they are now, said to every client when they `changed`.
+fn answered(
+    daemon: &Daemon,
+    provider: &str,
+    settings: &Settings,
+    changed: bool,
+) -> Result<Value, Failure> {
+    let accounts = listed(daemon, provider, settings);
+    if changed {
+        daemon
+            .emit(
+                "provider.accounts_changed",
+                json!({"provider": provider, "accounts": accounts}),
+            )
+            .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+    }
+    Ok(json!({"accounts": accounts}))
+}
+
+fn no_provider(provider: &str) -> Failure {
+    Failure::new(
+        "not-found",
+        format!(
+            "there is no provider {provider}: the providers are {}",
+            provider::NAMES.join(", ")
+        ),
     )
 }
 
@@ -375,7 +491,7 @@ pub fn offered(daemon: &Daemon, provider: &'static str, chosen: Option<&str>) ->
     let Ok(settings) = Settings::load(&daemon.paths) else {
         return json!([]);
     };
-    let Value::Array(mut offered) = listed(provider, &settings) else {
+    let Value::Array(mut offered) = listed(daemon, provider, &settings) else {
         return json!([]);
     };
     let gone = chosen.filter(|chosen| offered.iter().all(|account| account["name"] != *chosen));
@@ -577,13 +693,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
         folder,
     } = serde_json::from_value(params)?;
     let Some(keeps) = keeps(&provider) else {
-        return Err(Failure::new(
-            "not-found",
-            format!(
-                "there is no provider {provider}: the providers are {}",
-                provider::NAMES.join(", ")
-            ),
-        ));
+        return Err(no_provider(&provider));
     };
     let changed = match method {
         "provider.add_account" => {
@@ -615,9 +725,24 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     accounts.map(move |account| (other, account.name, account.folder))
                 })
                 .find(|(_, _, other)| other.as_deref().is_some_and(|o| real(o) == folder));
-            edit(&daemon.paths, &provider, |settings| {
+            let shown = daemon
+                .read(|store| store.shown_accounts(&provider))
+                .map_err(|error| Failure::new("unavailable", error.to_string()))?;
+            let added = name.clone();
+            let changed = edit(&daemon.paths, &provider, |settings| {
                 if let Some(why) = provider::refuse_account(&settings.added, &name, &folder) {
                     return Err(Failure::refused(why));
+                }
+                // One the file no longer names shows nothing.
+                let there =
+                    |of: &str| of == DEFAULT_ACCOUNT || settings.added.iter().any(|a| a.name == of);
+                if shown
+                    .iter()
+                    .any(|(of, shown)| there(of) && same(shown, &name))
+                {
+                    return Err(Failure::refused(format!(
+                        "there is an account shown as {name} already"
+                    )));
                 }
                 if let Some((of, other, _)) = &taken {
                     let of = match of.name == provider {
@@ -645,7 +770,10 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     .retain(|removed| real(removed) != folder);
                 settings.added.push(Account { name, folder });
                 Ok(true)
-            })?
+            })?;
+            // What was kept of one of its name the file named before is not its own.
+            forget(daemon, &provider, &added)?;
+            changed
         }
         "provider.remove_account" => {
             if name == DEFAULT_ACCOUNT {
@@ -729,8 +857,9 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 })
                 .map_err(|error| Failure::new("unavailable", error.to_string()))??;
             // Another account may take its name.
-            providers::forget_limits(daemon, &provider, Some(&name));
             crate::quota::account_removed(daemon, &provider, &name);
+            crate::sign_in::account_removed(&provider, &name);
+            forget(daemon, &provider, &name)?;
             true
         }
         _ => edit(&daemon.paths, &provider, |settings| {
@@ -748,16 +877,18 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
     reread();
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
-    let accounts = listed(&provider, &settings);
-    if changed {
-        daemon
-            .emit(
-                "provider.accounts_changed",
-                json!({"provider": provider, "accounts": accounts}),
-            )
-            .map_err(|error| Failure::new("unavailable", error.to_string()))?;
-    }
-    Ok(json!({"accounts": accounts}))
+    answered(daemon, &provider, &settings, changed)
+}
+
+/// Drops what is kept of the account `name` of `provider`: its shown name and its limits.
+fn forget(daemon: &Daemon, provider: &str, name: &str) -> Result<(), Failure> {
+    providers::forget_limits(daemon, provider, Some(name));
+    daemon
+        .write(|store| {
+            store.forget_account(provider, name)?;
+            Ok(((), None))
+        })
+        .map_err(|error| Failure::new("unavailable", error.to_string()))
 }
 
 /// Removes the account `name` of `provider`: its folder is kept among the removed ones, which the

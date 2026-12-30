@@ -316,7 +316,7 @@ fn windows_of(daemon: &Daemon, agent: &Agent) -> Value {
     known
         .iter()
         .find(|((provider, on), _)| *provider == agent.provider && *on == account)
-        .map_or_else(|| json!([]), |(_, windows)| windows.clone())
+        .map_or_else(|| json!([]), |(_, (windows, _))| windows.clone())
 }
 
 /// Whether the instant `at` a try waits for has come: a clock set back never holds it for long.
@@ -533,7 +533,7 @@ pub fn full_accounts(daemon: &Daemon) -> HashSet<(String, String)> {
     let now = now_ms();
     let read = daemon.provider_limits.lock().unwrap();
     read.iter()
-        .filter(|(_, windows)| full(windows, now))
+        .filter(|(_, (windows, _))| full(windows, now))
         .map(|((provider, account), _)| (provider.to_string(), account.clone()))
         .collect()
 }
@@ -1031,9 +1031,10 @@ pub fn limits_read(daemon: &Daemon, provider: &str, account: &str, windows: &Val
     }
 }
 
-/// The user signed in to `provider` again, on its first account: what was refused to it is tried.
-pub fn signed_in(daemon: &Daemon, provider: &str) {
-    let account = crate::accounts::counted(None);
+/// The user signed in to `provider` again, on its `account` (the first one with none): what was
+/// refused to it is tried.
+pub fn signed_in(daemon: &Daemon, provider: &str, account: Option<&str>) {
+    let account = crate::accounts::counted(account);
     for limit in limits(daemon) {
         if limit.provider == provider && limit.account == account {
             over(daemon, &limit, "signed in again");

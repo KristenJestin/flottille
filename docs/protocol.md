@@ -461,6 +461,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `provider.add_account` | drive |
 | `provider.remove_account` | drive |
 | `provider.set_account` | drive |
+| `provider.rename_account` | drive |
 | `signin.list` | read |
 | `signin.start` | drive |
 | `signin.code` | drive |
@@ -3540,6 +3541,7 @@ when they name none:
       "accounts": [
         {"name": "Default", "folder": "/home/user/.claude", "signed_in": true, "active": false},
         {"name": "Work 1", "folder": "/home/user/.claude-work", "signed_in": true, "active": true,
+         "shown": "Studio", "limits_at": 1798200000000,
          "limits": [{"minutes": 10080, "used_percent": 22, "resets_at": 1798300000000}]}
       ],
       "sign_in": {"variable": "CLAUDE_CONFIG_DIR", "command": "claude", "then": ", then /login",
@@ -3589,20 +3591,27 @@ pickers, and the others only where the providers are looked at (Settings, `flott
 first: its `name`, its `folder`, whether its sign-in file is there (`signed_in`, its presence only;
 a link to nothing is none)
 and whether it is the `active` one, which new sessions start on. The first one's folder is the one that
-holds its sign-in file (`~/.local/share/opencode`). An account whose limits a session said has them as `limits`, as the provider's below; it is
-left out until then. `sign_in` is how the user signs in to one of them: `variable`, the variable that names its folder (`<variable>=<folder> <command>`; the first
+holds its sign-in file (`~/.local/share/opencode`). `shown` is the name
+the user has it shown by (`provider.rename_account`), left out while it is shown by its own: `name` stays
+what every method takes and every answer says. An account whose limits a session said has them as
+`limits`, as the provider's below, active or not, and `limits_at`, when a session last said them, in
+milliseconds since the epoch. Without `limits_at` they are not known yet: no session ran on it, or its provider
+says none. With `limits_at` and no `limits`, every window has reset since, or the account has none.
+`signing_in` is there, `true`, while a sign-in started from the window runs for an added account
+(`signin.start`). `sign_in` is how the user signs in to one of them: `variable`, the variable that names its folder (`<variable>=<folder> <command>`; the first
 account's needs none), `command`, the command to run in a terminal, and `then`, what follows it in a
 sentence, empty when nothing does; `key_overrides`, whether a key in the environment (`login.api_key`)
 signs every account in, whatever its folder holds, or, `false`, only serves what an account is not signed
-in to. A daemon of 0.7.8 or before says neither `sign_in` nor the limits
+in to. A daemon of 0.7.8 or before says neither `sign_in`, `shown`, `limits_at` nor the limits
 of an account, and `null` for the accounts of a provider it knows a single one of.
 `limits` lists the windows of the usage limits of its account (the active one), as the
 last session on it said them (`docs/agents.md`, "The Codex bridge", "The Claude bridge"): `minutes`, how long the window is (`300`, `10080`;
 `null` when not said), `used_percent`, the share used, and `resets_at`, when it resets in
 milliseconds since the epoch (`null` when not said). A window whose reset has passed is left out.
 `null` for a provider that gives none (only Codex's and Claude's are read), one that is not
-enabled, and until a session said them since the daemon started, or since the user signed that
-provider in or out from Flottille. `provider.limits_read` says they changed.
+enabled, and until a session said them, or since the user signed that
+account in or out from Flottille. They are kept when the daemon stops; a window whose reset is not said is then
+forgotten once its length has passed. `provider.limits_read` says they changed.
 `images` says whether its agents take images in a prompt, as the last of them that started said
 (`null` before one did): the window's composer says "takes no images" for a `false` before a start.
 `login.api_key` is the name of the API key found set, never its value. `override` is the test
@@ -3723,6 +3732,18 @@ account a live agent or a bot runs on (the sentence names them); a removed accou
 `invalid-config` when `providers.toml` cannot be read. The user's door alone reaches them: no
 tool of an agent sees or chooses an account.
 
+### `provider.rename_account`
+
+`{"provider", "name", "shown"}`. Has the account `name` shown by `shown` on this machine (`docs/agents.md`,
+"Accounts"), by its own name again when `shown` is empty or is that name: `{"accounts"}`, as `provider.list`
+gives them. `name` stays its key: agents, bots, usage and the other machines know the account by it, and
+no method takes the shown one. It is kept in the daemon's store, not in `providers.toml`, and goes with
+the account. When it changes, `provider.accounts_changed` is emitted. `refused` for a name of several lines, and
+for one that another account of the provider has or is shown by, whatever the case (`Default` and `First
+account` are the first one's until it is given another); an account is not added under a name another is
+shown by either. `not-found` for a provider or an account that is not there. The user's door alone
+reaches it.
+
 ### `provider.set_judge`
 
 `{"provider", "model"?}`, or `{"pick": true}`. Chooses the Auto judge (`docs/design.md` §7.1): the provider whose agent
@@ -3766,13 +3787,20 @@ which only the answers of these methods hold (never an event, the store or a log
 `read`; every other method is the user's (`drive`), refused to a `viewer`, and no tool of an agent
 reaches them. A method that names no program Flottille signs in is `not-found`.
 
+Every step takes `account`, the name of an account the user added of an agent's program (`docs/agents.md`,
+"Accounts"): the program's own command then runs on that account's folder, and the account is signed in
+once its sign-in file is there, which is never opened. Left out, or `Default`, it is the first account. A
+sign-in of each account runs apart from the others'. The answers and `signin.changed` name the `account` when it is
+an added one. `not-found` for one this machine has not; `invalid-params` for a forge's or a tracker's
+program, and from a daemon of before, which knows no `account` and signs nothing in.
+
 #### `signin.list`
 
 `{"checked"?, "program"?}`. Every program, the agents first in the providers' order, then the
 forges and trackers (`gh`, `acli`, `bkt`, `glab`), always in that order, whatever the registered
 projects use: `{"programs": [{"program", "title", "kind", "host", "found", "path", "version",
 "signed_in", "account", "problem", "checking", "can_sign_in", "line", "sign_out_line",
-"running"}]}`. With `"checked": false` no check runs: each row says what is known without one
+"running", "needed_by"}]}`. With `"checked": false` no check runs: each row says what is known without one
 (`found`, `host`, `can_sign_in`, `running`) and `"checking": true`, and the caller asks each
 check alone with `"program"`, which answers that one row, checked (`checking` false). The window
 does so, so that a row says it is being checked until its own result arrives, and no row waits for
@@ -3789,14 +3817,18 @@ login, Claude's email), masked to its first letter and its domain's (`o***`, `s*
 `null`. `can_sign_in` is `true` when Flottille can run its
 sign-in here; `line` is the line to type in a terminal on that machine when it cannot
 (`opencode auth login`, a Bitbucket Data Center server's `--web-token`), and `sign_out_line` the
-same for its sign-out. `running` is `true` while a sign-in of it runs. One list runs at a time:
+same for its sign-out. `running` is `true` while a sign-in of it runs, on its first account.
+`needed_by` says who needs the program, here or not, signed in or not: `{"projects": ["shop"], "bots": [{"id",
+"name"}]}`. A project needs the programs of its repositories' forges and of its tracker, and of the provider
+its file names; a bot, that of the provider it runs on and those of the sessions and the helpers it
+launches. Both are empty when nobody does. One list runs at a time:
 the callers that ask meanwhile, or within 2 s, are given the same answer, unless a sign-in changed
 since.
 
 #### `signin.start`
 
-`{"program"}`. Starts the program's own sign-in on this machine, without a shell, one at a time
-for each program (a second start answers the one that runs), and answers once the program said
+`{"program", "account"?}`. Starts the program's own sign-in on this machine, without a shell, one at a time
+for each program and account (a second start answers the one that runs), and answers once the program said
 the address to open and, for a device flow, the code (20 s at most), or ended: `{"program",
 "host", "running", "address", "code", "asks_code", "shows_code"}`. A sign-in is bound to the caller that
 started it, as `connection.login` is: the device that signed the request, or this machine's own
@@ -3814,19 +3846,19 @@ signs in only in a terminal (the sentence names the line to type).
 
 #### `signin.code`
 
-`{"program", "code"}`. Writes the code the user pasted, one line, to the input of the program's
+`{"program", "account"?, "code"}`. Writes the code the user pasted, one line, to the input of the program's
 sign-in, once, and closes that input: `{"program"}`. The code is not kept. `refused` when the
 program is not signing in, asks for no code, was given its code already, or was started by another
 caller.
 
 #### `signin.cancel`
 
-`{"program"}`. Stops the sign-in, its whole process group: `{"program"}`, then `signin.changed`
+`{"program", "account"?}`. Stops the sign-in, its whole process group: `{"program"}`, then `signin.changed`
 with `cancelled`. `refused` when it is not signing in, or was started by another caller.
 
 #### `signin.sign_out`
 
-`{"program"}`. Runs the program's own sign-out (30 s at most) and answers what its status says
+`{"program", "account"?}`. Runs the program's own sign-out (30 s at most) and answers what its status says
 then: `{"program", "host", "signed_in"}`, and `signin.changed` with `signed_out`. `unavailable`
 when the program still says it is signed in; `refused` when it is not installed or signs out only
 in a terminal.

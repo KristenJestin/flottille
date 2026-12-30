@@ -106,6 +106,12 @@ fn models() -> Value {
     ])
 }
 
+/// The sign-in file of the account it runs for, when `CLAUDE_CONFIG_DIR` names its folder.
+fn account_sign_in() -> Option<std::path::PathBuf> {
+    let folder = std::env::var_os("CLAUDE_CONFIG_DIR")?;
+    Some(std::path::Path::new(&folder).join(".credentials.json"))
+}
+
 /// `claude auth status`, `login` and `logout` (Claude Code's CLI reference: the status a JSON
 /// object, its exit 0 when logged in, 1 when not), as the sign-in every fake shares
 /// (`crates/flottille-fake-gh/src/sign_in.rs`) plays them. Its sign-in says the address, then
@@ -133,6 +139,9 @@ fn auth(dir: &std::path::Path, args: &[String]) -> Option<i32> {
             if script["sign_in"]["asks_code"].is_null() {
                 script["sign_in"]["asks_code"] = json!(true);
             }
+            if let Some(file) = account_sign_in() {
+                script["sign_in"]["keeps"] = json!(file);
+            }
             sign_in::login(dir, &script, args, |address, _| {
                 println!("Opening browser to sign in…");
                 // As Claude Code 2.1.330 prints it: the address on the line under.
@@ -140,7 +149,10 @@ fn auth(dir: &std::path::Path, args: &[String]) -> Option<i32> {
                 print!("Paste code here if prompted > ");
             })
         }
-        ["auth", "logout", ..] => sign_in::logout(dir, args),
+        ["auth", "logout", ..] => match account_sign_in() {
+            Some(file) => i32::from(std::fs::remove_file(file).is_err()),
+            None => sign_in::logout(dir, args),
+        },
         _ => return None,
     })
 }

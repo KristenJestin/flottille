@@ -344,6 +344,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("provider.add_account", Drive),
     ("provider.remove_account", Drive),
     ("provider.set_account", Drive),
+    ("provider.rename_account", Drive),
     // A program's own sign-in (#1185): the list is a read, every step of a sign-in the user's.
     ("signin.list", Read),
     ("signin.start", Drive),

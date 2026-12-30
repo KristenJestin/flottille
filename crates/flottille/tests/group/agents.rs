@@ -115,6 +115,8 @@ mod models_listing;
 mod opencode_accounts;
 #[path = "../private_mounts.rs"]
 mod private_mounts;
+#[path = "../program_accounts.rs"]
+mod program_accounts;
 #[path = "../providers.rs"]
 mod providers;
 #[path = "../quota.rs"]

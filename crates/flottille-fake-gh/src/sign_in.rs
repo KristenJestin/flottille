@@ -16,7 +16,8 @@
 //! that cannot sign in without a terminal does (#1529), after the `stdout` text on its output. The
 //! address and the code are invented ones by default; with `asks_code: true` the fake reads the
 //! code back on its input, as a program that asks for a pasted code does, and is signed in when
-//! it is `accepts` (any code without).
+//! it is `accepts` (any code without). With `keeps`, a path the fake adds itself for an account's own
+//! folder, a sign-in writes that file instead of the state, and its record names it.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::Path;
@@ -54,7 +55,11 @@ pub fn login(dir: &Path, script: &Value, args: &[String], say: impl FnOnce(&str,
     let flow = &script["sign_in"];
     let address = flow["address"].as_str().unwrap_or(ADDRESS);
     let code = flow["code"].as_str().unwrap_or(CODE);
-    record(dir, json!({"login": args, "pid": std::process::id()}));
+    let mut started = json!({"login": args, "pid": std::process::id()});
+    if let Some(file) = flow["keeps"].as_str() {
+        started["keeps"] = json!(file);
+    }
+    record(dir, started);
     if let Some(failure) = flow["fail"].as_str() {
         // What a program prints on its output before it fails (`stdout`): the dialog's, never a
         // failure's.
@@ -102,7 +107,10 @@ pub fn login(dir: &Path, script: &Value, args: &[String], say: impl FnOnce(&str,
         }
     };
     if signed {
-        std::fs::write(dir.join("sign-in-state"), "in").expect("the sign-in state");
+        match flow["keeps"].as_str() {
+            Some(file) => std::fs::write(file, "invented").expect("the sign-in file"),
+            None => std::fs::write(dir.join("sign-in-state"), "in").expect("the sign-in state"),
+        }
         record(dir, json!({"ended": "signed in"}));
         0
     } else {

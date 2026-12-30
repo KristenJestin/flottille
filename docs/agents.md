@@ -86,6 +86,10 @@ without a terminal: the user finishes it in their browser, on any device. The ag
 The methods are in `docs/protocol.md` ("The sign-in methods"): they are the user's (`drive`), a
 `viewer` is refused them, and no tool of an agent starts one; bare mode does not move.
 
+**Who needs a program** (#2702): each row of `signin.list` names the projects and the bots that need it, read
+from what they declare (a project's forges, its tracker and its provider; a bot's provider and those of
+what it launches), so that one that is missing or not signed in says who waits for it.
+
 **Whether it is signed in** is the program's own status, read for its exit code and the account's
 name only, the rest of what it prints dropped at once: never stored, logged, put in an event or
 shown. The account's name is masked to its first letter, and its domain's for an address
@@ -202,13 +206,27 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   kept where it leads (every link followed). A folder is refused when another account has it, or
   when it is in or holds a project, a project's workspaces or a workspace (where agents work), or
   one of Flottille's own folders (the home itself is refused so). One that is not there is made, for
-  the user alone: Codex signs in to no folder that is not. Flottille provides no login of its own: the user signs an account in in a terminal with the command
-  above, as the window says, and Flottille checks only that its sign-in file is there, never opening
+  the user alone: Codex signs in to no folder that is not. Flottille provides no login of its own: the user signs an account in with the program's own
+  sign-in, in a terminal with the command above or from Flottille (below), and Flottille checks only that its sign-in file is there, never opening
   it. Removing an account forgets it, not
   its folder; the first one stays. An account a live agent runs on is not removed (the refusal
   names the agents; the check and the removal are one step, no agent starting on it between). The
   folder of a removed account is kept under `removed_folders` and still guarded as a login's place:
   its sign-in may still be there, or come back with a drive that was not mounted.
+- **Its shown name** (#2702): the user may have an account shown by another name on this machine
+  (`provider.rename_account`), the first one too. Its first name stays its key: agents, bots, usage,
+  `providers.toml` and the other machines know it by that one alone, and are told no other. The shown
+  one is kept in the store (a Flottille of before would refuse a file that held it) and goes with the account. Two
+  accounts of a program never show the same name, nor the one another is known by.
+- **What is left of each**: the usage limits a session last said of an account are kept, with when, for
+  every account and not the active one alone, and through a restart (`limits`, `limits_at` of
+  `provider.list`). Until a session on it said them they are not known yet: nothing is asked of a provider
+  for it, no program is started and no quota is spent. OpenCode says none.
+- **An added account is signed in as the first one is** ("Signing in"): `signin.start` with its name runs the
+  program's own sign-in on its folder (`CLAUDE_CONFIG_DIR=<folder> claude auth login`, `CODEX_HOME=<folder> codex
+  login --device-auth`), and OpenCode's, which needs a terminal, is refused with the line to type,
+  `XDG_DATA_HOME=<folder> opencode auth login`. It is signed in once its sign-in file is there. One removed
+  while its sign-in runs has it stopped.
 - **The active account** (`account` under the program's table; Default when the file says none) is the
   user's choice (`provider.set_account`), one per program. A session the user starts, or the pilot
   door starts, runs on it, and its tree keeps every program's active one of that moment. A child, and a session an agent starts, take the account of their
