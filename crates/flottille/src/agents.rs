@@ -1333,6 +1333,22 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
             )));
         }
     }
+    // Named, it is refused as an agent's launch refuses it; left out, it is the active one.
+    let named = asked.account.as_deref().map(str::trim);
+    let account = match named.filter(|named| !named.is_empty()) {
+        Some(named) => {
+            let on = providers::Asked {
+                provider: asked.provider.clone(),
+                model: asked.model.clone(),
+                effort: asked.effort.clone(),
+            };
+            let runs =
+                crate::accounts::for_launch(daemon, &project, on, &Default::default(), Some(named))
+                    .map_err(Failure::refused)?;
+            Some(runs.tree())
+        }
+        None => None,
+    };
     // The pictures are judged, and written to the folder of the agent-to-be, before the agent
     // exists: a refusal or a failure leaves nothing, not a session to start again. Off the
     // runtime's threads, like a later message's.
@@ -1385,7 +1401,7 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
             launched_by: None,
             led: false,
             launched: None,
-            account: None,
+            account,
         },
     )
     .inspect_err(|_| deliveries::forget_images(&daemon.paths, &id))?;
@@ -1437,8 +1453,7 @@ pub struct New {
     /// An extension launches it (`docs/extensions.md`, "Agents an extension launches"): its
     /// instructions and tools are the extension's, never the workspace's files.
     pub launched: Option<Launched>,
-    /// The accounts its tree runs on, when its launch names them (a launch of another machine);
-    /// else its parent's or its launcher's, and a root the user starts the active ones.
+    /// The accounts its tree runs on, when its launch says them (`accounts::for_launch`); else its parent's or its launcher's, and a root the user starts the active ones.
     pub account: Option<TreeAccounts>,
 }
 

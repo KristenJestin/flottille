@@ -1421,6 +1421,7 @@ fn named_values(option: &Value) -> Vec<(String, String, Option<String>)> {
 // Choosing.
 
 /// What an agent is asked to run on.
+#[derive(Clone)]
 pub struct Asked {
     pub provider: Option<String>,
     pub model: Option<String>,

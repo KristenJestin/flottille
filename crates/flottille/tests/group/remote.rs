@@ -31,6 +31,8 @@ mod connections_agent_browser;
 mod connections_system_browser;
 #[path = "../far_rest.rs"]
 mod far_rest;
+#[path = "../launch_accounts.rs"]
+mod launch_accounts;
 #[path = "../launch_starts.rs"]
 mod launch_starts;
 #[path = "../mcp.rs"]

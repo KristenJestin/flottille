@@ -109,6 +109,8 @@ struct Seen {
     client: Option<Link>,
     /// What it offers, as it last said over its link: none once the link ended.
     offers: Option<Capabilities>,
+    /// The accounts of its programs, under the same conditions: none for a machine of before.
+    accounts: Option<flottille_link::AccountList>,
     /// This machine's sessions and bots whose page is in front there, as it last said over its
     /// link: none once the link ended.
     in_front: Vec<String>,
@@ -128,6 +130,7 @@ impl Seen {
             link: None,
             client: None,
             offers: None,
+            accounts: None,
             in_front: Vec::new(),
             rings_not: false,
             dialling: false,
@@ -227,6 +230,9 @@ pub struct Remote {
     /// The next runs of the routines here that bots of other machines own, while its member is a
     /// runner: a message of its own (`docs/bots.md`, "What is coming").
     coming: tokio::sync::watch::Sender<Option<flottille_link::ComingList>>,
+    /// The accounts of this machine's programs, while its member is a runner: a message of its own
+    /// (`docs/agents.md`, "Accounts").
+    accounts: tokio::sync::watch::Sender<Option<flottille_link::AccountList>>,
     /// Counts the member lists taken: a watch carried for a device looks again whether the
     /// device is still a member.
     pub(crate) lists: tokio::sync::watch::Sender<u64>,
@@ -511,6 +517,7 @@ impl Remote {
             routines: tokio::sync::watch::Sender::new(None),
             listens: tokio::sync::watch::Sender::new(None),
             coming: tokio::sync::watch::Sender::new(None),
+            accounts: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
             tunnels: crate::tunnel::Tunnels::default(),
             halt: Arc::new(tokio::sync::watch::Sender::new(false)),
@@ -827,6 +834,7 @@ impl Remote {
             }
             seen.set(PeerState::Online, None);
             seen.link = Some((generation, link.clone(), dialled));
+            seen.accounts = None;
             seen.in_front.clear();
             seen.rings_not = false;
             seen.wait = ROUND;
@@ -955,6 +963,15 @@ impl Remote {
                  coming for them there",
             )),
         ));
+        tokio::spawn(offer(
+            link.clone(),
+            self.accounts.subscribe(),
+            MachineMessage::Accounts,
+            Some((
+                name.to_owned(),
+                "the accounts of this machine's programs: its agents do not see them there",
+            )),
+        ));
         let (tell, in_front) = tokio::sync::watch::channel(None);
         tokio::spawn(crate::presence::follow(self.clone(), link.peer(), tell));
         tokio::spawn(offer(
@@ -1031,12 +1048,16 @@ impl Remote {
                 .map(|member| member.role)
         };
         let offers = self.offers_here(listed.as_ref());
+        let accounts = self
+            .daemon()
+            .map(|daemon| crate::accounts::to_name(&daemon));
         let this = json!({
             // Its member's name, once it is one: what a client signs a request of this machine's
             // for (`vault.share`).
             "name": listed.as_ref().map(|(_, name)| name),
             "role": role_of(&key),
             "offers": offers,
+            "accounts": accounts,
             "key": key,
             "fingerprint": key.fingerprint(),
             "version": number(&self.hello.flottille),
@@ -1067,6 +1088,8 @@ impl Remote {
                     "fingerprint": peer.key.fingerprint(),
                     "role": role_of(&peer.key),
                     "offers": seen.offers,
+                    // As it last said them over this link: `null` from a machine of before.
+                    "accounts": seen.accounts.as_ref().map(|list| &list.accounts),
                     "state": seen.state.to_string(),
                     "since": seen.since,
                     "reason": seen.reason,
@@ -1127,6 +1150,24 @@ impl Remote {
         runner.then(|| offered(&daemon))
     }
 
+    /// The accounts of this machine's programs, as `listed` says its member: none unless it is a
+    /// runner. It reads files and the store: called on a blocking thread.
+    fn accounts_here(
+        &self,
+        listed: Option<&(flottille_link::Members, String)>,
+    ) -> Option<flottille_link::AccountList> {
+        let (members, name) = listed?;
+        let runner = members
+            .members()
+            .iter()
+            .any(|member| member.name == *name && member.role == Role::Runner);
+        let daemon = self.daemon().filter(|_| runner)?;
+        let mut accounts = crate::accounts::to_name(&daemon);
+        accounts.retain(flottille_link::OfferedAccount::fits);
+        accounts.truncate(flottille_link::MOST_ACCOUNTS);
+        Some(flottille_link::AccountList { accounts })
+    }
+
     /// This machine's live root sessions, light, as `listed` says its member: none unless it is
     /// a runner, and an error when the store cannot be read (what is listed then stays as it was).
     /// It reads the store: called on a blocking thread.
@@ -1178,7 +1219,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, (bots, looks, faces, cards)) =
+        let ((offers, accounts), sessions, projects, pilots, routines, (bots, looks, faces, cards)) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1203,7 +1244,10 @@ impl Remote {
                         .map(|(sessions, daemon)| routines_of(&daemon, sessions))
                 });
                 (
-                    remote.offers_here(listed.as_ref()),
+                    (
+                        remote.offers_here(listed.as_ref()),
+                        remote.accounts_here(listed.as_ref()),
+                    ),
                     sessions,
                     remote.projects_here(listed.as_ref()),
                     pilots,
@@ -1234,6 +1278,11 @@ impl Remote {
         self.offered.send_if_modified(|current| {
             let changed = *current != offers;
             *current = offers;
+            changed
+        });
+        self.accounts.send_if_modified(|current| {
+            let changed = *current != accounts;
+            *current = accounts;
             changed
         });
         if let Some(sessions) = sessions {
@@ -1583,6 +1632,37 @@ impl Remote {
         }
         offers.check()?;
         self.keep_offers(key, generation, offers);
+        Ok(json!({}))
+    }
+
+    /// The accounts of the machine of `key`, said over its link of `generation`: kept under the same
+    /// conditions as its offer (`took_offers`). It checks the list: called on a blocking thread.
+    fn took_accounts(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::AccountList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner has accounts to run on",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if let Some(seen) = self.seen.lock().unwrap().get_mut(key.as_bytes())
+            && seen
+                .link
+                .as_ref()
+                .is_some_and(|(at, _, _)| *at == generation)
+        {
+            seen.accounts = Some(list);
+        }
         Ok(json!({}))
     }
 
@@ -2977,6 +3057,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::Accounts(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_accounts(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the accounts could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the accounts of {name} were not kept: {why}");
+                }
+                received.answer(answer);
+            }
             Message::Machine(MachineMessage::Coming(list)) => {
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
                 let answer = crate::timings::spawn_blocking(move || {
@@ -3157,6 +3249,7 @@ impl Remote {
         );
         seen.link = None;
         seen.offers = None;
+        seen.accounts = None;
         seen.in_front.clear();
         if let Some(client) = seen.client.take() {
             client.close(&why);
@@ -4412,6 +4505,16 @@ impl Remote {
                 Some((peer.name, offers))
             })
             .collect()
+    }
+
+    /// The accounts of the machine named `machine`, as it last said them: none for one of before.
+    pub(crate) fn accounts_of(&self, machine: &str) -> Vec<flottille_link::OfferedAccount> {
+        let peers = self.peers().machines;
+        let peer = peers.into_iter().find(|peer| peer.name == machine);
+        let seen = self.seen.lock().unwrap();
+        peer.and_then(|peer| seen.get(peer.key.as_bytes())?.accounts.clone())
+            .map(|list| list.accounts)
+            .unwrap_or_default()
     }
 
     /// The checked member list this machine keeps, and its own member's name. It reads a file:

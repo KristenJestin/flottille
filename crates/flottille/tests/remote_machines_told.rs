@@ -186,9 +186,16 @@ fn an_agent_of_a_machine_with_remote_off_is_told_it_is_the_only_one() {
     let (url, authorization) = server_of(&user, opened);
     let mcp = Mcp::initialize(&url, &authorization);
 
+    // Its programs' accounts are said all the same: a launch here may name one.
+    let text = machines(&mcp);
+    let (first, accounts) = text.split_once('\n').unwrap();
     assert_eq!(
-        machines(&mcp),
+        first,
         "This machine is linked to no other (remote is off): machine takes no name."
+    );
+    assert!(
+        accounts.starts_with("  accounts of claude: First account (the default one, "),
+        "{text}"
     );
     // An action it does not have names this one.
     let unknown = mcp.call("project", json!({"action": "frobnicate"}));

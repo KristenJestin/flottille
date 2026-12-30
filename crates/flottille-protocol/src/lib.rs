@@ -317,6 +317,10 @@ pub struct AgentRun {
     /// The provider it runs on, for life; the project's when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The account of its provider it starts on, by the name it is shown by or its first one; the
+    /// active one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// The project's, else the provider's default, when left out; never replaced by another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

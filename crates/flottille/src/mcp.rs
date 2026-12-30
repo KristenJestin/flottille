@@ -821,8 +821,9 @@ const SERVED: [Definition; 45] = [
             \"...\", \"workspace\": \"login\"}; {\"kind\": \"session\", \"title\": \"Add API\", \
             \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\"} base, \
             required with new_workspace or a session's machine: \"base branch\" (fetched), \"as \
-            it is\" (a copy of your place with your uncommitted changes) or a branch. machine: \
-            one of project machines. project: another registered project, held for the user.",
+            it is\" (a copy of your place with your uncommitted changes) or a branch. machine, \
+            account (only if the user asks): of project machines. project: another registered \
+            project, held for the user.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -834,6 +835,7 @@ const SERVED: [Definition; 45] = [
                 "title": {"type": "string", "description": "The task in a few words: how you and the user will name this session or helper."},
                 "brief": {"type": "string", "description": "Everything the session or the helper needs to know."},
                 "provider": {"type": "string", "description": "The provider it runs on: yours when left out."},
+                "account": {"type": "string", "description": "The account of its provider it runs on, on the machine it runs on, by the name project machines lists. Name one only when the user asked for it. Left out, as advised: the one the user chose for you when that machine has it, else that machine's default one; the answer says which. One that is not there, signed out or at its usage limit is refused, and nothing starts: ask the user, or leave it out."},
                 "model": {"type": "string", "description": "The model; the provider's default when left out."},
                 "effort": {"type": "string", "description": "The model's effort; its default when left out."},
                 "role": {"type": "string", "enum": ["worker", "lead"], "description": "worker by default."},
@@ -1380,7 +1382,8 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     values of all machines instead, which the user's device signs when they allow it \
     (refused on a machine with no hub). machines lists the user's machines, whatever the \
     project: each one's name (what agent_launch and bot_create take as machine), its role (only a \
-    runner runs agents), whether it is online and the agent providers signed in there. done says what was done \
+    runner runs agents), whether it is online, the agent providers signed in there and the \
+    accounts of each (its default one, those signed out or at their usage limit). done says what was done \
     between two days, the totals first, from the forge, the tracker, git and Flottille: pull \
     requests merged, tickets closed or moved, time logged, commits with no pull request, sessions \
     that reported, bots' tasks done, decisions noted, and what could not be read. A forge is \
@@ -1410,8 +1413,8 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): helper, a part of your own ta
     project, always held for the user, where \"as it is\" is its main checkout. new_workspace: \
     base says where it starts, each time (so for a session with machine), and the answer what it \
     started from; name its branch by the repository's convention; steps chooses its setup steps, \
-    as workspace create does. provider, model and effort are yours when left out, and role is \
-    worker.";
+    as workspace create does. account: only when the user asked for one; left out, the usual one. \
+    provider, model and effort are yours when left out, and role is worker.";
 
 /// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches", "Its agents"):
 /// sessions, a led one waking it when its work ends, and its own agents for a short read, with
@@ -1419,14 +1422,13 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): helper, a part of your own ta
 pub const BOT_LAUNCH: Definition = Definition {
     name: "agent_launch",
     title: "Start a session or an agent",
-    description: "kind (required): session, your child session, which wakes you when it reports, \
-        asks, ends, fails or sits idle, never at each end of its turns; helper, an agent of yours \
-        for a short read. task (required for session): its task's id. title: its short name, one \
-        line. Never poll. The brief is all it knows. {\"kind\": \"session\", \"task\": 3, \
-        \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: one of \
-        project machines, project brought there. base, required with new_workspace or machine: \
-        starts from \"base branch\", \"as it is\" (main checkout) or a branch. project: one of \
-        your scope.",
+    description: "kind: session, your child, which wakes you when it reports, asks, ends, fails \
+        or idles, never at each end of its turns; helper, your agent for a short read. task \
+        (required for session): its id. title: its short name, one line. Never poll. brief: all \
+        it knows. {\"kind\": \"session\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \
+        \"...\", \"workspace\": \"login\"} machine, account (only if the user asks): of project \
+        machines; project brought there. base, required with new_workspace or machine: \"base \
+        branch\", \"as it is\" (main checkout) or a branch. project: one of your scope.",
     read_only: false,
     idempotent: false,
     destructive: false,
@@ -1458,8 +1460,8 @@ pub const BOT_LAUNCH: Definition = Definition {
 const BOT_PROJECT: Definition = Definition {
     name: "project",
     title: "Machines, what was done, rules",
-    description: "machines: the user's: name, role (only a runner runs agents), online or not, \
-        agent providers. done: what was merged, closed, logged, decided in your scope or in \
+    description: "machines: the user's: name, role (only a runner runs agents), online, \
+        providers, accounts. done: what was merged, closed, logged, decided in your scope or in \
         project, between two days (2026-12-14; else the last 7), by all or one (me: the user). \
         rules: project's.",
     read_only: true,
@@ -1524,8 +1526,9 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): session, your child session: a 
     a project of your scope, judged in your mode, required unless your scope has only one; one \
     out of it is refused. new_workspace: base says where it starts, each time (so for a session \
     with machine), and the answer what it started from; name its branch by the repository's \
-    convention; steps chooses its setup steps, as workspace create does. provider and effort are \
-    yours when left out, model is your settings' session model, and role is lead.";
+    convention; steps chooses its setup steps, as workspace create does. account: only when the \
+    user asked for one; left out, the usual one. provider and effort are yours when left out, \
+    model is your settings' session model, and role is lead.";
 
 /// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
 const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of types (decision, \

@@ -4,6 +4,7 @@
 //! its presence: its file is never opened. What a program does its own way is what it states of itself
 //! ([`Keeps`], in its `Provider`); nothing here knows a program by its name.
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -13,6 +14,7 @@ use flottille_core::agent::{Agent, AgentState, FIRST_WITH_ACCOUNTS, TreeAccounts
 use flottille_core::paths::Paths;
 use flottille_core::provider::{self, Account, Accounts, DEFAULT_ACCOUNT, Settings};
 use flottille_core::store::{Former, Next};
+use flottille_link::OfferedAccount;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
@@ -513,6 +515,323 @@ pub fn offered(daemon: &Daemon, provider: &'static str, chosen: Option<&str>) ->
             "used": null})
     }));
     json!(offered)
+}
+
+/// The accounts an agent's launch may name (`agent_launch`'s `account`), of each program that runs
+/// here: by the name the user sees, never its folder nor anything of its sign-in.
+pub fn to_name(daemon: &Daemon) -> Vec<OfferedAccount> {
+    let Ok(settings) = Settings::load(&daemon.paths) else {
+        return Vec::new();
+    };
+    let mut accounts = Vec::new();
+    for provider in providers::PROVIDERS {
+        let of = seen(daemon, provider, &settings);
+        // Looked at on each account signed in: the default one, which may never have been, says
+        // nothing of the others.
+        let signed_in = of.iter().filter(|(_, account)| !account.signed_out);
+        let mut on: Vec<&str> = signed_in.map(|(key, _)| key.as_str()).collect();
+        if on.is_empty() {
+            on.push(settings.active_account(provider.name));
+        }
+        let look = providers::Version::Known;
+        let checks = on.into_iter().map(|account| {
+            let check = providers::Check::on(provider, &daemon.paths, &settings, look, account);
+            (check.ready(), check.found.is_some())
+        });
+        let checks: Vec<(bool, bool)> = checks.collect();
+        // One whose start check was not made yet does not stand for one it refused.
+        if checks.contains(&(true, true)) || checks.iter().all(|(ready, _)| *ready) {
+            accounts.extend(of.into_iter().map(|(_, account)| account));
+        }
+    }
+    accounts
+}
+
+/// The programs a machine runs, by name: those it offers (`agents`), signed in on their default
+/// account, and those with another of its `accounts` signed in, which a launch may name.
+pub fn programs(agents: &[String], accounts: &[OfferedAccount]) -> Vec<String> {
+    let signed_in = |name: &str| {
+        let mut of = accounts.iter().filter(|account| account.provider == name);
+        of.any(|account| !account.signed_out)
+    };
+    let names = provider::NAMES.into_iter();
+    names
+        .filter(|name| agents.iter().any(|agent| agent == name) || signed_in(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What the refusal of a launch on an account of `provider` signed out ends with: those signed in,
+/// nothing when there is none.
+pub fn signed_in_said(provider: &str, accounts: &[OfferedAccount]) -> String {
+    let of = accounts
+        .iter()
+        .filter(|account| account.provider == provider);
+    let names: Vec<&str> = of
+        .filter(|account| !account.signed_out)
+        .map(|account| account.name.as_str())
+        .collect();
+    match names.as_slice() {
+        [] => String::new(),
+        names => format!(
+            ". Signed in: {}, which account names when the user asks for it",
+            names.join(", ")
+        ),
+    }
+}
+
+/// Why a launch left on the first account of `provider` that shows no sign-in is refused, another one
+/// being signed in: `None` for any other. Of the first account alone, never told signed out for want
+/// of a file ([`cannot_run`]): the caller asks it where nothing says that it works.
+pub fn default_signed_out(daemon: &Daemon, provider: &str, runs: &Runs) -> Option<String> {
+    let provider = providers::get(provider)?;
+    let settings = Settings::load(&daemon.paths).ok()?;
+    let accounts = seen(daemon, provider, &settings);
+    let on = &runs.names[provider.name];
+    let (_, on) = accounts.iter().find(|(key, _)| key == on)?;
+    let shown: Vec<OfferedAccount> = accounts.iter().map(|(_, of)| of.clone()).collect();
+    let others = signed_in_said(provider.name, &shown);
+    (on.signed_out && !others.is_empty()).then(|| {
+        format!(
+            "{}{} is not signed in{others}",
+            signed_out(provider),
+            on.name
+        )
+    })
+}
+
+/// The accounts of `provider`, each by its first name, its key, and as an agent reads it.
+fn seen(
+    daemon: &Daemon,
+    provider: &'static Provider,
+    settings: &Settings,
+) -> Vec<(String, OfferedAccount)> {
+    let active = settings.active_account(provider.name);
+    let shown = daemon
+        .read(|store| store.shown_accounts(provider.name))
+        .unwrap_or_default();
+    let accounts = all(provider.name, &provider.accounts, settings).into_iter();
+    accounts
+        .map(|account| {
+            let key = account.name;
+            let signed_in = match key == DEFAULT_ACCOUNT {
+                true => account.signed_in || has_key(provider),
+                false => account.signed_in,
+            };
+            let limited = crate::quota::spent(daemon, provider.name, &key, None);
+            let until = crate::quota::spent_until(daemon, provider.name, &key, None);
+            let said = OfferedAccount {
+                provider: provider.name.to_owned(),
+                name: shown
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| flottille_protocol::accounts::said(&key)),
+                default: key == active,
+                signed_out: !signed_in,
+                limited,
+                until: until.filter(|_| limited),
+            };
+            (key, said)
+        })
+        .collect()
+}
+
+/// The names of the accounts of `provider` among `accounts`, as a refusal lists them.
+fn names_among(provider: &str, accounts: &[OfferedAccount]) -> String {
+    let of = accounts.iter().filter(|of| of.provider == provider);
+    of.map(|of| of.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// What a launch is told that names as `provider` one Flottille has not: the programs `machine`
+/// (this one when none is said) runs, with their accounts, or the program whose account it named.
+pub fn no_program(
+    asked: &str,
+    machine: Option<&str>,
+    programs: &[String],
+    accounts: &[OfferedAccount],
+) -> String {
+    let of: Vec<&str> = accounts
+        .iter()
+        .filter(|account| same(&account.name, asked.trim()))
+        .map(|account| account.provider.as_str())
+        .collect();
+    if !of.is_empty() {
+        return format!(
+            "there is no provider {asked}: it is an account of {}, which goes in account, with its \
+             program as provider",
+            of.join(" and of ")
+        );
+    }
+    let programs: Vec<String> = programs
+        .iter()
+        .map(|program| match names_among(program, accounts).as_str() {
+            "" => program.clone(),
+            names => format!("{program} (its accounts: {names})"),
+        })
+        .collect();
+    let runs = match programs.is_empty() {
+        true => "no program".to_owned(),
+        false => programs.join(", "),
+    };
+    let machine = machine.unwrap_or("this machine");
+    format!("there is no provider {asked}: {machine} runs {runs}")
+}
+
+/// What a launch of an agent runs on here.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Runs {
+    /// The account of each program, by its first name.
+    pub names: BTreeMap<String, String>,
+    /// The one it runs on, as the user sees it, when there was one to choose.
+    #[serde(default)]
+    pub on: Option<String>,
+    /// The one its launcher runs on, which this machine has not: its default one is taken.
+    #[serde(default)]
+    pub missing: Option<String>,
+}
+
+impl Runs {
+    /// The accounts of the tree it starts.
+    pub fn tree(&self) -> TreeAccounts {
+        let mut tree = TreeAccounts::default();
+        for (provider, account) in &self.names {
+            tree.set(provider, account);
+        }
+        tree
+    }
+}
+
+/// What the answer of a launch on `machine` (this one when none is said) says of its account, `on`
+/// and `missing` as [`Runs`] has them: nothing when there was none to choose.
+pub fn ran(on: Option<&str>, missing: Option<&str>, machine: Option<&str>) -> String {
+    let machine = machine.unwrap_or("this machine");
+    match (on, missing) {
+        (None, _) => String::new(),
+        (Some(on), None) => format!(" It runs on the account {on}."),
+        (Some(on), Some(missing)) => format!(
+            " It runs on the account {on}, the default one there: {machine} has no account \
+             {missing}, which you run on."
+        ),
+    }
+}
+
+/// The account of each program what `agent` launches here runs on, by its first name.
+pub fn followed_here(daemon: &Daemon, agent: &Agent) -> BTreeMap<String, String> {
+    let tree = crate::agents::launches_on(daemon, agent);
+    let programs = providers::PROVIDERS.iter();
+    programs
+        .map(|of| (of.name.to_owned(), counted(tree.on(of.name))))
+        .collect()
+}
+
+/// Those of them the user chose for `agent`, which another machine follows where it has them: the one
+/// a bot's settings name, and for a session one that is not this machine's default. With the others,
+/// that machine's own default is taken.
+pub fn chosen_for(daemon: &Daemon, agent: &Agent) -> BTreeMap<String, String> {
+    if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
+        let own = bot.account.map(|account| (agent.provider.clone(), account));
+        return own.into_iter().collect();
+    }
+    let settings = Settings::load(&daemon.paths).unwrap_or_default();
+    let mut chosen = followed_here(daemon, agent);
+    chosen.retain(|provider, account| settings.active_account(provider) != account);
+    chosen
+}
+
+/// What an agent's launch of `asked` in `project` runs on here: the account it `named`, of its own
+/// program and refused with why when it cannot run there, else the one it `follows`, else the default
+/// one. The one code for a session and a child, from here and from another machine.
+pub fn for_launch(
+    daemon: &Daemon,
+    project: &flottille_core::project::Project,
+    asked: providers::Asked,
+    follows: &BTreeMap<String, String>,
+    named: Option<&str>,
+) -> Result<Runs, String> {
+    let settings = Settings::load(&daemon.paths)?;
+    let known = |provider: &str, name: &str| {
+        let added = settings.added_accounts(provider);
+        name == DEFAULT_ACCOUNT || added.iter().any(|account| account.name == name)
+    };
+    let mut runs = Runs::default();
+    let mut missing = BTreeMap::new();
+    for provider in providers::PROVIDERS {
+        let of = provider.name;
+        let follows = follows.get(of);
+        let there = follows.filter(|name| known(of, name)).map(String::as_str);
+        if let Some(gone) = follows.filter(|_| there.is_none()) {
+            missing.insert(of, gone.clone());
+        }
+        let name = there.unwrap_or_else(|| settings.active_account(of));
+        runs.names.insert(of.to_owned(), name.to_owned());
+    }
+    let provider = match &asked.provider {
+        Some(name) => providers::get(name).ok_or_else(|| {
+            let programs = providers::ready(daemon);
+            let programs: Vec<String> = programs.iter().map(|of| of.name.to_owned()).collect();
+            no_program(name, None, &programs, &to_name(daemon))
+        })?,
+        None => {
+            providers::choose_on(daemon, project, asked.clone(), &runs.tree())
+                .map_err(|failure| failure.message)?
+                .0
+        }
+    };
+    let accounts = seen(daemon, provider, &settings);
+    let named = named.map(str::trim).filter(|named| !named.is_empty());
+    if let Some(named) = named {
+        // The name it is shown by first: it is the one the user says.
+        let found = accounts
+            .iter()
+            .find(|(_, account)| same(&account.name, named))
+            .or_else(|| accounts.iter().find(|(key, _)| same(key, named)));
+        let Some((key, _)) = found else {
+            let names: Vec<&str> = accounts.iter().map(|(_, of)| of.name.as_str()).collect();
+            return Err(format!(
+                "{}{named}: its accounts are {}",
+                not_there(provider),
+                names.join(", ")
+            ));
+        };
+        runs.names.insert(provider.name.to_owned(), key.clone());
+    }
+    let leave_out = match named {
+        Some(_) => ". Without account, it runs on the usual one",
+        None => "",
+    };
+    let on = &runs.names[provider.name];
+    let shown = accounts.iter().find(|(key, _)| key == on);
+    let shown = shown.map(|(_, account)| account.name.clone());
+    // Never the reason a session of the user's is told, which names the account's folder.
+    if cannot_run(&daemon.paths, provider.name, on).is_some() {
+        let all: Vec<OfferedAccount> = accounts.iter().map(|(_, of)| of.clone()).collect();
+        let ends = match named {
+            Some(_) => leave_out.to_owned(),
+            None => signed_in_said(provider.name, &all),
+        };
+        return Err(format!(
+            "{}{} is signed out: the user signs in to it in Settings › Agents{ends}",
+            signed_out(provider),
+            shown.unwrap_or_default()
+        ));
+    }
+    let (_, chosen) = providers::choose_on(daemon, project, asked, &runs.tree())
+        .map_err(|failure| failure.message)?;
+    if named.is_some() && crate::quota::spent(daemon, provider.name, on, chosen.model.as_ref()) {
+        let until = crate::quota::spent_until(daemon, provider.name, on, chosen.model.as_ref());
+        let until = match until.and_then(provider::reset_dated) {
+            Some(when) => format!(", which resets {when}"),
+            None => String::new(),
+        };
+        return Err(format!(
+            "{}{} is at its usage limit{until}{leave_out}",
+            signed_out(provider),
+            shown.unwrap_or_default()
+        ));
+    }
+    runs.missing = missing.remove(provider.name).filter(|_| named.is_none());
+    runs.on = shown.filter(|_| named.is_some() || runs.missing.is_some() || accounts.len() > 1);
+    Ok(runs)
 }
 
 /// The account a new session of `provider` starts on: the active one.

@@ -6662,6 +6662,11 @@ pub(crate) struct Named {
     /// as before, and to one, which would refuse it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     chosen: bool,
+    /// The account of each program the user chose for the bot, which its launch follows here
+    /// (`accounts::chosen_for`). Left out when they chose none, and to a machine of before, which
+    /// would refuse it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) follows: BTreeMap<String, String>,
 }
 
 /// The stand-in `caller` of a bot of another machine whose launch `args`, held here, is allowed
@@ -7360,9 +7365,29 @@ pub(crate) async fn forward_in_project(
     }
     if tool == LAUNCHES {
         // For `forward_to`, which names the launch: never the agent's.
-        args["launch"] = json!({"chosen": true});
+        args["launch"] = json!({"chosen": true, "follows": true});
     }
     let mut outcome = forward_to(daemon, grant, tool, &args, aim()).await;
+    // Nor does one follow the account the user chose for its bot: that is said, never silent.
+    let mut note = String::new();
+    let not_followed = || {
+        let caller = daemon.read(|store| store.agent(&grant.agent)).ok()??;
+        let chosen = crate::accounts::chosen_for(daemon, &caller);
+        (!chosen.is_empty()).then(|| {
+            format!(
+                " It runs on the default account of {name}, whose Flottille is too old to be told \
+                 the one you run on: the user updates it."
+            )
+        })
+    };
+    if tool == LAUNCHES
+        && let Outcome::Refused(why) | Outcome::Invalid(why) | Outcome::Failed(why) = &outcome
+        && why.contains("unknown field `follows`")
+    {
+        args["launch"] = json!({"chosen": true});
+        note = not_followed().unwrap_or_default();
+        outcome = forward_to(daemon, grant, tool, &args, aim()).await;
+    }
     // A machine of before knows no start: it is asked again as it takes a launch.
     if tool == LAUNCHES
         && let Outcome::Refused(why) | Outcome::Invalid(why) | Outcome::Failed(why) = &outcome
@@ -7374,14 +7399,17 @@ pub(crate) async fn forward_in_project(
             .find(|holder| holder.key == *machine)
             .map(|holder| holder.remotes)
             .unwrap_or_default();
-        let note = match crate::starts::before(&mut args, project, name, &remotes) {
-            Ok(note) => note.unwrap_or_default(),
+        match crate::starts::before(&mut args, project, name, &remotes) {
+            Ok(started) => {
+                note = not_followed().unwrap_or_default();
+                note.push_str(&started.unwrap_or_default());
+            }
             Err(refused) => return refused,
-        };
-        outcome = forward_to(daemon, grant, tool, &args, aim()).await;
-        if let Outcome::Done(text) | Outcome::Held(text) = &mut outcome {
-            text.push_str(&note);
         }
+        outcome = forward_to(daemon, grant, tool, &args, aim()).await;
+    }
+    if let Outcome::Done(text) | Outcome::Held(text) = &mut outcome {
+        text.push_str(&note);
     }
     let outcome = older_project(outcome, name);
     match tool {
@@ -7427,6 +7455,7 @@ fn older_project(outcome: Outcome, name: &str) -> Outcome {
             if text.contains("unknown field `project`")
                 || text.contains("unknown field `provider`")
                 || text.contains("unknown field `launch`")
+                || text.contains("unknown field `account`")
                 || text.contains("unknown field `in_project`")
                 || text.contains("only done takes `project`")
                 // 0.7.1 starts no agent of a bot's, and sends it to a tool that is gone.
@@ -7552,6 +7581,10 @@ async fn forward_to(
     let completed = (tool == LAUNCHES).then(|| {
         // What names it, and says how it is asked, is the daemons' own.
         let chosen = args["launch"]["chosen"] == true;
+        let follows = match args["launch"]["follows"] == true {
+            true => crate::accounts::chosen_for(daemon, &caller),
+            false => BTreeMap::new(),
+        };
         let mut args = args.clone();
         if let Some(args) = args.as_object_mut() {
             args.remove("launch");
@@ -7561,6 +7594,7 @@ async fn forward_to(
             id: id.clone(),
             bot: crate::bots::carried(daemon, &caller.id),
             chosen,
+            follows,
         });
         args
     });
