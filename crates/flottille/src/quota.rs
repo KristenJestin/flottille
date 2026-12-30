@@ -1491,10 +1491,11 @@ mod tests {
         assert_eq!(said("Request rejected"), Some(None));
         assert_eq!(recognise("claude", &[], NOW), None);
         // Codex's reset is in its account's windows, whatever its sentence; another provider's
-        // words are its recogniser's: none yet.
+        // words are its recogniser's: none here.
         let texts = ["You've hit your usage limit.".to_owned()];
         assert_eq!(recognise("codex", &texts, NOW), Some(None));
-        assert_eq!(recognise("opencode", &texts, NOW), None);
+        assert_eq!(recognise("opencode", &texts, NOW), Some(None));
+        assert_eq!(recognise("another", &texts, NOW), None);
     }
 
     #[test]

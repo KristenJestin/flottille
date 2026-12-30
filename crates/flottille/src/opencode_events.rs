@@ -109,8 +109,8 @@ impl Server {
             .header(header::ACCEPT, "text/event-stream")
             .body(Empty::<Bytes>::new())
             .ok()?;
-        let answer = sender.send_request(request).await.ok()?;
-        answer.status().is_success().then(|| answer.into_body())
+        let response = sender.send_request(request).await.ok()?;
+        response.status().is_success().then(|| response.into_body())
     }
 }
 

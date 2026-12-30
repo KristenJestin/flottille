@@ -110,6 +110,9 @@ const BESIDES: &[&str] = &[
     "settings.json",
     // A git setting a push the gate let through keeps of the repository's (`push_folder`).
     "remote.pushdefault",
+    // Events of OpenCode's own server, which the daemon listens to (`opencode_events`).
+    "session.status",
+    "session.error",
 ];
 
 /// An event the daemon emits is written in its sources as a literal `<family>.<what>`: every such
