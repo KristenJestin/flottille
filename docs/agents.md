@@ -177,8 +177,9 @@ in the environment goes over it.
 
 One sign-in of OpenCode holds several model providers already: another account is for a second one of
 the **same** provider. Its first folder is every program's: what Flottille shows, and guards, as the first
-account's is the part that holds its sign-in, `~/.local/share/opencode`. Flottille never chooses an account by itself: there is no automatic switch, and
-no agent is told of the accounts nor can change one, its own or another's (bare mode does not move).
+account's is the part that holds its sign-in, `~/.local/share/opencode`. Flottille never chooses an account by itself: there is no automatic switch. An
+agent may name one for what it starts when the user asked for it ("The account of a launch", below), and
+changes none: neither its own, nor a running session's, nor the active one.
 
 - **An account is a folder** where the program keeps its sign-in, and a name. The first one,
   **Default**, is the folder the program uses on its own; the user adds the others in Settings,
@@ -214,8 +215,8 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   its sign-in may still be there, or come back with a drive that was not mounted.
 - **Its shown name** (#2702): the user may have an account shown by another name on this machine
   (`provider.rename_account`), the first one too. Its first name stays its key: agents, bots, usage,
-  `providers.toml` and the other machines know it by that one alone, and are told no other. The shown
-  one is kept in the store (a Flottille of before would refuse a file that held it) and goes with the account. Two
+  `providers.toml` and what follows an account from one machine to another know it by that one alone. An agent
+  reads it by the shown one, and may name it by either. The shown one is kept in the store (a Flottille of before would refuse a file that held it) and goes with the account. Two
   accounts of a program never show the same name, nor the one another is known by.
 - **What is left of each**: the usage limits a session last said of an account are kept, with when, for
   every account and not the active one alone, and through a restart (`limits`, `limits_at` of
@@ -228,14 +229,43 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   while its sign-in runs has it stopped.
 - **The active account** (`account` under the program's table; Default when the file says none) is the
   user's choice (`provider.set_account`), one per program. A session the user starts, or the pilot
-  door starts, runs on it, and its tree keeps every program's active one of that moment. A child, and a session an agent starts, take the account of their
-  launcher's tree; a session another machine starts here takes the account its launch names.
+  door starts, runs on it, unless it is named (`flottille agent start --account`), and its tree keeps every program's active one of that moment. A child, and a session an agent starts, take the account of their
+  launcher's tree here, and on another machine as said below, unless the launch names one.
   A child of an agent of before the accounts runs on the first account, as its tree did. The account
   is kept in the agent (`account` of `agent.show`): a running
   session keeps it when the active one changes, through its releases, restarts and replacements,
   and its page says it, until the user gives it another (`agent.account`), or a bot (`docs/bots.md`, "Its
   account"): "A change of account", below. Its helpers and the sessions it launches start on the one it is on
   then, as a launcher's; those started before keep theirs.
+- **The account of a launch** (#2775). `agent_launch` takes `account`, for a session and for a child,
+  here and on another machine by the same code (`accounts::for_launch`), judged on the machine it runs
+  on:
+  - **Named**: an account of the program the launch runs on, by its shown name or its first one,
+    whatever their case; the tool says to name one only when the user asked for it. One that is not
+    there starts nothing, refused with the names there are; so is one signed out, or at its usage
+    limit (of the launch's model), with why. The held launch's card says it (`On the account
+    "Studio"`), and no leave is asked for it alone.
+  - **Left out**, the usual choice: here, the launcher's. On another machine, the one the user chose
+    for the launcher where that machine has it, by its first name: what a bot's settings name, and for
+    a session an account that is not its machine's active one. Otherwise that machine's own active one;
+    when it was for want of the launcher's, the answer says so (`It runs on the account Team, the
+    default one there: server has no account Work, which you run on.`).
+  - **A default account signed out hides no other** (a computer lent for one account, whose default one
+    was never signed in). A launch that names an account signed in there runs, though that machine does
+    not offer the program, which says its default account alone (`docs/remote.md`, "Roles"). Left out, it is
+    refused with those signed in (`claude is not signed in on server. … Signed in: Studio, which account
+    names when the user asks for it`). Here, a launcher on that very account and program proves that it
+    works, whatever its files show (a keychain): its launches go on.
+  - **The answer says the account** once there is one to choose (`It runs on the account Studio.`).
+  - **What an agent reads of them** is in `project {"action": "machines"}`: under each machine, a line
+    for each program that runs there, its accounts by their shown names, which is the default one,
+    signed in or out, at its limit until when. A program that cannot run there (not enabled, not found,
+    refused by its start check) has none. Never a folder, an e-mail nor anything of a sign-in: the
+    refusals name none either. A runner says them to the others in a message of its own (`accounts`,
+    `docs/remote.md`).
+  - **A `provider` that is none of Flottille's** is said so, with the programs that machine runs and
+    their accounts; an account's name given there is told to go in `account`. `not signed in` is said of
+    a program that is known and is not.
 - **At each start of an agent's process** its account is read again on the machine it runs
   on: Default runs as before, with nothing set; another account of Claude's runs with
   `CLAUDE_CONFIG_DIR` set to its folder there, one of Codex's in a folder of Flottille's that links its
@@ -244,10 +274,12 @@ no agent is told of the accounts nor can change one, its own or another's (bare 
   there, starts nothing: the agent fails, saying so (`this machine has no Claude account named
   Work 1: add it in Settings, Agents, and sign in to it`, or `this machine's Claude account Work 1
   is not signed in: sign in to it in a terminal, then start the session again`).
-- **Machines are one**: each machine has its own folders, and an account is known by its name. A
-  session started on another machine runs there on the account of that name. A machine of 0.7.8 knows
+- **Machines are one**: each machine has its own folders, and an account is known by its name. A machine
+  of 0.7.8 knows
   Claude's alone: it is sent a launch without the others' names, and one that is itself on an added
-  account of another program is refused, saying that the machine must be updated.
+  account of another program is refused, saying that the machine must be updated. So is a launch that
+  names an account, by any machine of before #2775, whose accounts are not listed; a launch without one it takes as before,
+  on the account of the launcher's name when the user chose it.
 - **An expired sign-in** on an added account names it and its own command (`Codex's login expired on the
   account Work: sign in again (run CODEX_HOME=… codex login)`); on the first one it is the program's line.
 - Each turn records its account (`docs/usage.md`); the usage page splits by it.

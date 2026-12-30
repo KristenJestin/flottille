@@ -200,6 +200,9 @@ struct Launch {
     provider: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    /// The account of its program it runs on, on the machine it runs on (`accounts::for_launch`):
+    /// the usual one when left out.
+    account: Option<String>,
     role: Option<String>,
     workspace: Option<String>,
     new_workspace: Option<String>,
@@ -347,7 +350,74 @@ pub(crate) fn launch_sent(daemon: &Daemon, caller: &Agent, args: &Value) -> Valu
     args
 }
 
+/// The account the launch `args` of `caller` names, for its card, as the user sees it; or the refusal
+/// of one that cannot be taken here, or of a `provider` that is none, before anything is asked.
+pub(crate) fn account_named(
+    daemon: &Daemon,
+    caller: &Agent,
+    args: &Value,
+) -> Result<Option<String>, Outcome> {
+    let mut asked = Launch::of(args.clone())?;
+    // Judged on the machine it runs on.
+    let provider = asked.provider.as_deref();
+    let unknown = provider.is_some_and(|name| providers::get(name).is_none());
+    if asked.machine.is_some() || (asked.account().is_none() && !unknown) {
+        return Ok(None);
+    }
+    if crate::bots::of_record(daemon, &caller.id).is_some() {
+        asked.completed(daemon, caller);
+    }
+    let project = asked.project.as_deref().map(str::trim);
+    let project = project.filter(|project| !project.is_empty());
+    // One that is not there is refused by the launch itself.
+    let Ok(project) = projects::load_project(daemon, project.unwrap_or(&caller.project)) else {
+        return Ok(None);
+    };
+    Ok(asked.runs(daemon, caller, &project)?.on)
+}
+
 impl Launch {
+    /// The account it names, if it does.
+    fn account(&self) -> Option<&str> {
+        let account = self.account.as_deref().map(str::trim);
+        account.filter(|account| !account.is_empty())
+    }
+
+    /// What it runs on here, in `project`: a launch of an agent of this machine, or of a bot of
+    /// another one, stood in for here, whose machine says what the user chose for it.
+    fn runs(
+        &self,
+        daemon: &Daemon,
+        caller: &Agent,
+        project: &flottille_core::project::Project,
+    ) -> Result<crate::accounts::Runs, Outcome> {
+        // A child runs on its parent's provider unless it names another.
+        let provider = self.provider.as_ref().unwrap_or(&caller.provider);
+        let on = providers::Asked {
+            provider: Some(provider.clone()),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        };
+        let follows = match (&self.launch, crate::across::is_stand_in(&caller.id)) {
+            (Some(launch), _) => launch.follows.clone(),
+            (None, true) => Default::default(),
+            (None, false) => crate::accounts::followed_here(daemon, caller),
+        };
+        let runs = crate::accounts::for_launch(daemon, project, on, &follows, self.account())
+            .map_err(|why| refused(format!("refused: {why}")))?;
+        // One of this machine on the same program runs on that very account: it is signed in,
+        // whatever its files show.
+        let there = crate::across::is_stand_in(&caller.id);
+        let proven = !there && *provider == caller.provider;
+        if self.account().is_none()
+            && !proven
+            && let Some(why) = crate::accounts::default_signed_out(daemon, provider, &runs)
+        {
+            return Err(refused(format!("refused: {why}")));
+        }
+        Ok(runs)
+    }
+
     /// What a launch of the bot `caller` of this machine leaves out, from its task and its
     /// settings.
     fn completed(&mut self, daemon: &Daemon, caller: &Agent) {
@@ -598,6 +668,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
     let own = (caller.project.as_str(), caller.workspace.as_deref());
     let starts = crate::starts::chosen(daemon, &caller.id, own, &args).await?;
     if let Some(machine) = &asked.machine {
+        let account = asked.account().map(str::to_owned);
         let remote = crate::launches::Asked {
             kind: asked.kind(),
             title: asked.title.trim().to_owned(),
@@ -605,6 +676,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
             provider: asked.provider.unwrap_or_else(|| caller.provider.clone()),
             model: asked.model.clone(),
             effort: asked.effort.clone(),
+            account,
             role: role.name.to_owned(),
             task,
             starts,
@@ -617,16 +689,9 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
             .map_err(|f| refused(format!("refused: {}", f.message)))?,
         None => projects::load_project(daemon, &caller.project).map_err(|f| failed(f.message))?,
     };
+    let runs = asked.runs(daemon, caller, &project)?;
     // A child runs on its parent's provider unless it names another.
     let provider = asked.provider.or_else(|| Some(caller.provider.clone()));
-    let asked_provider = providers::Asked {
-        provider: provider.clone(),
-        model: asked.model.clone(),
-        effort: asked.effort.clone(),
-    };
-    let accounts = crate::agents::launches_on(daemon, caller);
-    providers::choose_on(daemon, &project, asked_provider, &accounts)
-        .map_err(|f| refused(format!("refused: {}", f.message)))?;
     // The slot is taken before anything is made: a launch refused leaves nothing behind. A
     // session for the user is no child, and counts in no cap of children.
     let _slot = match session {
@@ -725,7 +790,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
             launched_by: session.then(|| caller.id.clone()),
             led,
             launched: None,
-            account: None,
+            account: Some(runs.tree()),
         },
     )
     .map_err(|f| stays(f.message))?;
@@ -790,6 +855,12 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
         Some(here) => format!("{place}, on {here}"),
         None => place,
     };
+    let here = crate::across::own_name(daemon).filter(|_| there);
+    let on = (runs.on.as_deref(), runs.missing.as_deref());
+    let began = format!(
+        "{}{began}",
+        crate::accounts::ran(on.0, on.1, here.as_deref())
+    );
     // What the answer says it runs on is what its session took: a model or an effort left out is
     // the agent's own to take, which only its session says.
     let runs = match preparing {
@@ -849,14 +920,14 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
     if bot_child {
         return Ok(Outcome::Done(format!(
             "Launched {} on {runs}, in {place}. It reads and reports: its report comes to you \
-             as a message, and it ends with it: go on meanwhile.",
+             as a message, and it ends with it: go on meanwhile.{began}",
             named(&child)
         )));
     }
     Ok(Outcome::Done(format!(
         "Launched {} on {runs}, in {place}. It works on its own: you are told when it reports, asks, \
          fails, is stuck or goes idle, so do not poll it. Go on with your own work, or end your \
-         turn.",
+         turn.{began}",
         named(&child)
     )))
 }

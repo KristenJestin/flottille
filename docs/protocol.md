@@ -1830,7 +1830,9 @@ was removed on 2026-11-21).
   installed and signed in there (its login file checked for presence only, never read); `null`
   for a machine that is no runner, and once its link ended. `this` has its member's `name`. A
   runner says it again when any of it changes; a machine that is no runner is refused it
-  (`pc is a controller: only a runner offers`). `remote.machines {project, agent?}` adds
+  (`pc is a controller: only a runner offers`). Each has its `accounts` too (`docs/agents.md`, "The
+  account of a launch"), `[{"provider", "name", "default", "signed_out", "limited", "until"}]`, the last
+  four left out when they say nothing; `null` once its link ended, and for a machine of before. `remote.machines {project, agent?}` adds
   `offered`: the names of the runners linked (this machine first) that would take a session of
   `project` on `agent` (any agent signed in, when none is named): the project there, the agent
   signed in, a slot free.
@@ -2680,8 +2682,10 @@ Each method answers `not-found` when the agent does not exist.
 
 #### `agent.start`
 
-`{"project", "workspace"?, "provider"?, "model"?, "effort"?, "mode"?, "gate_mode"?, "role"?, "message", "images"?, "texts"?, "files"?}`.
-Creates a root agent in the project folder or the workspace, and gives it its first message:
+`{"project", "workspace"?, "provider"?, "account"?, "model"?, "effort"?, "mode"?, "gate_mode"?, "role"?, "message", "images"?, "texts"?, "files"?}`.
+`account` is one of its provider's, by the name it is shown by or its first one, the active one when left
+out: `refused` when it is not there, is signed out or is at its usage limit (`docs/agents.md`, "The account
+of a launch"). Creates a root agent in the project folder or the workspace, and gives it its first message:
 `{"agent", "after"}`. `gate_mode` is the session's mode (`ask`, `auto` or `full`, `docs/design.md`
 §7.1), the default mode of new sessions when left out (Auto unless set, `provider.set_new_session_mode`):
 it is the root's before its first message is given, so that the first turn's calls already

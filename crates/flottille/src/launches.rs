@@ -8,10 +8,11 @@
 //! only once the launch is allowed (at once in Full or by the judge, or by the user's answer).
 //! The agent gets no network and no tool to move code: the transport is the daemons'.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flottille_core::agent::{Agent, GateMode, TreeAccounts};
+use flottille_core::agent::{Agent, FIRST_WITH_ACCOUNTS, GateMode};
 use flottille_core::approval::{self, Judgement, Kind, Request, RequestState};
 use flottille_core::project::Project;
 pub(crate) use flottille_core::store::Launch;
@@ -59,6 +60,8 @@ pub struct Asked {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The account of its provider it named, of that machine's.
+    pub account: Option<String>,
     pub role: String,
     /// A bot's task the session serves, attached to it here once it is placed there.
     pub task: Option<u64>,
@@ -166,13 +169,28 @@ pub async fn launch(
     let project = projects::load_project(daemon, project).map_err(|f| refused(f.message))?;
     let child = asked.kind == LaunchKind::Child;
     let offers = remote.offers();
+    // No program of Flottille's is signed in anywhere: said as such, never as one signed out.
+    if crate::providers::get(&asked.provider).is_none()
+        && let Some((_, offered)) = offers.iter().find(|(name, _)| name == machine)
+    {
+        let accounts = remote.accounts_of(machine);
+        let programs = crate::accounts::programs(&offered.agents, &accounts);
+        let named = &asked.provider;
+        let why = crate::accounts::no_program(named, Some(machine), &programs, &accounts);
+        return Err(refused(format!("refused: {why}")));
+    }
     let takes = |name: &str| {
         offers
             .iter()
             .find(|(offering, _)| offering == name)
             .map(|(_, offers)| {
                 // The project goes with the launch: only the agent and the slots bound it.
-                let why = offers.agent_refusal(name, Some(&asked.provider));
+                // An account named is judged there: what is offered says the default one alone.
+                let named = asked.account.is_some() && name == machine;
+                let why = match named {
+                    true => None,
+                    false => offers.agent_refusal(name, Some(&asked.provider)),
+                };
                 let full = child
                     && offers
                         .projects
@@ -205,8 +223,15 @@ pub async fn launch(
             [one] => format!("; {one} would take it"),
             [rest @ .., last] => format!("; {} and {last} would take it", rest.join(", ")),
         };
+        let signed_in = match why.contains("is not signed in on") {
+            true => {
+                let accounts = remote.accounts_of(machine);
+                crate::accounts::signed_in_said(&asked.provider, &accounts)
+            }
+            false => String::new(),
+        };
         let why = actioned(&why, machine, &asked.provider);
-        return Err(refused(format!("refused: {why}{others}")));
+        return Err(refused(format!("refused: {why}{others}{signed_in}")));
     }
     // A child counts in its parent's project cap here too, refused above it, never queued.
     let _slot = match child {
@@ -285,7 +310,7 @@ pub async fn launch(
         }
     };
     let (tree, mode) = mode_sent(daemon, caller);
-    let accounts = agents::launches_on(daemon, caller);
+    let mut accounts = crate::accounts::chosen_for(daemon, caller);
     let mut message = LaunchAsk {
         launch: launch.clone(),
         caller: caller.id.clone(),
@@ -308,8 +333,9 @@ pub async fn launch(
         depth: caller.depth,
         copied,
         tools: crate::across::carried(daemon, caller),
-        account: accounts.account,
-        accounts: accounts.others,
+        account: accounts.remove(FIRST_WITH_ACCOUNTS),
+        accounts,
+        named_account: asked.account.clone(),
         bot: crate::bots::carried(daemon, &caller.id),
         task: asked.task,
         starts: crate::starts::bounded(&starts),
@@ -431,14 +457,28 @@ fn starts_of(asked: &Value) -> Vec<LaunchStart> {
     serde_json::from_value(asked["starts"].clone()).unwrap_or_default()
 }
 
-/// The accounts of the caller's tree, as its launch names them; none for a machine of before the
-/// accounts, whose launch runs on the active ones here.
-fn accounts_of(asked: &LaunchAsk) -> Option<TreeAccounts> {
-    let named = asked.account.is_some() || !asked.accounts.is_empty();
-    named.then(|| TreeAccounts {
-        account: asked.account.clone(),
-        others: asked.accounts.clone(),
-    })
+/// The account of each program its launch follows, by its first name.
+fn followed(asked: &LaunchAsk) -> BTreeMap<String, String> {
+    let mut accounts = asked.accounts.clone();
+    if let Some(account) = &asked.account {
+        accounts.insert(FIRST_WITH_ACCOUNTS.to_owned(), account.clone());
+    }
+    accounts
+}
+
+/// What the launch `asked` of another machine runs on here, in `project`: as one asked here does.
+fn runs_on(
+    daemon: &Daemon,
+    project: &Project,
+    asked: &LaunchAsk,
+) -> Result<crate::accounts::Runs, String> {
+    let named = asked.named_account.as_deref();
+    let on = crate::providers::Asked {
+        provider: Some(asked.provider.clone()),
+        model: asked.model.clone(),
+        effort: asked.effort.clone(),
+    };
+    crate::accounts::for_launch(daemon, project, on, &followed(asked), named)
 }
 
 /// Sends a launch, and gives what that machine judged of it. One of before knows no account but
@@ -455,8 +495,23 @@ async fn launch_judged(
     let unknown = |judged: &Result<Value, LinkError>| matches!(judged, Err(LinkError::Declined { reason, .. }) if reason == UNKNOWN_MESSAGE);
     let mut judged = remote.send(link, &message(asked)).await;
     let own = asked.provider.clone();
-    if unknown(&judged) && asked.accounts.keys().any(|provider| *provider != own) {
-        asked.accounts.retain(|provider, _| *provider == own);
+    // The one the agent named is never dropped, nor tried by a name that machine may not know.
+    if unknown(&judged)
+        && let Some(account) = &asked.named_account
+        && let Err(LinkError::Declined { reason, .. }) = &mut judged
+    {
+        *reason = format!(
+            "its Flottille is too old to be told the account {account}: the user updates it, or \
+             leave account out"
+        );
+        return judged;
+    }
+    // The first account is the only one it has: it needs no name.
+    let needed = |provider: &String, account: &String| {
+        *provider == own && account != flottille_core::provider::DEFAULT_ACCOUNT
+    };
+    if unknown(&judged) && asked.accounts.iter().any(|(of, on)| !needed(of, on)) {
+        asked.accounts.retain(|of, on| needed(of, on));
         judged = remote.send(link, &message(asked)).await;
     }
     if unknown(&judged)
@@ -553,7 +608,12 @@ fn answer_to_caller(
         }
         None => String::new(),
     };
-    let back = format!("{back}{kept}");
+    let on = crate::accounts::ran(
+        placed["account"]["on"].as_str(),
+        placed["account"]["missing"].as_str(),
+        Some(machine),
+    );
+    let back = format!("{back}{kept}{on}");
     // Said as a call held here, then where it will run: the user's answer comes as a held call's.
     if let Some(number) = placed["request"].as_u64() {
         // Unless that answer came before this call returned: it was handed to the caller already.
@@ -967,7 +1027,7 @@ async fn judged(
     daemon: &Arc<Daemon>,
     remote: &Arc<Remote>,
     from: &PublicKey,
-    asked: LaunchAsk,
+    mut asked: LaunchAsk,
 ) -> Result<Value, String> {
     let names = {
         let (remote, from) = (remote.clone(), *from);
@@ -1083,24 +1143,41 @@ async fn judged(
             .await
             .unwrap_or_default()
     };
-    if !offered.agents.contains(&asked.provider) {
-        return Err(format!("{} is not signed in on {here}", asked.provider));
+    let accounts = crate::accounts::to_name(daemon);
+    if crate::providers::get(&asked.provider).is_none() {
+        let programs = crate::accounts::programs(&offered.agents, &accounts);
+        let named = &asked.provider;
+        return Err(crate::accounts::no_program(
+            named,
+            Some(here),
+            &programs,
+            &accounts,
+        ));
     }
-    let accounts = match accounts_of(&asked) {
-        Some(accounts) => accounts,
-        None => crate::accounts::active_tree(&daemon.paths).map_err(|failure| failure.message)?,
+    let unsigned = || {
+        let signed_in = crate::accounts::signed_in_said(&asked.provider, &accounts);
+        Err(format!(
+            "{} is not signed in on {here}{signed_in}",
+            asked.provider
+        ))
     };
-    crate::providers::choose_on(
-        daemon,
-        &project,
-        crate::providers::Asked {
-            provider: Some(asked.provider.clone()),
-            model: asked.model.clone(),
-            effort: asked.effort.clone(),
-        },
-        &accounts,
-    )
-    .map_err(|failure| failure.message)?;
+    // What is offered says the default account alone: one named is judged by itself.
+    let offers = offered.agents.contains(&asked.provider);
+    if !offers && asked.named_account.is_none() {
+        return unsigned();
+    }
+    let runs = runs_on(daemon, &project, &asked)?;
+    let on = runs.on.as_deref().unwrap_or_default();
+    let signed_in = accounts.iter().any(|account| {
+        account.provider == asked.provider && account.name == on && !account.signed_out
+    });
+    if !offers && !signed_in {
+        return unsigned();
+    }
+    // Its card says it as the user here sees it.
+    if asked.named_account.is_some() {
+        asked.named_account = runs.on.clone();
+    }
     if let Some(role) = &asked.role
         && crate::roles::role(role).is_none()
     {
@@ -1176,6 +1253,8 @@ async fn judged(
             "folder": folder,
             "needs": needs,
             "missing": missing,
+            // The accounts of its tree here, kept so that it starts on what it was judged on.
+            "runs": runs,
             // What its setup plays, as it was read; nobody reads what Full passes.
             "services": (!accepted || mode != GateMode::Full).then_some(&carded.setup),
         }),
@@ -1258,6 +1337,8 @@ fn words(kind: LaunchKind, asked: &LaunchAsk, from: &str) -> Vec<String> {
         [] => place,
         starts => format!("{place}, started from {}", crate::starts::said(starts)),
     };
+    let account = asked.named_account.iter();
+    let account = account.map(|named| crate::actions::account_says(named));
     let first = match kind {
         LaunchKind::Child => format!(
             "Start a helper of agent {caller} of {from} on this machine, {place}, a copy of its \
@@ -1272,7 +1353,10 @@ fn words(kind: LaunchKind, asked: &LaunchAsk, from: &str) -> Vec<String> {
              {place}: \"{title}\""
         ),
     };
-    vec![first, format!("{}{}", approval::FIRST_MESSAGE, asked.brief)]
+    let mut says = vec![first];
+    says.extend(account);
+    says.push(format!("{}{}", approval::FIRST_MESSAGE, asked.brief));
+    says
 }
 
 /// The launches sent here by the machine `machine` (any, when `None`) that waited for their code
@@ -1568,6 +1652,11 @@ async fn with_agent(
         );
     }
     let project = ready.project.clone();
+    // One recorded by a build of before says none.
+    let runs = match serde_json::from_value(launch.asked["runs"].clone()) {
+        Ok(runs) => runs,
+        Err(_) => runs_on(daemon, &project, &asked)?,
+    };
     let child = launch.kind == "child";
     // A bot's child is one of its agents, here as on its machine (`docs/bots.md`, "Its agents").
     let bot_child = child && asked.bot.is_some();
@@ -1613,8 +1702,7 @@ async fn with_agent(
             launched_by: pilot,
             led,
             launched: None,
-            // The accounts of the caller's tree, by their names: this machine's of those names.
-            account: accounts_of(&asked),
+            account: Some(runs.tree()),
         },
     )
     .map_err(|failure| failure.message)?;
@@ -1698,6 +1786,10 @@ fn placed_as(
     placed["made"] = (launch.asked["made"] == true).into();
     if let Some(kept) = project.and_then(|project| kept_of(project, launch)) {
         placed["kept"] = kept.into();
+    }
+    let runs = &launch.asked["runs"];
+    if runs["on"].is_string() {
+        placed["account"] = json!({"on": runs["on"], "missing": runs["missing"]});
     }
     placed
 }
@@ -2487,17 +2579,11 @@ mod tests {
                 .extend(said.as_object().unwrap().clone());
             serde_json::from_value(whole).unwrap()
         };
-        assert_eq!(accounts_of(&asked(json!({}))), None);
-        let codex = accounts_of(&asked(json!({"accounts": {"codex": "Team"}}))).unwrap();
-        assert_eq!(
-            (codex.on("codex"), codex.on("claude")),
-            (Some("Team"), None)
-        );
-        let claude = accounts_of(&asked(json!({"account": "Work"}))).unwrap();
-        assert_eq!(
-            (claude.on("codex"), claude.on("claude")),
-            (None, Some("Work"))
-        );
+        assert!(followed(&asked(json!({}))).is_empty());
+        let codex = followed(&asked(json!({"accounts": {"codex": "Team"}})));
+        assert_eq!(codex, BTreeMap::from([("codex".into(), "Team".into())]));
+        let claude = followed(&asked(json!({"account": "Work"})));
+        assert_eq!(claude, BTreeMap::from([("claude".into(), "Work".into())]));
     }
 
     #[test]
