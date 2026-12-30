@@ -2,6 +2,7 @@
 //! changes, through the same methods, on the bot's machine.
 
 use flottille_protocol::accounts::Offered;
+use flottille_protocol::words::provider_title;
 use serde_json::{Map, Value, json};
 
 use crate::MobileError;
@@ -37,8 +38,9 @@ pub struct BotSettings {
     pub ceiling: u64,
     /// Set apart from the user's other bots: it writes to none and takes no message of theirs.
     pub apart: bool,
-    /// The models of the bot, of its sessions and of its helpers, and their efforts: empty when
-    /// left to the provider's recommended one.
+    /// The models of the bot, of its sessions and of its helpers, each after its provider's name
+    /// (`Codex · recommended` for one left alone), and their efforts: to be shown, never sent. A
+    /// machine of before says no provider: the model alone, empty when left alone.
     pub bot_model: String,
     pub bot_effort: String,
     pub sessions_model: String,
@@ -154,6 +156,21 @@ fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
+/// The model of `kind` as its settings say it, after the name of the provider it runs on: the bot's
+/// own when it names none.
+fn model_said(models: &Value, kind: &str) -> String {
+    let named = models[format!("{kind}_provider")].as_str();
+    let model = models[kind].as_str();
+    match named.or(models["bot_provider"].as_str()) {
+        Some(provider) => format!(
+            "{} · {}",
+            provider_title(provider),
+            model.unwrap_or("recommended")
+        ),
+        None => model.unwrap_or_default().to_owned(),
+    }
+}
+
 /// The settings `bot.show` gave of a bot of `machine`.
 pub(crate) fn settings(machine: &str, shown: &Value) -> BotSettings {
     let bot = &shown["bot"];
@@ -176,11 +193,11 @@ pub(crate) fn settings(machine: &str, shown: &Value) -> BotSettings {
             .map_or(STALE_DAYS, |days| days as u32),
         ceiling: bot["ceiling"].as_u64().unwrap_or(CEILING),
         apart: bot["apart"] == true,
-        bot_model: text(&models["bot"]),
+        bot_model: model_said(models, "bot"),
         bot_effort: text(&models["bot_effort"]),
-        sessions_model: text(&models["sessions"]),
+        sessions_model: model_said(models, "sessions"),
         sessions_effort: text(&models["sessions_effort"]),
-        helpers_model: text(&models["helpers"]),
+        helpers_model: model_said(models, "helpers"),
         helpers_effort: text(&models["helpers_effort"]),
         machine: bot["machine"].as_str().unwrap_or(machine).to_owned(),
         accounts: Offered::list(bot)
