@@ -15,6 +15,7 @@ mod look;
 mod model;
 #[cfg(test)]
 mod phone;
+mod pieces;
 mod temper;
 mod told;
 mod worn;
@@ -27,6 +28,7 @@ pub use family::{COLOUR_LABELS, Family, NOTHING_LEFT, kept_said};
 pub use life::{Drawing, Layer, Life, Rgb, Sketch, seed_of};
 pub use look::{Eyes, Locked, Look, Mark, Sailor, Style, Surprise, Temper, Top, hat_of};
 pub use model::{EYE_INK, P, VIEW, free_shade};
+pub use pieces::{MOVED, Moved, NEW_PIECES, NEW_PIECES_OFFERED};
 pub use told::{Scene, TEMPO, Told, stays, told};
 pub use worn::Fill;
 

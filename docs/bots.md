@@ -1266,6 +1266,15 @@ window chooses them ("Choosing a face").
   of before, whose `bot.show` says no `worn`, is told the head, the colour and the mouth each time.
 - **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
   Only a name set here is refused, with those that exist; one the bot has already is not.
+- **The new pieces** (#2694) are kept, and nothing draws them yet: `hair`, `hair_colour` (of the
+  beard and the brows too), `beard`, `glasses`, `brows`, `lashes`, `spacing` (how far apart the eyes
+  are) and `outfit`, beside new names in the families above (`tall-pill`, `calm` and `half` eyes,
+  `cap`, `oilskin-hood`, `gloomy`). `NEW_PIECES` of `flottille-face` names them, and `MOVED` says what
+  each piece of today becomes once they are drawn (#2695). They follow every rule here, but that a face says
+  one only once it is chosen: no look is written again for them. `bots.pieces` keeps them beside
+  `worn`, which a build of before writes without them. The store, the protocol, the command line and
+  `bot_create` take them; `flottille bot looks`, the help, a refusal and the makers offer none
+  before they are drawn (`NEW_PIECES_OFFERED`, one switch).
 - **A machine or a client of before** draws the head, the colour and the mouth. It takes a look of 64
   characters at most in another machine's list of bots and refuses the whole list for a longer one:
   the rest is said in a message of its own (`looks`, `docs/remote.md`), which it refuses alone. A

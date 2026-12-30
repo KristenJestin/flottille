@@ -2,7 +2,9 @@
 //! flags or of "Surprise me", and the one a bot of before is given once.
 
 use flottille_core::bot::{Bot, FaceStyle, Look as Kept, face_families};
-use flottille_face::{Head, Locked, Look, PALETTE, Style, Surprise, Temper, Top, hat_of, seed_of};
+use flottille_face::{
+    Head, Locked, Look, NEW_PIECES_OFFERED, PALETTE, Style, Surprise, Temper, Top, hat_of, seed_of,
+};
 use flottille_window::face::{look_of, style_of};
 use serde_json::{Map, Value, json};
 
@@ -22,6 +24,30 @@ pub struct Worn {
     /// Its temper: its habits at rest and at work
     #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub temper: Option<String>,
+    /// Its hair, or `none`
+    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    pub hair: Option<String>,
+    /// The colour of its hair, its beard and its brows
+    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    pub hair_colour: Option<String>,
+    /// Its beard, or `none`
+    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    pub beard: Option<String>,
+    /// Its glasses, or `none`
+    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    pub glasses: Option<String>,
+    /// Its eyebrows, or `none`
+    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    pub brows: Option<String>,
+    /// Its lashes, or `none`
+    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    pub lashes: Option<String>,
+    /// How far apart its eyes are
+    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    pub spacing: Option<String>,
+    /// What it wears under its head, or `none`
+    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    pub outfit: Option<String>,
     /// Another face, unlike your other bots': what the other flags give is kept
     #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub surprise: bool,
@@ -33,12 +59,20 @@ pub struct Worn {
 }
 
 impl Worn {
-    fn said(&self) -> [(&'static str, &Option<String>); 4] {
+    fn said(&self) -> [(&'static str, &Option<String>); 12] {
         [
             ("eyes", &self.eyes),
             ("top", &self.top),
             ("mark", &self.mark),
             ("temper", &self.temper),
+            ("hair", &self.hair),
+            ("hair_colour", &self.hair_colour),
+            ("beard", &self.beard),
+            ("glasses", &self.glasses),
+            ("brows", &self.brows),
+            ("lashes", &self.lashes),
+            ("spacing", &self.spacing),
+            ("outfit", &self.outfit),
         ]
     }
 
@@ -80,8 +114,8 @@ impl Worn {
         }
         if !face.contains_key("head") {
             return Err(
-                "--eyes, --top, --mark and --temper are a face's: give it one too, with --look \
-                 face:<head>:<colour> or --surprise"
+                "--eyes, --top, --mark, --temper and the like are a face's: give it one too, with \
+                 --look face:<head>:<colour> or --surprise"
                     .to_owned(),
             );
         }
@@ -216,6 +250,7 @@ pub fn of_its_own(bot: &Bot) -> Option<Kept> {
         top: Some(top.name().to_owned()),
         mark: None,
         temper: temper.map(|temper| temper.name().to_owned()),
+        ..FaceStyle::default()
     };
     Some(bot.look.clone().with_style(style.over(&own)))
 }
@@ -230,6 +265,14 @@ mod tests {
             top: None,
             mark: None,
             temper: None,
+            hair: None,
+            hair_colour: None,
+            beard: None,
+            glasses: None,
+            brows: None,
+            lashes: None,
+            spacing: None,
+            outfit: None,
             surprise: true,
             keep: Vec::new(),
         }
