@@ -13,14 +13,7 @@ use gpui_kit::{
 
 use crate::commands::ShellOf;
 use crate::glyphs;
-
-/// What the section is for, in one sentence.
-pub const SENTENCE: &str = "Left out of this machine's sidebar and lists, on this machine only. \
-    They keep running, and one that needs you is back in the sidebar until you answer.";
-
-/// The line of an empty list.
-pub const EMPTY: &str =
-    "Nothing is hidden. Hide a project or a bot from the menu of its row in the sidebar.";
+use crate::sentences::say;
 
 /// A row of the list: a project by its name, or a bot by its id with its name.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,15 +102,17 @@ impl Render for Hidden {
             // updated twice.
             let show = {
                 let (shell, row) = (self.shell.clone(), row.clone());
-                Button::secondary(id("show"), "Show").on_click(move |_, window, cx| {
-                    let row = row.clone();
-                    shell
-                        .update(cx, |shell, cx| match &row {
-                            Row::Project(name) => shell.show_project(name, window, cx),
-                            Row::Bot { id, .. } => shell.show_bot(id, window, cx),
-                        })
-                        .ok();
-                })
+                Button::secondary(id("show"), say!("settings.hidden.show")).on_click(
+                    move |_, window, cx| {
+                        let row = row.clone();
+                        shell
+                            .update(cx, |shell, cx| match &row {
+                                Row::Project(name) => shell.show_project(name, window, cx),
+                                Row::Bot { id, .. } => shell.show_bot(id, window, cx),
+                            })
+                            .ok();
+                    },
+                )
             };
             let line = ListRow::new(id("row"), SharedString::from(title))
                 .leading(
@@ -131,12 +126,12 @@ impl Render for Hidden {
         }
         let count = self.names.len() + self.bots.len();
         let section = crate::all_settings::scoped(
-            Section::new("hidden-projects", "Hidden"),
+            Section::new("hidden-projects", say!("settings.hidden.title")),
             self.scope.get(),
             cx,
         )
         .count(count.to_string())
-        .sentence(SENTENCE)
+        .sentence(say!("settings.hidden.sentence"))
         .child(
             div()
                 .flex()
@@ -149,7 +144,11 @@ impl Render for Hidden {
                 .child(presence(
                     "hidden-projects-empty-block",
                     self.rows.is_empty(),
-                    EmptyLine::new("hidden-projects-empty", glyphs::HIDE, EMPTY),
+                    EmptyLine::new(
+                        "hidden-projects-empty",
+                        glyphs::HIDE,
+                        say!("settings.hidden.empty"),
+                    ),
                 )),
         );
         div().text_color(p.text).child(section)

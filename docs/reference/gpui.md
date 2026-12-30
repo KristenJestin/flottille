@@ -447,6 +447,37 @@ The components that hold them:
 `cargo run --example components`, in the kit, shows them on one page (`--dialog`, `--confirm`,
 `--drawer`, `--menu` open one of them), for a capture in a headless compositor.
 
+## The sentences
+
+Every sentence of the window is in `crates/flottille-window/locales/en.yml`, and a screen says it by
+its key (`src/sentences.rs`). `rust-i18n` reads the file when the window is built.
+
+```rust
+use crate::sentences::{say, say_count};
+
+say!("settings.judge.title")                                // &'static str
+say!("settings.providers.not_checked", title = title)       // String: "%{title} was not checked"
+say_count!("settings.sessions.days", days)                  // String: `….one` or `….other`
+```
+
+- **The key** says the page, then what the sentence is for, never its English: the words may change
+  and the key stays. It is written whole in the call, so that the test finds it. A sentence that two
+  pages say for the same thing has one key; `common` holds the words of every page (Save, Off).
+- **The sentence** is whole. Two halves joined in the code cannot be translated: a state inside a
+  sentence is a sentence per state (`settings.web.key.set`, `….missing`).
+- **A count** goes through `say_count!`: `rust-i18n` has no plural, so the two forms are two
+  sentences, and which one a count takes is `sentences::is_one`, the rule a language brings.
+- **A constant** cannot say a sentence, as the language is known only once the window runs: it is a
+  function (`judge_quota()`), or the `say!` where it is shown.
+- **It costs nothing to draw.** A view is drawn again at each change, and says its sentences again:
+  one with no hole is lent by a table made once (no allocation, a lookup of its key), one with holes
+  allocates what `format!` does. That is why the holes are filled by `sentences::filled` and not by
+  the library's `t!`, which makes a text of each value first.
+- **[test]** `tests/sentences.rs` refuses a sentence written in the code (`NOT_MOVED` is the pages
+  that still have some, with how many: a number goes down with each one moved, never up), a key with
+  no sentence, a hole the call does not fill, a sentence nobody says, and an allocation. The scans of
+  `window_rules.rs` read each `say!` as the sentence it says.
+
 ## Accessibility: what a client is told, and how an agent drives the window
 
 A screen reader, or an agent with a tool such as `agent-desktop`, reads the window through the

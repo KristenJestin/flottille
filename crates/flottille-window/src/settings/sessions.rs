@@ -10,6 +10,7 @@ use gpui_kit::{
 
 use super::SettingsPage;
 use crate::actions::{Command, SessionsSetting};
+use crate::sentences::{say, say_count};
 
 /// The days the Sessions select offers. The daemon takes any number from 1 to 90
 /// (`docs/protocol.md`): a file edited by hand keeps its own, shown as one more option.
@@ -18,24 +19,12 @@ pub const DAYS: [u64; 7] = [1, 3, 7, 14, 30, 60, 90];
 /// The days a first switch on chooses.
 const FIRST_DAYS: u64 = 7;
 
-/// What the Sessions switch does, under its label.
-pub const SESSIONS_HINT: &str =
-    "Ends a session idle for the days below. One with work waiting is never ended.";
-
-/// What the switch that resumes sessions at their quota's reset does, under its label.
-pub const RESUME_HINT: &str = "What waited goes then, in one turn. A session or a bot can choose \
-     otherwise in its bar.";
-
 /// The minutes the reminder's select offers. The daemon takes any number from 1 to 30
 /// (`docs/protocol.md`): a file edited by hand keeps its own, shown as one more option.
 pub const REMIND_MINUTES: [u64; 7] = [1, 2, 3, 5, 10, 15, 30];
 
 /// The minutes a first switch on chooses: the daemon's default.
 const FIRST_REMIND: u64 = 3;
-
-/// What the switch that reminds agents of what is unanswered does, under its label.
-pub const REMIND_HINT: &str = "An agent whose question or held call is still unanswered after \
-     the minutes below is told once to go on with what does not need the answer.";
 
 impl SettingsPage {
     /// Whether the daemon said the setting of inactive sessions.
@@ -85,16 +74,15 @@ impl SettingsPage {
             }
             Err(why) => match written {
                 Some(SessionsSetting::Days) => toast(
-                    Toast::failure("Ending inactive sessions was not changed").detail(why),
+                    Toast::failure(say!("settings.sessions.end_not_changed")).detail(why),
                     cx,
                 ),
                 Some(SessionsSetting::Resume) => toast(
-                    Toast::failure("Resuming at the reset was not changed").detail(why),
+                    Toast::failure(say!("settings.sessions.resume_not_changed")).detail(why),
                     cx,
                 ),
                 Some(SessionsSetting::Remind) => toast(
-                    Toast::failure("Reminding agents of what is unanswered was not changed")
-                        .detail(why),
+                    Toast::failure(say!("settings.sessions.remind_not_changed")).detail(why),
                     cx,
                 ),
                 None => {}
@@ -151,9 +139,9 @@ impl SettingsPage {
         let switch = Switch::new(
             "sessions-remind-switch",
             shown.is_some(),
-            "Remind agents of what is unanswered",
+            say!("settings.sessions.remind"),
         )
-        .hint(REMIND_HINT)
+        .hint(say!("settings.sessions.remind_hint"))
         .disabled(waiting)
         .on_click(cx.listener(|this, _, _, cx| {
             let minutes = match this.remind_minutes() {
@@ -172,10 +160,7 @@ impl SettingsPage {
         let options = minutes.iter().map(|minutes| {
             SelectOption::new(
                 SharedString::from(minutes.to_string()),
-                SharedString::from(match minutes {
-                    1 => "1 minute".to_owned(),
-                    minutes => format!("{minutes} minutes"),
-                }),
+                SharedString::from(say_count!("settings.sessions.minutes", *minutes)),
             )
         });
         let chosen = minutes
@@ -204,9 +189,11 @@ impl SettingsPage {
             .child(presence(
                 "sessions-remind-block",
                 shown.is_some(),
-                div()
-                    .pt(space::MD)
-                    .child(Field::new("sessions-remind-field", "After", select)),
+                div().pt(space::MD).child(Field::new(
+                    "sessions-remind-field",
+                    say!("settings.sessions.after"),
+                    select,
+                )),
             ))
             .test_support()
     }
@@ -214,16 +201,20 @@ impl SettingsPage {
     pub(super) fn sessions_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let shown = self.sessions_days();
-        let switch = Switch::new("sessions-switch", shown.is_some(), "End inactive sessions")
-            .hint(SESSIONS_HINT)
-            .disabled(self.sessions.is_none() || self.sessions_pending.is_some())
-            .on_click(cx.listener(|this, _, _, cx| {
-                let days = match this.sessions_days() {
-                    Some(_) => None,
-                    None => Some(FIRST_DAYS),
-                };
-                this.choose_sessions(days, cx)
-            }));
+        let switch = Switch::new(
+            "sessions-switch",
+            shown.is_some(),
+            say!("settings.sessions.end"),
+        )
+        .hint(say!("settings.sessions.end_hint"))
+        .disabled(self.sessions.is_none() || self.sessions_pending.is_some())
+        .on_click(cx.listener(|this, _, _, cx| {
+            let days = match this.sessions_days() {
+                Some(_) => None,
+                None => Some(FIRST_DAYS),
+            };
+            this.choose_sessions(days, cx)
+        }));
         let mut days: Vec<u64> = DAYS.to_vec();
         if let Some(own) = shown
             && !DAYS.contains(&own)
@@ -234,10 +225,7 @@ impl SettingsPage {
         let options = days.iter().map(|days| {
             SelectOption::new(
                 SharedString::from(days.to_string()),
-                SharedString::from(match days {
-                    1 => "1 day".to_owned(),
-                    days => format!("{days} days"),
-                }),
+                SharedString::from(say_count!("settings.sessions.days", *days)),
             )
         });
         let chosen = days
@@ -266,17 +254,19 @@ impl SettingsPage {
             .child(presence(
                 "sessions-days-block",
                 shown.is_some(),
-                div()
-                    .pt(space::MD)
-                    .child(Field::new("sessions-days-field", "After", select)),
+                div().pt(space::MD).child(Field::new(
+                    "sessions-days-field",
+                    say!("settings.sessions.after"),
+                    select,
+                )),
             ))
             .test_support();
         let resume = Switch::new(
             "sessions-resume-switch",
             self.resume_pending.or(self.resume).unwrap_or(false),
-            "Resume when a usage limit resets",
+            say!("settings.sessions.resume"),
         )
-        .hint(RESUME_HINT)
+        .hint(say!("settings.sessions.resume_hint"))
         .disabled(self.resume.is_none() || self.resume_pending.is_some())
         .on_click(cx.listener(|this, _, _, cx| this.choose_resume(cx)));
         let resume_card = div()
@@ -288,15 +278,19 @@ impl SettingsPage {
             .border_color(p.line)
             .child(resume)
             .test_support();
-        self.scoped(Section::new("sessions", "Sessions"), "sessions", cx)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::MD)
-                    .child(card)
-                    .child(resume_card)
-                    .child(self.remind_card(cx)),
-            )
+        self.scoped(
+            Section::new("sessions", say!("settings.sessions.title")),
+            "sessions",
+            cx,
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::MD)
+                .child(card)
+                .child(resume_card)
+                .child(self.remind_card(cx)),
+        )
     }
 }

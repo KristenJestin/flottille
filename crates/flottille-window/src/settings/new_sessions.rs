@@ -13,20 +13,16 @@ use super::SettingsPage;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::providers::NewSession;
-
-/// What the section of the new sessions says under its title.
-pub const NEW_SESSIONS_SENTENCE: &str = "What a session starts on when its project says nothing \
-     and you pick nothing: left alone, the provider's own recommendation.";
-
-/// What the mode's row says under its label: which sessions it is for.
-pub const NEW_SESSION_MODE_HINT: &str = "Sessions agents start, and helpers, keep their own rules.";
-
-/// What the page says once when Full is chosen for new sessions: what Full lends.
-pub const FULL_LENDS: &str = "In Full, a session's commands run as yours, as in your terminal: \
-     nothing is held back, the vault included.";
+use crate::sentences::say;
 
 /// The modes of a new session, in the order of the choice: the daemon's word and the word said.
-const NEW_SESSION_MODES: [(&str, &str); 3] = [("ask", "Ask"), ("auto", "Auto"), ("full", "Full")];
+fn modes() -> [(&'static str, &'static str); 3] {
+    [
+        ("ask", say!("mode.ask")),
+        ("auto", say!("mode.auto")),
+        ("full", say!("mode.full")),
+    ]
+}
 
 impl SettingsPage {
     /// Asks the daemon for what new sessions start on: the provider, and its model and effort,
@@ -77,11 +73,12 @@ impl SettingsPage {
         self.new_session_pending = false;
         match refused {
             Some(why) => toast(
-                Toast::failure("New sessions were not changed").detail(why),
+                Toast::failure(say!("settings.new_sessions.not_changed")).detail(why),
                 cx,
             ),
             None => toast(
-                Toast::success("New sessions saved").detail("They apply to the next session."),
+                Toast::success(say!("settings.new_sessions.saved"))
+                    .detail(say!("settings.new_sessions.saved_when")),
                 cx,
             ),
         }
@@ -98,12 +95,12 @@ impl SettingsPage {
         }
         match refused {
             Some(why) => toast(
-                Toast::failure("The mode of new sessions was not changed").detail(why),
+                Toast::failure(say!("settings.new_sessions.mode_not_changed")).detail(why),
                 cx,
             ),
             None => toast(
-                Toast::success("New session mode saved")
-                    .detail("It applies to the next session you start."),
+                Toast::success(say!("settings.new_sessions.mode_saved"))
+                    .detail(say!("settings.new_sessions.mode_saved_when")),
                 cx,
             ),
         }
@@ -128,9 +125,10 @@ impl SettingsPage {
             }
             effort.clone()
         };
-        Some(format!(
-            "{} no longer offers {gone}: new sessions start on what it proposes.",
-            provider.title
+        Some(say!(
+            "settings.new_sessions.no_longer_offered",
+            provider = provider.title,
+            gone = gone
         ))
     }
 
@@ -158,27 +156,31 @@ impl SettingsPage {
             None => Chosen::First,
         };
         let this = cx.entity().downgrade();
-        let choice = ModelChoice::new("new-sessions-on", "Start on", chosen)
-            .follows()
-            .models(self.providers.model_entries())
-            .effort(
-                shown
-                    .as_ref()
-                    .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
-            )
-            .disabled(self.new_session_pending)
-            .on_choose(move |chosen, effort, _, cx| {
-                let chosen = match chosen {
-                    Chosen::Model(provider, model) => Some((
-                        provider.to_string(),
-                        model.map(|m| m.to_string()),
-                        effort.map(|e| e.to_string()),
-                    )),
-                    _ => None,
-                };
-                this.update(cx, |this, cx| this.choose_new_session(chosen, cx))
-                    .ok();
-            });
+        let choice = ModelChoice::new(
+            "new-sessions-on",
+            say!("settings.new_sessions.start_on"),
+            chosen,
+        )
+        .follows()
+        .models(self.providers.model_entries())
+        .effort(
+            shown
+                .as_ref()
+                .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
+        )
+        .disabled(self.new_session_pending)
+        .on_choose(move |chosen, effort, _, cx| {
+            let chosen = match chosen {
+                Chosen::Model(provider, model) => Some((
+                    provider.to_string(),
+                    model.map(|m| m.to_string()),
+                    effort.map(|e| e.to_string()),
+                )),
+                _ => None,
+            };
+            this.update(cx, |this, cx| this.choose_new_session(chosen, cx))
+                .ok();
+        });
         let notice = presence_of(
             "new-sessions-fallback-line",
             self.new_session_fallback().map(SharedString::from),
@@ -199,9 +201,9 @@ impl SettingsPage {
         let shown_mode = self.new_session_mode_shown().to_owned();
         let mode = Segmented::new(
             "new-sessions-mode",
-            "Mode",
-            NEW_SESSION_MODES,
-            NEW_SESSION_MODES
+            say!("settings.new_sessions.mode"),
+            modes(),
+            modes()
                 .iter()
                 .position(|(key, _)| *key == shown_mode)
                 .unwrap_or(1),
@@ -211,7 +213,7 @@ impl SettingsPage {
         .on_choose({
             let this = cx.entity().downgrade();
             move |index, _, cx| {
-                let (mode, _) = NEW_SESSION_MODES[index];
+                let (mode, _) = modes()[index];
                 this.update(cx, |this, cx| this.choose_new_session_mode(mode, cx))
                     .ok();
             }
@@ -228,21 +230,26 @@ impl SettingsPage {
                     .flex()
                     .flex_col()
                     .gap(space::XS)
-                    .child(div().text_size(px(13.)).child("Mode"))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .child(say!("settings.new_sessions.mode")),
+                    )
                     .child(
                         div()
                             .id("new-sessions-mode-hint")
-                            .reads(NEW_SESSION_MODE_HINT)
+                            .reads(say!("settings.new_sessions.mode_hint"))
                             .text_size(px(12.5))
                             .text_color(p.mute)
-                            .child(NEW_SESSION_MODE_HINT)
+                            .child(say!("settings.new_sessions.mode_hint"))
                             .test_support(),
                     ),
             )
             .child(mode);
         let full_note = presence_of(
             "new-sessions-full-note-line",
-            (shown_mode == "full").then(|| SharedString::from(FULL_LENDS)),
+            (shown_mode == "full")
+                .then(|| SharedString::from(say!("settings.new_sessions.full_lends"))),
             move |said| {
                 div()
                     .id("new-sessions-full-note")
@@ -278,11 +285,11 @@ impl SettingsPage {
             .test_support();
         // Its models are the providers': the card crossfades in from a skeleton once they are known.
         self.scoped(
-            Section::new("new-sessions", "New sessions"),
+            Section::new("new-sessions", say!("settings.new_sessions.title")),
             "new-sessions",
             cx,
         )
-        .sentence(NEW_SESSIONS_SENTENCE)
+        .sentence(say!("settings.new_sessions.sentence"))
         .child(awaiting(
             "new-sessions-waiting",
             !self.providers.known,

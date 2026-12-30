@@ -15,7 +15,7 @@ use common::User;
 use flottille_core::store::Store;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
-use flottille_window::settings::{SettingsPage, WEB_SENTENCE};
+use flottille_window::settings::{SettingsPage, web_sentence};
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -154,7 +154,7 @@ fn the_brave_search_key_is_set_in_the_web_tool_s_settings(cx: &mut TestAppContex
         label("web-key-field-label", cx).as_deref(),
         Some("Brave Search key")
     );
-    assert_eq!(label("web-sentence", cx).as_deref(), Some(WEB_SENTENCE));
+    assert_eq!(label("web-sentence", cx).as_deref(), Some(web_sentence()));
     assert!(has("web-key-missing", cx), "the state says it is missing");
     assert!(!has("web-key-set", cx));
     let field = page

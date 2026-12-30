@@ -11,6 +11,7 @@ use gpui_kit::{
 
 use super::SettingsPage;
 use crate::a11y::Told as _;
+use crate::sentences::say;
 
 /// Why Omarchy cannot be chosen here, in the window's words: the kit's when its theme cannot be
 /// used, ours when this is not an Omarchy desktop.
@@ -18,14 +19,9 @@ fn omarchy_refused(cx: &gpui_kit::App) -> Option<String> {
     let why = appearance::refused(crate::OMARCHY, cx)?;
     Some(match appearance::fallback(crate::OMARCHY, cx) {
         Some(_) => why,
-        None => "Not an Omarchy desktop: the window uses Flottille's colours.".to_owned(),
+        None => say!("settings.appearance.not_omarchy").to_owned(),
     })
 }
-
-/// What the Notifications section says of what rings.
-pub const NOTIFICATIONS_HINT: &str = "What rings is a notification of this desktop when the \
-    window is not focused, a toast in the window when it is, with a short sound. Choose below \
-    what rings, and when.";
 
 impl SettingsPage {
     /// What the daemon says of the desktop's notifications: why it shows none, or nothing.
@@ -50,7 +46,7 @@ impl SettingsPage {
             .border_1()
             .border_color(p.line)
             .text_size(px(13.))
-            .child(div().child(NOTIFICATIONS_HINT))
+            .child(div().child(say!("settings.notifications.hint")))
             .child(
                 presence_of(
                     "desktop-notifications-line",
@@ -58,14 +54,14 @@ impl SettingsPage {
                     move |why| {
                         div()
                             .id("desktop-notifications")
-                            .reads("This desktop shows no notifications")
+                            .reads(say!("settings.notifications.none_here"))
                             .flex()
                             .flex_col()
                             .text_size(px(12.5))
                             .child(
                                 div()
                                     .text_color(p.text)
-                                    .child("This desktop shows no notifications"),
+                                    .child(say!("settings.notifications.none_here")),
                             )
                             .child(div().text_color(p.mute).child(why))
                             .test_support()
@@ -75,7 +71,7 @@ impl SettingsPage {
                 .space(space::MD),
             )
             .test_support();
-        Section::new("notifications", "Notifications").child(card)
+        Section::new("notifications", say!("settings.notifications.title")).child(card)
     }
 
     /// Whether the daemon answered about the window's appearance, with it or with why it cannot
@@ -114,7 +110,7 @@ impl SettingsPage {
                 self.appearance_unread = None;
             }
             Err(why) if written => toast(
-                Toast::failure("The appearance was not kept").detail(why),
+                Toast::failure(say!("settings.appearance.not_kept")).detail(why),
                 cx,
             ),
             // What it keeps cannot be read: the window shows what it uses, a choice writes it.
@@ -150,7 +146,7 @@ impl SettingsPage {
         let this = cx.entity().downgrade();
         let theme = Segmented::new(
             "appearance-theme",
-            "Colours",
+            say!("settings.appearance.colours"),
             [("omarchy", "Omarchy"), ("flottille", "Flottille")],
             match shown.source {
                 Source::Desktop(_) => 0,
@@ -179,8 +175,11 @@ impl SettingsPage {
         let this = cx.entity().downgrade();
         let shade = Segmented::new(
             "appearance-shade",
-            "Shade",
-            [("light", "Light"), ("dark", "Dark")],
+            say!("settings.appearance.shade"),
+            [
+                ("light", say!("settings.appearance.light")),
+                ("dark", say!("settings.appearance.dark")),
+            ],
             match shown.shade {
                 Shade::Light => 0,
                 Shade::Dark => 1,
@@ -214,8 +213,8 @@ impl SettingsPage {
             .border_1()
             .border_color(p.line)
             .child(row(
-                "Colours",
-                "Omarchy follows your desktop's theme as it changes.",
+                say!("settings.appearance.colours"),
+                say!("settings.appearance.colours_hint"),
                 theme.into_any_element(),
             ))
             .child(
@@ -239,7 +238,7 @@ impl SettingsPage {
                 presence_of(
                     "appearance-unread-line",
                     self.appearance_unread.as_ref().map(|why| {
-                        SharedString::from(format!("The kept appearance could not be read: {why}"))
+                        SharedString::from(say!("settings.appearance.unread", why = why))
                     }),
                     move |line| {
                         div()
@@ -258,12 +257,20 @@ impl SettingsPage {
                 presence(
                     "appearance-shade-block",
                     matches!(shown.source, Source::Theme(_)),
-                    row("Shade", "", shade.into_any_element()),
+                    row(
+                        say!("settings.appearance.shade"),
+                        "",
+                        shade.into_any_element(),
+                    ),
                 )
                 .space(space::MD),
             )
             .test_support();
-        self.scoped(Section::new("appearance", "Appearance"), "appearance", cx)
-            .child(card)
+        self.scoped(
+            Section::new("appearance", say!("settings.appearance.title")),
+            "appearance",
+            cx,
+        )
+        .child(card)
     }
 }

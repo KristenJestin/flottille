@@ -6859,6 +6859,12 @@ fn a_change_to_the_window_source_selects_its_unit_tests() {
         ),
         "-p flottille-window --lib"
     );
+    // Its sentences are built into it as its sources are.
+    let sentences = ["crates/flottille-window/locales/en.yml"];
+    assert_eq!(
+        selected_tests(&base, &sentences, &[], ""),
+        "-p flottille-window --lib"
+    );
 }
 
 #[test]
@@ -7140,6 +7146,9 @@ fn a_changed_rs_file_selects_the_rules_that_read_the_sources() {
         guard_tests(&base, &[], &["crates/flottille/src/gone.rs"], ""),
         all
     );
+    // The window's sentences are read by the same rules.
+    let sentences = ["crates/flottille-window/locales/en.yml"];
+    assert_eq!(guard_tests(&base, &sentences, &[], ""), all);
 }
 
 #[test]

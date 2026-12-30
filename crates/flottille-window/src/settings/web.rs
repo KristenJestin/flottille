@@ -9,6 +9,7 @@ use gpui_kit::{
 use super::SettingsPage;
 use crate::a11y::Told as _;
 use crate::actions::{Command, KeyTyped};
+use crate::sentences::say;
 
 /// The feature whose key is the web search's (`docs/vault.md`, "Feature keys").
 pub const WEB_KEY: &str = "web:brave";
@@ -18,11 +19,10 @@ pub const WEB_KEY: &str = "web:brave";
 pub const WEB: &str = "web";
 pub(super) const WEB_ORDER: u64 = 7;
 
-/// The web row's line, and what its page says under its title.
-pub(super) const WEB_LINE: &str = "Pages agents read and the searches they make.";
-pub const WEB_SENTENCE: &str = "Agents read pages and search the web through Flottille. A \
-     search asks Brave Search first when its key is set, then DuckDuckGo when Brave refuses; \
-     without a key, DuckDuckGo alone.";
+/// What the web's page says under its title.
+pub fn web_sentence() -> &'static str {
+    say!("settings.web.sentence")
+}
 
 impl SettingsPage {
     /// The state of the web search's key as the vault lists it: `set`, `missing` or `refused`.
@@ -76,7 +76,7 @@ impl SettingsPage {
         }
         self.web_saving = false;
         match refused {
-            None => toast(Toast::success("The Brave Search key is saved"), cx),
+            None => toast(Toast::success(say!("settings.web.key_saved")), cx),
             Some(why) => self.web_refused = Some(why),
         }
         cx.notify();
@@ -109,28 +109,25 @@ impl SettingsPage {
         let state = self.web_key_state(cx);
         let mut said = div().flex().flex_col();
         for (name, text, ink) in [
-            ("set", "Set", p.ok),
-            ("missing", "Missing", p.mute),
-            ("refused", "Refused by Brave", p.fail),
+            ("set", say!("settings.web.key.set"), p.ok),
+            ("missing", say!("settings.web.key.missing"), p.mute),
+            ("refused", say!("settings.web.key.refused"), p.fail),
         ] {
             said = said.child(presence(
                 SharedString::from(format!("web-key-state-{name}")),
                 state == name,
                 div()
                     .id(SharedString::from(format!("web-key-{name}")))
-                    .reads(SharedString::from(format!("Key: {text}")))
+                    .reads(text)
                     .text_size(px(12.))
                     .text_color(ink)
-                    .child(format!("Key: {text}"))
+                    .child(text)
                     .test_support(),
             ));
         }
         let hint = match state {
-            "missing" => {
-                "A Brave Search API key; its free plan is enough. Kept by your keyring, \
-                          never shown again."
-            }
-            _ => "Type a new key to replace it. Kept by your keyring, never shown again.",
+            "missing" => say!("settings.web.key_hint_missing"),
+            _ => say!("settings.web.key_hint"),
         };
         let card = div()
             .id("web")
@@ -145,16 +142,16 @@ impl SettingsPage {
             .child(
                 div()
                     .id("web-sentence")
-                    .reads(WEB_SENTENCE)
+                    .reads(web_sentence())
                     .text_size(px(12.5))
                     .text_color(p.mute)
-                    .child(WEB_SENTENCE)
+                    .child(web_sentence())
                     .test_support(),
             )
             .child(
                 Field::new(
                     "web-key-field",
-                    "Brave Search key",
+                    say!("settings.web.key_label"),
                     crate::commands::boxed(
                         "web-key",
                         gpui_kit::base::input::Input::new(&field),
@@ -172,7 +169,7 @@ impl SettingsPage {
             ))
             .child(
                 div().flex().child(
-                    Button::primary("web-key-save", "Save")
+                    Button::primary("web-key-save", say!("common.save"))
                         .disabled(self.web_saving)
                         .on_click(cx.listener(|this, _, window, cx| this.save_web_key(window, cx))),
                 ),

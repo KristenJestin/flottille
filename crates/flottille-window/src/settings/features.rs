@@ -3,11 +3,12 @@
 use gpui_design_system::{Icon, Skeleton, Subpage, awaiting};
 use gpui_kit::{AnyElement, Context, Entity, IntoElement, px};
 
-use super::compaction::{COMPACTION, COMPACTION_LINE, COMPACTION_ORDER};
-use super::web::{WEB, WEB_LINE, WEB_ORDER};
+use super::compaction::{COMPACTION, COMPACTION_ORDER};
+use super::web::{WEB, WEB_ORDER};
 use super::{Part, SettingsPage};
 use crate::extensions::Registry;
 use crate::extensions::connections;
+use crate::sentences::say;
 
 impl SettingsPage {
     /// The rows of Features, by key and title: what the quick switcher offers a page of.
@@ -39,9 +40,9 @@ impl SettingsPage {
                     false => None,
                 };
                 let tag = match (on, count) {
-                    (false, _) => "Off".to_owned(),
-                    (true, Some(count)) => format!("{count} on"),
-                    (true, None) => "On".to_owned(),
+                    (false, _) => say!("common.is_off").to_owned(),
+                    (true, Some(count)) => say!("settings.features.servers_on", count = count),
+                    (true, None) => say!("common.is_on").to_owned(),
                 };
                 rows.push((
                     listed.name.clone(),
@@ -56,14 +57,14 @@ impl SettingsPage {
         rows.push((
             WEB.to_owned(),
             crate::extensions::icon_named("globe"),
-            "Web".to_owned(),
+            say!("settings.web.title").to_owned(),
             // A key Brave refused is not asked first: DuckDuckGo answers.
             match self.web_key_state(cx) {
                 "set" => "Brave Search",
                 _ => "DuckDuckGo",
             }
             .to_owned(),
-            WEB_LINE.to_owned(),
+            say!("settings.web.line").to_owned(),
             WEB_ORDER,
         ));
         let on = self
@@ -73,9 +74,14 @@ impl SettingsPage {
         rows.push((
             COMPACTION.to_owned(),
             crate::extensions::icon_named("shrink"),
-            "Compaction".to_owned(),
-            if on { "On" } else { "Off" }.to_owned(),
-            COMPACTION_LINE.to_owned(),
+            say!("settings.compaction.title").to_owned(),
+            if on {
+                say!("common.is_on")
+            } else {
+                say!("common.is_off")
+            }
+            .to_owned(),
+            say!("settings.compaction.line").to_owned(),
             COMPACTION_ORDER,
         ));
         rows.sort_by_key(|row| row.5);
@@ -95,7 +101,7 @@ impl SettingsPage {
             .clone()
             .filter(|key| rows.iter().any(|row| &row.0 == key));
         let this = cx.entity().downgrade();
-        let mut subpage = Subpage::new("features", "Features")
+        let mut subpage = Subpage::new("features", say!("settings.features.title"))
             .open(open.as_deref())
             .on_open(move |key, _, cx| {
                 this.update(cx, |this, cx| {

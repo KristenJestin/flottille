@@ -15,6 +15,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{spaced, stack};
 use crate::providers::{Provider, Providers};
+use crate::sentences::say;
 
 impl SettingsPage {
     pub fn set_providers(&mut self, providers: &Providers, cx: &mut Context<Self>) {
@@ -50,7 +51,8 @@ impl SettingsPage {
                     .get(name)
                     .map_or_else(|| name.to_owned(), |p| p.title.clone());
                 toast(
-                    Toast::failure(format!("{title} was not switched")).detail(why.clone()),
+                    Toast::failure(say!("settings.providers.not_switched", title = title))
+                        .detail(why.clone()),
                     cx,
                 );
                 self.refused.insert(name.to_owned(), why);
@@ -85,7 +87,7 @@ impl SettingsPage {
             .get(name)
             .map_or_else(|| name.to_owned(), |p| p.title.clone());
         toast(
-            Toast::failure(format!("{title} was not checked")).detail(why),
+            Toast::failure(say!("settings.providers.not_checked", title = title)).detail(why),
             cx,
         );
     }
@@ -191,10 +193,7 @@ impl SettingsPage {
                         .flex_col()
                         .gap(space::SM)
                         .child(div().text_size(px(12.5)).text_color(p.mute).child(
-                            SharedString::from(format!(
-                                "To accept it at your own risk, add this under [{name}] in the providers' \
- settings file:"
-                            )),
+                            SharedString::from(say!("settings.providers.accept", name = name)),
                         ))
                         .children(lines.split('\n').enumerate().map(|(at, line)| {
                             crate::programs::command_row(
@@ -215,7 +214,7 @@ impl SettingsPage {
             div().flex().child(
                 Button::quiet(
                     ElementId::Name(format!("provider-check-{}", provider.name).into()),
-                    "Check again",
+                    say!("settings.providers.check"),
                 )
                 .on_click(cx.listener({
                     let name = provider.name.clone();
@@ -342,7 +341,10 @@ impl SettingsPage {
                             .text_size(px(12.5))
                             .text_color(p.run)
                             .cursor_pointer()
-                            .child(SharedString::from(format!("How to install {title}")))
+                            .child(SharedString::from(say!(
+                                "settings.providers.install",
+                                title = title
+                            )))
                             .presses(move |_, _, cx| {
                                 cx.stop_propagation();
                                 shell.update(cx, |shell, _| shell.open_link(&opened)).ok();
@@ -410,45 +412,48 @@ impl SettingsPage {
                     .when(at > 0, |d| d.border_t_1().border_color(p.line))
                     .child(row)
             }));
-        let check = Button::secondary("providers-check", "Check again").on_click(cx.listener(
-            |this, _, _, cx| {
+        let check = Button::secondary("providers-check", say!("settings.providers.check"))
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.shell.perform(Command::ReadProviders, cx);
-            },
-        ));
+            }));
         // What is in use, not how many rows there are: three rows with one switched on count one.
         let count = self.providers.offered().count();
-        self.scoped(Section::new("providers", "Providers"), "providers", cx)
-            .when(known, |section| section.count(count.to_string()))
-            .sentence("The agent programs Flottille can start. Each signs in with its own login.")
-            .action(check)
-            .child(
-                stack(space::MD)
-                    .child(
-                        presence_of(
-                            "providers-error-line",
-                            self.providers.error.clone().map(SharedString::from),
-                            move |error| {
-                                div()
-                                    .id("providers-error")
-                                    .text_size(px(12.5))
-                                    .text_color(p.fail)
-                                    .child(error)
-                                    .test_support()
-                                    .into_any_element()
-                            },
-                        )
-                        .space(space::MD),
+        self.scoped(
+            Section::new("providers", say!("settings.providers.title")),
+            "providers",
+            cx,
+        )
+        .when(known, |section| section.count(count.to_string()))
+        .sentence(say!("settings.providers.sentence"))
+        .action(check)
+        .child(
+            stack(space::MD)
+                .child(
+                    presence_of(
+                        "providers-error-line",
+                        self.providers.error.clone().map(SharedString::from),
+                        move |error| {
+                            div()
+                                .id("providers-error")
+                                .text_size(px(12.5))
+                                .text_color(p.fail)
+                                .child(error)
+                                .test_support()
+                                .into_any_element()
+                        },
                     )
-                    .child(spaced(
-                        space::MD,
-                        awaiting(
-                            "providers-waiting",
-                            !known,
-                            Skeleton::new("providers-skeleton").h(px(96.)),
-                            presence("provider-list-block", listed, list),
-                        ),
-                    )),
-            )
-            .into_any_element()
+                    .space(space::MD),
+                )
+                .child(spaced(
+                    space::MD,
+                    awaiting(
+                        "providers-waiting",
+                        !known,
+                        Skeleton::new("providers-skeleton").h(px(96.)),
+                        presence("provider-list-block", listed, list),
+                    ),
+                )),
+        )
+        .into_any_element()
     }
 }

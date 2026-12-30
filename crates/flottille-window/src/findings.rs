@@ -18,6 +18,7 @@ use crate::a11y::Told as _;
 use crate::commands::{perform_later, problem_line};
 use crate::extensions::Then as Asked;
 use crate::project_settings::field_frame;
+use crate::sentences::{say, say_count};
 use crate::session::said_at;
 
 /// A finding as the window lists it: its occurrences stay in the export.
@@ -46,9 +47,9 @@ impl Finding {
                     id: finding["id"].as_u64()?,
                     // A daemon of before the kinds names none: its findings are bugs.
                     kind: match finding["kind"].as_str() {
-                        Some("friction") => "Friction",
-                        Some("idea") => "Idea",
-                        _ => "Bug",
+                        Some("friction") => say!("settings.findings.kinds.friction"),
+                        Some("idea") => say!("settings.findings.kinds.idea"),
+                        _ => say!("settings.findings.kinds.bug"),
                     },
                     title: finding["title"].as_str()?.to_owned(),
                     count: finding["count"].as_u64()? as usize,
@@ -68,7 +69,7 @@ impl Finding {
 /// in 0.4.5`. Nothing when it could not say.
 pub fn state_said(said: &Value) -> Option<String> {
     match (said["state"].as_str()?, said["fixed_in"].as_str()) {
-        (_, Some(version)) => Some(format!("fixed in {version}")),
+        (_, Some(version)) => Some(say!("settings.findings.fixed_in", version = version)),
         (state, None) => Some(state.to_owned()),
     }
 }
@@ -102,10 +103,7 @@ pub fn issue_named(address: &str) -> String {
 
 /// `1 occurrence`, `2 occurrences`.
 pub fn count_said(count: usize) -> String {
-    match count {
-        1 => "1 occurrence".to_owned(),
-        count => format!("{count} occurrences"),
-    }
+    say_count!("settings.findings.occurrences", count as u64)
 }
 
 /// One finding's row: its title, then each fact under a label, and its "⋯" while it is open.
@@ -125,8 +123,8 @@ pub fn row(
             .test_support()
     };
     let filed = match &finding.filed {
-        Some(issue) => format!("Filed as {}", issue_named(issue)),
-        None => "Not filed".to_owned(),
+        Some(issue) => say!("settings.findings.filed_as", issue = issue_named(issue)),
+        None => say!("settings.findings.not_filed").to_owned(),
     };
     let facts = div()
         .flex()
@@ -137,9 +135,12 @@ pub fn row(
         .child(said("count", count_said(finding.count)))
         .child(said(
             "first",
-            format!("First: {}", said_at(finding.first_at)),
+            say!("settings.findings.first", at = said_at(finding.first_at)),
         ))
-        .child(said("last", format!("Last: {}", said_at(finding.last_at))))
+        .child(said(
+            "last",
+            say!("settings.findings.last", at = said_at(finding.last_at)),
+        ))
         .child(said("filed", filed))
         // The forge's word on the issue comes once it is read: it unfolds and fades in.
         .child(presence_of(
@@ -179,12 +180,12 @@ pub fn menu(id: u64, filing: WeakEntity<Filing>, cx: &mut App) -> Entity<Menu> {
     cx.new(|cx| {
         Menu::new(
             ElementId::Name(format!("finding-{id}-more").into()),
-            "More",
+            say!("common.more"),
             cx,
         )
         .entry(
             format!("finding-{id}-mark-filed"),
-            "Mark filed…",
+            say!("settings.findings.mark_filed_menu"),
             Some(Icon::Check),
             move |window, cx| {
                 filing
@@ -259,7 +260,7 @@ impl Filing {
         };
         let address = self.address.read(cx).value().trim().to_owned();
         if address.is_empty() {
-            self.error = Some("Say the address of the issue it became.".into());
+            self.error = Some(say!("settings.findings.address_missing").into());
             return cx.notify();
         }
         self.saving = true;
@@ -285,7 +286,10 @@ impl Filing {
         match answer {
             Ok(_) => {
                 self.open = false;
-                toast(Toast::success(format!("Finding #{id} is marked filed")), cx);
+                toast(
+                    Toast::success(say!("settings.findings.marked_filed", id = id)),
+                    cx,
+                );
             }
             Err(why) => self.error = Some(why.into()),
         }
@@ -299,19 +303,19 @@ impl Render for Filing {
         let id = self.finding.unwrap_or_default();
         let field = Field::new(
             "finding-filed-address-field",
-            "Address of its issue",
+            say!("settings.findings.address"),
             field_frame("finding-filed-address", &self.address, cx),
         )
-        .hint("It leaves the findings the agents search, and the list says where it went.");
+        .hint(say!("settings.findings.address_hint"));
         let modal = crate::dialogs::modal(
             "finding-filed-modal",
-            format!("Mark finding #{id} filed"),
+            say!("settings.findings.mark_filed_title", id = id),
             self.open,
             cx,
         );
         let error = problem_line("finding-filed-error", self.error.clone(), px(0.), cx);
         modal
-            .sentence("Say where its issue is: it is not offered to agents again.")
+            .sentence(say!("settings.findings.mark_filed_sentence"))
             .on_close({
                 let this = this.clone();
                 move |_, cx| {
@@ -319,7 +323,7 @@ impl Render for Filing {
                 }
             })
             .action(
-                Button::primary("finding-filed-save", "Mark filed")
+                Button::primary("finding-filed-save", say!("settings.findings.mark_filed"))
                     .disabled(self.saving)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| this.save(cx)).ok();

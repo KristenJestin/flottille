@@ -78,11 +78,11 @@ fn a_string_that_says_chosen_by_is_found() {
 #[test]
 fn the_window_s_sources_say_no_default_model_and_no_default_effort() {
     let mut files = Vec::new();
-    sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    sources(&root.join("src"), &mut files);
     assert!(!files.is_empty());
+    // The sentences the sources say by a key.
+    files.push(root.join("locales/en.yml"));
     for file in files {
         let source = fs::read_to_string(&file).unwrap();
         let found = said(&source);

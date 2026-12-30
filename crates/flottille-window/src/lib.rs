@@ -90,6 +90,7 @@ pub mod run_block;
 pub mod run_line;
 pub mod run_params;
 pub mod runs;
+pub mod sentences;
 pub mod services;
 pub mod session;
 pub mod session_link;
@@ -125,6 +126,10 @@ pub mod waiting;
 pub mod whats_new;
 pub mod window_log;
 pub mod workspaces_folder;
+
+// The sentences of the window, `locales/<language>.yml`, said with `sentences::say!`: one with no
+// words yet in the language is said in English.
+rust_i18n::i18n!("locales", fallback = "en");
 
 use futures::StreamExt as _;
 use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};

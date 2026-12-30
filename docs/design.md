@@ -1442,7 +1442,10 @@ becomes the child's record, the report is a tool, waiting is deliveries, closing
 
 ## 10. The window
 
-GPUI Fast with gpui-kit, English only (no translation layer). Screens of the milestone "The window":
+GPUI Fast with gpui-kit. What the user reads is in English, and will be in French too (#2641): each
+sentence is whole in the file of its language, never in the code of a screen
+(`reference/gpui.md`, "The sentences"). What an agent reads, the command line and the logs stay in
+English. Screens of the milestone "The window":
 
 - a top bar with the **update's button**, a search field, Services and Settings. The button (an arrow up in a
   circle, an icon button of the kit) is left of Search and **there only while there is something to

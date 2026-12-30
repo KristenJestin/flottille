@@ -13,21 +13,16 @@ use super::SettingsPage;
 use crate::actions::Command;
 use crate::providers::Providers;
 use crate::rules::RulesEditor;
+use crate::sentences::say;
 
 /// A judge, or a compactor, as the daemon lists it: its provider and its model, the provider's
 /// default when none.
 pub type Judge = (String, Option<String>);
 
-/// What the judge's switch says under its label.
-pub const JUDGE_HINT: &str = "The rules let through what is known to be harmless; the model allows the \
-     rest or asks you. It never denies.";
-
-/// Where and how the judge acts (`**` around the words found elsewhere in the window).
-pub const JUDGE_USAGE: &str = "Used by sessions in **Auto**, chosen in each session's composer. \
-     Base calls always come to you.";
-
 /// What the page says of the judge's cost, under its model.
-pub const JUDGE_QUOTA: &str = "Each decision is a turn of this model, on your own quota.";
+pub fn judge_quota() -> &'static str {
+    say!("settings.judge.quota")
+}
 
 impl SettingsPage {
     pub fn judge_guidance(&self) -> &Entity<RulesEditor> {
@@ -37,7 +32,7 @@ impl SettingsPage {
     /// The judge as the page shows it: `None`, or a provider's title and the model.
     pub fn judge_shown(&self) -> (String, Option<String>) {
         match &self.providers.judge {
-            None => ("No judge".into(), None),
+            None => (say!("settings.judge.none").into(), None),
             Some((name, model)) => {
                 let title = self
                     .providers
@@ -101,11 +96,12 @@ impl SettingsPage {
         }
         match &refused {
             Some(why) => toast(
-                Toast::failure("The judge was not changed").detail(why.clone()),
+                Toast::failure(say!("settings.judge.not_changed")).detail(why.clone()),
                 cx,
             ),
             None => toast(
-                Toast::success("Auto judge saved").detail("It decides the next judgement."),
+                Toast::success(say!("settings.judge.saved"))
+                    .detail(say!("settings.judge.saved_when")),
                 cx,
             ),
         }
@@ -116,8 +112,8 @@ impl SettingsPage {
     pub(super) fn judge_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let on = self.judge_on();
-        let switch = Switch::new("judge-switch", on, "Let a model decide in Auto")
-            .hint(JUDGE_HINT)
+        let switch = Switch::new("judge-switch", on, say!("settings.judge.switch"))
+            .hint(say!("settings.judge.hint"))
             .disabled(self.judge_pending)
             .on_click(cx.listener(|this, _, _, cx| this.flip_judge(cx)));
         let chosen = match &self.providers.judge {
@@ -134,10 +130,10 @@ impl SettingsPage {
             .model_entries_giving(&smallest)
             .into_iter()
             .map(|entry| entry.efforts(Vec::<String>::new()));
-        let model = ModelChoice::new("judge", "Model", chosen)
+        let model = ModelChoice::new("judge", say!("settings.judge.model"), chosen)
             .models(models)
             .picked(self.providers.judge_picked)
-            .cost(JUDGE_QUOTA)
+            .cost(judge_quota())
             .disabled(self.judge_pending)
             .on_choose(move |chosen, _, _, cx| {
                 if let Chosen::Model(provider, model) = chosen {
@@ -161,7 +157,7 @@ impl SettingsPage {
             .child(switch)
             .child(div().pt(space::SM).child(crate::extensions::usage_line(
                 "judge-usage",
-                JUDGE_USAGE,
+                say!("settings.judge.usage"),
                 cx,
             )))
             .child(presence(
@@ -171,12 +167,16 @@ impl SettingsPage {
             ))
             .test_support();
         // Its models are the providers': the card crossfades in from a skeleton once they are known.
-        self.scoped(Section::new("judge", "Auto judge"), "judge", cx)
-            .child(awaiting(
-                "judge-waiting",
-                !self.providers.known,
-                Skeleton::new("judge-skeleton").h(px(96.)),
-                card,
-            ))
+        self.scoped(
+            Section::new("judge", say!("settings.judge.title")),
+            "judge",
+            cx,
+        )
+        .child(awaiting(
+            "judge-waiting",
+            !self.providers.known,
+            Skeleton::new("judge-skeleton").h(px(96.)),
+            card,
+        ))
     }
 }

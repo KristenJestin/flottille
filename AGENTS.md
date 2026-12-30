@@ -17,8 +17,9 @@ work.
 
 Flottille is generic: nothing in it is specific to one machine, one desktop, one forge or one
 agent. Paths come from XDG, links open with the system's default handler, colours are
-Flottille's own unless the desktop provides a theme to follow (`docs/design.md` §10). The window
-is English only.
+Flottille's own unless the desktop provides a theme to follow (`docs/design.md` §10). What the user
+reads is in English, and will be in French too: every sentence of it is taken from one place ("A
+sentence comes from the file").
 
 ## Commands
 
@@ -124,6 +125,20 @@ The bot's face (`src/face/`) is one. Its expressions move on its own curves (the
 timer loop, drawn as a view of its own; only a change of its head or its colour moves as the kit
 does (`motion.rs`'s `COVER` and ease-out), and reduced motion jumps it as everything else. The
 kit keeps only what any application could use.
+
+## A sentence comes from the file (non-negotiable)
+
+**No sentence the user reads is written in the code of a screen.** The window's are in
+`crates/flottille-window/locales/en.yml`, by a key that says where the sentence is and what it is
+for (`settings.judge.not_changed`), never its English, and said with `say!` or, when a count
+changes it, `say_count!` (`docs/reference/gpui.md`, "The sentences"). A sentence is whole, its
+values in holes that have a name: never pieces put together, never an `s` added, and no fixed width
+around it, as another language is longer. `tests/sentences.rs` refuses a sentence written in the
+code; the pages not moved yet are its list, which only shrinks. The words the window and the phone
+share stay in `flottille-protocol` (`words.rs`), never copied in either.
+
+What an agent reads (tools, refusals, deliveries, instructions), the command line and the logs stay
+in English, in the code.
 
 ## A command comes with its place in the window (non-negotiable)
 

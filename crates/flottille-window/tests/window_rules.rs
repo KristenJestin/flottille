@@ -22,7 +22,48 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
 /// the design as the kit's do: only the spacing scan leaves them out, every other scan reads them.
 const COMPONENTS: [&str; 2] = ["state.rs", "steps.rs"];
 
-/// Every source of the window, with its text.
+/// A source with the sentence of each `say!` and `say_count!` in place of its key, so that a scan
+/// reads the words the screen says as if they were written there.
+fn with_its_sentences(source: &str) -> String {
+    let sentences = flottille_window::sentences::english();
+    let mut text = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = [("say!(", ""), ("say_count!(", ".other")]
+        .into_iter()
+        .filter_map(|(call, form)| rest.find(call).map(|at| (at + call.len(), form)))
+        .min()
+    {
+        let (call, after) = rest.split_at(at.0);
+        text.push_str(call);
+        rest = after;
+        // The key, on the call's line or the next.
+        let key = after.trim_start();
+        let Some((key, _)) = key.strip_prefix('"').and_then(|key| key.split_once('"')) else {
+            continue;
+        };
+        if let Some(sentence) = sentences.get(&format!("{key}{}", at.1)) {
+            let start = after.find(key).unwrap();
+            text.push_str(&after[..start]);
+            text.push_str(&sentence.replace('"', "\\\""));
+            rest = &after[start + key.len()..];
+        }
+    }
+    text.push_str(rest);
+    text
+}
+
+#[test]
+fn a_scan_reads_the_sentence_of_a_key() {
+    let read = with_its_sentences(
+        "Button::new(\"x\", say!(\"common.save\"))\n    say_count!(\n        \"settings.sessions.days\", n)",
+    );
+    assert_eq!(
+        read,
+        "Button::new(\"x\", say!(\"Save\"))\n    say_count!(\n        \"%{count} days\", n)"
+    );
+}
+
+/// Every source of the window, with its text and its sentences.
 fn window() -> Vec<(PathBuf, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
@@ -31,7 +72,7 @@ fn window() -> Vec<(PathBuf, String)> {
     files
         .into_iter()
         .map(|file| {
-            let text = fs::read_to_string(&file).unwrap();
+            let text = with_its_sentences(&fs::read_to_string(&file).unwrap());
             (file, text)
         })
         .collect()

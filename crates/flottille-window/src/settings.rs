@@ -26,18 +26,13 @@ mod sessions;
 mod tool_results;
 mod web;
 
-pub use compaction::{
-    COMPACTION, COMPACTION_HINT, COMPACTOR_COST, Compaction, KEPTS, MARGINS, MAXIMUMS, MINIMUMS,
-    THRESHOLDS,
-};
-pub use desktop::NOTIFICATIONS_HINT;
-pub use developer::{DEVELOPER_HINT, Developer, TIMINGS_HINT};
-pub use judge::{JUDGE_HINT, JUDGE_QUOTA, JUDGE_USAGE, Judge};
+pub use compaction::{COMPACTION, Compaction, KEPTS, MAXIMUMS, MINIMUMS, THRESHOLDS};
+pub use developer::Developer;
+pub use judge::{Judge, judge_quota};
 pub use machine::{SettingsOfAll, of_all};
-pub use new_sessions::{FULL_LENDS, NEW_SESSION_MODE_HINT, NEW_SESSIONS_SENTENCE};
-pub use sessions::{DAYS, REMIND_HINT, REMIND_MINUTES, RESUME_HINT, SESSIONS_HINT};
-pub use tool_results::{FILTERS_HINT, LIMITS, OUTLINE_HINT, UNCHANGED_HINT};
-pub use web::{WEB, WEB_KEY, WEB_SENTENCE};
+pub use sessions::{DAYS, REMIND_MINUTES};
+pub use tool_results::LIMITS;
+pub use web::{WEB, WEB_KEY, web_sentence};
 
 use std::collections::HashMap;
 
