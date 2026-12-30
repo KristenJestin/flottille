@@ -1,5 +1,5 @@
 //! The scenarios of a wake in the window (#254), on GPUI's test platform in front of a real daemon
-//! whose agents are the fake ACP agent: the rail lists the wake with its time and a Cancel, the
+//! whose agents are the fake ACP agent: the rail lists the wake among what is coming, with its time and a Remove which asks first, the
 //! session reads as waiting on it, and the delivery says the timer woke the agent. No window opens
 //! on a screen; the daemon's clock is moved by the test.
 
@@ -11,14 +11,16 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
+use flottille_window::coming::{HEADING, REMOVAL, part_id};
 use flottille_window::conversation::Block;
+use flottille_window::routines::next_said;
 use flottille_window::session::{SessionPage, clock};
 use flottille_window::state::AgentState;
 use flottille_window::subscriptions::SubscriptionRow;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
@@ -112,12 +114,6 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
-/// A click on the rail's Subscriptions heading, which is folded at first (#1640).
-fn unfold_subscriptions(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| window.click("rail-subscriptions-heading", cx));
-    settle(cx);
-}
-
 fn session_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     shell
         .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
@@ -130,16 +126,18 @@ fn rows(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<Subscript
     })
 }
 
-fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    let id = id.into();
     cx.update(|window, _| {
         window
-            .try_find(id.to_owned())
+            .try_find(id)
             .and_then(|found| found.label().map(str::to_owned))
     })
 }
 
-fn present(cx: &mut VisualTestContext, id: &str) -> bool {
-    cx.update(|window, _| window.try_find(id.to_owned()).is_some())
+fn present(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
+    let id = id.into();
+    cx.update(|window, _| window.try_find(id).is_some())
 }
 
 /// When the daemon says the wake is due.
@@ -150,42 +148,44 @@ fn due(user: &User, lead: &str) -> u64 {
         .unwrap()
 }
 
+fn click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    cx.update(|window, cx| window.click(id, cx));
+    settle(cx);
+}
+
 #[gpui_kit::test]
-fn the_rail_shows_the_wake_with_its_time_and_cancel(cx: &mut TestAppContext) {
+fn the_rail_shows_the_wake_among_what_is_coming_and_not_twice(cx: &mut TestAppContext) {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     let (lead, _mcp) = waking(&user);
-    let at = clock(due(&user, &lead));
+    let at = next_said(due(&user, &lead), flottille_window::shell::now_ms());
     let (shell, cx) = open_session(&user, &lead, cx);
     let page = session_page(&shell, cx);
     until(&shell, cx, "the rail lists the wake", |cx| {
         !rows(&page, cx).is_empty()
     });
     settle(cx);
-    unfold_subscriptions(cx);
 
     let id = rows(&page, cx)[0].id.clone();
-    let title = format!("subscription-pull-{id}");
     assert_eq!(
-        label(cx, &title).as_deref(),
-        Some("Wake: the deploy of api")
+        label(cx, format!("{HEADING}-title")).as_deref(),
+        Some("Coming up")
     );
-    // When it is due is in the title's tooltip, with no events to name (#1640).
-    cx.update(|window, cx| window.hover(title.clone(), cx));
-    for _ in 0..3 {
-        settle(cx);
-    }
+    assert_eq!(label(cx, format!("{HEADING}-count")).as_deref(), Some("1"));
     assert_eq!(
-        label(cx, &format!("{title}-tooltip")),
-        Some(format!("at {at}"))
+        label(cx, part_id(&id, "what")).as_deref(),
+        Some("the deploy of api")
     );
-    assert_eq!(
-        label(cx, &format!("subscription-cancel-{id}")).as_deref(),
-        Some("Cancel")
+    assert_eq!(label(cx, part_id(&id, "when")), Some(at));
+    assert_eq!(label(cx, part_id(&id, "remove")).as_deref(), Some("Remove"));
+    assert!(
+        !present(cx, "rail-subscriptions-heading"),
+        "it is said once: it is no subscription of the list"
     );
 }
 
 #[gpui_kit::test]
-fn cancel_removes_the_wake_and_its_row_folds_away(cx: &mut TestAppContext) {
+fn remove_asks_first_then_the_wake_folds_away(cx: &mut TestAppContext) {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     let (lead, _mcp) = waking(&user);
     let (shell, cx) = open_session(&user, &lead, cx);
@@ -194,20 +194,22 @@ fn cancel_removes_the_wake_and_its_row_folds_away(cx: &mut TestAppContext) {
         !rows(&page, cx).is_empty()
     });
     settle(cx);
-    unfold_subscriptions(cx);
     let id = rows(&page, cx)[0].id.clone();
 
-    cx.update(|window, cx| window.click(format!("subscription-cancel-{id}"), cx));
+    click(cx, part_id(&id, "remove"));
+    assert_eq!(rows(&page, cx).len(), 1, "nothing is removed yet");
+    cx.update(|window, cx| window.click(format!("{REMOVAL}-action"), cx));
     until(&shell, cx, "the wake is gone", |cx| {
         rows(&page, cx).is_empty()
     });
     one_frame(cx);
     assert!(
-        present(cx, &format!("subscription-pull-{id}")),
+        present(cx, part_id(&id, "what")),
         "the row is still drawn while it folds away"
     );
     settle(cx);
-    assert!(!present(cx, &format!("subscription-pull-{id}")));
+    assert!(!present(cx, part_id(&id, "what")));
+    assert!(!present(cx, HEADING), "nothing coming: no section");
     let listed = user
         .call("subscription.list", json!({"tree": lead}))
         .unwrap();
@@ -243,7 +245,7 @@ fn the_session_reads_as_waiting_on_the_wake_in_the_sidebar_and_the_rail(cx: &mut
     });
     let line = format!("waiting: wake at {at}");
     until(&shell, cx, "the rail says it waits on the wake", |cx| {
-        label(cx, &format!("rail-waiting-{lead}")).as_deref() == Some(line.as_str())
+        label(cx, format!("rail-waiting-{lead}")).as_deref() == Some(line.as_str())
     });
 }
 
@@ -256,7 +258,7 @@ fn a_session_that_waits_for_a_wake_says_when_it_wakes_on_its_row(cx: &mut TestAp
 
     let words = format!("wakes at {at}");
     until(&shell, cx, "the row says when it wakes", |cx| {
-        label(cx, &format!("session-waits-{lead}")).as_deref() == Some(words.as_str())
+        label(cx, format!("session-waits-{lead}")).as_deref() == Some(words.as_str())
     });
 }
 
@@ -293,7 +295,7 @@ fn the_delivery_of_a_wake_says_the_timer_woke_the_agent(cx: &mut TestAppContext)
 
 /// Whether the rail says the root waits, on its second line or in its state.
 fn rail_waits(page: &Entity<SessionPage>, lead: &str, cx: &mut VisualTestContext) -> bool {
-    let line = present(cx, &format!("rail-waiting-{lead}"));
+    let line = present(cx, format!("rail-waiting-{lead}"));
     let (flag, state) = page.read_with(cx, |page, cx| {
         let rail = page.rail().read(cx);
         let root = rail.agents().iter().find(|a| a.id == lead).unwrap();
@@ -366,7 +368,7 @@ fn a_cancelled_subscription_clears_the_row_s_waiting_line(cx: &mut TestAppContex
     );
     one_frame(cx);
     assert!(
-        present(cx, &format!("rail-waiting-{lead}")),
+        present(cx, format!("rail-waiting-{lead}")),
         "the line is still drawn while it folds away"
     );
     settle(cx);

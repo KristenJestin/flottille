@@ -212,6 +212,11 @@ pub enum MachineMessage {
     /// beside its sessions. A message of its own for the reason of `projects`. Answered `{}`, or
     /// refused.
     Listens(crate::ListenList),
+    /// The next runs of the sender's routines that a bot of another machine owns (`docs/bots.md`,
+    /// "What is coming"): sent by a runner when a link is made and again when they change, kept by
+    /// the receiver beside its sessions. A message of its own for the reason of `projects`.
+    /// Answered `{}`, or refused.
+    Coming(crate::ComingList),
     /// Events a program announced on the sender, for the receiver's bots that listen to it: only to
     /// a machine that said so (`listens`), kept by the sender until it is answered, each event
     /// taken once. Answered `{}`, `{"later": why}`, or refused.

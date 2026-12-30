@@ -475,6 +475,11 @@ impl SessionPage {
                 self.sync_commands(cx);
             }
             SessionUpdate::Subscriptions(rows) => {
+                // A bot's are read with its routines (`BotComing`).
+                if !self.coming.read(cx).is_bot() {
+                    let wakes = crate::coming::ComingRow::wakes_of(&rows);
+                    self.coming.update(cx, |list, cx| list.set(wakes, cx));
+                }
                 let list = self.subscriptions(cx);
                 list.update(cx, |list, cx| list.set(rows, cx));
             }
@@ -497,6 +502,9 @@ impl SessionPage {
             SessionUpdate::OptionsRefused(reason) => {
                 let options = self.reply.read(cx).options.clone();
                 options.update(cx, |options, cx| options.refused(reason, cx));
+            }
+            SessionUpdate::BotComing(rows) => {
+                self.coming.update(cx, |list, cx| list.set(rows, cx));
             }
             SessionUpdate::BotListens(listens) => {
                 self.bot_listens

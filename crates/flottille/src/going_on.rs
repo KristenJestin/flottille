@@ -69,7 +69,7 @@ fn left(daemon: &Daemon, agent: &Agent, asks: &Asks, met: &mut HashSet<String>) 
         until: NO_DEADLINE,
     };
     let mut waits: Vec<Wait> = Vec::new();
-    if let Some(followed) = crate::subscriptions::waiting_for(daemon, &agent.id) {
+    if let Some(followed) = crate::subscriptions::will_wake(daemon, &agent.id) {
         waits.push(lasting(
             followed.trim_start_matches("waiting for ").to_owned(),
         ));

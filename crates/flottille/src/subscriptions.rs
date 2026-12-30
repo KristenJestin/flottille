@@ -21,6 +21,8 @@ use flottille_core::approval;
 use flottille_core::secrets;
 use flottille_core::store::{Store, now_ms};
 use flottille_core::subscription::Subscription;
+use flottille_core::wake::{self, Shown};
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -29,8 +31,10 @@ use crate::deliveries;
 use crate::mcp::{Outcome, arguments};
 use crate::projects::Failure;
 
-/// The longest a wake waits.
-pub const LONGEST_MINUTES: u64 = 100 * 60;
+/// The longest a wake waits, asked in minutes: a year.
+pub const LONGEST_MINUTES: u64 = 365 * 24 * 60;
+/// How many wakes an agent keeps.
+pub const MOST_WAKES: usize = 20;
 /// The time of a subscription with no deadline.
 pub use flottille_core::subscription::NO_DEADLINE;
 /// Whose events count.
@@ -53,8 +57,22 @@ const LAST_CHARS: usize = 2_000;
 /// What the reports a wake carries hold at most, in all, in characters: several whole
 /// (`tree::REPORT_CHARS` each), and a wake that still fits what goes to another machine.
 const REPORTS_CHARS: usize = 40_000;
-/// The longest `why` of a wake, in characters: a reason, not a brief.
-pub const WHY_CHARS: usize = 200;
+/// The longest `why` of a wake, in characters: what is needed on the day, the file or the ticket
+/// that holds the rest named in it.
+pub const WHY_CHARS: usize = 600;
+/// How much of its `why` a wake is listed with, in characters.
+const LISTED_WHY: usize = 80;
+pub use flottille_core::subscription::NEAR_MS;
+/// Past this, a wake says how late it is.
+const LATE_MS: u64 = 5 * 60_000;
+/// The kind of the delivery that says the user set, changed or removed a wake: read with what wakes
+/// the agent next.
+pub const WAKE_CHANGED: &str = "wake-changed";
+/// What the ids of the deliveries that tell of wakes start with, due or [`WAKE_CHANGED`]: a bot
+/// whose agent failed reads them once it is back (`tree::end`).
+pub const WAKES_TOLD: &str = "wake-";
+/// Held while the wakes of an agent are read, then written: their numbers and their count.
+static WAKING: crate::locks::Lock<()> = crate::locks::Lock::named("WAKING", ());
 
 /// What a source saw happen to a target.
 #[derive(Clone, Debug, PartialEq)]
@@ -180,16 +198,36 @@ pub fn source_read(
 }
 
 /// What an agent between turns waits for, in a few words (`waiting for #12: checks, review`, `#12
-/// of api` when the project has several repositories); none when it has no open subscription.
+/// of api` when the project has several repositories); none when it has no open subscription. Of
+/// its wakes, the next one alone, and none a day away or more: a date it keeps ([`NEAR_MS`]).
 pub fn waiting_for(daemon: &Daemon, agent: &str) -> Option<String> {
-    let waits: Vec<String> = of(daemon, agent)
+    waits_said(daemon, agent, NEAR_MS)
+}
+
+/// [`waiting_for`], its next wake counted however far it is: something will wake the agent.
+pub fn will_wake(daemon: &Daemon, agent: &str) -> Option<String> {
+    waits_said(daemon, agent, u64::MAX)
+}
+
+fn waits_said(daemon: &Daemon, agent: &str, within: u64) -> Option<String> {
+    let open = of(daemon, agent);
+    let next = open
         .iter()
-        .filter(|s| s.source != SESSION && !unread(s))
-        .map(|s| {
-            if s.source == TIMER {
-                let left = s.expires_at.saturating_sub(now_ms()).div_ceil(60_000);
-                return format!("its wake in {left} min");
+        .filter(|s| s.source == TIMER)
+        .map(|s| s.expires_at)
+        .min()
+        .and_then(|at| {
+            let left = at.saturating_sub(now_ms());
+            match left < NEAR_MS {
+                true => Some(format!("its wake in {} min", left.div_ceil(60_000))),
+                false => (left < within)
+                    .then(|| format!("its wake on {}", wake::said(at, &TimeZone::system()))),
             }
+        });
+    let waits: Vec<String> = open
+        .iter()
+        .filter(|s| ![SESSION, TIMER].contains(&s.source.as_str()) && !unread(s))
+        .map(|s| {
             if s.source == RUN {
                 return crate::forge::followed::named(&s.target);
             }
@@ -214,6 +252,7 @@ pub fn waiting_for(daemon: &Daemon, agent: &str) -> Option<String> {
                 s.events.join(", ")
             )
         })
+        .chain(next)
         .collect();
     (!waits.is_empty()).then(|| format!("waiting for {}", waits.join("; ")))
 }
@@ -1828,119 +1867,517 @@ fn why_of(subscription: &Subscription) -> &str {
     subscription.target["why"].as_str().unwrap_or_default()
 }
 
-/// A subscription whose time came: a wake wakes its agent, any other ends, said.
+/// A subscription whose deadline came ends, said.
 fn due(daemon: &Arc<Daemon>, subscription: &Subscription) {
     let minutes = (subscription.expires_at - subscription.created_at) / 60_000;
-    let body = match subscription.source.as_str() {
-        TIMER => format!(
-            "Woken by the timer: {}\nYou asked for it at {}, {minutes} min later.",
-            why_of(subscription),
-            crate::session_read::shown_date(subscription.created_at)
-        ),
-        _ if subscription.seen["delivered"] == true => format!(
+    let body = match subscription.seen["delivered"] == true {
+        true => format!(
             "Its deadline, {minutes} min, passed: your subscription to {} of {} ended. Subscribe \
              again if you still wait for them.",
             subscription.events.join(", "),
             named(subscription)
         ),
-        _ => format!(
+        false => format!(
             "Nothing came in {minutes} min: your subscription to {} of {} reached its deadline \
              and ended. Subscribe again if you still wait for them.",
             subscription.events.join(", "),
             named(subscription)
         ),
     };
-    let why = match subscription.source.as_str() {
-        TIMER => "delivered",
-        _ => "expired",
-    };
-    deliver(daemon, subscription, &body, why);
+    deliver(daemon, subscription, &body, "expired");
 }
 
-/// The agent's pending wake.
-fn wake_of(daemon: &Daemon, agent: &str) -> Option<Subscription> {
-    of(daemon, agent).into_iter().find(|s| s.source == TIMER)
+/// The agent's wakes, the next one first.
+pub(crate) fn wakes_of(daemon: &Daemon, agent: &str) -> Vec<Subscription> {
+    let mut wakes: Vec<Subscription> = of(daemon, agent)
+        .into_iter()
+        .filter(|s| s.source == TIMER)
+        .collect();
+    wakes.sort_by_key(|wake| wake.expires_at);
+    wakes
+}
+
+/// The number the agent names a wake by. One a release before stored has none: its agent had no
+/// other, and it is the first.
+pub(crate) fn number_of(wake: &Subscription) -> u64 {
+    wake.target["number"].as_u64().unwrap_or(1)
+}
+
+/// `2, Monday 2027-01-11 08:30: the demo, read notes/demo.md`: a wake as its agent reads it.
+pub(crate) fn wake_line(wake: &Subscription) -> String {
+    let why = why_of(wake)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "{}, {}: {}",
+        number_of(wake),
+        wake::said(wake.expires_at, &TimeZone::system()),
+        crate::mcp::cut(&why, LISTED_WHY)
+    )
+}
+
+/// The wakes an agent has set, by their numbers, as each answer of `wake` ends.
+fn still_set(wakes: &[Subscription]) -> String {
+    match wakes.is_empty() {
+        true => "You have no wake set.".to_owned(),
+        false => {
+            let lines: Vec<String> = wakes
+                .iter()
+                .map(|wake| format!("- {}", wake_line(wake)))
+                .collect();
+            let zone = wake::zone_said(now_ms(), &TimeZone::system());
+            format!("Your wakes, by number, in {zone}:\n{}", lines.join("\n"))
+        }
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wake {
     minutes: Option<u64>,
+    at: Option<String>,
     why: Option<String>,
+    number: Option<u64>,
     #[serde(default)]
     cancel: bool,
 }
 
-/// `wake`: the agent is woken once, in `minutes`, by a delivery that says `why`; `cancel` drops
-/// it. One at a time: a new one replaces the old.
+/// When a wake is asked for: its instant, the wall time asked when it was one, and how the answer
+/// says it.
+struct Hour {
+    due: u64,
+    wall: Option<String>,
+    said: String,
+}
+
+/// The hour `asked` names, `None` when it names none (a wake moved keeps its own); refused with
+/// the reason.
+fn hour_of(asked: &Wake, now: u64) -> Result<Option<Hour>, String> {
+    let zone = TimeZone::system();
+    if let Some(minutes) = asked.minutes {
+        if asked.at.is_some() {
+            return Err("give minutes or at, not both".into());
+        }
+        if !(1..=LONGEST_MINUTES).contains(&minutes) {
+            return Err(format!("minutes is from 1 to {LONGEST_MINUTES}"));
+        }
+        let due = now + minutes * 60_000;
+        return Ok(Some(Hour {
+            due,
+            wall: None,
+            said: format!(
+                "in {minutes} min, {} ({})",
+                wake::said(due, &zone),
+                wake::zone_said(due, &zone)
+            ),
+        }));
+    }
+    let Some(at) = &asked.at else {
+        return Ok(None);
+    };
+    let here = format!(
+        "it is {} on this machine ({})",
+        wake::said(now, &zone),
+        wake::zone_said(now, &zone)
+    );
+    let Some((wall, (due, shown))) =
+        wake::parse(at).and_then(|wall| Some((wall, wake::instant(wall, &zone)?)))
+    else {
+        return Err(format!(
+            "at is a date and an hour, as 2027-01-11 08:30, in the time of the machine: a day \
+             alone wants an hour too, to be picked and said; {here}"
+        ));
+    };
+    let wall = wake::written(wall);
+    if due <= now {
+        return Err(format!("{wall} is past: {here}"));
+    }
+    if due > wake::a_year_after(now, &zone) {
+        return Err(format!(
+            "{wall} is too far: a wake is a year ahead at most, and {here}"
+        ));
+    }
+    let clocks = match shown {
+        Shown::Once => String::new(),
+        Shown::Never => {
+            format!(" ({wall} does not exist, the clocks go forward over it: it is as much later)")
+        }
+        Shown::Twice => " (it comes twice, as the clocks go back: it is the first)".to_owned(),
+    };
+    Ok(Some(Hour {
+        due,
+        said: format!(
+            "on {} ({}){clocks}",
+            wake::said(due, &zone),
+            wake::zone_said(due, &zone)
+        ),
+        wall: Some(wall),
+    }))
+}
+
+/// `wake`: the agent is woken once, in `minutes` or `at` a date, by a delivery that says `why`.
+/// It adds one to those set; with `number`, it moves that one, or drops it with `cancel`. With
+/// nothing, it lists them, as every answer does.
 pub fn wake(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
     let asked: Wake = match arguments("wake", args) {
         Ok(asked) => asked,
         Err(refused) => return refused,
     };
-    let pending = wake_of(daemon, agent);
-    if asked.cancel {
-        if asked.minutes.is_some() || asked.why.is_some() {
-            return Outcome::Refused("refused: cancel takes nothing else".into());
-        }
-        let Some(pending) = pending else {
-            return Outcome::Refused("refused: you have no wake pending".into());
-        };
-        end(daemon, &pending, "cancelled");
-        return Outcome::Done(format!("Cancelled your wake: {}", why_of(&pending)));
-    }
-    let Some(minutes) = asked
-        .minutes
-        .filter(|minutes| (1..=LONGEST_MINUTES).contains(minutes))
-    else {
-        return Outcome::Refused(format!("refused: minutes is from 1 to {LONGEST_MINUTES}"));
+    let _one = WAKING.lock().unwrap();
+    let set = wakes_of(daemon, agent);
+    let refused = |why: String| Outcome::Refused(format!("refused: {why}"));
+    let named = match asked.number {
+        None => None,
+        Some(number) => match set.iter().find(|wake| number_of(wake) == number) {
+            Some(wake) => Some(wake),
+            None => {
+                return refused(format!("you have no wake {number}. {}", still_set(&set)));
+            }
+        },
     };
-    let why = asked.why.as_deref().unwrap_or_default().trim();
-    if why.is_empty() || why.chars().count() > WHY_CHARS {
-        return Outcome::Refused(format!(
-            "refused: why says in at most {WHY_CHARS} characters what you will look at"
+    if asked.cancel {
+        if asked.minutes.is_some() || asked.at.is_some() || asked.why.is_some() {
+            return refused("cancel goes with number alone".into());
+        }
+        let dropped = match (named, set.as_slice()) {
+            (Some(wake), _) => wake,
+            (None, []) => return refused("you have no wake pending".into()),
+            (None, [wake]) => wake,
+            (None, _) => {
+                return refused(format!("say which one, by its number. {}", still_set(&set)));
+            }
+        };
+        end(daemon, dropped, "cancelled");
+        return Outcome::Done(format!(
+            "Cancelled your wake {}\n{}",
+            wake_line(dropped),
+            still_set(&wakes_of(daemon, agent))
         ));
     }
-    if let Some(old) = &pending {
-        end(daemon, old, "cancelled");
+    if named.is_none() && asked.minutes.is_none() && asked.at.is_none() && asked.why.is_none() {
+        return Outcome::Done(still_set(&set));
     }
+    let (_, hour) = match set_wake(daemon, agent, &set, named, &asked, None) {
+        Ok(done) => done,
+        Err(why) if set.len() >= MOST_WAKES && named.is_none() => {
+            return refused(format!("{why}. {}", still_set(&set)));
+        }
+        Err(why) => return refused(why),
+    };
+    let what = match (named.map(number_of), hour) {
+        (Some(number), Some(hour)) => format!("Moved: your wake {number} wakes you {}.", hour.said),
+        (Some(number), None) => format!("Changed: your wake {number} has its new why."),
+        (None, hour) => format!(
+            "Set: a delivery wakes you {} with your why. End your turn now.{}",
+            hour.map(|hour| hour.said).unwrap_or_default(),
+            match set.is_empty() {
+                true => "",
+                false => {
+                    " It is added, and replaces none: number moves one, or drops it with cancel."
+                }
+            }
+        ),
+    };
+    Outcome::Done(format!("{what}\n{}", still_set(&wakes_of(daemon, agent))))
+}
+
+/// Stores the wake `asked` for `agent`, beside those `set`, or in place of `old`, what is not said
+/// staying as it was: the one way it is done, for the agent's tool and for the user (`by`), within
+/// the same limits. The wake, and its hour when one was given; refused with the reason. Called with
+/// [`WAKING`] held.
+fn set_wake(
+    daemon: &Daemon,
+    agent: &str,
+    set: &[Subscription],
+    old: Option<&Subscription>,
+    asked: &Wake,
+    by: Option<&str>,
+) -> Result<(Subscription, Option<Hour>), String> {
     let now = now_ms();
-    let subscription = Subscription {
+    let hour = hour_of(asked, now)?;
+    let why = asked.why.as_deref().map(str::trim);
+    match (old, &hour, why) {
+        (None, None, _) => {
+            return Err("say when: minutes, or at, a date and an hour as 2027-01-11 08:30".into());
+        }
+        (Some(_), None, None) => return Err("say what changes of it: minutes, at or why".into()),
+        _ => {}
+    }
+    let why = match (why, old) {
+        (Some(why), _) if !why.is_empty() && why.chars().count() <= WHY_CHARS => why,
+        (None, Some(old)) => why_of(old),
+        _ => {
+            return Err(format!(
+                "why says in at most {WHY_CHARS} characters what will be needed then: name the \
+                 file or the ticket that holds the rest"
+            ));
+        }
+    };
+    if old.is_none() && set.len() >= MOST_WAKES {
+        return Err(format!(
+            "{MOST_WAKES} wakes are set, the most an agent keeps: drop one, or move one"
+        ));
+    }
+    let number = match old {
+        Some(old) => number_of(old),
+        None => set.iter().map(number_of).max().unwrap_or(0) + 1,
+    };
+    let mut target = json!({"why": why, "number": number});
+    let (created_at, expires_at, wall) = match (&hour, old) {
+        (Some(hour), _) => (now, hour.due, hour.wall.as_deref()),
+        (None, Some(old)) => (old.created_at, old.expires_at, old.target["at"].as_str()),
+        (None, None) => (now, now, None),
+    };
+    if let Some(wall) = wall {
+        target["at"] = json!(wall);
+    }
+    if let Some(by) = by {
+        target["by"] = json!(by);
+    }
+    let wake = Subscription {
         id: new_subscription_id(),
         agent: agent.to_owned(),
         source: TIMER.into(),
-        target: json!({"why": why}),
+        target,
         events: vec!["wake".into()],
         from: "anyone".into(),
         seen: json!({}),
-        created_at: now,
-        expires_at: now + minutes * 60_000,
+        created_at,
+        expires_at,
     };
-    if let Err(error) = subscribe(daemon, &subscription) {
-        return Outcome::Failed(error);
+    // The new one first: one that cannot be stored loses nothing.
+    subscribe(daemon, &wake)?;
+    if let Some(old) = old {
+        end(daemon, old, "cancelled");
     }
-    let mut text =
-        format!("Set: a delivery wakes you in {minutes} min with your why. End your turn now.");
-    if let Some(old) = pending {
-        text.push_str(&format!(" It replaces your wake for: {}", why_of(&old)));
-    }
-    Outcome::Done(text)
+    Ok((wake, hour))
 }
 
-/// From the sweep: a subscription past its time ends, said; one whose agent ended goes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserWake {
+    /// The agent of a new one, a session's or a bot by its id or its name.
+    agent: Option<String>,
+    /// The one changed or removed, by its subscription.
+    wake: Option<String>,
+    minutes: Option<u64>,
+    at: Option<String>,
+    why: Option<String>,
+}
+
+/// `wake.add`, `wake.change` and `wake.remove`: what the user does with the wakes of an agent, held
+/// to the limits of its tool. The agent is told with what wakes it next: it counts on them.
+pub fn user_wake(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failure> {
+    let params: UserWake = serde_json::from_value(params)?;
+    let asked = Wake {
+        minutes: params.minutes,
+        at: params.at,
+        why: params.why,
+        number: None,
+        cancel: false,
+    };
+    let _one = WAKING.lock().unwrap();
+    let missing = |what: &str| Failure::new("invalid-params", format!("{method} names its {what}"));
+    if method == "wake.add" {
+        let named = params.agent.ok_or_else(|| missing("agent"))?;
+        let agent = match crate::bots::find(daemon, &named) {
+            Ok(bot) => bot.id,
+            Err(_) => match daemon.read(|store| store.agent(&named))? {
+                Some(agent) if !agent.state.is_final() => agent.id,
+                Some(_) => return Err(Failure::refused(format!("the agent {named} has ended"))),
+                None => {
+                    return Err(Failure::new(
+                        "not-found",
+                        format!("there is no agent {named}"),
+                    ));
+                }
+            },
+        };
+        let set = wakes_of(daemon, &agent);
+        let (wake, _) =
+            set_wake(daemon, &agent, &set, None, &asked, Some("user")).map_err(Failure::refused)?;
+        told_of(daemon, &wake, "set you a wake");
+        return Ok(json!({"wake": listed(&wake)}));
+    }
+    let id = params.wake.ok_or_else(|| missing("wake"))?;
+    let old = all(daemon)
+        .into_iter()
+        .find(|s| s.id == id && s.source == TIMER)
+        .ok_or_else(|| Failure::new("not-found", format!("there is no wake {id}")))?;
+    if method == "wake.remove" {
+        if end(daemon, &old, "cancelled") {
+            wake_removed(daemon, &old);
+        }
+        return Ok(json!({"wake": listed(&old)}));
+    }
+    let set = wakes_of(daemon, &old.agent);
+    let (wake, _) = set_wake(daemon, &old.agent, &set, Some(&old), &asked, Some("user"))
+        .map_err(Failure::refused)?;
+    told_of(daemon, &wake, "changed your wake; it is now");
+    Ok(json!({"wake": listed(&wake)}))
+}
+
+/// The agent is told what the user did with a wake of its, its `why` whole, with what wakes it
+/// next.
+fn told_of(daemon: &Daemon, wake: &Subscription, did: &str) {
+    let body = format!(
+        "The user {did} {}, {}: {}\nThere is nothing to do now.",
+        number_of(wake),
+        wake::said(wake.expires_at, &TimeZone::system()),
+        why_of(wake)
+    );
+    tell_quietly(daemon, wake, &body);
+}
+
+fn tell_quietly(daemon: &Daemon, wake: &Subscription, body: &str) {
+    let id = format!("{WAKE_CHANGED}-{}-{}", wake.id, new_subscription_id());
+    deliveries::queue(daemon, &wake.agent, WAKE_CHANGED, Some(id), body);
+}
+
+/// `3 h 12 min`, `2 days 3 h`: how late a wake is.
+fn late_said(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    let (days, hours, rest) = (minutes / 1_440, minutes % 1_440 / 60, minutes % 60);
+    match (days, hours) {
+        (0, 0) => format!("{rest} min"),
+        (0, _) => format!("{hours} h {rest} min"),
+        (1, _) => format!("1 day {hours} h"),
+        _ => format!("{days} days {hours} h"),
+    }
+}
+
+/// What the wakes of an agent that are due say, in one delivery.
+fn woken_with(wakes: &[Subscription], now: u64) -> String {
+    let zone = TimeZone::system();
+    let late = |wake: &Subscription| now.saturating_sub(wake.expires_at);
+    if let [wake] = wakes {
+        let asked = crate::session_read::shown_date(wake.created_at);
+        let due = wake::said(wake.expires_at, &zone);
+        let who = match wake.target["by"] == "user" {
+            true => "The user",
+            false => "You",
+        };
+        let asked = match wake.target["at"].is_string() {
+            true => format!("{who} asked for it at {asked}, for {due}."),
+            false => format!(
+                "{who} asked for it at {asked}, {} min later.",
+                (wake.expires_at - wake.created_at) / 60_000
+            ),
+        };
+        let late = match late(wake) {
+            late if late >= LATE_MS => format!(
+                " It was due on {due}: you are woken {} late, as nothing could wake you then.",
+                late_said(late)
+            ),
+            _ => String::new(),
+        };
+        return format!("Woken by the timer: {}\n{asked}{late}", why_of(wake));
+    }
+    let mut body = format!("Woken by the timer: {} wakes came due.\n", wakes.len());
+    for wake in wakes {
+        body.push_str(&format!(
+            "\n- Due on {}, {} ago: {}",
+            wake::said(wake.expires_at, &zone),
+            late_said(late(wake)),
+            why_of(wake)
+        ));
+    }
+    body
+}
+
+/// The wakes that are due wake their agents, those of one agent in one delivery: a machine that
+/// was off or asleep wakes it once for all it missed. A bot whose agent failed comes back by
+/// itself (`bots::bring_back`), and is woken then.
+fn wake_the_due(daemon: &Arc<Daemon>) {
+    let now = now_ms();
+    let mut due: BTreeMap<String, Vec<Subscription>> = BTreeMap::new();
+    {
+        let _one = WAKING.lock().unwrap();
+        let zone = TimeZone::system();
+        for wake in all(daemon).into_iter().filter(|s| s.source == TIMER) {
+            let wake = at_its_hour(daemon, wake, &zone);
+            if wake.expires_at > now {
+                continue;
+            }
+            due.entry(wake.agent.clone()).or_default().push(wake);
+        }
+        due.retain(|agent, wakes| {
+            wakes.sort_by_key(|wake| wake.expires_at);
+            tell_due(daemon, agent, wakes, now)
+        });
+    }
+    for agent in due.keys() {
+        deliveries::ring(daemon, agent);
+    }
+}
+
+/// Tells `agent` its `wakes`, which end with it. Whether it was told: an agent that failed is not,
+/// and its wakes stay due.
+fn tell_due(daemon: &Daemon, agent: &str, wakes: &[Subscription], now: u64) -> bool {
+    let delivery = deliveries::delivery_of(
+        agent,
+        "subscription",
+        Some(format!("{WAKES_TOLD}due-{}", wakes[0].id)),
+        &crate::commands::Message::plain(&woken_with(wakes, now)),
+        approval::BETWEEN_TURNS,
+        Vec::new(),
+    );
+    let ids: Vec<String> = wakes.iter().map(|wake| wake.id.clone()).collect();
+    let told = daemon.write_all(|store| {
+        let events = store.deliver_wakes(&ids, &delivery)?;
+        Ok((events.is_some(), events.unwrap_or_default()))
+    });
+    told.unwrap_or_else(|error| {
+        eprintln!("flottille daemon: agent {agent}: its wakes cannot be told: {error}");
+        false
+    })
+}
+
+/// The wake, its instant read again from the hour asked: the zone of the machine may have changed
+/// since, and `08:30` is 08:30 where the user is.
+fn at_its_hour(daemon: &Daemon, wake: Subscription, zone: &TimeZone) -> Subscription {
+    let due = wake.target["at"]
+        .as_str()
+        .and_then(wake::parse)
+        .and_then(|wall| wake::instant(wall, zone));
+    let Some((due, _)) = due.filter(|(due, _)| *due != wake.expires_at) else {
+        return wake;
+    };
+    let moved = Subscription {
+        expires_at: due,
+        ..wake
+    };
+    // Of the same target: it takes the place of the one stored.
+    if let Err(error) = subscribe(daemon, &moved) {
+        eprintln!("flottille daemon: the wake {}: {error}", moved.id);
+    }
+    moved
+}
+
+/// From the sweep: a subscription past its time ends, said, and a wake wakes its agent; one whose
+/// agent ended goes.
 pub fn sweep(daemon: &Arc<Daemon>) {
     let subscriptions = all(daemon);
     if subscriptions.is_empty() {
         return;
     }
     let now = now_ms();
+    let mut wakes = false;
     for subscription in subscriptions {
+        let wake = subscription.source == TIMER;
+        wakes |= wake;
         let agent = daemon.read(|store| store.agent(&subscription.agent));
         if !matches!(&agent, Ok(Some(agent)) if !agent.state.is_final()) {
-            end(daemon, &subscription, "agent-ended");
-        } else if subscription.expires_at <= now {
+            if !(wake && crate::bots::is_bot(daemon, &subscription.agent)) {
+                end(daemon, &subscription, "agent-ended");
+            }
+        } else if !wake && subscription.expires_at <= now {
             due(daemon, &subscription);
         }
+    }
+    if wakes {
+        wake_the_due(daemon);
     }
 }
 
@@ -2043,10 +2480,15 @@ fn hand(daemon: &Daemon, subscription: &Subscription, agent: &str, target: Value
 }
 
 /// The agent ended: its subscriptions go with it, and what it knew of those other machines hold
-/// for it.
+/// for it. A bot's wakes stay: a bot whose agent failed comes back by itself, and one removed
+/// takes them with it.
 pub fn ended(daemon: &Daemon, agent: &str) {
     let _ = daemon.write(|store| Ok((store.forget_session_watches(agent)?, None)));
+    let bot = crate::bots::is_bot(daemon, agent);
     for subscription in of(daemon, agent) {
+        if bot && subscription.source == TIMER {
+            continue;
+        }
         end(daemon, &subscription, "agent-ended");
     }
 }
@@ -2056,6 +2498,15 @@ pub fn ended(daemon: &Daemon, agent: &str) {
 /// fed them (with what a watch of its own saw, now unread) waits the same way on its target.
 pub fn resume_at_start(daemon: &Arc<Daemon>) {
     sweep(daemon);
+}
+
+/// The agent is told the user removed its wake.
+fn wake_removed(daemon: &Daemon, wake: &Subscription) {
+    let body = format!(
+        "The user removed your wake {}\nIt will not come: do not set it again unless they ask.",
+        wake_line(wake)
+    );
+    tell_quietly(daemon, wake, &body);
 }
 
 #[derive(Deserialize)]
@@ -2084,7 +2535,7 @@ pub(crate) fn listed(subscription: &Subscription) -> Value {
 
 /// `subscription.list`, `subscription.cancel` and `subscription.resume`: what the window shows of
 /// what the agents wait for, the user's way to end it, the same as the agent's `forge
-/// unsubscribe`, and to resume a paused following, as a message of theirs does.
+/// unsubscribe` (a wake's agent is told: [`wake_removed`]), and to resume a paused following, as a message of theirs does.
 pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, Failure> {
     let params = if params.is_null() { json!({}) } else { params };
     match method {
@@ -2150,8 +2601,16 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                     format!("there is no open subscription {subscription}"),
                 ));
             };
-            if end(daemon, &found, "cancelled") && found.source == SESSION {
-                crate::tree::unfollowed(daemon, &found);
+            let ended = {
+                let _one = WAKING.lock().unwrap();
+                end(daemon, &found, "cancelled")
+            };
+            if ended {
+                match found.source.as_str() {
+                    SESSION => crate::tree::unfollowed(daemon, &found),
+                    TIMER => wake_removed(daemon, &found),
+                    _ => {}
+                }
             }
             Ok(json!({"subscription": listed(&found)}))
         }

@@ -2036,7 +2036,10 @@ fn state(daemon: &Daemon, agent: &flottille_core::agent::Agent, with_brief: bool
     let mine: Vec<String> = crate::subscriptions::all(daemon)
         .iter()
         .filter(|s| s.agent == agent.id)
-        .map(|s| format!("- {}", crate::subscriptions::listed(s)))
+        .map(|s| match s.source == crate::subscriptions::TIMER {
+            true => format!("- your wake {}", crate::subscriptions::wake_line(s)),
+            false => format!("- {}", crate::subscriptions::listed(s)),
+        })
         .collect();
     if !mine.is_empty() {
         lines.push(format!("Subscriptions:\n{}", mine.join("\n")));

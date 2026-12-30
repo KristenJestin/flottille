@@ -417,9 +417,15 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_what_it_listens_to(
             "events": "all", "note": "Only say when a print is done."}),
     );
     assert!(!added.error, "{}", added.text);
+    // And a date it keeps.
+    let woken = mcp.call("wake", json!({"minutes": 2880, "why": "call Maya"}));
+    assert!(!woken.error, "{}", woken.text);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its row", |cx| {
-        cx.update(|window, _| window.try_find(part_id(1, "line")).is_some())
+        let coming = flottille_window::coming::HEADING;
+        cx.update(|window, _| {
+            window.try_find(part_id(1, "line")).is_some() && window.try_find(coming).is_some()
+        })
     });
     // Something was heard two days ago, and one of them held back.
     let at = flottille_window::shell::now_ms() - 2 * 24 * 60 * 60 * 1000 - 60_000;

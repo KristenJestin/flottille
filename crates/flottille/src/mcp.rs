@@ -908,17 +908,20 @@ const SERVED: [Definition; 45] = [
     Definition {
         name: "wake",
         title: "Wake later",
-        description: "Wakes you once, in minutes, by a delivery saying why; end your turn \
-            meanwhile. A new one replaces yours; cancel drops it. For a time the user asked: \
-            never poll CI, forge run follows its run and forge subscribe a pull request's \
-            checks.",
+        description: "Wakes you once, in minutes or at a date, by a delivery saying why; end your \
+            turn meanwhile. Each call adds one, 20 at most: number moves that one, or drops it \
+            with cancel; no argument lists them. Flottille keeps them through restarts and \
+            compactions. For a time the user asked: never poll CI, forge run follows its run and \
+            forge subscribe a pull request's checks.",
         read_only: false,
         idempotent: false,
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
                 "minutes": {"type": "integer", "minimum": 1, "maximum": crate::subscriptions::LONGEST_MINUTES},
-                "why": {"type": "string"},
+                "at": {"type": "string", "description": "In place of minutes: a date and an hour on this machine's clocks, 2027-01-11 08:30, a year ahead at most."},
+                "why": {"type": "string", "description": "What you will need then, 600 characters at most: name the file or the ticket that holds the rest."},
+                "number": {"type": "integer", "description": "The wake to move (minutes, at or why) or to drop (cancel)."},
                 "cancel": {"type": "boolean"}
             }, "additionalProperties": false})
         },
@@ -1708,7 +1711,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 13] = [
+const BOT_ON_DEMAND: [(&str, &str); 14] = [
     (
         "listen",
         "Wakes you, for good, when another program of the user's announces something. heard \
@@ -1753,6 +1756,12 @@ const BOT_ON_DEMAND: [(&str, &str); 13] = [
         "notebook",
         "Your own working state, 8,000 characters at most: read it, edit it where it changed, or \
          write it whole.",
+    ),
+    (
+        "wake",
+        "Wakes you once, at a date or in minutes. {\"at\": \"2027-01-11 08:30\", \"why\": \"the demo: \
+         read notes/demo.md\"}. Each adds one; number moves one, or drops it with cancel; no \
+         argument lists them.",
     ),
     (
         "history",

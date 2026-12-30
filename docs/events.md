@@ -2119,8 +2119,9 @@ and `subscription`, its id. What it delivers is a `delivery.queued` of kind `sub
 
 An agent subscribed (`forge` `subscribe`), asked to be woken (`wake`), or started a run it
 follows (`forge` `run`). Subscribing again to the
-same target replaces the agent's subscription, as a new wake replaces the agent's wake: the old one
-ends first, `cancelled`.
+same target replaces the agent's subscription: the old one
+ends first, `cancelled`. A wake moved opens again, the former one ending `cancelled`; one whose instant
+changed with the machine's time zone is said opened again under its own id.
 
 | Field | |
 |---|---|
