@@ -200,7 +200,7 @@ fn a_question_of_a_bot_elsewhere_rings_on_the_desktop_the_user_is_at() {
     // It says its machine, as the bell does.
     assert_eq!(told[0].summary, "Asks you a question · server");
     assert!(told[0].body.contains("Which branch?"), "{told:?}");
-    eventually("its sound", || desk.at_pc.played() == ["zen-mention"]);
+    eventually("its sound", || desk.at_pc.played() == ["question"]);
 
     // And a message of the bot's, titled by it with its face, a file of the pc's.
     send(&desk, &bot, "again");
@@ -234,7 +234,7 @@ fn a_bot_that_tells_and_asks_in_one_turn_is_heard_once_where_the_user_is() {
     let told = desk.at_pc.desktop.wait_for(2);
     assert_eq!(told.len(), 2, "{told:?}");
     a_moment();
-    assert_eq!(desk.at_pc.played(), ["zen-receive"]);
+    assert_eq!(desk.at_pc.played(), ["message"]);
     assert!(desk.at_server.desktop.notified().is_empty());
     assert!(desk.at_server.played().is_empty());
 }
@@ -877,7 +877,7 @@ fn a_ring_cut_on_its_way_rings_once_the_machine_is_back() {
 
     let told = at_pc.desktop.wait_for(1);
     assert!(told[0].body.contains("Read .env"), "{told:?}");
-    eventually("its sound", || at_pc.played() == ["zen-mention"]);
+    eventually("its sound", || at_pc.played() == ["double-tap"]);
     a_moment();
     assert_eq!(at_pc.desktop.notified().len(), 1);
 }
@@ -975,7 +975,7 @@ fn a_machine_that_comes_back_rings_what_needs_the_user_and_counts_the_rest() {
     assert!(told[0].body.ends_with("3 new while away"), "{told:?}");
     assert!(told[1].body.contains("second/.env"), "{told:?}");
     assert!(!told[1].body.contains("while away"), "{told:?}");
-    assert_eq!(at_pc.played(), ["zen-mention"]);
+    assert_eq!(at_pc.played(), ["double-tap"]);
 
     // Messages alone ring nothing when it is back: the next ring counts them.
     off();

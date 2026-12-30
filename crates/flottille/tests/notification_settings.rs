@@ -130,7 +130,7 @@ fn the_settings_say_what_rings_until_the_user_chooses_otherwise() {
     assert_eq!(said["sound"]["on"], true, "{said}");
     assert_eq!(said["sound"]["volume"], 100, "{said}");
     assert_eq!(said["sound"]["kinds"]["report"], true, "{said}");
-    assert_eq!(said["sound"]["choice"], "zen", "{said}");
+    assert_eq!(said["sound"]["choice"], "default", "{said}");
     assert_eq!(said["sound"]["own"], json!({}), "{said}");
     assert_eq!(said["quiet"]["on"], false, "{said}");
     assert_eq!(said["do_not_disturb"]["on"], false, "{said}");
@@ -181,12 +181,11 @@ fn a_choice_that_makes_no_sense_is_refused_and_nothing_is_kept() {
         json!({"sound": {"volume": 101}}),
         json!({"sound": {"kinds": {"nonsense": true}}}),
         json!({"sound": {"choice": "foghorn"}}),
-        json!({"sound": {"choice": "default"}}),
         json!({"sound": {"own": {"report": "foghorn"}}}),
         json!({"sound": {"own": {"report": "none"}}}),
-        json!({"sound": {"own": {"nonsense": "zen-info"}}}),
-        // A family is for every kind, and the sounds of before are no longer chosen.
-        json!({"sound": {"own": {"report": "minimal"}}}),
+        json!({"sound": {"own": {"nonsense": "bell"}}}),
+        // A family of before is no longer a sound, nor is a sound of before chosen.
+        json!({"sound": {"own": {"report": "foghorn-info"}}}),
         json!({"sound": {"choice": "soft-chime"}}),
         json!({"quiet": {"from": "25:00"}}),
         json!({"quiet": {"from": "22:00", "to": "22:00"}}),
@@ -218,7 +217,7 @@ fn a_kind_set_to_centre_only_rings_no_desktop_notification() {
     let told = desk.server.wait_for(1);
     assert_eq!(told[0].summary, format!("Request #{number} waits for you"));
     eventually("the sound", || !desktop::played(&desk.played).is_empty());
-    assert_eq!(desktop::played(&desk.played), ["zen-mention"]);
+    assert_eq!(desktop::played(&desk.played), ["double-tap"]);
     assert_eq!(desk.server.notified().len(), 1);
     assert_eq!(kinds(&desk.user), ["report", "request"]);
 }
@@ -366,7 +365,7 @@ fn a_kind_without_sound_rings_silently() {
     eventually("the report's sound", || {
         !desktop::played(&desk.played).is_empty()
     });
-    assert_eq!(desktop::played(&desk.played), ["zen-complete"]);
+    assert_eq!(desktop::played(&desk.played), ["complete"]);
 }
 
 #[test]
@@ -378,14 +377,14 @@ fn the_sound_is_off_or_as_loud_as_the_user_says() {
     held(&desk.mcp);
     desk.server.wait_for(1);
     eventually("the sound", || !desktop::played(&desk.played).is_empty());
-    assert_eq!(desktop::played(&desk.played), ["zen-mention 0.5"]);
+    assert_eq!(desktop::played(&desk.played), ["double-tap 0.5"]);
 
     set(&desk.user, json!({"sound": {"on": false}}));
     report(&desk.mcp);
 
     desk.server.wait_for(2);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(desktop::played(&desk.played), ["zen-mention 0.5"]);
+    assert_eq!(desktop::played(&desk.played), ["double-tap 0.5"]);
 }
 
 /// A desk whose notification server plays sounds itself, or not.
@@ -426,18 +425,18 @@ fn the_sounds_are_kept_where_0_7_1_does_not_look_and_only_once_chosen() {
 
     set(
         &user,
-        json!({"sound": {"choice": "minimal", "own": {"request": "zen-info"}}}),
+        json!({"sound": {"choice": "celesta", "own": {"request": "bell"}}}),
     );
 
     // 0.7.1 refuses the whole file for a key of `[sound]` that it does not know.
     let text = std::fs::read_to_string(config(&user)).unwrap();
-    for word in ["choice", "own", "minimal", "zen-info"] {
+    for word in ["choice", "own", "celesta", "bell"] {
         assert!(!text.contains(word), "{word}: {text}");
     }
     assert!(text.contains("volume = 40"), "{text}");
     let sounds = std::fs::read_to_string(sounds_file(&user)).unwrap();
-    assert!(sounds.contains("choice = \"minimal\""), "{sounds}");
-    assert!(sounds.contains("request = \"zen-info\""), "{sounds}");
+    assert!(sounds.contains("choice = \"celesta\""), "{sounds}");
+    assert!(sounds.contains("request = \"bell\""), "{sounds}");
 }
 
 #[test]
@@ -449,11 +448,11 @@ fn a_sound_this_version_does_not_know_rings_as_the_default() {
     std::fs::write(sounds_file(&desk.user), "choice = \"foghorn\"\n").unwrap();
 
     let said = settings(&desk.user);
-    assert_eq!(said["sound"]["choice"], "zen", "{said}");
+    assert_eq!(said["sound"]["choice"], "default", "{said}");
     assert_eq!(said["kinds"]["ticket"], "ring", "{said}");
     held(&desk.mcp);
     eventually("the default", || {
-        desktop::played(&desk.played) == ["zen-mention"]
+        desktop::played(&desk.played) == ["double-tap"]
     });
 
     // A file that cannot be read costs the sounds alone: what was chosen to ring still does.
@@ -471,6 +470,54 @@ fn a_sound_this_version_does_not_know_rings_as_the_default() {
     );
 }
 
+#[test]
+fn a_sound_of_before_sent_by_an_older_machine_is_read_as_the_default_and_never_refused() {
+    let user = User::with_fake_agent();
+    set(
+        &user,
+        json!({"sound": {"choice": "celesta", "own": {"request": "bell"}}}),
+    );
+
+    // An older window or phone says a family, or a sound of a family, as it knew them.
+    let said = set(
+        &user,
+        json!({"sound": {"choice": "minimal", "own": {"request": "zen-info"}}}),
+    );
+    assert_eq!(said["sound"]["choice"], "default", "{said}");
+    assert_eq!(said["sound"]["own"], json!({}), "{said}");
+
+    let said = set(
+        &user,
+        json!({"sound": {"choice": "celesta", "own": {"report": "kenney-drop-002"}}}),
+    );
+    assert_eq!(said["sound"]["choice"], "celesta", "{said}");
+    assert_eq!(said["sound"]["own"], json!({}), "{said}");
+}
+
+#[test]
+fn what_an_older_version_kept_is_read_as_the_default_and_left_in_its_file() {
+    let user = User::with_fake_agent();
+    set(&user, json!({"sound": {"volume": 40}}));
+    std::fs::write(
+        sounds_file(&user),
+        "choice = \"cinematic\"\n\n[own]\nrequest = \"zen-info\"\nreport = \"bell\"\n",
+    )
+    .unwrap();
+
+    let said = settings(&user);
+
+    assert_eq!(said["sound"]["choice"], "default", "{said}");
+    assert_eq!(said["sound"]["own"], json!({"report": "bell"}), "{said}");
+    // Another choice leaves what the older version wrote to the older version.
+    let said = set(&user, json!({"sound": {"own": {"report": "default"}}}));
+    assert_eq!(said["sound"]["own"], json!({}), "{said}");
+    let sounds = std::fs::read_to_string(sounds_file(&user)).unwrap();
+    assert!(
+        sounds.contains("cinematic") && sounds.contains("zen-info"),
+        "{sounds}"
+    );
+}
+
 /// The reports for the centre alone, written in the file as the user does.
 fn set_kinds_by_hand(user: &User) {
     std::fs::write(config(user), "[kinds]\nreport = \"centre\"\n").unwrap();
@@ -483,7 +530,7 @@ fn the_desktop_s_own_sound_plays_one_at_a_time() {
     };
     set(
         &desk.user,
-        json!({"sound": {"choice": "desktop", "own": {"report": "minimal-info"}}}),
+        json!({"sound": {"choice": "desktop", "own": {"report": "bright"}}}),
     );
 
     // A burst: each is shown, the first alone has the desktop's sound.
@@ -510,51 +557,50 @@ fn the_desktop_s_own_sound_plays_one_at_a_time() {
 }
 
 #[test]
-fn with_a_family_a_request_and_a_report_ring_differently() {
+fn with_the_default_a_request_and_a_report_ring_differently() {
     let Some(desk) = desk(User::with_fake_agent()) else {
         return;
     };
-    set(&desk.user, json!({"sound": {"choice": "cinematic"}}));
+    set(&desk.user, json!({"sound": {"choice": "celesta"}}));
+    set(&desk.user, json!({"sound": {"choice": "default"}}));
 
     held(&desk.mcp);
-    eventually("the family's mention", || {
-        desktop::played(&desk.played) == ["cinematic-mention"]
+    eventually("the request's own", || {
+        desktop::played(&desk.played) == ["double-tap"]
     });
     report(&desk.mcp);
-    eventually("the family's complete", || {
-        desktop::played(&desk.played) == ["cinematic-mention", "cinematic-complete"]
+    eventually("the report's own", || {
+        desktop::played(&desk.played) == ["double-tap", "complete"]
     });
 }
 
 #[test]
-fn a_family_chosen_with_a_preview_plays_its_notification() {
+fn the_default_chosen_with_a_preview_plays_the_message() {
     let user = User::with_fake_agent();
     let played = desktop::with_fake_audio(&user);
 
     let said = set(
         &user,
-        json!({"sound": {"choice": "minimal", "preview": true}}),
+        json!({"sound": {"choice": "default", "preview": true}}),
     );
 
-    assert_eq!(said["sound"]["choice"], "minimal", "{said}");
-    eventually("its notification", || {
-        desktop::played(&played) == ["minimal-notification"]
-    });
+    assert_eq!(said["sound"]["choice"], "default", "{said}");
+    eventually("its message", || desktop::played(&played) == ["message"]);
 }
 
 #[test]
 fn a_kind_set_back_to_the_default_is_heard_as_it_now_rings() {
     let user = User::with_fake_agent();
     let played = desktop::with_fake_audio(&user);
-    set(&user, json!({"sound": {"own": {"report": "zen-info"}}}));
+    set(&user, json!({"sound": {"own": {"report": "bell"}}}));
 
     set(
         &user,
         json!({"sound": {"own": {"report": "default"}, "preview": true}}),
     );
 
-    eventually("the family's sound of a report", || {
-        desktop::played(&played) == ["zen-complete"]
+    eventually("the default sound of a report", || {
+        desktop::played(&played) == ["complete"]
     });
 }
 
@@ -565,21 +611,17 @@ fn a_kind_with_its_own_sound_rings_with_it_and_the_others_with_the_default() {
     };
     let said = set(
         &desk.user,
-        json!({"sound": {"choice": "zen-success", "own": {"request": "minimal-info"}}}),
+        json!({"sound": {"choice": "marimba", "own": {"request": "bright"}}}),
     );
-    assert_eq!(
-        said["sound"]["own"],
-        json!({"request": "minimal-info"}),
-        "{said}"
-    );
+    assert_eq!(said["sound"]["own"], json!({"request": "bright"}), "{said}");
 
     held(&desk.mcp);
     eventually("the request's own", || {
-        desktop::played(&desk.played) == ["minimal-info"]
+        desktop::played(&desk.played) == ["bright"]
     });
     report(&desk.mcp);
     eventually("the default for the report", || {
-        desktop::played(&desk.played) == ["minimal-info", "zen-success"]
+        desktop::played(&desk.played) == ["bright", "marimba"]
     });
 
     // The default again: its own is forgotten.
@@ -597,7 +639,7 @@ fn none_rings_silently() {
     };
     set(
         &desk.user,
-        json!({"sound": {"choice": "none", "own": {"report": "kenney-drop-002"}}}),
+        json!({"sound": {"choice": "none", "own": {"report": "bell"}}}),
     );
 
     held(&desk.mcp);
@@ -609,14 +651,14 @@ fn none_rings_silently() {
     eventually("the report's own", || {
         !desktop::played(&desk.played).is_empty()
     });
-    assert_eq!(desktop::played(&desk.played), ["kenney-drop-002"]);
+    assert_eq!(desktop::played(&desk.played), ["bell"]);
 }
 
 #[test]
 fn a_sound_chosen_with_a_preview_plays_once_at_the_set_volume() {
     let user = User::with_fake_agent();
     let played = desktop::with_fake_audio(&user);
-    set(&user, json!({"sound": {"choice": "minimal", "volume": 50}}));
+    set(&user, json!({"sound": {"choice": "default", "volume": 50}}));
     assert!(
         desktop::played(&played).is_empty(),
         "no preview is asked for"
@@ -624,19 +666,19 @@ fn a_sound_chosen_with_a_preview_plays_once_at_the_set_volume() {
 
     set(
         &user,
-        json!({"sound": {"choice": "cinematic-info", "preview": true}}),
+        json!({"sound": {"choice": "celesta", "preview": true}}),
     );
     eventually("the preview", || {
-        desktop::played(&played) == ["cinematic-info 0.5"]
+        desktop::played(&played) == ["celesta 0.5"]
     });
     // A kind's own is what is heard, and Do not disturb does not mute what was just asked for.
     set(&user, json!({"do_not_disturb": {"on": true}}));
     set(
         &user,
-        json!({"sound": {"own": {"report": "zen-reaction"}, "preview": true}}),
+        json!({"sound": {"own": {"report": "pop"}, "preview": true}}),
     );
     eventually("the kind's preview", || {
-        desktop::played(&played) == ["cinematic-info 0.5", "zen-reaction 0.5"]
+        desktop::played(&played) == ["celesta 0.5", "pop 0.5"]
     });
     // Nothing to hear.
     set(&user, json!({"sound": {"choice": "none", "preview": true}}));
@@ -651,7 +693,7 @@ fn the_desktop_s_own_sound_is_the_one_its_server_plays() {
     };
     set(
         &desk.user,
-        json!({"sound": {"choice": "desktop", "own": {"report": "minimal-info"}}}),
+        json!({"sound": {"choice": "desktop", "own": {"report": "bright"}}}),
     );
 
     held(&desk.mcp);
@@ -666,7 +708,7 @@ fn the_desktop_s_own_sound_is_the_one_its_server_plays() {
     let told = desk.server.wait_for(2);
     assert!(!told[1].hints.contains_key(SOUND_HINT), "{:?}", told[1]);
     eventually("the report's own", || {
-        desktop::played(&desk.played) == ["minimal-info"]
+        desktop::played(&desk.played) == ["bright"]
     });
 
     // Its preview is a notification that does not stay.
@@ -680,7 +722,7 @@ fn the_desktop_s_own_sound_is_the_one_its_server_plays() {
 }
 
 #[test]
-fn the_desktop_s_own_sound_is_the_default_family_s_where_the_desktop_plays_none() {
+fn the_desktop_s_own_sound_is_the_default_where_the_desktop_plays_none() {
     // This server says no `sound`: it is not offered, and a file that asks for it still rings.
     let Some(desk) = desk(User::with_fake_agent()) else {
         return;
@@ -692,13 +734,13 @@ fn the_desktop_s_own_sound_is_the_default_family_s_where_the_desktop_plays_none(
 
     let told = desk.server.wait_for(1);
     assert!(!told[0].hints.contains_key(SOUND_HINT), "{:?}", told[0]);
-    eventually("the family's mention", || {
-        desktop::played(&desk.played) == ["zen-mention"]
+    eventually("the request's own", || {
+        desktop::played(&desk.played) == ["double-tap"]
     });
 }
 
 #[test]
-fn with_a_window_focused_the_desktop_s_own_sound_is_the_default_family_s() {
+fn with_a_window_focused_the_desktop_s_own_sound_is_the_default() {
     let Some(desk) = desk_that_sounds() else {
         return;
     };
@@ -708,8 +750,8 @@ fn with_a_window_focused_the_desktop_s_own_sound_is_the_default_family_s() {
     held(&desk.mcp);
 
     // The toast is the window's: the desktop is told nothing, so it plays nothing.
-    eventually("the family's mention", || {
-        desktop::played(&desk.played) == ["zen-mention"]
+    eventually("the request's own", || {
+        desktop::played(&desk.played) == ["double-tap"]
     });
     assert!(desk.server.notified().is_empty());
 }
@@ -892,9 +934,9 @@ fn the_command_line_reads_and_sets_them() {
         "--sound-kind",
         "failure=off",
         "--sound-kind",
-        "report=kenney-question-002",
+        "report=dutdut",
         "--sound",
-        "minimal",
+        "celesta",
         "--volume",
         "70",
         "--quiet",
@@ -912,12 +954,8 @@ fn the_command_line_reads_and_sets_them() {
     assert_eq!(said["kinds"]["report"], "centre", "{said}");
     assert_eq!(said["sound"]["kinds"]["failure"], false, "{said}");
     assert_eq!(said["sound"]["volume"], 70, "{said}");
-    assert_eq!(said["sound"]["choice"], "minimal", "{said}");
-    assert_eq!(
-        said["sound"]["own"],
-        json!({"report": "kenney-question-002"}),
-        "{said}"
-    );
+    assert_eq!(said["sound"]["choice"], "celesta", "{said}");
+    assert_eq!(said["sound"]["own"], json!({"report": "dutdut"}), "{said}");
     assert_eq!(said["quiet"]["on"], true, "{said}");
     assert_eq!(said["quiet"]["to"], "08:00", "{said}");
     assert_eq!(
@@ -949,8 +987,8 @@ fn the_command_line_reads_and_sets_them() {
     assert!(text.contains("Report"), "{text}");
     assert!(text.contains("centre only"), "{text}");
     assert!(text.contains("22:00–08:00"), "{text}");
-    assert!(text.contains("Sound: on, Minimal, volume 70"), "{text}");
-    assert!(text.contains("Sound of Report: Question 2"), "{text}");
+    assert!(text.contains("Sound: on, Celesta, volume 70"), "{text}");
+    assert!(text.contains("Sound of Report: Dutdut"), "{text}");
     assert!(text.contains("app: ticket rings"), "{text}");
     let said = settings(&user);
     assert_eq!(said["do_not_disturb"]["on"], true, "{said}");

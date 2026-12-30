@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use flottille_core::notification_settings::{
-    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, FAMILIES, KINDS, NO_SOUND, SOUNDS, group_label, kind_of,
-    label, may_be_off, next_morning, sound_label,
+    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, KINDS, NO_SOUND, SOUNDS, group_label, kind_of, label,
+    may_be_off, next_morning, sound_label,
 };
 use gpui_design_system::{
     CheckState, Checkbox, Field, Section, Segmented, Select, SelectOption, Skeleton, Switch, Toast,
@@ -92,11 +92,16 @@ impl Shown {
             kinds: words(&value["kinds"]),
             sound_on: value["sound"]["on"] == true,
             volume: value["sound"]["volume"].as_u64().unwrap_or(100),
+            // A name of before, or of another machine's version, is the default.
             choice: value["sound"]["choice"]
                 .as_str()
+                .filter(|choice| *choice == DEFAULT_SOUND || sound_label(choice).is_some())
                 .unwrap_or(DEFAULT_SOUND)
                 .to_owned(),
-            sound_own: words(&value["sound"]["own"]),
+            sound_own: words(&value["sound"]["own"])
+                .into_iter()
+                .filter(|(_, sound)| sound_label(sound).is_some() && sound != NO_SOUND)
+                .collect(),
             desktop_sounds: value["sound"]["desktop"] == true,
             sound_kinds: value["sound"]["kinds"]
                 .as_object()
@@ -532,10 +537,16 @@ fn own_sound(
     let own = shown.sound_own.get(kind).map(String::as_str);
     let mut keys = vec!["default"];
     keys.extend(shown.sounds_for(own));
-    let select = sound_select(format!("own-{kind}"), keys, own, move |sound, cx| {
-        this.update(cx, |this, cx| this.set_own_sound(kind, sound, cx))
-            .ok();
-    });
+    let select = sound_select(
+        format!("own-{kind}"),
+        keys,
+        own,
+        say!("settings.notifications.sound.same"),
+        move |sound, cx| {
+            this.update(cx, |this, cx| this.set_own_sound(kind, sound, cx))
+                .ok();
+        },
+    );
     presence(
         id(format!("own-{kind}-block")),
         shown.heard(kind),
@@ -549,29 +560,23 @@ fn group_of(key: &str) -> Option<&'static str> {
     match key {
         "default" => None,
         DESKTOP_SOUND | NO_SOUND => Some(say!("settings.notifications.sound.others")),
-        key if FAMILIES.iter().any(|family| family.name == key) => {
-            Some(say!("settings.notifications.sound.families"))
-        }
         key => Some(group_label(key)),
     }
 }
 
 /// A select of sounds: `keys`, of which `chosen` is the one now, each said by its label in its
-/// group. The list is long: what is typed filters it.
+/// group, `default` by `default_label`. The list is long: what is typed filters it.
 fn sound_select(
     name: String,
     keys: Vec<&'static str>,
     chosen: Option<&str>,
+    default_label: &'static str,
     on_choose: impl Fn(&'static str, &mut App) + 'static,
 ) -> Select {
     let options: Vec<_> = keys
         .iter()
         .map(|key| {
-            // What is no sound is `default`: a kind's, which follows the sound of every kind.
-            let option = SelectOption::new(
-                *key,
-                sound_label(key).unwrap_or(say!("settings.notifications.sound.same")),
-            );
+            let option = SelectOption::new(*key, sound_label(key).unwrap_or(default_label));
             match group_of(key) {
                 Some(group) => option.group(group),
                 None => option,
@@ -596,13 +601,14 @@ pub fn sound_section(
     let mut body = card("sound", cx);
     if let Some(shown) = &view.shown {
         let (on_switch, on_volume, on_sound) = (this.clone(), this.clone(), this.clone());
-        let mut keys: Vec<&'static str> = FAMILIES.iter().map(|family| family.name).collect();
+        let mut keys = vec![DEFAULT_SOUND];
         keys.extend(shown.sounds_for(Some(&shown.choice)));
         keys.push(NO_SOUND);
         let sound = sound_select(
             "sound-choice".into(),
             keys,
             Some(&shown.choice),
+            say!("settings.notifications.sound.each_kind"),
             move |sound, cx| {
                 on_sound
                     .update(cx, |this, cx| this.set_sound(sound, cx))
@@ -679,7 +685,11 @@ pub fn sound_section(
                 )
                 .space(if volume { space::SM } else { px(0.) }),
             );
-        body = body.child(last);
+        body = body.child(last).child(hint_line(
+            "sound-credits",
+            say!("settings.notifications.sound.credits"),
+            cx,
+        ));
     }
     Section::new(
         "notifications-sound",

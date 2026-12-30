@@ -1521,7 +1521,7 @@ English. Screens of the milestone "The window":
   "For 1 hour" and "Until tomorrow" under it while it is off, and a line that says until when
   (`Until 14:30`), which cross-fades when it changes, then **What rings** with each kind's Ring / No ring /
   Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
-  default sound (a family, or one sound; the list is grouped and what is typed filters it) and its
+  default sound (each kind's own, or one sound; the list is grouped and what is typed filters it) and its
   volume, **Quiet hours** with the range and the days), and a project's
   Settings a **Notifications** tab with each kind's level ("As Settings: …", the general level, or
   Ring, No ring, Off) for that project only;
@@ -2645,26 +2645,29 @@ window is closed.
   seconds (a window that hangs) counts as away.
 - **Sound.** Each notification that rings plays, unless the sound is off (for all, or for its
   kind), a short sound at the volume the user set (0 to 100), in the window or out of it, once
-  for a notification. The user chooses a **family**, **Zen** (the default), **Minimal** or
-  **Cinematic**, and each kind rings with its own sound of it, so that one hears what came without
-  looking: *mention* for a request, a question and a vault ask, *receive* for a bot's message (*info*
-  in Cinematic, which has no *receive*), *complete* for a report, *success* for a routine, *error* for
-  a failure and an incident, *info* for a pull request and a ticket, *warning* for a pause and what
-  the daemon says, *notification* for any other. Or they choose one sound for every kind: any of the
-  43 (the families' and Kenney's), **The desktop's own**, or **None** (seen, not heard). A kind, or a
-  bot's message, may have one sound of its own in place of the default. What is chosen in the window
-  is heard once (a family by its *notification*), at the volume set, whatever the quiet hours.
-  **The desktop's own** is offered where the notification
+  for a notification. Each kind rings with a default sound of its own, so that one hears what came
+  without looking: *message* for a bot's message, *question* for a question, *double-tap* for a
+  request, *ping* for a vault ask, *complete* for a report, *error* for a failure and an incident,
+  *marimba* for a routine, *chime* for a pull request, *soft* for a ticket, *warning* for a pause
+  and what the daemon says, *message* for any other. Or they choose one sound for every kind: any of
+  the 24, **The desktop's own** (not offered in the window, where only a command line sets it) or
+  **None** (seen, not heard). A kind, or a bot's message, may have one sound of its own in place of
+  the default. The 24 are chosen by the maintainer and set to one loudness (the loudest 200 ms of
+  each, weighted as in ITU-R BS.1770), so that the volume is the only one: no sound is louder than
+  another. What is chosen in the window is heard once, at the volume set, whatever the quiet hours.
+  **The desktop's own** is played where the notification
   server says it plays sounds (`sound`): the notification then carries the hint `sound-name:
   message-new-instant`, the desktop's volume and theme are what is heard, and the daemon plays
   nothing; its preview is a `transient` notification. It is taken to last 2 seconds, during which no
   other sound plays, and the window says the desktop's volume in place of its own. Where the desktop
-  shows nothing (a window is focused) or plays no sound, Zen's sound for the kind stands in.
+  shows nothing (a window is focused) or plays no sound, the default sound of the kind stands in.
   The choices are in `notification-sounds.toml` of the configuration folder, a file of their own
   written once one is chosen: 0.7.1 refuses the whole of `notifications.toml` for a key it does not
-  know. A sound a file names and this version does not know (another version's, or one of the five
-  before the families) is read as the default, and kept.
-  The sounds are uisfx's and Kenney's, in the public domain (CC0; `assets/sounds/README.md`),
+  know. A sound a file names and this version does not know (another version's, a family of
+  before, or one of the five before the families) is read as the default, and kept; an older
+  machine keeps its own sounds, and a name it sends is read here as the default.
+  The sounds are the work of others, CC0 or, for nine of them (WoodenBeaver's, changed), CC BY-SA 3.0:
+  who made each is in `assets/sounds/README.md`, with the licence beside the files,
   committed under `assets/sounds/`, and the daemon plays them through the sound
   server (PulseAudio's protocol, which PipeWire answers too), never by running `paplay` or `aplay`.
   With a sound of Flottille's the system notification carries no sound hint, so the desktop plays no
