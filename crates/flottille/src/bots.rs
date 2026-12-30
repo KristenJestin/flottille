@@ -3067,10 +3067,12 @@ mod tests {
         // room. `notebook`'s `edit` (#2442) took 200 more: some 40 cached tokens a call, for a
         // notebook of up to 8,000 characters no longer written whole at each compaction. `listen`
         // (#2397), listed short, took the room of what the role and the short texts said that a
-        // delivery, a guide or another line says too. A change
+        // delivery, a guide or another line says too. `wake` (#2752), listed short, and what the role
+        // says of the dates the user gives took 1,100 more, some 270 cached tokens a call: a bot
+        // that is not told to set a date leaves it in its notebook, and misses it. A change
         // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
-        const BOUND: usize = 62_200;
+        const BOUND: usize = 63_300;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));

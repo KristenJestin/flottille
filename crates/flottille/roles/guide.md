@@ -20,4 +20,4 @@ Every call goes through the gate. Harmless calls pass; calls to judge go to the 
 
 ## Deliveries and waking
 
-What reaches you starts with `[flottille:<kind>]`: the user's messages, your parent's brief, your parent's messages, the answer to a held request, and what happens to your helpers and child sessions. A delivery wakes you; never poll. `wake` sets one for a time or a date, which Flottille keeps. A helper ends with `report`, which reaches its parent at once with its workspace, branch and last commit of each repository. A session's report goes to its parent, else to the user.
+What reaches you starts with `[flottille:<kind>]`: the user's messages, your parent's brief, your parent's messages, the answer to a held request, and what happens to your helpers and child sessions. A delivery wakes you; never poll. A helper ends with `report`, which reaches its parent at once with its workspace, branch and last commit of each repository. A session's report goes to its parent, else to the user.
