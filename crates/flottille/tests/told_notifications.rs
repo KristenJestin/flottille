@@ -496,13 +496,13 @@ fn when_the_sound_of_a_bots_messages_is_off_its_question_is_heard() {
     desk.user
         .call(
             "notifications.set_settings",
-            json!({"sound": {"kinds": {"told": false}}}),
+            json!({"sound": {"kinds": {"report": false}}}),
         )
         .unwrap();
 
     say(&desk, "tell then ask", 2);
 
-    // The message made no sound, so the question is the one heard.
+    // A bot's message sounds as a report does: its sound is off, so the question is the one heard.
     assert_eq!(played(&desk), ["zen-mention"]);
 }
 
