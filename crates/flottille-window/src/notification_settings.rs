@@ -27,36 +27,7 @@ use serde_json::{Value, json};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later};
-
-/// What the Kinds section says of the three things a kind can do.
-pub const KINDS_SENTENCE: &str = "Ring: a notification of the desktop, or a toast when the \
-    window is focused, with a sound. No ring: it is seen where it waits in the \
-    window. Off: not kept at all. A request, a question or a vault ask cannot be off.";
-
-/// What the Sound section says it does.
-pub const SOUND_HINT: &str =
-    "A short sound when something rings. Quiet hours and Do not disturb mute it.";
-
-/// What a kind's own sound is until one is chosen.
-pub const SAME_SOUND: &str = "Same as the default";
-
-/// What a kind's own sound is called, read after its switch's label ("Request sound", "Plays").
-pub const OWN_SOUND: &str = "Plays";
-
-/// The same for a bot's message, which is under the reports.
-pub const TOLD_SOUND: &str = "A bot's message plays";
-
-/// The group of the families in the list of sounds.
-pub const FAMILIES_GROUP: &str = "A sound for each kind";
-
-/// The group of what is not a sound of Flottille's: the desktop's own, none.
-pub const OTHERS_GROUP: &str = "Other";
-
-/// What the search field of a list of sounds says.
-pub const SEARCH_SOUNDS: &str = "Search sounds";
-
-/// What is said where the desktop plays its own sound.
-pub const DESKTOP_VOLUME: &str = "Your desktop plays its own sound, at the desktop's volume.";
+use crate::sentences::say;
 
 /// The column of the kinds' switches and of the sounds under them.
 const SOUND_COLUMN: gpui_kit::Pixels = px(220.);
@@ -64,23 +35,17 @@ const SOUND_COLUMN: gpui_kit::Pixels = px(220.);
 /// The height of a switch of one line, as the kit draws it.
 const SWITCH_LINE: gpui_kit::Pixels = px(32.);
 
-/// What the Quiet hours say they do.
-pub const QUIET_HINT: &str = "Inside the range nothing rings: what comes is kept, and the \
-    first ring after it says how many waited.";
-
 /// The volumes the select offers; the daemon's own, when it is another, is added.
 pub const VOLUMES: [u64; 4] = [25, 50, 75, 100];
 
-/// What a project's section says of its levels.
-pub const PROJECT_SENTENCE: &str = "What each kind does in this project. A kind follows the \
-    levels of Settings unless it is set here.";
-
 /// How long Do not disturb lasts once it is turned on: the choices of its select.
-pub const HOW_LONG: [(&str, &str); 3] = [
-    ("until-off", "Until I turn it off"),
-    ("one-hour", "For 1 hour"),
-    ("tomorrow", "Until tomorrow"),
-];
+pub fn how_long() -> [(&'static str, &'static str); 3] {
+    [
+        ("until-off", say!("settings.notifications.dnd.until_off")),
+        ("one-hour", say!("settings.notifications.dnd.one_hour")),
+        ("tomorrow", say!("settings.notifications.dnd.tomorrow")),
+    ]
+}
 
 const HOUR_MS: u64 = 3_600_000;
 
@@ -210,10 +175,13 @@ impl Shown {
         match (self.dnd_on, self.dnd_until) {
             (true, Some(until)) => {
                 let (hours, minutes) = at(until);
-                format!("Until {hours:02}:{minutes:02}")
+                say!(
+                    "settings.notifications.dnd.until",
+                    time = format!("{hours:02}:{minutes:02}")
+                )
             }
-            (true, None) => "Until you turn it off".to_owned(),
-            (false, _) => "Nothing rings while it is on.".to_owned(),
+            (true, None) => say!("settings.notifications.dnd.until_you").to_owned(),
+            (false, _) => say!("settings.notifications.dnd.off").to_owned(),
         }
     }
 }
@@ -221,17 +189,17 @@ impl Shown {
 /// The words of a level.
 pub fn words_of(level: &str) -> &'static str {
     match level {
-        "ring" => "Ring",
-        "centre" => "No ring",
-        _ => "Off",
+        "ring" => say!("settings.notifications.levels.ring"),
+        "centre" => say!("settings.notifications.levels.no_ring"),
+        _ => say!("common.is_off"),
     }
 }
 
 /// The options of a kind's level: Off is not one of what waits for the user.
 fn levels_of(kind: &str) -> Vec<(&'static str, &'static str)> {
-    let mut levels = vec![("ring", "Ring"), ("centre", "No ring")];
+    let mut levels = vec![("ring", words_of("ring")), ("centre", words_of("centre"))];
     if may_be_off(kind) {
-        levels.push(("off", "Off"));
+        levels.push(("off", words_of("off")));
     }
     levels
 }
@@ -259,7 +227,7 @@ pub fn volumes(current: u64) -> Vec<u64> {
 }
 
 /// What Do not disturb is asked to be when it is turned on or off, for the choice `how` of
-/// [`HOW_LONG`], at `now`.
+/// [`how_long`], at `now`.
 pub fn dnd_patch(on: bool, how: usize, now: u64) -> Value {
     match (on, how) {
         (false, _) => json!({"do_not_disturb": {"on": false}}),
@@ -278,7 +246,7 @@ pub struct NotificationSettings {
     shown: Option<Shown>,
     /// Why the daemon could not say them.
     problem: Option<SharedString>,
-    /// How long Do not disturb lasts when it is turned on: the choice of [`HOW_LONG`].
+    /// How long Do not disturb lasts when it is turned on: the choice of [`how_long`].
     how_long: usize,
 }
 
@@ -319,7 +287,7 @@ impl NotificationSettings {
                 self.problem = None;
             }
             Err(why) if written => toast(
-                Toast::failure("The notification settings were not changed").detail(why),
+                Toast::failure(say!("settings.notifications.not_changed")).detail(why),
                 cx,
             ),
             Err(why) if self.shown.is_none() => self.problem = Some(why.into()),
@@ -486,7 +454,7 @@ pub fn kinds_section(
             let sound = Switch::new(
                 id(format!("kind-{kind}-sound")),
                 shown.sounds(kind),
-                format!("{} sound", label(kind)),
+                say!("settings.notifications.kinds.sound", kind = label(kind)),
             )
             .disabled(!shown.sound_on)
             .on_click(move |_, _, cx| {
@@ -514,19 +482,31 @@ pub fn kinds_section(
                             .flex()
                             .flex_col()
                             .child(sound)
-                            .child(own_sound(shown, this.clone(), kind, OWN_SOUND))
+                            .child(own_sound(
+                                shown,
+                                this.clone(),
+                                kind,
+                                say!("settings.notifications.kinds.plays"),
+                            ))
                             // A bot's message rings with the reports, and may sound apart.
-                            .children(
-                                (*kind == "report")
-                                    .then(|| own_sound(shown, this.clone(), "told", TOLD_SOUND)),
-                            ),
+                            .children((*kind == "report").then(|| {
+                                own_sound(
+                                    shown,
+                                    this.clone(),
+                                    "told",
+                                    say!("settings.notifications.kinds.told_plays"),
+                                )
+                            })),
                     ),
             ));
         }
     }
-    Section::new("notifications-kinds", "What rings")
-        .sentence(KINDS_SENTENCE)
-        .child(waiting("kinds", view, card("kinds", cx).child(rows), cx))
+    Section::new(
+        "notifications-kinds",
+        say!("settings.notifications.kinds.title"),
+    )
+    .sentence(say!("settings.notifications.kinds.sentence"))
+    .child(waiting("kinds", view, card("kinds", cx).child(rows), cx))
 }
 
 /// A line that explains, fainter than what it is about.
@@ -568,8 +548,10 @@ fn own_sound(
 fn group_of(key: &str) -> Option<&'static str> {
     match key {
         "default" => None,
-        DESKTOP_SOUND | NO_SOUND => Some(OTHERS_GROUP),
-        key if FAMILIES.iter().any(|family| family.name == key) => Some(FAMILIES_GROUP),
+        DESKTOP_SOUND | NO_SOUND => Some(say!("settings.notifications.sound.others")),
+        key if FAMILIES.iter().any(|family| family.name == key) => {
+            Some(say!("settings.notifications.sound.families"))
+        }
         key => Some(group_label(key)),
     }
 }
@@ -586,7 +568,10 @@ fn sound_select(
         .iter()
         .map(|key| {
             // What is no sound is `default`: a kind's, which follows the sound of every kind.
-            let option = SelectOption::new(*key, sound_label(key).unwrap_or(SAME_SOUND));
+            let option = SelectOption::new(
+                *key,
+                sound_label(key).unwrap_or(say!("settings.notifications.sound.same")),
+            );
             match group_of(key) {
                 Some(group) => option.group(group),
                 None => option,
@@ -597,7 +582,7 @@ fn sound_select(
         .and_then(|chosen| keys.iter().position(|key| *key == chosen))
         .unwrap_or(0);
     Select::new(id(name), options, at)
-        .searchable(SEARCH_SOUNDS)
+        .searchable(say!("settings.notifications.sound.search"))
         .on_choose(move |index, _, cx| on_choose(keys[index], cx))
 }
 
@@ -647,18 +632,26 @@ pub fn sound_section(
             });
         body = body
             .child(
-                Switch::new(id("sound-switch"), shown.sound_on, "Sound")
-                    .hint(SOUND_HINT)
-                    .on_click(move |_, _, cx| {
-                        on_switch
-                            .update(cx, |this, cx| {
-                                let on = this.shown().is_none_or(|shown| !shown.sound_on);
-                                this.set_sound_on(on, cx)
-                            })
-                            .ok();
-                    }),
+                Switch::new(
+                    id("sound-switch"),
+                    shown.sound_on,
+                    say!("settings.notifications.sound.title"),
+                )
+                .hint(say!("settings.notifications.sound.hint"))
+                .on_click(move |_, _, cx| {
+                    on_switch
+                        .update(cx, |this, cx| {
+                            let on = this.shown().is_none_or(|shown| !shown.sound_on);
+                            this.set_sound_on(on, cx)
+                        })
+                        .ok();
+                }),
             )
-            .child(Field::new(id("sound-choice-field"), "Default sound", sound));
+            .child(Field::new(
+                id("sound-choice-field"),
+                say!("settings.notifications.sound.default"),
+                sound,
+            ));
         // The volume, or the line that says whose it is: a column without a gap, each folding.
         let desktops = shown.choice == DESKTOP_SOUND;
         let volume = !desktops || shown.has_own_volume();
@@ -668,19 +661,31 @@ pub fn sound_section(
             .child(presence(
                 id("volume-block"),
                 volume,
-                Field::new(id("volume-field"), "Volume", select),
+                Field::new(
+                    id("volume-field"),
+                    say!("settings.notifications.sound.volume"),
+                    select,
+                ),
             ))
             .child(
                 presence(
                     id("desktop-volume-block"),
                     desktops,
-                    hint_line("desktop-volume", DESKTOP_VOLUME, cx),
+                    hint_line(
+                        "desktop-volume",
+                        say!("settings.notifications.sound.desktop_volume"),
+                        cx,
+                    ),
                 )
                 .space(if volume { space::SM } else { px(0.) }),
             );
         body = body.child(last);
     }
-    Section::new("notifications-sound", "Sound").child(waiting("sound", view, body, cx))
+    Section::new(
+        "notifications-sound",
+        say!("settings.notifications.sound.title"),
+    )
+    .child(waiting("sound", view, body, cx))
 }
 
 /// The quiet hours: on or off, the range and the days it starts on. The range and the days
@@ -754,32 +759,44 @@ pub fn quiet_section(
                     .gap(space::LG)
                     .child(div().flex_1().child(Field::new(
                         id("quiet-from-field"),
-                        "From",
+                        say!("settings.notifications.quiet.from"),
                         time(true),
                     )))
                     .child(div().flex_1().child(Field::new(
                         id("quiet-to-field"),
-                        "To",
+                        say!("settings.notifications.quiet.to"),
                         time(false),
                     ))),
             )
-            .child(Field::new(id("quiet-days-field"), "Days", days));
+            .child(Field::new(
+                id("quiet-days-field"),
+                say!("settings.notifications.quiet.days"),
+                days,
+            ));
         body = body
             .child(
-                Switch::new(id("quiet-switch"), shown.quiet_on, "Quiet hours")
-                    .hint(QUIET_HINT)
-                    .on_click(move |_, _, cx| {
-                        on_switch
-                            .update(cx, |this, cx| {
-                                let on = this.shown().is_none_or(|shown| !shown.quiet_on);
-                                this.set_quiet_on(on, cx)
-                            })
-                            .ok();
-                    }),
+                Switch::new(
+                    id("quiet-switch"),
+                    shown.quiet_on,
+                    say!("settings.notifications.quiet.title"),
+                )
+                .hint(say!("settings.notifications.quiet.hint"))
+                .on_click(move |_, _, cx| {
+                    on_switch
+                        .update(cx, |this, cx| {
+                            let on = this.shown().is_none_or(|shown| !shown.quiet_on);
+                            this.set_quiet_on(on, cx)
+                        })
+                        .ok();
+                }),
             )
             .child(presence(id("quiet-range-block"), shown.quiet_on, range).space(space::MD));
     }
-    Section::new("notifications-quiet", "Quiet hours").child(waiting("quiet", view, body, cx))
+    Section::new(
+        "notifications-quiet",
+        say!("settings.notifications.quiet.title"),
+    )
+    .child(waiting("quiet", view, body, cx))
 }
 
 /// Do not disturb: its switch, what it says under it, and, while it is off, how long it lasts once
@@ -798,9 +815,7 @@ pub fn dnd_section(
             (time.minute / 60, time.minute % 60)
         });
         let on_switch = this.clone();
-        let options = HOW_LONG
-            .iter()
-            .map(|(key, words)| SelectOption::new(*key, *words));
+        let options = how_long().map(|(key, words)| SelectOption::new(key, words));
         let how =
             Select::new(id("dnd-how"), options, view.how_long).on_choose(move |index, _, cx| {
                 this.update(cx, |this, cx| {
@@ -811,7 +826,12 @@ pub fn dnd_section(
             });
         body = body
             .child(
-                Switch::new(id("dnd-switch"), on, "Do not disturb").on_click(move |_, _, cx| {
+                Switch::new(
+                    id("dnd-switch"),
+                    on,
+                    say!("settings.notifications.dnd.title"),
+                )
+                .on_click(move |_, _, cx| {
                     on_switch
                         .update(cx, |this, cx| this.set_do_not_disturb(!on, cx))
                         .ok();
@@ -834,17 +854,20 @@ pub fn dnd_section(
                 presence(
                     id("dnd-how-block"),
                     !on,
-                    Field::new(id("dnd-how-field"), "For", how),
+                    Field::new(
+                        id("dnd-how-field"),
+                        say!("settings.notifications.dnd.lasts"),
+                        how,
+                    ),
                 )
                 .space(space::MD),
             );
     }
-    Section::new("notifications-dnd", "Do not disturb").child(waiting(
-        "dnd",
-        view,
-        card("dnd", cx).child(body),
-        cx,
-    ))
+    Section::new(
+        "notifications-dnd",
+        say!("settings.notifications.dnd.title"),
+    )
+    .child(waiting("dnd", view, card("dnd", cx).child(body), cx))
 }
 
 /// A project's own level for each kind: a select a kind, "As Settings" first.
@@ -857,10 +880,11 @@ pub fn project_section(
     if let (Some(shown), Some(project)) = (&view.shown, view.project()) {
         for kind in KINDS {
             let levels = levels_of(kind);
-            let follows = format!(
-                "As Settings: {}",
-                words_of(shown.level(kind)).to_lowercase()
-            );
+            let follows = match shown.level(kind) {
+                "ring" => say!("settings.notifications.project.as_settings_ring"),
+                "centre" => say!("settings.notifications.project.as_settings_no_ring"),
+                _ => say!("settings.notifications.project.as_settings_off"),
+            };
             let mut options = vec![SelectOption::new("default", follows)];
             options.extend(
                 levels
@@ -889,25 +913,28 @@ pub fn project_section(
             ));
         }
     }
-    Section::new("notifications-project", "Notifications")
-        .sentence(PROJECT_SENTENCE)
-        .child(waiting(
-            "project",
-            view,
-            card("project", cx).child(rows),
-            cx,
-        ))
+    Section::new(
+        "notifications-project",
+        say!("settings.notifications.title"),
+    )
+    .sentence(say!("settings.notifications.project.sentence"))
+    .child(waiting(
+        "project",
+        view,
+        card("project", cx).child(rows),
+        cx,
+    ))
 }
 
 /// A day as the page says it.
 pub fn day_label(day: &str) -> &'static str {
     match day {
-        "mon" => "Mon",
-        "tue" => "Tue",
-        "wed" => "Wed",
-        "thu" => "Thu",
-        "fri" => "Fri",
-        "sat" => "Sat",
-        _ => "Sun",
+        "mon" => say!("days.mon"),
+        "tue" => say!("days.tue"),
+        "wed" => say!("days.wed"),
+        "thu" => say!("days.thu"),
+        "fri" => say!("days.fri"),
+        "sat" => say!("days.sat"),
+        _ => say!("days.sun"),
     }
 }

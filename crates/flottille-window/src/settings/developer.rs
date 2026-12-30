@@ -12,6 +12,7 @@ use gpui_kit::{
 use super::SettingsPage;
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::sentences::say;
 
 /// The developer mode as the daemon says it (`developer.show`).
 #[derive(Clone, Debug, PartialEq)]
@@ -25,18 +26,6 @@ pub struct Developer {
     /// Where.
     pub timings_file: String,
 }
-
-/// What the developer mode's switch logs, under its label.
-pub const DEVELOPER_HINT: &str = "Why each call was allowed, held or refused, one JSON line each, \
-     secrets masked. For working on Flottille.";
-
-/// What the timings' switch records, under its label.
-pub const TIMINGS_HINT: &str = "Where the time goes when Flottille is slow: methods, counts, sizes \
-     and durations, never a text of yours. To send back.";
-
-/// What the findings say under their title.
-const FINDINGS_HINT: &str = "What agents reported about Flottille itself: bugs, frictions and \
-     ideas. Export them for the agent that files the issues.";
 
 impl SettingsPage {
     /// The developer mode as the daemon last said it.
@@ -85,14 +74,17 @@ impl SettingsPage {
                 if copy {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(lines.join("\n")));
                     toast(
-                        Toast::success("Summary copied")
-                            .detail("Paste it in a message: it holds no text of yours."),
+                        Toast::success(say!("settings.developer.summary_copied"))
+                            .detail(say!("settings.developer.summary_copied_detail")),
                         cx,
                     );
                 }
                 self.timings_said = Some(lines);
             }
-            Err(why) if copy => toast(Toast::failure("Summary not copied").detail(why), cx),
+            Err(why) if copy => toast(
+                Toast::failure(say!("settings.developer.summary_not_copied")).detail(why),
+                cx,
+            ),
             Err(_) => {}
         }
         cx.notify();
@@ -123,7 +115,7 @@ impl SettingsPage {
         match shown {
             Ok(developer) => self.developer = Some(developer),
             Err(why) if written => toast(
-                Toast::failure("Developer mode was not switched").detail(why),
+                Toast::failure(say!("settings.developer.not_switched")).detail(why),
                 cx,
             ),
             Err(_) => {}
@@ -227,18 +219,22 @@ impl SettingsPage {
         self.exporting = false;
         match done {
             Ok(file) => {
-                let mut said = Toast::success("Findings exported").detail(file.clone());
+                let mut said =
+                    Toast::success(say!("settings.findings.exported")).detail(file.clone());
                 // The file is on the machine shown: only this machine's folder opens here.
                 if self.of.is_none() {
                     let this = cx.entity().downgrade();
-                    said = said.action("Open folder", move |_, cx| {
+                    said = said.action(say!("common.open_folder"), move |_, cx| {
                         this.update(cx, |this, cx| this.open_folder_of(&file, cx))
                             .ok();
                     });
                 }
                 toast(said, cx)
             }
-            Err(why) => toast(Toast::failure("Findings were not exported").detail(why), cx),
+            Err(why) => toast(
+                Toast::failure(say!("settings.findings.not_exported")).detail(why),
+                cx,
+            ),
         }
         cx.notify();
     }
@@ -285,6 +281,7 @@ impl SettingsPage {
             .filter(|finding| finding.filed.is_none())
             .count();
         let empty = self.findings.as_ref().is_some_and(Vec::is_empty);
+        let said_open = say!("settings.findings.open", count = open);
         div()
             .id("findings")
             .flex()
@@ -306,13 +303,13 @@ impl SettingsPage {
                                     .flex()
                                     .gap(space::SM)
                                     .text_size(px(13.))
-                                    .child(format!("Findings · {count}"))
+                                    .child(say!("settings.findings.count", count = count))
                                     .child(
                                         div()
                                             .id("findings-open")
-                                            .reads(SharedString::from(format!("{open} open")))
+                                            .reads(SharedString::from(said_open.clone()))
                                             .text_color(p.mute)
-                                            .child(format!("{open} open"))
+                                            .child(said_open)
                                             .test_support(),
                                     ),
                             )
@@ -320,12 +317,12 @@ impl SettingsPage {
                                 div()
                                     .text_size(px(12.5))
                                     .text_color(p.mute)
-                                    .child(FINDINGS_HINT),
+                                    .child(say!("settings.findings.hint")),
                             ),
                     )
                     .child(
                         div().flex_none().child(
-                            Button::secondary("findings-export", "Export findings")
+                            Button::secondary("findings-export", say!("settings.findings.export"))
                                 .leading(Icon::File)
                                 .disabled(open == 0 || self.exporting)
                                 .on_click(cx.listener(|this, _, _, cx| this.export_findings(cx))),
@@ -338,12 +335,7 @@ impl SettingsPage {
                 presence(
                     "no-findings-block",
                     empty,
-                    EmptyLine::new(
-                        "no-findings",
-                        Icon::Warning,
-                        "No finding yet. An agent files one when Flottille got something \
-                         wrong, cost it too much, or lacked something.",
-                    ),
+                    EmptyLine::new("no-findings", Icon::Warning, say!("settings.findings.none")),
                 )
                 .space(space::MD),
             )
@@ -354,15 +346,19 @@ impl SettingsPage {
         let switch = Switch::new(
             "developer-switch",
             self.developer_on(),
-            "Log what Flottille decides",
+            say!("settings.developer.switch"),
         )
-        .hint(DEVELOPER_HINT)
+        .hint(say!("settings.developer.hint"))
         .disabled(self.developer.is_none() || self.developer_pending.is_some())
         .on_click(cx.listener(|this, _, _, cx| this.flip_developer(cx)));
-        let timings = Switch::new("timings-switch", self.timings_on(), "Record timings")
-            .hint(TIMINGS_HINT)
-            .disabled(self.developer.is_none() || self.timings_pending.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.flip_timings(cx)));
+        let timings = Switch::new(
+            "timings-switch",
+            self.timings_on(),
+            say!("settings.developer.timings"),
+        )
+        .hint(say!("settings.developer.timings_hint"))
+        .disabled(self.developer.is_none() || self.timings_pending.is_some())
+        .on_click(cx.listener(|this, _, _, cx| this.flip_timings(cx)));
         // The path is the log's: it comes with the switch, folds away with it.
         let file = self
             .developer
@@ -395,7 +391,12 @@ impl SettingsPage {
                         .items_center()
                         .gap(space::SM)
                         .text_size(px(12.5))
-                        .child(div().flex_none().text_color(p.mute).child("Log"))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(p.mute)
+                                .child(say!("settings.developer.log")),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -406,12 +407,15 @@ impl SettingsPage {
                         )
                         .children(own.then(|| {
                             div().flex_none().child(
-                                Button::secondary("developer-open-folder", "Open folder")
-                                    .leading(Icon::Folder)
-                                    .on_click(move |_, _, cx| {
-                                        this.update(cx, |this, cx| this.open_folder_of(&open, cx))
-                                            .ok();
-                                    }),
+                                Button::secondary(
+                                    "developer-open-folder",
+                                    say!("common.open_folder"),
+                                )
+                                .leading(Icon::Folder)
+                                .on_click(move |_, _, cx| {
+                                    this.update(cx, |this, cx| this.open_folder_of(&open, cx))
+                                        .ok();
+                                }),
                             )
                         }))
                         .test_support()
@@ -433,8 +437,12 @@ impl SettingsPage {
                     .space(space::MD),
             )
             .test_support();
-        self.scoped(Section::new("developer", "Developer mode"), "developer", cx)
-            .child(card)
+        self.scoped(
+            Section::new("developer", say!("settings.developer.title")),
+            "developer",
+            cx,
+        )
+        .child(card)
     }
 
     /// What comes under the timings' switch: the summary, where the file is, and Copy summary.
@@ -469,7 +477,12 @@ impl SettingsPage {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .child(div().flex_none().text_color(p.mute).child("File"))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(p.mute)
+                            .child(say!("settings.developer.file")),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -478,14 +491,18 @@ impl SettingsPage {
                             .text_color(p.faint)
                             .child(file),
                     )
-                    .child(div().flex_none().child(
-                        Button::secondary("timings-copy", "Copy summary").on_click(cx.listener(
-                            |this, _, _, cx| {
+                    .child(
+                        div().flex_none().child(
+                            Button::secondary(
+                                "timings-copy",
+                                say!("settings.developer.copy_summary"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.shell
                                     .perform(Command::TimingsSummary { copy: true }, cx);
-                            },
-                        )),
-                    ))
+                            })),
+                        ),
+                    )
                     .test_support(),
             )
             .test_support()

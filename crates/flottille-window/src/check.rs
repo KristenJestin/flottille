@@ -24,6 +24,7 @@ use crate::actions::Command;
 use crate::glyphs;
 use crate::programs::ProgramState;
 use crate::providers::Provider;
+use crate::sentences::say;
 
 /// What to do with the daemon's answer to a request of the section.
 #[derive(Clone, Debug, PartialEq)]
@@ -214,7 +215,7 @@ impl CheckSection {
                     });
                 }
                 Err(why) => toast(
-                    Toast::failure(format!("{name} was not turned on")).detail(why),
+                    Toast::failure(say!("settings.check.not_turned_on", name = name)).detail(why),
                     cx,
                 ),
             },
@@ -234,9 +235,9 @@ fn mark_of(id: &str, glyph: Icon, ink: gpui_kit::Hsla) -> impl IntoElement {
 /// What a provider's row says of whether its agents can run.
 fn provider_state(provider: &Provider) -> &'static str {
     match (provider.enabled, provider.ready) {
-        (false, _) => "Off",
-        (true, true) => "Can run",
-        (true, false) => "Cannot run",
+        (false, _) => say!("common.is_off"),
+        (true, true) => say!("settings.check.can_run"),
+        (true, false) => say!("settings.check.cannot_run"),
     }
 }
 
@@ -244,14 +245,14 @@ impl Render for CheckSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let skeleton = Skeleton::new("check-flottille-skeleton").h(px(160.));
-        let again = Button::secondary("check-flottille-again", "Check again")
+        let again = Button::secondary("check-flottille-again", say!("settings.check.again"))
             .disabled(self.pending > 0)
             .on_click(cx.listener(|this, _, _, cx| this.check_again(cx)));
         let scope = self.scope.get().cloned();
         let section = |body, cx: &gpui_kit::App| {
-            let section = Section::new("check-flottille", "Check Flottille");
+            let section = Section::new("check-flottille", say!("settings.check.title"));
             crate::all_settings::scoped(section, scope.as_ref(), cx)
-                .sentence("What the agents need to run, as `flottille doctor` says it.")
+                .sentence(say!("settings.check.sentence"))
                 .action(again)
                 .child(body)
         };
@@ -292,7 +293,7 @@ impl Render for CheckSection {
                 let button_id = ElementId::Name(format!("{id}-fix").into());
                 presence_of(
                     ElementId::Name(format!("{id}-fix-presence").into()),
-                    (!provider.enabled).then(|| SharedString::from("Turn on")),
+                    (!provider.enabled).then(|| SharedString::from(say!("settings.check.turn_on"))),
                     move |label| {
                         Button::quiet(button_id, label)
                             .on_click(move |_, _, cx| {
@@ -324,12 +325,20 @@ impl Render for CheckSection {
             list = list.row(row);
         }
         let sandbox = match &self.sandbox {
-            None => ("Reading…".to_owned(), None),
-            Some(Err(why)) => ("Not said".to_owned(), Some(why.clone())),
-            Some(Ok(sandbox)) if sandbox.warnings.is_empty() => ("Confined".to_owned(), None),
-            Some(Ok(sandbox)) => ("Gaps".to_owned(), Some(sandbox.warnings.join(" · "))),
+            None => (say!("settings.check.reading").to_owned(), None),
+            Some(Err(why)) => (
+                say!("settings.check.not_said").to_owned(),
+                Some(why.clone()),
+            ),
+            Some(Ok(sandbox)) if sandbox.warnings.is_empty() => {
+                (say!("settings.check.confined").to_owned(), None)
+            }
+            Some(Ok(sandbox)) => (
+                say!("settings.check.gaps").to_owned(),
+                Some(sandbox.warnings.join(" · ")),
+            ),
         };
-        let mut row = ListRow::new("check-flottille-sandbox", "Sandbox")
+        let mut row = ListRow::new("check-flottille-sandbox", say!("settings.check.sandbox"))
             .leading(mark_of("check-flottille-sandbox", glyphs::SHIELD, p.faint))
             .trailing(
                 div()
@@ -353,7 +362,11 @@ impl Render for CheckSection {
                 .lacks()
                 .map(|lacks| format!("{lacks} · {}", needed.used_by.join(", ")))
                 .unwrap_or_else(|| format!("{} · {}", state.said(), needed.used_by.join(", ")));
-            let mark = if state.is_ready() { "Ready" } else { "To do" };
+            let mark = if state.is_ready() {
+                say!("settings.check.ready")
+            } else {
+                say!("settings.check.to_do")
+            };
             list = list.row(
                 ListRow::new(ElementId::Name(id.clone().into()), state.program.clone())
                     .leading(mark_of(&id, Icon::Terminal, p.faint))

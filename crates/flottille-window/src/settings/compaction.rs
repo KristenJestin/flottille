@@ -18,6 +18,7 @@ use crate::actions::Command;
 use crate::commands::spaced;
 use crate::providers::Providers;
 use crate::rules::RulesEditor;
+use crate::sentences::{say, say_count};
 
 /// The row of Features that is the compaction's, and its place among the declared ones: after
 /// Review, before Connections.
@@ -88,12 +89,14 @@ pub const MAXIMUMS: [u64; 4] = [100_000, 150_000, 200_000, 400_000];
 /// A value of the compaction offered as a segment: its key, its words and the value.
 type Choice = (&'static str, &'static str, u64);
 /// The margins before a cache's expiry it offers, in minutes; the daemon takes 1 to 30.
-pub const MARGINS: [Choice; 4] = [
-    ("2", "2 min", 2),
-    ("5", "5 min", 5),
-    ("10", "10 min", 10),
-    ("15", "15 min", 15),
-];
+fn margins() -> [Choice; 4] {
+    [
+        ("2", say!("settings.compaction.margins.min_2"), 2),
+        ("5", say!("settings.compaction.margins.min_5"), 5),
+        ("10", say!("settings.compaction.margins.min_10"), 10),
+        ("15", say!("settings.compaction.margins.min_15"), 15),
+    ]
+}
 /// The minimum sizes of the compaction around the cache's expiry it offers, in tokens.
 pub const MINIMUMS: [Choice; 4] = [
     ("20000", "20,000", 20_000),
@@ -101,10 +104,6 @@ pub const MINIMUMS: [Choice; 4] = [
     ("100000", "100,000", 100_000),
     ("200000", "200,000", 200_000),
 ];
-/// The labels of the three segmented choices: their unit, which their words leave out.
-const KEPT_LABEL: &str = "Recent messages kept as they are, in tokens";
-const MARGIN_LABEL: &str = "How long before";
-const MINIMUM_LABEL: &str = "Not below, in tokens";
 /// The sizes kept word for word it offers, in tokens.
 pub const KEPTS: [Choice; 4] = [
     ("5000", "5,000", 5_000),
@@ -112,20 +111,6 @@ pub const KEPTS: [Choice; 4] = [
     ("20000", "20,000", 20_000),
     ("40000", "40,000", 40_000),
 ];
-
-/// The compaction's row of Features.
-pub(super) const COMPACTION_LINE: &str = "Long conversations summarised so agents keep going.";
-
-/// Where and how the compaction acts (`**` around the words found elsewhere in the window).
-pub(super) const COMPACTION_USAGE: &str = "Automatic past the threshold below, or **Compact** in a session's \
-     ⋯ menu, or the **Compact** control in its composer, left of Send, once the cache expired.";
-
-/// What the compaction's switch says under its label.
-pub const COMPACTION_HINT: &str = "When an agent's context fills up, its conversation is \
-     summarised and it goes on from the summary. Off, each program compacts on its own.";
-
-/// What the page says of the summary's cost, under the model that writes it.
-pub const COMPACTOR_COST: &str = "Each summary is a turn of this model, on your own quota.";
 
 impl SettingsPage {
     pub fn compaction_guidance(&self) -> &Entity<RulesEditor> {
@@ -162,15 +147,15 @@ impl SettingsPage {
             Ok(shown) => {
                 if written {
                     toast(
-                        Toast::success("Compaction saved")
-                            .detail("It applies at the next end of a turn."),
+                        Toast::success(say!("settings.compaction.saved"))
+                            .detail(say!("settings.compaction.saved_when")),
                         cx,
                     );
                 }
                 self.compaction = Some(shown);
             }
             Err(why) if written => toast(
-                Toast::failure("The compaction was not changed").detail(why),
+                Toast::failure(say!("settings.compaction.not_changed")).detail(why),
                 cx,
             ),
             Err(_) => {}
@@ -205,21 +190,25 @@ impl SettingsPage {
         let off = self.compaction.is_none() || self.compaction_pending;
         let this = cx.entity().downgrade();
         let some = shown.compactor.is_some() || shown.by_agent;
-        let switch = Switch::new("compaction-switch", some, "Compact long conversations")
-            .hint(COMPACTION_HINT)
-            .disabled(off)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let on = this
-                    .compaction
-                    .as_ref()
-                    .is_some_and(|c| c.compactor.is_some() || c.by_agent);
-                let params = if on {
-                    json!({"compactor": "none", "summary": "compactor"})
-                } else {
-                    json!({"compactor": "pick"})
-                };
-                this.set_compaction(params, cx)
-            }));
+        let switch = Switch::new(
+            "compaction-switch",
+            some,
+            say!("settings.compaction.switch"),
+        )
+        .hint(say!("settings.compaction.hint"))
+        .disabled(off)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let on = this
+                .compaction
+                .as_ref()
+                .is_some_and(|c| c.compactor.is_some() || c.by_agent);
+            let params = if on {
+                json!({"compactor": "none", "summary": "compactor"})
+            } else {
+                json!({"compactor": "pick"})
+            };
+            this.set_compaction(params, cx)
+        }));
         let chosen = match (&shown.compactor, shown.by_agent) {
             (_, true) => Chosen::Choice("agent".into()),
             (Some((provider, model, _)), false) => {
@@ -229,49 +218,53 @@ impl SettingsPage {
         };
         // Marked recommended: the model Flottille picks for the compactor.
         let smallest = Providers::smallest();
-        let summary = ModelChoice::new("compaction-summary", "Summary written by", chosen)
-            .choice(
-                "agent",
-                "The session's own agent",
-                "The agent summarises its own conversation, in its session.",
-            )
-            .models(self.providers.model_entries_giving(&smallest))
-            .effort(
-                shown
-                    .compactor
-                    .as_ref()
-                    .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
-            )
-            .picked(shown.picked)
-            .cost(COMPACTOR_COST)
-            .disabled(off)
-            .on_choose({
-                let this = this.clone();
-                let providers = self.providers.clone();
-                move |chosen, effort, _, cx| {
-                    let params = match chosen {
-                        Chosen::Model(provider, model) => json!({
-                            "summary": "compactor",
-                            "compactor": {
-                                "provider": provider,
-                                "model": model.map(|m| m.to_string()).or_else(|| {
-                                    providers.recommended(&provider, &smallest)
-                                }),
-                                "effort": effort,
-                            },
-                        }),
-                        _ => json!({"summary": "agent"}),
-                    };
-                    this.update(cx, |this, cx| this.set_compaction(params, cx))
-                        .ok();
-                }
-            });
+        let summary = ModelChoice::new(
+            "compaction-summary",
+            say!("settings.compaction.written_by"),
+            chosen,
+        )
+        .choice(
+            "agent",
+            say!("settings.compaction.own_agent"),
+            say!("settings.compaction.own_agent_line"),
+        )
+        .models(self.providers.model_entries_giving(&smallest))
+        .effort(
+            shown
+                .compactor
+                .as_ref()
+                .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
+        )
+        .picked(shown.picked)
+        .cost(say!("settings.compaction.cost"))
+        .disabled(off)
+        .on_choose({
+            let this = this.clone();
+            let providers = self.providers.clone();
+            move |chosen, effort, _, cx| {
+                let params = match chosen {
+                    Chosen::Model(provider, model) => json!({
+                        "summary": "compactor",
+                        "compactor": {
+                            "provider": provider,
+                            "model": model.map(|m| m.to_string()).or_else(|| {
+                                providers.recommended(&provider, &smallest)
+                            }),
+                            "effort": effort,
+                        },
+                    }),
+                    _ => json!({"summary": "agent"}),
+                };
+                this.update(cx, |this, cx| this.set_compaction(params, cx))
+                    .ok();
+            }
+        });
         let automatic = Switch::new(
             "compaction-automatic",
             shown.automatic,
-            "Compact automatically",
+            say!("settings.compaction.automatic"),
         )
-        .hint("At the end of a turn, past the threshold. Off, only when you ask.")
+        .hint(say!("settings.compaction.automatic_hint"))
         .disabled(off)
         .on_click(cx.listener(move |this, _, _, cx| {
             let on = this.compaction.as_ref().is_some_and(|c| c.automatic);
@@ -282,7 +275,7 @@ impl SettingsPage {
             "compaction-threshold",
             THRESHOLDS.iter().map(|v| Some(*v)).collect(),
             Some(shown.threshold),
-            |v| format!("{} % of the context window", v.unwrap_or(0)),
+            |v| say!("settings.compaction.percent", percent = v.unwrap_or(0)),
             "threshold",
         );
         let more = self.more_settings(window, cx);
@@ -298,7 +291,7 @@ impl SettingsPage {
             .child(switch)
             .child(div().pt(space::SM).child(crate::extensions::usage_line(
                 "compaction-usage",
-                COMPACTION_USAGE,
+                say!("settings.compaction.usage"),
                 cx,
             )))
             .child(presence(
@@ -320,7 +313,7 @@ impl SettingsPage {
                             shown.automatic,
                             Field::new(
                                 "compaction-threshold-field",
-                                "When the context reaches",
+                                say!("settings.compaction.threshold"),
                                 threshold,
                             ),
                         )
@@ -391,7 +384,7 @@ impl SettingsPage {
         this: WeakEntity<Self>,
         id: &'static str,
         label: &'static str,
-        choices: &'static [Choice; 4],
+        choices: [Choice; 4],
         now: u64,
         said: fn(Option<u64>) -> String,
         key: &'static str,
@@ -435,7 +428,7 @@ impl SettingsPage {
         let header = hoverable(
             div()
                 .id("compaction-more")
-                .aria_label("More settings")
+                .aria_label(say!("settings.compaction.more"))
                 .flex()
                 .items_center()
                 .gap(space::XS)
@@ -444,7 +437,7 @@ impl SettingsPage {
                 .child(icon(Icon::Chevron).size(px(12.)).with_transformation(
                     Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * turned)),
                 ))
-                .child("More settings")
+                .child(say!("settings.compaction.more"))
                 .presses({
                     let fold = fold.clone();
                     move |_, _, cx| {
@@ -490,19 +483,24 @@ impl SettingsPage {
             maximums,
             shown.maximum,
             |v| match v {
-                None => "No ceiling".to_owned(),
-                Some(v) => format!("{} tokens", grouped(v as usize)),
+                None => say!("settings.compaction.no_ceiling").to_owned(),
+                Some(v) => say!("settings.compaction.tokens", count = grouped(v as usize)),
             },
             "maximum",
         );
         let this = cx.entity().downgrade();
-        let tokens = |v: Option<u64>| format!("{} tokens", grouped(v.unwrap_or(0) as usize));
+        let tokens = |v: Option<u64>| {
+            say!(
+                "settings.compaction.tokens",
+                count = grouped(v.unwrap_or(0) as usize)
+            )
+        };
         let kept = Self::compaction_choice(
             off,
             this.clone(),
             "compaction-kept",
-            KEPT_LABEL,
-            &KEPTS,
+            say!("settings.compaction.kept"),
+            KEPTS,
             shown.kept,
             tokens,
             "kept",
@@ -510,7 +508,7 @@ impl SettingsPage {
         let before_expiry = Switch::new(
             "compaction-before-expiry",
             shown.before_expiry,
-            "Compact an idle agent before its cache expires",
+            say!("settings.compaction.before_expiry"),
         )
         .disabled(off)
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -521,16 +519,16 @@ impl SettingsPage {
             off,
             this.clone(),
             "compaction-margin",
-            MARGIN_LABEL,
-            &MARGINS,
+            say!("settings.compaction.margin"),
+            margins(),
             shown.margin,
-            |v| format!("{} minutes before", v.unwrap_or(0)),
+            |v| say_count!("settings.compaction.minutes_before", v.unwrap_or(0)),
             "margin",
         );
         let after_expiry = Switch::new(
             "compaction-after-expiry",
             shown.after_expiry,
-            "Compact when a session comes back after its cache expired",
+            say!("settings.compaction.after_expiry"),
         )
         .disabled(off)
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -541,8 +539,8 @@ impl SettingsPage {
             off,
             this,
             "compaction-minimum",
-            MINIMUM_LABEL,
-            &MINIMUMS,
+            say!("settings.compaction.minimum"),
+            MINIMUMS,
             shown.minimum,
             tokens,
             "minimum",
@@ -553,15 +551,22 @@ impl SettingsPage {
             .map(|(provider, seconds)| {
                 let title = provider_title(provider);
                 match seconds {
-                    Some(seconds) if seconds % 3_600 == 0 => {
-                        format!("{title}: {} hour", seconds / 3_600).replace(" 1 hour", " an hour")
-                    }
-                    Some(seconds) => format!("{title}: {} minutes", seconds / 60),
-                    None => format!("{title}: unknown, neither compacts"),
+                    Some(seconds) if seconds % 3_600 == 0 => say_count!(
+                        "settings.compaction.lifetime.hours",
+                        seconds / 3_600,
+                        title = title
+                    ),
+                    Some(seconds) => say_count!(
+                        "settings.compaction.lifetime.minutes",
+                        seconds / 60,
+                        title = title
+                    ),
+                    None => say!("settings.compaction.lifetime.unknown", title = title),
                 }
             })
             .collect::<Vec<_>>()
             .join(" · ");
+        let lifetimes = say!("settings.compaction.lifetimes", lifetimes = lifetimes);
         div()
             .flex()
             .flex_col()
@@ -571,15 +576,27 @@ impl SettingsPage {
                     .flex()
                     .flex_col()
                     .gap(space::MD)
-                    .child(Field::new("compaction-maximum-field", "Or above", maximum))
-                    .child(Field::new("compaction-kept-field", KEPT_LABEL, kept))
+                    .child(Field::new(
+                        "compaction-maximum-field",
+                        say!("settings.compaction.maximum"),
+                        maximum,
+                    ))
+                    .child(Field::new(
+                        "compaction-kept-field",
+                        say!("settings.compaction.kept"),
+                        kept,
+                    ))
                     .child(before_expiry),
             )
             .child(
                 presence(
                     "compaction-margin-block",
                     shown.before_expiry,
-                    Field::new("compaction-margin-field", MARGIN_LABEL, margin),
+                    Field::new(
+                        "compaction-margin-field",
+                        say!("settings.compaction.margin"),
+                        margin,
+                    ),
                 )
                 .space(space::MD),
             )
@@ -592,7 +609,7 @@ impl SettingsPage {
                     .child(after_expiry)
                     .child(Field::new(
                         "compaction-minimum-field",
-                        MINIMUM_LABEL,
+                        say!("settings.compaction.minimum"),
                         minimum,
                     ))
                     .child(
@@ -600,10 +617,8 @@ impl SettingsPage {
                             .id("compaction-lifetimes")
                             .text_size(px(12.))
                             .text_color(p.faint)
-                            .reads(SharedString::from(format!(
-                                "Prompt cache lifetimes. {lifetimes}"
-                            )))
-                            .child(format!("Prompt cache lifetimes. {lifetimes}"))
+                            .reads(SharedString::from(lifetimes.clone()))
+                            .child(lifetimes)
                             .test_support(),
                     ),
             )

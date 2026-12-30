@@ -18,7 +18,7 @@
 # - for a changed file of the run sandbox (`confine.rs`, `confine/linux.rs`, `mounts.rs`,
 #   `landlock.rs`, `ssh_owned.rs` and the run tool `runs.rs` of `crates/flottille/src/`), the file
 #   `real_programs` of the tests, which runs real programs through it (the fakes of the other tests read nothing as a real program does);
-# - the unit tests (`--lib`) of the crates whose `src/` the pull request changes, when the crate
+# - the unit tests (`--lib`) of the crates whose `src/` or `locales/` the pull request changes, when the crate
 #   has a library and is not `flottille`, a binary whose unit tests the job `guards` runs on every
 #   pull request (#1680: a change of the window's source broke one of its unit tests unseen).
 # - for a changed file of a fake program's `src/` (`crates/flottille-fake-<name>/`), that crate's own
@@ -31,7 +31,7 @@
 #
 # With the argument `guards`, it prints instead what the job `guards` runs, the tests that hold a rule
 # over the whole repository, whatever `Tests:` says: the unit tests of the binary `flottille`,
-# `window_rules` and `window_parity`, and, when a `.rs` file changes (added, edited or deleted), the
+# `window_rules` and `window_parity`, and, when a `.rs` file or a file of a crate's `locales/` changes (added, edited or deleted), the
 # other tests that read the sources (#2205): every binary of `crates/flottille-window/tests/` and
 # the `source_rules` below, of `group_daemon`, a binary the job builds anyway.
 #
@@ -58,7 +58,7 @@ if [ "${1:-}" = guards ]; then
   rules=(window_rules)
   daemon="test(/^window_parity::/)"
   changed=$(git diff --name-only --no-renames "$BASE...$HEAD")
-  if grep -q '\.rs$' <<< "$changed"; then
+  if grep -qE '\.rs$|^crates/[^/]*/locales/' <<< "$changed"; then
     for file in crates/flottille-window/tests/*.rs; do
       name=$(basename "$file" .rs)
       if [ -f "$file" ] && [ "$name" != window_rules ] && [[ $name =~ $valid ]]; then rules+=("$name"); fi
@@ -237,7 +237,8 @@ while IFS= read -r path; do
         if [ -f "$test" ]; then select_test_file "$test"; fi
       done
       ;;
-    crates/*/src/*)
+    # Its sentences (`locales/`) are built into it as its sources are.
+    crates/*/src/* | crates/*/locales/*)
       crate=${path#crates/}
       crate=${crate%%/*}
       if [[ $crate =~ $valid ]] && [[ $big != *" $crate "* ]] && [ -f "crates/$crate/src/lib.rs" ]; then

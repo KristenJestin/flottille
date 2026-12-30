@@ -10,29 +10,12 @@ use gpui_kit::{
 
 use super::{SettingsPage, grouped};
 use crate::actions::Command;
+use crate::sentences::say;
 
 /// The limits the Tool results select offers, in characters; Off comes after them. The daemon
 /// takes any number from 4,000 to 40,000 (`docs/protocol.md`): a file edited by hand keeps its
 /// own, shown as one more option.
 pub const LIMITS: [usize; 4] = [4_000, 8_000, 16_000, 32_000];
-
-/// What the Long tool results section says under its title.
-pub(super) const TOOL_RESULTS_SENTENCE: &str = "A longer result reaches the agent as its start and its end; \
-     the agent reads the rest when it needs it.";
-
-/// What the switch that says a file is unchanged does, under its label.
-pub const UNCHANGED_HINT: &str = "A file the agent already read and that has not changed \
-     since is answered in one line, unless the session was compacted.";
-
-/// What the switch that offers the outline of a file does, under its label.
-pub const OUTLINE_HINT: &str = "An agent can ask for the declarations of a Rust, TypeScript, \
-     JavaScript, Python or Go file instead of reading it; it still reads a file before changing \
-     it.";
-
-/// What the switch that filters the output of commands does, under its label.
-pub const FILTERS_HINT: &str = "The progress a command prints for a person (compiler lines, \
-     downloads, passing tests) is left out of what the agent reads; every line that says an \
-     error, a warning or a place stays, and the agent can read the whole output.";
 
 impl SettingsPage {
     /// Whether the daemon said the limit of tool results.
@@ -162,13 +145,13 @@ impl SettingsPage {
             }
             Err(why) if written => toast(
                 Toast::failure(if asked_unchanged {
-                    "The switch for unchanged files was not kept"
+                    say!("settings.tool_results.unchanged_not_kept")
                 } else if asked_outline {
-                    "The switch for outlines was not kept"
+                    say!("settings.tool_results.outline_not_kept")
                 } else if asked_filters {
-                    "The switch for filtering command output was not kept"
+                    say!("settings.tool_results.filters_not_kept")
                 } else {
-                    "The limit of tool results was not kept"
+                    say!("settings.tool_results.limit_not_kept")
                 })
                 .detail(why),
                 cx,
@@ -191,9 +174,13 @@ impl SettingsPage {
         let options = limits.iter().map(|limit| match limit {
             Some(limit) => SelectOption::new(
                 SharedString::from(limit.to_string()),
-                SharedString::from(format!("{} characters", grouped(*limit))),
+                SharedString::from(say!(
+                    "settings.tool_results.characters",
+                    count = grouped(*limit)
+                )),
             ),
-            None => SelectOption::new("off", "Off").line("Every result goes to the agent whole."),
+            None => SelectOption::new("off", say!("common.is_off"))
+                .line(say!("settings.tool_results.whole")),
         });
         let chosen = limits.iter().position(|l| *l == shown).unwrap_or(0);
         let this = cx.entity().downgrade();
@@ -209,9 +196,9 @@ impl SettingsPage {
         let unchanged = Switch::new(
             "tool-results-unchanged-switch",
             self.unchanged_pending.or(self.unchanged).unwrap_or(false),
-            "Say when a file is unchanged",
+            say!("settings.tool_results.unchanged"),
         )
-        .hint(UNCHANGED_HINT)
+        .hint(say!("settings.tool_results.unchanged_hint"))
         .disabled(self.unchanged.is_none() || self.asked_tool_results())
         .on_click(cx.listener(|this, _, _, cx| this.choose_unchanged(cx)));
         let unchanged_card = div()
@@ -226,9 +213,9 @@ impl SettingsPage {
         let filters = Switch::new(
             "tool-results-filters-switch",
             self.filters_pending.or(self.filters).unwrap_or(true),
-            "Filter command output",
+            say!("settings.tool_results.filters"),
         )
-        .hint(FILTERS_HINT)
+        .hint(say!("settings.tool_results.filters_hint"))
         .disabled(self.filters.is_none() || self.asked_tool_results())
         .on_click(cx.listener(|this, _, _, cx| this.choose_filters(cx)));
         let filters_card = div()
@@ -243,9 +230,9 @@ impl SettingsPage {
         let outline = Switch::new(
             "tool-results-outline-switch",
             self.outline_pending.or(self.outline).unwrap_or(true),
-            "Offer the outline of a file",
+            say!("settings.tool_results.outline"),
         )
-        .hint(OUTLINE_HINT)
+        .hint(say!("settings.tool_results.outline_hint"))
         .disabled(self.outline.is_none() || self.asked_tool_results())
         .on_click(cx.listener(|this, _, _, cx| this.choose_outline(cx)));
         let outline_card = div()
@@ -258,17 +245,21 @@ impl SettingsPage {
             .child(outline)
             .test_support();
         self.scoped(
-            Section::new("tool-results", "Long tool results"),
+            Section::new("tool-results", say!("settings.tool_results.title")),
             "tool-results",
             cx,
         )
-        .sentence(TOOL_RESULTS_SENTENCE)
+        .sentence(say!("settings.tool_results.sentence"))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(space::MD)
-                .child(Field::new("tool-results-field", "Cut above", select))
+                .child(Field::new(
+                    "tool-results-field",
+                    say!("settings.tool_results.cut_above"),
+                    select,
+                ))
                 .child(unchanged_card)
                 .child(outline_card)
                 .child(filters_card),

@@ -9,6 +9,7 @@ use gpui_kit::{
 use super::{MACHINE_ONLY, SettingsPage, part_of};
 use crate::a11y::Told as _;
 use crate::all_settings::Scope;
+use crate::sentences::say;
 
 /// Whether Settings shows All machines (`docs/remote.md`, "Settings for all machines"): the values
 /// every machine uses, which this machine's daemon keeps and shares. Chosen in the picker, it
@@ -148,7 +149,7 @@ impl SettingsPage {
         // inside it, so that it narrows away with it.
         let picker = div()
             .id("settings-machine-field")
-            .reads("Settings of")
+            .reads(say!("settings.machine.of"))
             .flex_none()
             .pl(space::LG)
             .children(picker)
@@ -174,13 +175,9 @@ impl SettingsPage {
             .read(cx)
             .machines()
             .and_then(|read| read.this.clone())
-            .unwrap_or_else(|| "this machine".to_owned());
-        let said = crate::machines::shown_machine(cx).map(|_| {
-            SharedString::from(format!(
-                "This window (appearance, version) stays this machine's, {this}, whichever \
-                 machine is chosen above."
-            ))
-        });
+            .unwrap_or_else(|| say!("settings.machine.this").to_owned());
+        let said = crate::machines::shown_machine(cx)
+            .map(|_| SharedString::from(say!("settings.machine.window_stays", machine = this)));
         // Its gap to the first section is inside it, so that it folds away with it.
         presence_of("settings-own-block", said, move |said| {
             div()

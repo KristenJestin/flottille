@@ -2665,7 +2665,7 @@ fn the_auto_judge_is_chosen_in_settings_which_say_it_uses_the_quota(cx: &mut Tes
     );
     assert_eq!(
         text_of("judge-cost", cx).as_deref(),
-        Some(flottille_window::settings::JUDGE_QUOTA)
+        Some(flottille_window::settings::judge_quota())
     );
     cx.update(|window, cx| window.click("judge-model", cx));
     settle(cx);
