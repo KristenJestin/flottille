@@ -1272,3 +1272,35 @@ fn a_bot_of_another_machine_takes_an_account_of_that_machine() {
         .unwrap();
     assert_eq!(shown["agent"]["account"], "work");
 }
+
+#[test]
+fn a_bots_new_pieces_reach_another_machine_and_its_list_stays_one_of_before_reads() {
+    let mut look = worn_look();
+    // The longest head, with a free colour and a mouth: what `bots` says of a look is bounded.
+    look["face"]["head"] = "tall-pill".into();
+    for (family, name) in [
+        ("hair", "tied-back"),
+        ("hair_colour", "black"),
+        ("beard", "stubble"),
+        ("glasses", "square"),
+        ("brows", "brows"),
+        ("lashes", "lashes"),
+        ("spacing", "normal"),
+        ("outfit", "watch-jacket"),
+    ] {
+        look["face"][family] = name.into();
+    }
+    let known = json!({"face": {"head": "tall-pill", "colour": "#12ab34", "mouth": true}});
+    let before = agent_user().with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "looks");
+    for (pc, seen) in [(agent_user(), &look), (before, &known)] {
+        let (_hub, pc, server) = pc_and_server_on(Machine::of(pc), agent_user());
+        add_app(&server.user);
+        let id = made_with(&server, "Ada", look.clone());
+        eventually("the pc lists it with what it knows", || {
+            listed(&pc, &id).is_some_and(|bot| bot["look"] == *seen)
+        });
+        // Its list was never refused.
+        let bea = made_with(&server, "Bea", json!({"colour": "#4f8cf7"}));
+        eventually("the pc lists the next one", || listed(&pc, &bea).is_some());
+    }
+}

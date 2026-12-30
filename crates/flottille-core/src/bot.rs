@@ -2,7 +2,7 @@
 //! settings are a row of `bots`; its agent process runs as every agent's does, on a record of its
 //! own in `agents` that shares its id and is in no project's tree.
 
-use flottille_face::{Eyes, Mark, Temper, Top};
+use flottille_face::{Eyes, Mark, NEW_PIECES, NEW_PIECES_OFFERED, Temper, Top};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::GateMode;
@@ -79,13 +79,24 @@ pub const FACE_COLOURS: [&str; 8] = [
     "grey", "red", "orange", "yellow", "green", "teal", "blue", "purple",
 ];
 
-/// Every family of a face's look with its names, by the key a look keeps it under: those of
-/// `flottille-face`, the one place that names them.
-pub fn face_families() -> [(&'static str, Vec<&'static str>); 6] {
+/// The names of a face's look, by the key it keeps each family's under.
+pub type FaceFamilies = Vec<(&'static str, Vec<&'static str>)>;
+
+/// Every family of a face's look with the names it offers: those of `flottille-face`, the one place
+/// that names them.
+pub fn face_families() -> FaceFamilies {
+    match NEW_PIECES_OFFERED {
+        true => face_names(),
+        false => faces_drawn(),
+    }
+}
+
+/// Those the window and the phone draw.
+fn faces_drawn() -> FaceFamilies {
     fn names<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> Vec<&'static str> {
         all.iter().map(|value| name(*value)).collect()
     }
-    [
+    vec![
         ("head", FACE_HEADS.to_vec()),
         ("colour", FACE_COLOURS.to_vec()),
         ("eyes", names(Eyes::ALL, Eyes::name)),
@@ -93,6 +104,39 @@ pub fn face_families() -> [(&'static str, Vec<&'static str>); 6] {
         ("mark", names(Mark::ALL, Mark::name)),
         ("temper", names(Temper::ALL, Temper::name)),
     ]
+}
+
+/// Every name a face's look takes: those drawn, and those of the new pieces, which are kept.
+pub fn face_names() -> FaceFamilies {
+    let mut families = faces_drawn();
+    for (family, pieces) in NEW_PIECES {
+        match families.iter_mut().find(|(known, _)| *known == family) {
+            Some((_, names)) => {
+                for piece in pieces {
+                    if !names.contains(piece) {
+                        names.push(piece);
+                    }
+                }
+            }
+            None => families.push((family, pieces.to_vec())),
+        }
+    }
+    families
+}
+
+/// What is wrong with the name `said` of `family`, when something is: not one it takes, said with
+/// those it offers.
+fn name_refusal_of(family: &str, said: &str) -> Option<String> {
+    let of = |families: FaceFamilies| {
+        let mut families = families.into_iter();
+        families.find_map(|(known, names)| (known == family).then_some(names))
+    };
+    let taken = of(face_names())?;
+    if taken.contains(&said) {
+        return None;
+    }
+    let offered = of(face_families()).unwrap_or(taken).join(", ");
+    Some(format!("a face's {family} is one of {offered}, not {said}"))
 }
 
 /// The expressions a face shows, by the name the window and its clients give them.
@@ -192,8 +236,8 @@ pub enum Look {
     Icon(Icon),
     /// Its picture, read with `bot.show`.
     Picture(bool),
-    /// A face: one of [`FACE_HEADS`] in one of [`FACE_COLOURS`] or any `#rrggbb`, whose expression follows the
-    /// bot's state, with a mouth or not (none by default, and not written then: a look kept
+    /// A face: a head of [`face_names`] in one of [`FACE_COLOURS`] or any `#rrggbb`, whose expression
+    /// follows the bot's state, with a mouth or not (none by default, and not written then: a look kept
     /// before the mouth reads as it was).
     Face {
         head: String,
@@ -206,8 +250,9 @@ pub enum Look {
 }
 
 /// What tells a face from another beside its head, its colour and its mouth (`docs/bots.md`, "Its
-/// look"): each a name of [`face_families`], or one of a later version, which is kept and draws
-/// nothing. A face has the four of them, or none when its bot is one of before.
+/// look"): each a name of [`face_names`], or one of a later version, which is kept and draws
+/// nothing. A face has the first four, or none when its bot is one of before; it has a new piece
+/// (#2694) once one of its family was chosen, `none` included, and nothing draws those yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaceStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,54 +263,102 @@ pub struct FaceStyle {
     pub mark: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temper: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair: Option<String>,
+    /// Its beard's and its brows' too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair_colour: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beard: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glasses: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brows: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lashes: Option<String>,
+    /// How far apart its eyes are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outfit: Option<String>,
 }
 
 impl FaceStyle {
-    /// It, with what it does not say as `had` says it. Once anything of it is said, all four are, a
-    /// plain face's for what is left: only a bot of before says none.
+    /// It, with what it does not say as `had` says it. Once anything of it is said, the first four
+    /// are, a plain face's for what is left: only a bot of before says none.
     pub fn over(self, had: &FaceStyle) -> FaceStyle {
-        let style = FaceStyle {
-            eyes: self.eyes.or_else(|| had.eyes.clone()),
-            top: self.top.or_else(|| had.top.clone()),
-            mark: self.mark.or_else(|| had.mark.clone()),
-            temper: self.temper.or_else(|| had.temper.clone()),
-        };
-        if style == FaceStyle::default() {
-            return style;
-        }
-        let plain = FaceStyle::plain();
-        FaceStyle {
-            eyes: style.eyes.or(plain.eyes),
-            top: style.top.or(plain.top),
-            mark: style.mark.or(plain.mark),
-            temper: style.temper.or(plain.temper),
+        let style = self.or(had);
+        match style == FaceStyle::default() {
+            true => style,
+            false => style.or(&FaceStyle::plain()),
         }
     }
 
-    /// A plain face's, all said.
+    fn or(self, had: &FaceStyle) -> FaceStyle {
+        let or = |said: Option<String>, had: &Option<String>| said.or_else(|| had.clone());
+        FaceStyle {
+            eyes: or(self.eyes, &had.eyes),
+            top: or(self.top, &had.top),
+            mark: or(self.mark, &had.mark),
+            temper: or(self.temper, &had.temper),
+            hair: or(self.hair, &had.hair),
+            hair_colour: or(self.hair_colour, &had.hair_colour),
+            beard: or(self.beard, &had.beard),
+            glasses: or(self.glasses, &had.glasses),
+            brows: or(self.brows, &had.brows),
+            lashes: or(self.lashes, &had.lashes),
+            spacing: or(self.spacing, &had.spacing),
+            outfit: or(self.outfit, &had.outfit),
+        }
+    }
+
+    /// A plain face's: the first four said, no new piece.
     pub fn plain() -> FaceStyle {
         FaceStyle {
             eyes: Some(Eyes::default().name().to_owned()),
             top: Some(Top::default().name().to_owned()),
             mark: Some(Mark::default().name().to_owned()),
             temper: Some(Temper::default().name().to_owned()),
+            ..FaceStyle::default()
         }
+    }
+
+    /// Its new pieces alone, which a build of before drops.
+    pub fn new_pieces(&self) -> FaceStyle {
+        FaceStyle {
+            eyes: None,
+            top: None,
+            mark: None,
+            temper: None,
+            ..self.clone()
+        }
+    }
+
+    /// Each family it has a name of, with that name.
+    fn said(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("eyes", &self.eyes),
+            ("top", &self.top),
+            ("mark", &self.mark),
+            ("temper", &self.temper),
+            ("hair", &self.hair),
+            ("hair_colour", &self.hair_colour),
+            ("beard", &self.beard),
+            ("glasses", &self.glasses),
+            ("brows", &self.brows),
+            ("lashes", &self.lashes),
+            ("spacing", &self.spacing),
+            ("outfit", &self.outfit),
+        ]
+        .into_iter()
+        .filter_map(|(family, name)| Some((family, name.as_deref()?)))
     }
 
     /// What is wrong with a name of it that `had` does not hold already, when something is.
     fn refusal(&self, had: &FaceStyle) -> Option<String> {
-        face_families().into_iter().find_map(|(family, names)| {
-            let (said, had) = match family {
-                "eyes" => (&self.eyes, &had.eyes),
-                "top" => (&self.top, &had.top),
-                "mark" => (&self.mark, &had.mark),
-                "temper" => (&self.temper, &had.temper),
-                _ => return None,
-            };
-            let said = said.as_deref()?;
-            (!names.contains(&said) && had.as_deref() != Some(said))
-                .then(|| format!("a face's {family}: one of {}, not {said}", names.join(", ")))
-        })
+        self.said()
+            .filter(|said| !had.said().any(|had| had == *said))
+            .find_map(|(family, name)| name_refusal_of(family, name))
     }
 }
 
@@ -320,7 +413,7 @@ pub fn is_hex(colour: &str) -> bool {
 impl Look {
     /// The look as a client draws it, its kind first and nothing left to a default:
     /// `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`temper`
-    /// null for a face nobody gave one),
+    /// null for a face nobody gave one), with each new piece it has,
     /// `{"kind": "icon", "icon", "colour"}` (no colour for an icon kept
     /// before it had one), `{"kind": "colour", "colour"}`, or `{"kind": "picture"}`.
     pub fn appearance(&self) -> serde_json::Value {
@@ -339,12 +432,17 @@ impl Look {
             } => {
                 // No temper is said as such: that face draws as it did before there was any.
                 let temper = &style.temper;
+                let new = style.new_pieces();
                 let style = style.clone().over(&FaceStyle::plain());
-                json!({
+                let mut said = json!({
                     "kind": "face", "head": head, "colour": colour, "mouth": mouth,
                     "eyes": style.eyes, "top": style.top, "mark": style.mark,
                     "temper": temper,
-                })
+                });
+                for (family, name) in new.said() {
+                    said[family] = name.into();
+                }
+                said
             }
         }
     }
@@ -411,11 +509,8 @@ impl Look {
                 style,
                 ..
             } => {
-                if !FACE_HEADS.contains(&head.as_str()) {
-                    Some(format!(
-                        "a face's head is one of {}, not {head}",
-                        FACE_HEADS.join(", ")
-                    ))
+                if let Some(why) = name_refusal_of("head", head) {
+                    Some(why)
                 } else if !FACE_COLOURS.contains(&colour.as_str()) && !is_hex(colour) {
                     Some(format!(
                         "a face's colour is one of {} or #rrggbb, not {colour}",
@@ -1039,7 +1134,97 @@ mod tests {
             top: Some(top.into()),
             mark: Some(mark.into()),
             temper: temper.map(str::to_owned),
+            ..FaceStyle::default()
         }
+    }
+
+    /// A look as 0.8 reads it.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum LookOf08 {
+        Face {
+            head: String,
+            colour: String,
+            #[serde(default)]
+            mouth: bool,
+            #[serde(flatten)]
+            style: StyleOf08,
+        },
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct StyleOf08 {
+        eyes: Option<String>,
+        top: Option<String>,
+        mark: Option<String>,
+        temper: Option<String>,
+    }
+
+    #[test]
+    fn a_machine_of_before_the_new_pieces_reads_the_rest_of_a_face() {
+        let style = FaceStyle {
+            hair: Some("curls".into()),
+            spacing: Some("wide".into()),
+            ..worn("half", "cap", "none", Some("gloomy"))
+        };
+        let look = Look::face_of("face:tall-pill:teal").unwrap();
+        let said = serde_json::to_value(look.with_style(style)).unwrap();
+        let some = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            serde_json::from_value::<LookOf08>(said).unwrap(),
+            LookOf08::Face {
+                head: "tall-pill".into(),
+                colour: "teal".into(),
+                mouth: false,
+                style: StyleOf08 {
+                    eyes: some("half"),
+                    top: some("cap"),
+                    mark: some("none"),
+                    temper: some("gloomy"),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn every_new_piece_is_taken_and_its_family_a_field_of_the_look() {
+        for (family, pieces) in NEW_PIECES {
+            for piece in pieces {
+                let mut said = json!({"face": {"head": "dome", "colour": "teal"}});
+                said["face"][family] = (*piece).into();
+                let look: Look = serde_json::from_value(said.clone()).unwrap();
+                assert_eq!(look.refusal(), None, "{family} {piece}");
+                assert_eq!(serde_json::to_value(&look).unwrap(), said);
+                assert_eq!(look.appearance()[family], *piece);
+            }
+        }
+        let wings = FaceStyle {
+            hair: Some("wings".into()),
+            ..FaceStyle::default()
+        };
+        let look = Look::face_of("face:dome:teal").unwrap();
+        let why = look.with_style(wings.clone()).refusal().unwrap();
+        assert!(why.contains("hair") && why.contains("tied-back"), "{why}");
+        assert_eq!(wings.refusal(&wings), None);
+    }
+
+    #[test]
+    fn a_face_says_a_new_piece_only_once_one_is_chosen() {
+        assert_eq!(FaceStyle::plain().new_pieces(), FaceStyle::default());
+        let curls = FaceStyle {
+            hair: Some("curls".into()),
+            ..FaceStyle::default()
+        };
+        let had = worn("iris", "wizard", "freckles", Some("shy"));
+        let style = curls.clone().over(&had);
+        assert_eq!(style.new_pieces(), curls);
+        assert_eq!(style.top, had.top);
+        // A client of before changes the hat.
+        let hat = FaceStyle {
+            top: Some("cook".into()),
+            ..FaceStyle::default()
+        };
+        assert_eq!(hat.over(&style).hair, curls.hair);
     }
 
     #[test]

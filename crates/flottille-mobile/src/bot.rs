@@ -417,6 +417,17 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_the_phone_does_not_know_is_not_said_nor_taken_off() {
+        let mut face = worn();
+        for (family, name) in [("head", "tall-pill"), ("hair", "curls"), ("eyes", "half")] {
+            face[family] = name.into();
+        }
+        let bot = json!({"name": "Ada", "look": {"face": face}, "worn": {}});
+        let hat = sent(bot, |look| look.top = "wizard".into());
+        assert_eq!(hat, json!({"top": "wizard"}));
+    }
+
+    #[test]
     fn a_machine_of_before_keeps_a_part_of_the_face_and_the_phone_knows() {
         let plain = json!({"head": "dome", "colour": "teal", "mouth": true});
         let bot = json!({"name": "Ada", "look": {"face": plain}});

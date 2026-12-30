@@ -1048,7 +1048,9 @@ const SERVED: [Definition; 45] = [
                 "look": {"type": "object", "description": format!(
                     "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}}, {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}. A face takes, each by its name: {}; its colour may be \"#rrggbb\", \"top\" is what is on its head, \"mouth\": true gives it a mouth.",
                     flottille_core::bot::face_families()
+                        .into_iter()
                         .map(|(family, names)| format!("\"{family}\" ({})", names.join(", ")))
+                        .collect::<Vec<_>>()
                         .join("; ")
                 )},
                 "first_message": {"type": "string", "description": "Sent to it as from the user: what it is for."},

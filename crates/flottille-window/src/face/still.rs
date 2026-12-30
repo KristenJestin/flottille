@@ -6,8 +6,8 @@
 use std::fmt::Write as _;
 
 use flottille_face::{
-    Drawing, Expression, FaceSize, Head, Life, Look, P, Rgb, Sailor, Style, VIEW, free_shade,
-    seed_of,
+    Drawing, Expression, FaceSize, Head, Life, Look, NEW_PIECES, P, Rgb, Sailor, Style, VIEW,
+    free_shade, seed_of,
 };
 
 /// A face at rest: its outlines where they are drawn, in the units of the face's square
@@ -202,6 +202,11 @@ pub(super) fn head_in(head: &str, colour: &str) -> Result<(Head, Rgb), String> {
     let head = Head::ALL
         .into_iter()
         .find(|h| h.name() == head)
+        // One of the new heads, not drawn yet: as the window's row has it.
+        .or_else(|| {
+            let (_, heads) = NEW_PIECES.iter().find(|(family, _)| *family == "head")?;
+            heads.contains(&head).then_some(Head::Squircle)
+        })
         .ok_or_else(|| format!("no head {head}: {}", list(&Head::ALL.map(Head::name))))?;
     let free = flottille_core::bot::is_hex(colour)
         .then(|| u32::from_str_radix(&colour[1..], 16).ok())
