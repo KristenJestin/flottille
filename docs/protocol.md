@@ -4234,6 +4234,10 @@ result:
   works says `busy` and the time of a message told in its turn, at once); `null` only when nothing
   is unread. Its `unread` face is tired ten minutes after. A face is `unread` because its
   expression says so, never because this is given.
+- `last`: `{"text", "at"}`, the last thing the bot said to the user, a message (`tell`) or a question
+  of its: its first words, plain, on one line, 120 characters at most, and when; `null` while it said
+  nothing. Its line in a list says it. One of another machine has what that machine says, on or
+  off; `null` for one of a machine of before 0.8, which says none.
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.

@@ -1413,8 +1413,9 @@ made bot to another machine is not built yet**: its conversation would have to t
 its agent's own session, which its provider keeps on the machine it ran on, cannot.
 
 Every machine lists every bot (`bot.list`), as a session of another machine is shown: a runner
-tells the machines it links to its bots, light (name, look, state, mode, default), never its
-conversation, its role or its picture, which are read from its machine when they are shown (what
+tells the machines it links to its bots, light (name, look, state, mode, default, and the first
+words of the last thing it said to the user, 120 characters at most), never the rest of its
+conversation, its role nor its picture, which are read from its machine when they are shown (what
 a bot is for the others, its role in one sentence, its scope and whether it is set apart, goes
 apart, for their bots alone: "Bots between them"); the
 list each machine keeps of them stays until that machine says it again, whatever else it says

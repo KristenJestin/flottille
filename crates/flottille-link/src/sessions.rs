@@ -476,6 +476,18 @@ pub struct LightFace {
     /// while it waits. A machine of before 0.7.7 is sent none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<String>,
+    /// The last thing it said to the user (`last` of `bot.list`): its first words, and when, in
+    /// milliseconds since the Unix epoch. A machine of before 0.8 is sent none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LightLast>,
+}
+
+/// The last thing a bot said to the user, in a [`LightFace`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightLast {
+    pub text: String,
+    pub at: u64,
 }
 
 /// What the face of each of the sender's bots has beside its head, its colour and its mouth
@@ -588,6 +600,16 @@ impl FaceList {
                 return Err(format!(
                     "a bot's wait is {WEARS_LIMIT} characters at most, none of them a control or \
                      an invisible one"
+                ));
+            }
+            if !face
+                .last
+                .as_ref()
+                .is_none_or(|last| showable(&last.text, WEARS_LIMIT))
+            {
+                return Err(format!(
+                    "a bot's last words are {WEARS_LIMIT} characters at most, none of them a \
+                     control or an invisible one"
                 ));
             }
             if !seen.insert(face.bot.as_str()) {
@@ -800,6 +822,7 @@ mod tests {
                 expression: "busy".into(),
                 unread_since: None,
                 quota: None,
+                last: None,
             }],
         };
         assert_eq!(faces.check(), Ok(()));
@@ -869,6 +892,7 @@ mod tests {
                 expression: expression.into(),
                 unread_since: None,
                 quota: None,
+                last: None,
             }],
         };
         assert!(face("b1", "Busy").check().is_err());
