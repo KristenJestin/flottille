@@ -153,7 +153,7 @@ class NotificationsOnThePhoneTest {
             sounds.ready()
             sounds.choose(chime)
             assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel(sounds.channel).importance)
-            sounds.choose(NotifySound.families.first())
+            sounds.choose(NotifySound.singles.first())
             // Lowered since, as the user does in Android's settings (an app may lower its own).
             sounds.ready(NotificationManager.IMPORTANCE_LOW)
             assertEquals(NotificationManager.IMPORTANCE_LOW, manager.getNotificationChannel(sounds.channel).importance)
