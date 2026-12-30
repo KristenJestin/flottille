@@ -56,7 +56,46 @@ fn turns() -> Value {
 
 /// The three providers enabled, each a fake agent, new sessions set to Claude.
 fn user() -> User {
-    let user = User::with_fake_providers()
+    ready(User::with_fake_providers())
+}
+
+/// A machine where OpenCode is on the `PATH` as the user's own is, and keeps no sign-in file and no
+/// key: no override stands for it, so what a session checks of it is what is checked (a script
+/// answers its version and, for the rest, is the fake agent).
+fn user_with_no_opencode_sign_in() -> User {
+    let user = User::with_fake_providers().with_clean_environment();
+    let bin = user.path("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let program = bin.join("opencode");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version) echo 1.19.0; exit 0;; esac\n\
+             FLOTTILLE_FAKE_AGENT_DIR='{}' exec '{}' \"$@\"\n",
+            user.path("fake-opencode").display(),
+            crate::common::fake_agent().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let user = user
+        .with_env("PATH", &path)
+        .with_env("FLOTTILLE_AGENT_COMMAND_OPENCODE", "");
+    assert!(!user.path("data/opencode/auth.json").exists());
+    ready(user)
+}
+
+fn ready(user: User) -> User {
+    let user = user
         .with_env("FLOTTILLE_TEST_LIST_MODELS", "1")
         .with_env("FLOTTILLE_TEST_CLOCK", "1")
         .with_env("FLOTTILLE_BOT_BACK_MS", "1500");
@@ -658,4 +697,114 @@ fn a_bot_makes_a_bot_on_the_provider_it_names() {
     let nova = show(&user, "Nova");
     assert_eq!(nova["models"]["bot_provider"], "opencode", "{nova:#}");
     assert_eq!(nova["models"]["bot"], "opencode-large", "{nova:#}");
+}
+
+/// What a bot is told when its provider's account is refused.
+fn refused(result: Result<impl std::fmt::Debug, (String, String)>) -> String {
+    result.unwrap_err().1
+}
+
+#[test]
+fn a_bot_is_made_on_opencode_and_moved_to_it_with_no_sign_in_file_and_no_key() {
+    let user = user_with_no_opencode_sign_in();
+
+    // Made on it, as a session is started there.
+    let made_there = on(&user, "opencode");
+    let shown = show(&user, &made_there);
+    assert_eq!(shown["models"]["bot_provider"], "opencode", "{shown:#}");
+    assert_eq!(shown["runs_on"]["provider"], "opencode", "{shown:#}");
+    answered(&user, &made_there, "good morning");
+    assert_eq!(holds(&prompts(&user, "opencode"), "good morning"), 1);
+    assert_eq!(agent(&user, &made_there)["provider"], "opencode");
+
+    // Moved to it: the very change of place every session has.
+    let moved_there = on(&user, "claude");
+    answered(&user, &moved_there, "good morning");
+    moved(&user, &moved_there, "opencode");
+    answered(&user, &moved_there, "good evening");
+    assert_eq!(holds(&prompts(&user, "opencode"), "good evening"), 1);
+    assert_eq!(agent(&user, &moved_there)["provider"], "opencode");
+}
+
+#[test]
+fn the_provider_of_its_sessions_and_of_its_helpers_needs_no_sign_in_file_either() {
+    let user = user_with_no_opencode_sign_in();
+
+    let id = made(
+        &user,
+        json!({"sessions_provider": "opencode", "helpers_provider": "opencode"}),
+    )
+    .unwrap();
+    let shown = show(&user, &id);
+    assert_eq!(
+        shown["models"]["sessions_provider"], "opencode",
+        "{shown:#}"
+    );
+    assert_eq!(shown["models"]["helpers_provider"], "opencode", "{shown:#}");
+
+    // And changed later, on a bot that has them elsewhere.
+    let other = on(&user, "claude");
+    set(&user, &other, json!({"sessions_provider": "opencode"})).unwrap();
+    set(&user, &other, json!({"helpers_provider": "opencode"})).unwrap();
+    let shown = show(&user, &other);
+    assert_eq!(
+        shown["models"]["sessions_provider"], "opencode",
+        "{shown:#}"
+    );
+    assert_eq!(shown["models"]["helpers_provider"], "opencode", "{shown:#}");
+}
+
+#[test]
+fn an_added_account_with_no_sign_in_file_is_refused_as_before() {
+    let user = user_with_no_opencode_sign_in();
+    let folder = user.path("opencode-work");
+    std::fs::create_dir_all(&folder).unwrap();
+    user.call(
+        "provider.add_account",
+        json!({"provider": "opencode", "name": "Work", "folder": folder}),
+    )
+    .unwrap();
+    let id = on(&user, "claude");
+    let mut models = show(&user, &id)["models"].clone();
+    models["bot_provider"] = json!("opencode");
+
+    let said = refused(user.call(
+        "bot.set",
+        json!({"bot": id, "models": models, "account": "Work"}),
+    ));
+
+    assert!(
+        said.contains("OpenCode account Work is not signed in") && said.contains("choose it again"),
+        "{said}"
+    );
+    assert_eq!(show(&user, &id)["models"]["bot_provider"], "claude");
+    // Signed in, it is taken.
+    std::fs::create_dir_all(folder.join("opencode")).unwrap();
+    std::fs::write(folder.join("opencode/auth.json"), "invented").unwrap();
+    user.call(
+        "bot.set",
+        json!({"bot": id, "models": models, "account": "Work"}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_session_a_bot_and_bot_show_say_the_same_of_the_same_machine() {
+    let user = user_with_no_opencode_sign_in();
+
+    // A session starts on OpenCode without a word.
+    let started = user
+        .call(
+            "agent.start",
+            json!({"project": "app", "message": "hello", "provider": "opencode"}),
+        )
+        .unwrap();
+    assert_eq!(started["agent"]["provider"], "opencode", "{started:#}");
+    // A bot is made on it, and its settings say where it runs.
+    let id = on(&user, "opencode");
+    let shown = show(&user, &id);
+    assert_eq!(shown["runs_on"]["provider"], "opencode", "{shown:#}");
+    answered(&user, &id, "good morning");
+    assert_eq!(agent(&user, &id)["provider"], "opencode");
+    assert_eq!(agent(&user, &id)["state_reason"], Value::Null);
 }

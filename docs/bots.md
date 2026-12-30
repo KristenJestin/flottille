@@ -1027,8 +1027,11 @@ set for new sessions; what is set later changes nothing of it.
   its usage limit, never in a turn, and a change wakes no bot.
 - **Its account** is one of its provider's: an account named for the one it leaves is not carried to
   the other, which starts on its active account unless one of its own is chosen with it.
-- **A provider that cannot run** (not enabled, not ready, not signed in), or that does not offer the
-  model named, is refused with its reason, for the bot as for what it launches, and nothing changes.
+- **A provider that cannot run** (not enabled, not ready, an added account not signed in), or that does not offer the
+  model named, is refused with its reason, for the bot as for what it launches, and nothing changes. A
+  bot is held to what a session of the same provider is held to, no more: on the program's first
+  account, no sign-in file is no reason to refuse it (OpenCode runs with none, and Claude on macOS
+  keeps its sign-in in the Keychain).
 - **What it launches**: a model of its sessions or its helpers names its provider, on which they start.
   Left alone, they start on the bot's own. A model chosen before its provider was kept is one of the
   provider the bot ran on: it stays so when the bot goes to another.
@@ -1056,7 +1059,7 @@ it said it. With one account there is nothing to choose, and nothing is shown.
 - **A change wakes no bot**: one with nothing to do takes the account chosen with its next turn. Its
   settings, `bot show` and its page name it from now on, and the account it leaves can be removed.
   At its usage limit, or with something waiting, it goes on there at once; in a turn, once it ended.
-- **No bot is moved to an account that cannot run now**: made active before it is signed in, say. The
+- **No bot is moved to an account that cannot run now**: an added account made active before it is signed in, say. The
   bot stays on the one it has, its settings say `Work 1 · not signed in`, and it moves by itself with
   the next thing it has to do once the user signed in.
 - **At its usage limit, the change ends its wait**: it goes on at once with the message that limit
