@@ -48,6 +48,11 @@ coming:
     of_a_bot: "%{bot} no longer comes back to “%{what}” on %{at}. It is told at its next turn."
     of_an_agent: "The agent no longer comes back to “%{what}” on %{at}. It is told at its next turn."
 
+models:
+  not_ready: "%{title} · not ready: %{why}"
+  checking: "%{title} · being checked before it starts"
+  open_settings: "Open Settings"
+
 settings:
   judge:
     none: "No judge"

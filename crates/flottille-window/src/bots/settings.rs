@@ -26,6 +26,7 @@ use crate::face::Look;
 use crate::face_maker::Maker;
 use crate::machines::shade;
 use crate::model::Bot;
+use crate::not_ready::{not_ready, opens_providers};
 use crate::opening::{For, Opened};
 use crate::shell::Shell;
 
@@ -983,12 +984,19 @@ impl Render for BotSettings {
             Self::set_bot_model,
             cx,
         );
+        let to_providers = opens_providers(self.there.shell_of(&self.shell, cx));
+        let dialog = cx.entity().downgrade();
+        let leaves = move |window: &mut Window, cx: &mut App| {
+            dialog.update(cx, |this, cx| this.close(cx)).ok();
+            to_providers(window, cx);
+        };
         let models = vec![
             div()
                 .flex()
                 .flex_col()
                 .min_w_0()
                 .child(bot_model)
+                .child(not_ready("bot-settings", &providers, leaves, cx))
                 .child(said)
                 .child(presence("bot-settings-account-block", several, account).space(space::LG))
                 .into_any_element(),

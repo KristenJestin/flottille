@@ -4,7 +4,7 @@ use gpui_design_system::{Button, Field, space};
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement, Render,
-    SharedString, Subscription, WeakEntity, Window, div,
+    SharedString, Styled as _, Subscription, WeakEntity, Window, div,
 };
 use serde_json::{Value, json};
 
@@ -17,6 +17,7 @@ use super::{NEW_BOT, ROLE_PLACEHOLDER, Then};
 use crate::commands::{boxed, line_field, problem_line};
 use crate::face::Look;
 use crate::face_maker::Maker;
+use crate::not_ready::{not_ready, opens_providers};
 use crate::opening::{For, Opened};
 use crate::shell::Shell;
 
@@ -438,20 +439,33 @@ impl Render for NewBot {
         });
         // One under the other: side by side, a model's name would be cut.
         let bot_model = self.bot_model_shown(&providers);
+        let first = model_field(
+            "new-bot-bot-model".into(),
+            "Model of the bot",
+            &bot_model,
+            ModelOffer {
+                providers: &providers,
+                own: None,
+                follows: false,
+                only: None,
+            },
+            Self::set_bot_model,
+            cx,
+        );
+        let to_providers = opens_providers(self.there.shell_of(&self.shell, cx));
+        let closes = cx.entity().downgrade();
+        let leaves = move |window: &mut Window, cx: &mut App| {
+            closes.update(cx, |this, cx| this.close(cx)).ok();
+            to_providers(window, cx);
+        };
         let models = vec![
-            model_field(
-                "new-bot-bot-model".into(),
-                "Model of the bot",
-                &bot_model,
-                ModelOffer {
-                    providers: &providers,
-                    own: None,
-                    follows: false,
-                    only: None,
-                },
-                Self::set_bot_model,
-                cx,
-            ),
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(first)
+                .child(not_ready("new-bot", &providers, leaves, cx))
+                .into_any_element(),
             model_field(
                 "new-bot-sessions-model".into(),
                 "Model of its sessions",
