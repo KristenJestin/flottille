@@ -61,7 +61,9 @@ pub use memory::{
     Authored, ENTRY_LIMIT, Forgotten, MEMORY_PAGE, MOST_ENTRIES, REMOVAL_KEPT_FOR, Remembered,
     check_memory_id,
 };
-pub use offers::{Capabilities, MOST_AGENTS, MOST_PROJECTS, Offered};
+pub use offers::{
+    AccountList, Capabilities, MOST_ACCOUNTS, MOST_AGENTS, MOST_PROJECTS, Offered, OfferedAccount,
+};
 pub use pairing::{PairCode, PairCodeError, PairSecret, Proposed};
 pub use request::{
     Accepted, CLOSE_LASTS, CLOSES_SERVED_MOST, ClosesServed, KEPT_WRITES, NONCES_PER_DEVICE, Nonce,

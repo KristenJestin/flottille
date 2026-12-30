@@ -31,6 +31,69 @@ pub struct Offered {
     pub slots: u32,
 }
 
+/// The most accounts a list may name.
+pub const MOST_ACCOUNTS: usize = 256;
+/// The longest name of an account it may hold, in characters.
+const ACCOUNT_LIMIT: usize = 200;
+
+/// The accounts of a runner's programs, as its user sees them: what an agent of another machine
+/// names one from (`agent_launch`'s `account`). Never a folder nor anything of a sign-in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountList {
+    pub accounts: Vec<OfferedAccount>,
+}
+
+/// An account of a runner's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfferedAccount {
+    /// Its program (`claude`, `codex`, …).
+    pub provider: String,
+    /// The name it is shown by there.
+    pub name: String,
+    /// The one a session starts on there when nothing names one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_out: bool,
+    /// It is at its usage limit, `until` when, in milliseconds since the Unix epoch, once known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+}
+
+impl OfferedAccount {
+    /// Whether its names are ones a list may hold.
+    pub fn fits(&self) -> bool {
+        fits(&self.provider, NAME_LIMIT) && fits(&self.name, ACCOUNT_LIMIT)
+    }
+}
+
+impl AccountList {
+    /// Whether another machine's list is one to keep.
+    pub fn check(&self) -> Result<(), String> {
+        match self.accounts.len() <= MOST_ACCOUNTS && self.accounts.iter().all(OfferedAccount::fits)
+        {
+            true => Ok(()),
+            false => Err(format!(
+                "a list names {MOST_ACCOUNTS} accounts at most, each by one line of \
+                 {ACCOUNT_LIMIT} characters at most"
+            )),
+        }
+    }
+}
+
+/// Whether `name` is one a client may show as it is, of `limit` characters at most.
+fn fits(name: &str, limit: usize) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= limit
+        && !name
+            .chars()
+            .any(|c| c.is_control() || crate::serial::invisible(c))
+}
+
 impl Capabilities {
     /// Whether another machine's offer is one to keep: within the bounds, and every name one a
     /// client may show as it is.
@@ -47,12 +110,7 @@ impl Capabilities {
             .map(|project| project.name.as_str())
             .chain(self.agents.iter().map(String::as_str));
         for name in names {
-            if name.is_empty()
-                || name.chars().count() > NAME_LIMIT
-                || name
-                    .chars()
-                    .any(|c| c.is_control() || crate::serial::invisible(c))
-            {
+            if !fits(name, NAME_LIMIT) {
                 return Err(format!(
                     "a name of an offer is 1 to {NAME_LIMIT} characters, none of them a control \
                      or an invisible one"

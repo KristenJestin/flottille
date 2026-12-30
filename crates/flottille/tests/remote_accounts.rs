@@ -1,6 +1,6 @@
 //! A session another machine starts here takes the Claude account of its tree by its name (#1772,
 //! `docs/remote.md`, "Machines are one"): each machine has its own sign-in folders, and a session
-//! there starts on the account of that name, or says that machine has none instead of starting.
+//! there starts on the account of that name (one it has not: `launch_accounts.rs`).
 //! A hub served in the test on 127.0.0.1 and two daemons, each with its own temporary HOME and XDG
 //! folders and fake agents; throwaway repositories.
 
@@ -61,6 +61,8 @@ fn launched_by_the_pc(pc: &Machine, server: &Machine, mode: &str) -> (serde_json
     activate(&pc.user, "Work 1");
     let (_root, mcp) = pc.root(mode);
     assert_eq!(folders(pc).last().cloned().flatten(), Some(pc_folder));
+    // Its own from now on, not only its machine's default one, which that machine would not follow.
+    activate(&pc.user, "Default");
 
     done(&launched(
         &mcp,
@@ -110,8 +112,11 @@ fn a_codex_session_on_another_machine_starts_there_on_the_codex_account_of_that_
     team(&pc.user);
     team(&server.user);
     let chosen = json!({"provider": "codex", "name": "Team"});
+    let program = chosen["provider"].clone();
     pc.user.call("provider.set_account", chosen).unwrap();
     let (_root, mcp) = pc.root("auto");
+    let default = json!({"provider": program, "name": "Default"});
+    pc.user.call("provider.set_account", default).unwrap();
 
     done(&launched(
         &mcp,
@@ -142,8 +147,11 @@ fn a_machine_of_before_runs_the_launches_that_need_no_codex_account_and_refuses_
     let named = json!({"provider": "codex", "name": "Team", "folder": folder});
     pc.user.call("provider.add_account", named).unwrap();
     let chosen = json!({"provider": "codex", "name": "Team"});
+    let program = chosen["provider"].clone();
     pc.user.call("provider.set_account", chosen).unwrap();
     let (_root, mcp) = pc.root("auto");
+    let default = json!({"provider": program, "name": "Default"});
+    pc.user.call("provider.set_account", default).unwrap();
 
     done(&launched(
         &mcp,
@@ -189,6 +197,7 @@ fn a_machine_of_before_knows_an_account_by_its_first_name() {
     let answer = pc.user.call("provider.rename_account", shown).unwrap();
     assert_eq!(answer["accounts"][1]["shown"], "Studio", "{answer}");
     let (_root, mcp) = pc.root("auto");
+    activate(&pc.user, "Default");
 
     done(&launched(
         &mcp,
@@ -227,8 +236,11 @@ fn an_opencode_session_on_another_machine_starts_there_on_the_opencode_account_o
     team(&server.user);
     pc.wait_for_offer("server", 12);
     let chosen = json!({"provider": "opencode", "name": "Team"});
+    let program = chosen["provider"].clone();
     pc.user.call("provider.set_account", chosen).unwrap();
     let (_root, mcp) = pc.root("auto");
+    let default = json!({"provider": program, "name": "Default"});
+    pc.user.call("provider.set_account", default).unwrap();
 
     done(&launched(
         &mcp,
@@ -238,27 +250,6 @@ fn an_opencode_session_on_another_machine_starts_there_on_the_opencode_account_o
     let session = titled(&server, "On team");
     assert_eq!(session["provider"], "opencode");
     assert_eq!(session["account"], "Team");
-}
-
-#[test]
-fn a_session_on_another_machine_without_that_account_signed_in_says_so() {
-    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
-
-    let session = launched_on_server(&pc, &server);
-
-    let id = session["id"].as_str().unwrap().to_owned();
-    eventually("the session failed", || {
-        server.agent(&id)["state"] == "failed"
-    });
-    let why = server.agent(&id)["state_reason"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(
-        why.contains("this machine has no Claude account named Work 1"),
-        "{why}"
-    );
-    assert!(folders(&server).is_empty(), "{:?}", folders(&server));
 }
 
 #[test]

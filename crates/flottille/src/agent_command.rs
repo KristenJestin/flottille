@@ -27,6 +27,9 @@ pub enum AgentAction {
         /// The provider it runs on (default: the project's)
         #[arg(long)]
         provider: Option<String>,
+        /// The provider's account, by the name it is shown by (default: the active one)
+        #[arg(long)]
+        account: Option<String>,
         /// The model (default: the project's, else the provider's); never replaced by another
         #[arg(long)]
         model: Option<String>,
@@ -237,6 +240,9 @@ pub enum AgentAction {
         /// The provider it runs on (default: the project's)
         #[arg(long)]
         provider: Option<String>,
+        /// The provider's account, by the name it is shown by (default: the active one)
+        #[arg(long)]
+        account: Option<String>,
         /// The model (default: the project's, else the provider's); never replaced by another
         #[arg(long)]
         model: Option<String>,
@@ -262,6 +268,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
             message,
             workspace,
             provider,
+            account,
             model,
             effort,
             role,
@@ -274,6 +281,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                     project,
                     workspace,
                     provider,
+                    account,
                     model,
                     effort,
                     mode: None,
@@ -706,6 +714,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
             message,
             workspace,
             provider,
+            account,
             model,
             effort,
             json,
@@ -715,6 +724,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                 project,
                 workspace,
                 provider,
+                account,
                 model,
                 effort,
                 mode: None,

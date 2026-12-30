@@ -3042,11 +3042,29 @@ pub fn plays_held(
 pub const CHILD_ROOTS: &str = "refused: only the agent the user talks to starts a session; a \
     helper's work stays in its tree, under its parent: ask your parent (ask)";
 
+/// The line of a launch's card that says the account it names.
+pub(crate) fn account_says(account: &str) -> String {
+    format!("On the account \"{account}\"")
+}
+
+/// The card of an `agent_launch`, with the account it names after what it starts.
+async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Card, Outcome> {
+    let mut card = launch_card(daemon, grant, args).await?;
+    let caller = daemon.read(|store| store.agent(&grant.agent));
+    if let Ok(Some(caller)) = caller
+        && let Some(account) = crate::tree::account_named(daemon, &caller, args)?
+        && !card.says.is_empty()
+    {
+        card.says.insert(1, account_says(&account));
+    }
+    Ok(card)
+}
+
 /// What `agent_launch` does, in words, when it is judged: with `new_workspace`, as `workspace
 /// create` says it, since it creates the workspace the same way; with `root`, the session it
 /// starts for the user and its first message whole. Nothing for any other launch. Only a root
 /// starts a root: a child doing so would leave its tree, its parent and its parent's sight.
-async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Card, Outcome> {
+async fn launch_card(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Card, Outcome> {
     let root = crate::tree::starts_session(args);
     if root && !is_root(daemon, grant) {
         return Err(Outcome::Refused(CHILD_ROOTS.into()));
@@ -3427,9 +3445,12 @@ fn only_done_takes(tool: &str, args: &Value) -> Result<(), Outcome> {
 /// it has and those a launch brings there.
 async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Outcome> {
     if daemon.link().is_none() {
-        return Ok(
-            "This machine is linked to no other (remote is off): machine takes no name.".into(),
-        );
+        let here = daemon.clone();
+        let accounts = crate::timings::spawn_blocking(move || crate::accounts::to_name(&here));
+        return Ok(format!(
+            "This machine is linked to no other (remote is off): machine takes no name.{}",
+            accounts_lines(&accounts.await.unwrap_or_default())
+        ));
     }
     let read = crate::link::call(daemon.clone(), "remote.machines", json!({}))
         .await
@@ -3458,12 +3479,15 @@ async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Ou
         let has: Vec<&str> = here.iter().map(|project| project.name.as_str()).collect();
         text.push_str(&format!("; has {}", has.join(", ")));
     }
+    text.push_str(&accounts_lines(&accounts_of(&read["this"])));
     // What each project a launch would bring needs there, read once.
     let mut needs: BTreeMap<&str, String> = BTreeMap::new();
     let mut brings = false;
     for machine in read["machines"].as_array().into_iter().flatten() {
         text.push_str(&machine_line(machine, false));
+        let accounts = accounts_lines(&accounts_of(machine));
         let Some(runner) = runners.iter().find(|r| machine["name"] == r.name.as_str()) else {
+            text.push_str(&accounts);
             continue;
         };
         let has: Vec<String> = runner
@@ -3496,6 +3520,7 @@ async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Ou
             brings = true;
             text.push_str(&format!("; a launch brings {}", brought.join(", ")));
         }
+        text.push_str(&accounts);
     }
     if brings {
         text.push_str(&format!(
@@ -3513,6 +3538,44 @@ async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Ou
         text.push_str(&crate::bots::brought("<machine>"));
     }
     Ok(text)
+}
+
+/// The accounts of a machine of `remote.machines`: none for one that is off, or of before.
+fn accounts_of(machine: &Value) -> Vec<flottille_link::OfferedAccount> {
+    serde_json::from_value(machine["accounts"].clone()).unwrap_or_default()
+}
+
+/// A line for each program of a machine, under its own: the program's accounts, by the names a
+/// launch takes them by.
+fn accounts_lines(accounts: &[flottille_link::OfferedAccount]) -> String {
+    let mut text = String::new();
+    let mut program = "";
+    for account in accounts {
+        match account.provider == program {
+            true => text.push_str(", "),
+            false => text.push_str(&format!("\n  accounts of {}: ", account.provider)),
+        }
+        program = &account.provider;
+        let mut said = Vec::new();
+        if account.default {
+            said.push("the default one".to_owned());
+        }
+        said.push(match account.signed_out {
+            true => "signed out".to_owned(),
+            false => "signed in".to_owned(),
+        });
+        if account.limited {
+            let until = account
+                .until
+                .and_then(flottille_core::provider::reset_dated);
+            said.push(match until {
+                Some(when) => format!("at its usage limit until {when}"),
+                None => "at its usage limit".to_owned(),
+            });
+        }
+        text.push_str(&format!("{} ({})", account.name, said.join(", ")));
+    }
+    text
 }
 
 /// The files the setup of `project` copies, which a launch that brings it to another machine lays
