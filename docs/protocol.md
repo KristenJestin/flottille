@@ -4085,7 +4085,7 @@ the configuration folder says it, the defaults for what it does not:
 {"kinds": {"request": "ring", "question": "ring", "report": "ring", "failure": "ring",
            "pull_request": "centre", "ticket": "centre", "paused": "centre", "vault": "centre",
            "daemon": "centre", "routine": "centre", "incident": "centre"},
- "sound": {"on": true, "volume": 100, "choice": "zen", "own": {"request": "kenney-drop-002"},
+ "sound": {"on": true, "volume": 100, "choice": "default", "own": {"request": "bell"},
            "kinds": {"request": true, "report": false}, "desktop": true},
  "quiet": {"on": false, "from": "22:00", "to": "08:00",
            "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
@@ -4100,17 +4100,17 @@ all). The kinds are the notification centre's, `daemon` being what the daemon sa
 agent folders and of a dropped message. A kind that waits for the user (`request`, `question`,
 `vault`) is never `off`: only its ringing can be lowered to `centre`. `sound.kinds` says for every
 kind whether it rings with its sound; `sound.volume` is from 0 to 100. `sound.choice` is the sound
-of every kind: a family (`zen`, the default, `minimal`, `cinematic`), with which each kind has its
-own sound of it (`docs/design.md`, §11), one sound for all of them, `desktop` (the desktop's own) or
-`none`. One sound is `<family>-<what>` (`what` being `notification`, `mention`, `receive` but in
-`cinematic`, `info`, `success`, `complete`, `reaction`, `warning` or `error`) or one of
-`kenney-notification-pop`, `kenney-success-chime`, `kenney-confirmation-001` and `-002`,
-`kenney-drop-002`, `kenney-pep-sound-1` to `-5`, `kenney-question-001` to `-004` and
-`kenney-select-003` to `-005`. `sound.own` holds only the kinds that have another (one sound or
-`desktop`, never a family, nor `none`: `sound.kinds` says it), `told`, a bot's message, being one
+of every kind: `default`, with which each kind has its own sound (`message` for a bot's message,
+`question`, `double-tap` for a request, `ping` for a vault ask, `complete` for a report, `error`
+for a failure; `docs/design.md`, §11), one sound for all of them, `desktop` (the desktop's own) or
+`none`. The sounds are `message`, `soft`, `toast`, `ping`, `instant`, `letter`, `question`,
+`double-tap`, `dutdut`, `bell`, `marimba`, `pop`, `vibraphone`, `triad`, `complete`, `plugged-in`,
+`going-up`, `bright`, `chime`, `error`, `warning`, `battery-low`, `going-down` and `celesta`.
+`sound.own` holds only the kinds that have another (one sound or
+`desktop`, never `default`, nor `none`: `sound.kinds` says it), `told`, a bot's message, being one
 there. `sound.desktop` says whether the desktop has a sound of
 its own to play (its server says `sound`). These two are kept in `notification-sounds.toml`, where a
-sound this version does not know is the default. `quiet` is a daily range on
+sound this version does not know (a family of before, a sound that is no more) is the default. `quiet` is a daily range on
 the user's clock, `days` the days it starts on (Friday's `22:00`–`08:00` ends on Saturday
 morning). `do_not_disturb.on` is `true` while it holds: until turned off, or until `until`
 (milliseconds since the epoch), after which it is `false` with nobody turning it off. `projects`

@@ -46,53 +46,34 @@ macro_rules! wavs {
 
 /// Each sound of `SOUNDS` and its file.
 const WAVS: &[(&str, &[u8])] = wavs![
-    "zen-notification",
-    "zen-mention",
-    "zen-receive",
-    "zen-info",
-    "zen-success",
-    "zen-complete",
-    "zen-reaction",
-    "zen-warning",
-    "zen-error",
-    "minimal-notification",
-    "minimal-mention",
-    "minimal-receive",
-    "minimal-info",
-    "minimal-success",
-    "minimal-complete",
-    "minimal-reaction",
-    "minimal-warning",
-    "minimal-error",
-    "cinematic-notification",
-    "cinematic-mention",
-    "cinematic-info",
-    "cinematic-success",
-    "cinematic-complete",
-    "cinematic-reaction",
-    "cinematic-warning",
-    "cinematic-error",
-    "kenney-notification-pop",
-    "kenney-success-chime",
-    "kenney-confirmation-001",
-    "kenney-confirmation-002",
-    "kenney-drop-002",
-    "kenney-pep-sound-1",
-    "kenney-pep-sound-2",
-    "kenney-pep-sound-3",
-    "kenney-pep-sound-4",
-    "kenney-pep-sound-5",
-    "kenney-question-001",
-    "kenney-question-002",
-    "kenney-question-003",
-    "kenney-question-004",
-    "kenney-select-003",
-    "kenney-select-004",
-    "kenney-select-005",
+    "message",
+    "soft",
+    "toast",
+    "ping",
+    "instant",
+    "letter",
+    "question",
+    "double-tap",
+    "dutdut",
+    "bell",
+    "marimba",
+    "pop",
+    "vibraphone",
+    "triad",
+    "complete",
+    "plugged-in",
+    "going-up",
+    "bright",
+    "chime",
+    "error",
+    "warning",
+    "battery-low",
+    "going-down",
+    "celesta",
 ];
 
-/// The WAV file of a sound of `SOUNDS`. A family is its notification, which is how one is heard
-/// when it is chosen.
+/// The WAV file of a sound of `SOUNDS`. `DEFAULT_SOUND` is heard as the default of no kind in
+/// particular, which is how one is heard when it is chosen.
 fn wav(sound: &str) -> Option<&'static [u8]> {
     let sound = sound_for(sound, "");
     WAVS.iter()
@@ -275,7 +256,7 @@ fn choice(paths: &Paths) -> Option<PathBuf> {
     }
 }
 
-/// One line a sound: its name, and the volume when it is not full (`zen-mention 0.5`).
+/// One line a sound: its name, and the volume when it is not full (`message 0.5`).
 fn record(file: &std::path::Path, sound: &str, volume: f32) -> Result<(), String> {
     use std::io::Write as _;
     std::fs::OpenOptions::new()
@@ -292,7 +273,7 @@ fn record(file: &std::path::Path, sound: &str, volume: f32) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flottille_core::notification_settings::{DEFAULT_SOUND, FAMILIES, SOUNDS};
+    use flottille_core::notification_settings::{DEFAULT_SOUND, SOUNDS};
 
     #[test]
     fn each_sound_of_the_list_is_embedded_and_is_a_short_mono_16_bit_wav() {
@@ -309,17 +290,132 @@ mod tests {
             assert_eq!(pcm.rate, 44_100, "{sound}");
             let samples = pcm.bytes.len() / 2;
             let seconds = samples as f32 / pcm.rate as f32;
-            assert!(seconds > 0.1 && seconds < 1.5, "{sound} lasts {seconds} s");
+            assert!(seconds > 0.1 && seconds < 2.5, "{sound} lasts {seconds} s");
+        }
+    }
+
+    /// What is shipped is the 24 sounds, the licence of the nine that need it and the README that
+    /// says who made each: nothing of another set stays beside them.
+    #[test]
+    fn the_folder_holds_the_sounds_their_credits_and_the_licence_and_nothing_else() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sounds");
+        let mut files: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        let mut expected: Vec<String> =
+            WAVS.iter().map(|(name, _)| format!("{name}.wav")).collect();
+        expected.extend(["README.md".into(), "woodenbeaver-LICENSE".into()]);
+        expected.sort();
+        assert_eq!(files, expected);
+        let readme = std::fs::read_to_string(folder.join("README.md")).unwrap();
+        for (name, _) in WAVS {
+            assert!(readme.contains(&format!("`{name}`")), "{name} is credited");
+        }
+        for said in [
+            "CC0-1.0",
+            "CC BY-SA 3.0",
+            "Mads Rosendahl",
+            "Stefan Mertens",
+        ] {
+            assert!(readme.contains(said), "{said}");
+        }
+    }
+
+    /// A sound's loudness in LUFS as ITU-R BS.1770 weights it (the K filter: a high shelf, then a
+    /// high pass), of the loudest 200 ms of it; and its peak, from 0 to 1.
+    fn loudness(pcm: &Pcm) -> (f64, f64) {
+        fn biquad(x: &[f64], b: [f64; 3], a: [f64; 2]) -> Vec<f64> {
+            let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+            x.iter()
+                .map(|&v| {
+                    let y = b[0] * v + b[1] * x1 + b[2] * x2 - a[0] * y1 - a[1] * y2;
+                    (x2, x1, y2, y1) = (x1, v, y1, y);
+                    y
+                })
+                .collect()
+        }
+        let rate = f64::from(pcm.rate);
+        let samples: Vec<f64> = (pcm.bytes.as_chunks::<2>().0)
+            .iter()
+            .map(|pair| f64::from(i16::from_le_bytes(*pair)) / 32768.0)
+            .collect();
+        let peak = samples.iter().fold(0.0, |peak: f64, v| peak.max(v.abs()));
+        let shelf = {
+            let (f0, gain, q) = (
+                1681.974450955533_f64,
+                3.999843853973347_f64,
+                0.7071752369554196,
+            );
+            let k = (std::f64::consts::PI * f0 / rate).tan();
+            let (vh, vb) = (
+                10f64.powf(gain / 20.0),
+                10f64.powf(gain / 20.0).powf(0.4996667741545416),
+            );
+            let a0 = 1.0 + k / q + k * k;
+            (
+                [
+                    (vh + vb * k / q + k * k) / a0,
+                    2.0 * (k * k - vh) / a0,
+                    (vh - vb * k / q + k * k) / a0,
+                ],
+                [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
+            )
+        };
+        let high_pass = {
+            let (f0, q) = (38.13547087602444_f64, 0.5003270373238773);
+            let k = (std::f64::consts::PI * f0 / rate).tan();
+            let a0 = 1.0 + k / q + k * k;
+            (
+                [1.0, -2.0, 1.0],
+                [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
+            )
+        };
+        let weighted = biquad(
+            &biquad(&samples, shelf.0, shelf.1),
+            high_pass.0,
+            high_pass.1,
+        );
+        let mut sums = vec![0.0];
+        for v in &weighted {
+            sums.push(sums.last().unwrap() + v * v);
+        }
+        let window = ((rate * 0.2) as usize).min(weighted.len());
+        let loudest = (0..=weighted.len() - window)
+            .map(|at| (sums[at + window] - sums[at]) / window as f64)
+            .fold(0.0, f64::max);
+        (10.0 * loudest.log10() - 0.691, peak)
+    }
+
+    /// The sounds are set to one loudness and none passes 0.95 at the full volume: the volume of
+    /// the settings is the only one, so that no sound is louder than another (#2701).
+    #[test]
+    fn every_sound_is_as_loud_as_the_others_and_none_clips() {
+        let loud: Vec<(&str, f64, f64)> = WAVS
+            .iter()
+            .map(|(name, file)| {
+                let (lufs, peak) = loudness(&Pcm::of(file).unwrap());
+                (*name, lufs, peak)
+            })
+            .collect();
+        let (low, high) = loud
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(low, high), (_, lufs, _)| {
+                (low.min(*lufs), high.max(*lufs))
+            });
+        assert!(high - low <= 0.2, "{high} - {low} dB apart: {loud:?}");
+        assert!((-20.5..=-19.0).contains(&low), "{low} LUFS: {loud:?}");
+        for (name, _, peak) in loud {
+            assert!(peak <= 0.951, "{name} peaks at {peak}");
         }
     }
 
     #[test]
-    fn a_family_is_heard_by_its_notification() {
-        for family in FAMILIES {
-            let notification = format!("{}-notification", family.name);
-            assert_eq!(wav(family.name), wav(&notification), "{}", family.name);
-            assert!(wav(family.name).is_some());
-        }
+    fn the_default_is_heard_as_the_default_of_a_kind_of_nothing_in_particular() {
+        assert_eq!(wav(DEFAULT_SOUND), wav("message"));
+        assert!(wav(DEFAULT_SOUND).is_some());
+        assert_eq!(wav("zen"), None);
         assert_eq!(wav("foghorn"), None);
     }
 
@@ -353,7 +449,7 @@ mod tests {
     #[test]
     fn what_is_not_a_mono_16_bit_wav_is_refused() {
         assert_eq!(Pcm::of(b"not a wav file at all"), None);
-        let mut stereo = wav(DEFAULT_SOUND).unwrap().to_vec();
+        let mut stereo = wav("message").unwrap().to_vec();
         stereo[22] = 2;
         assert_eq!(Pcm::of(&stereo), None);
     }

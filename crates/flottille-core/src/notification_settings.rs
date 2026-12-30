@@ -29,129 +29,88 @@ pub const KINDS: &[&str] = &[
     "incident",
 ];
 
-/// The families of sounds: what the settings call each, and what a client does. With a family,
-/// each kind of notification rings with its own sound of it (`sound_for`).
-pub const FAMILIES: [Family; 3] = [
-    Family {
-        name: "zen",
-        label: "Zen",
-    },
-    Family {
-        name: "minimal",
-        label: "Minimal",
-    },
-    Family {
-        name: "cinematic",
-        label: "Cinematic",
-    },
+/// Every sound Flottille ships (`assets/sounds/<name>.wav`), grouped by what it suits best (see
+/// `group_label`): what the settings call each, and what a client does.
+pub const SOUNDS: [(&str, &str); 24] = [
+    ("message", "Message"),
+    ("soft", "Soft"),
+    ("toast", "Toast"),
+    ("ping", "Ping"),
+    ("instant", "Instant"),
+    ("letter", "Letter"),
+    ("question", "Question"),
+    ("double-tap", "Double tap"),
+    ("dutdut", "Dutdut"),
+    ("bell", "Bell"),
+    ("marimba", "Marimba"),
+    ("pop", "Pop"),
+    ("vibraphone", "Vibraphone"),
+    ("triad", "Triad"),
+    ("complete", "Complete"),
+    ("plugged-in", "Plugged in"),
+    ("going-up", "Going up"),
+    ("bright", "Bright"),
+    ("chime", "Chime"),
+    ("error", "Error"),
+    ("warning", "Warning"),
+    ("battery-low", "Battery low"),
+    ("going-down", "Going down"),
+    ("celesta", "Celesta"),
 ];
 
-/// Every sound Flottille ships (`assets/sounds/<name>.wav`), a family after the other, then
-/// Kenney's: what the settings call each, and what a client does.
-pub const SOUNDS: [(&str, &str); 43] = [
-    ("zen-notification", "Zen notification"),
-    ("zen-mention", "Zen mention"),
-    ("zen-receive", "Zen receive"),
-    ("zen-info", "Zen info"),
-    ("zen-success", "Zen success"),
-    ("zen-complete", "Zen complete"),
-    ("zen-reaction", "Zen reaction"),
-    ("zen-warning", "Zen warning"),
-    ("zen-error", "Zen error"),
-    ("minimal-notification", "Minimal notification"),
-    ("minimal-mention", "Minimal mention"),
-    ("minimal-receive", "Minimal receive"),
-    ("minimal-info", "Minimal info"),
-    ("minimal-success", "Minimal success"),
-    ("minimal-complete", "Minimal complete"),
-    ("minimal-reaction", "Minimal reaction"),
-    ("minimal-warning", "Minimal warning"),
-    ("minimal-error", "Minimal error"),
-    ("cinematic-notification", "Cinematic notification"),
-    ("cinematic-mention", "Cinematic mention"),
-    ("cinematic-info", "Cinematic info"),
-    ("cinematic-success", "Cinematic success"),
-    ("cinematic-complete", "Cinematic complete"),
-    ("cinematic-reaction", "Cinematic reaction"),
-    ("cinematic-warning", "Cinematic warning"),
-    ("cinematic-error", "Cinematic error"),
-    ("kenney-notification-pop", "Notification pop"),
-    ("kenney-success-chime", "Success chime"),
-    ("kenney-confirmation-001", "Confirmation 1"),
-    ("kenney-confirmation-002", "Confirmation 2"),
-    ("kenney-drop-002", "Drop 2"),
-    ("kenney-pep-sound-1", "Pep 1"),
-    ("kenney-pep-sound-2", "Pep 2"),
-    ("kenney-pep-sound-3", "Pep 3"),
-    ("kenney-pep-sound-4", "Pep 4"),
-    ("kenney-pep-sound-5", "Pep 5"),
-    ("kenney-question-001", "Question 1"),
-    ("kenney-question-002", "Question 2"),
-    ("kenney-question-003", "Question 3"),
-    ("kenney-question-004", "Question 4"),
-    ("kenney-select-003", "Select 3"),
-    ("kenney-select-004", "Select 4"),
-    ("kenney-select-005", "Select 5"),
-];
+/// What a sound is chosen as for every kind that has none of its own: each kind rings with its
+/// default sound (`default_for`). A name of before (a family of sounds, a sound that is no more)
+/// is read as this.
+pub const DEFAULT_SOUND: &str = "default";
 
-/// The sound until the user chooses one, and what stands in for the desktop's where it plays none:
-/// a family.
-pub const DEFAULT_SOUND: &str = FAMILIES[0].name;
-
-/// Sounds made together, one for each thing a notification can be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Family {
-    pub name: &'static str,
-    pub label: &'static str,
-}
-
-impl Family {
-    pub fn of(name: &str) -> Option<Family> {
-        FAMILIES.into_iter().find(|family| family.name == name)
-    }
-
-    /// The sound of a notification of `row_kind`; the family's `notification` for a kind that has
-    /// none.
-    fn sound_of(self, row_kind: &str) -> &'static str {
-        let what = match sound_kind_of(row_kind) {
-            "question" | "request" | "vault" => "mention",
-            // Cinematic has no `receive`.
-            "told" if self.name == "cinematic" => "info",
-            "told" => "receive",
-            "report" => "complete",
-            "routine" => "success",
-            "failure" | "incident" => "error",
-            "pull_request" | "ticket" => "info",
-            "paused" | "daemon" => "warning",
-            _ => "notification",
-        };
-        SOUNDS
-            .iter()
-            .map(|(name, _)| *name)
-            .find(|name| {
-                name.strip_prefix(self.name)
-                    .and_then(|rest| rest.strip_prefix('-'))
-                    == Some(what)
-            })
-            .unwrap_or(SOUNDS[0].0)
-    }
-}
-
-/// What a client calls the group a sound of `SOUNDS` is listed in: its family, or Kenney.
+/// What a client calls the group a sound of `SOUNDS` is listed in: what it suits best.
 pub fn group_label(sound: &str) -> &'static str {
-    FAMILIES
-        .iter()
-        .find(|family| {
-            sound
-                .strip_prefix(family.name)
-                .is_some_and(|rest| rest.starts_with('-'))
-        })
-        .map_or("Kenney", |family| family.label)
+    match sound {
+        "message" | "soft" | "toast" | "ping" | "instant" | "letter" => "For a message",
+        "question" | "double-tap" | "dutdut" | "bell" => "For a question",
+        "error" | "warning" | "battery-low" | "going-down" | "celesta" => "For trouble",
+        _ => "For good news",
+    }
 }
 
-/// The one sound `choice` is for a notification of `row_kind`: a family's own for it.
+/// Whether `name` is one of the sounds of before, the families' (`zen`, `minimal`, `cinematic`,
+/// `zen-mention`…) and Kenney's (`kenney-drop-002`…): an older Flottille still names them, and one
+/// that does is read as the default, never refused.
+pub fn is_of_before(name: &str) -> bool {
+    ["zen", "minimal", "cinematic", "kenney"]
+        .iter()
+        .any(|before| {
+            name.strip_prefix(before)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        })
+}
+
+/// The sound a notification of `row_kind` rings with until the user chooses another. The kinds
+/// the user is not rung for by default (a routine, a pull request, a ticket, a pause, a
+/// service, the daemon) have one for the day they are.
+pub fn default_for(row_kind: &str) -> &'static str {
+    match sound_kind_of(row_kind) {
+        "told" => "message",
+        "question" => "question",
+        "request" => "double-tap",
+        "vault" => "ping",
+        "report" => "complete",
+        "failure" | "incident" => "error",
+        "routine" => "marimba",
+        "pull_request" => "chime",
+        "ticket" => "soft",
+        "paused" | "daemon" => "warning",
+        _ => "message",
+    }
+}
+
+/// The one sound `choice` is for a notification of `row_kind`: the default of the kind for
+/// `DEFAULT_SOUND`.
 pub fn sound_for<'a>(choice: &'a str, row_kind: &str) -> &'a str {
-    Family::of(choice).map_or(choice, |family| family.sound_of(row_kind))
+    match choice {
+        DEFAULT_SOUND => default_for(row_kind),
+        choice => choice,
+    }
 }
 
 /// The desktop's own sound, played by its notification server.
@@ -177,17 +136,15 @@ pub const SOUND_KINDS: &[&str] = &[
     "incident",
 ];
 
-/// What a client calls a sound or a family; `None` for what is neither.
+/// What a client calls a sound; `None` for what is none.
 pub fn sound_label(sound: &str) -> Option<&'static str> {
     match sound {
         DESKTOP_SOUND => Some("The desktop's own"),
         NO_SOUND => Some("None"),
-        name => Family::of(name).map(|family| family.label).or_else(|| {
-            SOUNDS
-                .iter()
-                .find(|(sound, _)| *sound == name)
-                .map(|(_, label)| *label)
-        }),
+        name => SOUNDS
+            .iter()
+            .find(|(sound, _)| *sound == name)
+            .map(|(_, label)| *label),
     }
 }
 
@@ -308,8 +265,8 @@ impl Default for SoundSettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sounds {
-    /// The sound of every kind that has none of its own: a family, one of `SOUNDS`, the desktop's
-    /// or none.
+    /// The sound of every kind that has none of its own: `DEFAULT_SOUND`, one of `SOUNDS`, the
+    /// desktop's or none.
     #[serde(skip_serializing_if = "Option::is_none")]
     choice: Option<String>,
     /// The sound of a kind (`SOUND_KINDS`) that has its own; the others have `choice`.
@@ -332,7 +289,7 @@ impl Sounds {
     pub fn choice(&self) -> &str {
         self.choice
             .as_deref()
-            .filter(|sound| sound_label(sound).is_some())
+            .filter(|sound| *sound == DEFAULT_SOUND || sound_label(sound).is_some())
             .unwrap_or(DEFAULT_SOUND)
     }
 
@@ -345,12 +302,16 @@ impl Sounds {
             .collect()
     }
 
-    /// Chooses the sound of every kind that has none of its own.
+    /// Chooses the sound of every kind that has none of its own. A sound of before is the default.
     pub fn choose(&mut self, sound: &str) -> Result<(), String> {
-        if sound_label(sound).is_none() {
+        let sound = if is_of_before(sound) {
+            DEFAULT_SOUND
+        } else {
+            sound
+        };
+        if sound != DEFAULT_SOUND && sound_label(sound).is_none() {
             return Err(format!(
-                "{sound} is not a sound: a family ({}), a sound ({}), {DESKTOP_SOUND} or {NO_SOUND}",
-                FAMILIES.map(|family| family.name).join(", "),
+                "{sound} is not a sound: {DEFAULT_SOUND}, a sound ({}), {DESKTOP_SOUND} or {NO_SOUND}",
                 SOUNDS.map(|(name, _)| name).join(", ")
             ));
         }
@@ -358,8 +319,9 @@ impl Sounds {
         Ok(())
     }
 
-    /// Chooses the sound of a kind, `None` for the one of every kind.
+    /// Chooses the sound of a kind, `None` for the one of every kind, which a sound of before is.
     pub fn choose_own(&mut self, kind: &str, sound: Option<&str>) -> Result<(), String> {
+        let sound = sound.filter(|sound| !is_of_before(sound));
         check_own(kind, sound.unwrap_or(DESKTOP_SOUND))?;
         match sound {
             Some(sound) => self.own.insert(kind.to_owned(), sound.to_owned()),
@@ -369,13 +331,13 @@ impl Sounds {
     }
 }
 
-/// Whether `kind` can have `sound` of its own: one sound, a family being for every kind. A kind
+/// Whether `kind` can have `sound` of its own: one sound, `DEFAULT_SOUND` being for every kind. A kind
 /// with no sound is `SoundSettings::kinds`' to say: it is said once.
 fn check_own(kind: &str, sound: &str) -> Result<(), String> {
     if !SOUND_KINDS.contains(&kind) {
         return Err(format!("{kind} is not a kind of notification"));
     }
-    if sound == NO_SOUND || Family::of(sound).is_some() || sound_label(sound).is_none() {
+    if sound == NO_SOUND || sound == DEFAULT_SOUND || sound_label(sound).is_none() {
         return Err(format!(
             "{sound} is not a sound of a kind: {}, {DESKTOP_SOUND} or default",
             SOUNDS.map(|(name, _)| name).join(", ")
@@ -626,7 +588,7 @@ impl Settings {
                 .unwrap_or(true)
     }
 
-    /// The one sound a notification of `row_kind` rings with (never a family), `None` when it
+    /// The one sound a notification of `row_kind` rings with (never `DEFAULT_SOUND`), `None` when it
     /// rings silently.
     pub fn sound_of(&self, row_kind: &str) -> Option<&str> {
         let kind = sound_kind_of(row_kind);
@@ -758,68 +720,86 @@ mod tests {
         assert_eq!(settings.volume(), 0.25);
     }
 
-    const POP: &str = "kenney-notification-pop";
-    const DROP: &str = "kenney-drop-002";
+    const POP: &str = "pop";
+    const BELL: &str = "bell";
 
     #[test]
-    fn with_a_family_each_kind_rings_with_its_own_sound_of_it() {
-        for (row_kind, what) in [
-            ("question", "mention"),
-            ("request", "mention"),
-            ("vault", "mention"),
-            ("told", "receive"),
+    fn each_kind_rings_with_its_own_default_sound() {
+        for (row_kind, sound) in [
+            ("told", "message"),
+            ("question", "question"),
+            ("request", "double-tap"),
+            ("vault", "ping"),
             ("report", "complete"),
-            ("routine", "success"),
             ("failure", "error"),
+            ("usage_limit", "error"),
             ("incident", "error"),
-            ("pull_request", "info"),
-            ("ticket", "info"),
+            ("routine", "marimba"),
+            ("pull_request", "chime"),
+            ("ticket", "soft"),
             ("paused", "warning"),
+            ("daemon", "warning"),
             ("unchecked", "warning"),
             ("put_back", "warning"),
             ("dropped", "warning"),
-            ("x", "notification"),
+            ("x", "message"),
         ] {
-            let mut settings = Settings::default();
-            let zen = format!("zen-{what}");
-            assert_eq!(settings.sound_of(row_kind), Some(&*zen), "the default");
-            for family in ["zen", "minimal", "cinematic"] {
-                settings.chosen.choose(family).unwrap();
-                let what = match (family, what) {
-                    ("cinematic", "receive") => "info",
-                    _ => what,
-                };
-                let sound = format!("{family}-{what}");
-                assert_eq!(settings.sound_of(row_kind), Some(&*sound), "{row_kind}");
-            }
+            assert_eq!(
+                Settings::default().sound_of(row_kind),
+                Some(sound),
+                "{row_kind}"
+            );
+        }
+        for kind in SOUND_KINDS {
+            assert!(
+                SOUNDS.iter().any(|(name, _)| *name == default_for(kind)),
+                "{kind}"
+            );
         }
     }
 
     #[test]
     fn a_sound_chosen_alone_rings_for_every_kind_but_those_with_their_own() {
         let mut settings = Settings::default();
-        settings.chosen.choose("minimal-reaction").unwrap();
+        settings.chosen.choose("celesta").unwrap();
         for kind in SOUND_KINDS {
-            assert_eq!(settings.sound_of(kind), Some("minimal-reaction"), "{kind}");
+            assert_eq!(settings.sound_of(kind), Some("celesta"), "{kind}");
         }
-        settings.chosen.choose("cinematic").unwrap();
+        settings.chosen.choose(DEFAULT_SOUND).unwrap();
         settings.chosen.choose_own("report", Some(POP)).unwrap();
         assert_eq!(settings.sound_of("report"), Some(POP));
-        assert_eq!(settings.sound_of("request"), Some("cinematic-mention"));
-        // A kind has one sound: a family is for all of them.
-        assert!(settings.chosen.choose_own("report", Some("zen")).is_err());
+        assert_eq!(settings.sound_of("request"), Some("double-tap"));
+        // A kind has one sound: the default of each kind is for all of them.
+        assert!(
+            settings
+                .chosen
+                .choose_own("report", Some(DEFAULT_SOUND))
+                .is_err()
+        );
     }
 
     #[test]
-    fn a_sound_of_before_is_the_default_and_is_kept() {
-        for old in ["soft-chime", "glass", "pop", "bell", "tick"] {
+    fn a_family_or_a_sound_of_before_is_the_default_and_is_kept() {
+        for old in [
+            "zen",
+            "minimal",
+            "cinematic",
+            "zen-mention",
+            "minimal-info",
+            "cinematic-error",
+            "kenney-drop-002",
+            "soft-chime",
+            "glass",
+            "tick",
+        ] {
             let text = format!("choice = \"{old}\"\n\n[own]\nreport = \"{old}\"\n");
             let settings = Settings {
                 chosen: Sounds::parse(&text).unwrap(),
                 ..Settings::default()
             };
-            assert_eq!(settings.chosen.choice(), "zen", "{old}");
-            assert_eq!(settings.sound_of("report"), Some("zen-complete"), "{old}");
+            assert_eq!(settings.chosen.choice(), DEFAULT_SOUND, "{old}");
+            assert_eq!(settings.sound_of("report"), Some("complete"), "{old}");
+            assert_eq!(settings.sound_of("request"), Some("double-tap"), "{old}");
             assert!(settings.chosen.own().is_empty(), "{old}");
             assert_eq!(settings.chosen.to_toml().unwrap(), text);
         }
@@ -830,9 +810,9 @@ mod tests {
         let mut settings = Settings::default();
         settings.chosen.choose(NO_SOUND).unwrap();
         settings.chosen.choose_own("told", Some(POP)).unwrap();
-        settings.chosen.choose_own("daemon", Some(DROP)).unwrap();
+        settings.chosen.choose_own("daemon", Some(BELL)).unwrap();
         assert_eq!(settings.sound_of("request"), None);
-        assert_eq!(settings.sound_of("unchecked"), Some(DROP));
+        assert_eq!(settings.sound_of("unchecked"), Some(BELL));
         // A bot's message has a sound apart from a session's report, and its silence.
         assert_eq!(settings.sound_of("told"), Some(POP));
         assert_eq!(settings.sound_of("report"), None);
@@ -876,7 +856,7 @@ mod tests {
         settings.kinds.insert("ticket".into(), Level::Ring);
         settings.sound.volume = 40;
         settings.sound.kinds.insert("report".into(), false);
-        settings.chosen.choose("minimal").unwrap();
+        settings.chosen.choose("celesta").unwrap();
         settings.chosen.choose_own("request", Some(POP)).unwrap();
 
         let old: File071 = toml::from_str(&settings.to_toml().unwrap()).unwrap();
@@ -890,17 +870,41 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_of_before_sent_by_an_older_machine_is_the_default_and_never_an_error() {
+        let mut settings = Settings::default();
+        settings.chosen.choose_own("request", Some(BELL)).unwrap();
+        for old in [
+            "zen",
+            "minimal",
+            "cinematic",
+            "zen-mention",
+            "kenney-drop-002",
+        ] {
+            settings.chosen.choose("celesta").unwrap();
+            settings.chosen.choose(old).unwrap();
+            assert_eq!(settings.chosen.choice(), DEFAULT_SOUND, "{old}");
+            settings.chosen.choose_own("request", Some(BELL)).unwrap();
+            settings.chosen.choose_own("request", Some(old)).unwrap();
+            assert_eq!(settings.sound_of("request"), Some("double-tap"), "{old}");
+            assert!(settings.chosen.own().is_empty(), "{old}");
+        }
+        // What is no name of before is still refused.
+        for other in ["foghorn", "zenith", "minimalist", "kenneys"] {
+            assert!(settings.chosen.choose(other).is_err(), "{other}");
+        }
+    }
+
+    #[test]
     fn a_sound_of_another_version_is_the_default_and_is_kept() {
-        let text =
-            "choice = \"foghorn\"\n\n[own]\nreport = \"harp\"\nrequest = \"kenney-drop-002\"\n";
+        let text = "choice = \"foghorn\"\n\n[own]\nreport = \"harp\"\nrequest = \"bell\"\n";
         let mut settings = Settings {
             chosen: Sounds::parse(text).unwrap(),
             ..Settings::default()
         };
-        assert_eq!(settings.sound_of("question"), Some("zen-mention"));
-        assert_eq!(settings.sound_of("report"), Some("zen-complete"));
-        assert_eq!(settings.sound_of("request"), Some(DROP));
-        assert_eq!(settings.chosen.own(), BTreeMap::from([("request", DROP)]));
+        assert_eq!(settings.sound_of("question"), Some("question"));
+        assert_eq!(settings.sound_of("report"), Some("complete"));
+        assert_eq!(settings.sound_of("request"), Some(BELL));
+        assert_eq!(settings.chosen.own(), BTreeMap::from([("request", BELL)]));
         // Another choice leaves them to the version that knows them.
         settings.chosen.choose_own("request", None).unwrap();
         let text = settings.chosen.to_toml().unwrap();
@@ -914,22 +918,25 @@ mod tests {
                 .choose_own("report", Some(NO_SOUND))
                 .is_err()
         );
-        assert!(settings.chosen.choose_own("nonsense", Some(DROP)).is_err());
+        assert!(settings.chosen.choose_own("nonsense", Some(BELL)).is_err());
     }
 
     #[test]
-    fn each_kind_can_have_a_sound_and_each_sound_has_a_label() {
+    fn each_kind_can_have_a_sound_and_each_sound_has_a_label_and_a_group() {
         for kind in KINDS {
             assert!(SOUND_KINDS.contains(kind), "{kind}");
         }
         for kind in SOUND_KINDS {
             assert_ne!(label(kind), "Other", "{kind}");
         }
-        assert_eq!(sound_label(DEFAULT_SOUND), Some("Zen"));
-        assert_eq!(sound_label("zen-mention"), Some("Zen mention"));
-        assert_eq!(group_label("zen-mention"), "Zen");
-        assert_eq!(group_label(DROP), "Kenney");
+        assert_eq!(sound_label("double-tap"), Some("Double tap"));
+        assert_eq!(sound_label(DEFAULT_SOUND), None);
+        assert_eq!(sound_label("zen"), None);
         assert_eq!(sound_label("foghorn"), None);
+        assert_eq!(group_label("message"), "For a message");
+        assert_eq!(group_label("dutdut"), "For a question");
+        assert_eq!(group_label("triad"), "For good news");
+        assert_eq!(group_label("celesta"), "For trouble");
     }
 
     fn quiet(from: &str, to: &str, days: &[&str]) -> Quiet {

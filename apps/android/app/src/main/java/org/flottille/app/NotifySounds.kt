@@ -11,7 +11,7 @@ import android.provider.Settings
 
 /**
  * A sound a notification of the phone can have: the phone's own, one the window lists too, or none.
- * [raw] is its file; [group] the one the sounds alone are listed in.
+ * [raw] is its file; [group] the one the sounds are listed in.
  */
 class NotifySound private constructor(val id: String, val label: String, private val raw: String? = null, val group: String? = null) {
     /** By the resource's name, never its number: Android keeps it, and an update changes the numbers. */
@@ -27,17 +27,10 @@ class NotifySound private constructor(val id: String, val label: String, private
         val Phone = NotifySound("phone", "The phone's own")
         val None = NotifySound("none", "None")
 
-        /** The families: the phone's channel has one sound, so each is its notification here. */
-        val families = listOf("zen" to "Zen", "minimal" to "Minimal", "cinematic" to "Cinematic")
-            .map { (id, label) -> NotifySound(id, label, "${id}_notification") }
+        /** Every sound, as the computer lists them (`notification_settings.rs`), by what it suits best. */
+        val singles = SOUNDS.map { (id, label, group) -> NotifySound(id, label, id.replace('-', '_'), group) }
 
-        /** Every sound alone, as the computer lists them (`notification_settings.rs`). */
-        val singles = SOUNDS.map { (id, label) ->
-            val group = families.firstOrNull { id.startsWith("${it.id}-") }?.label ?: "Kenney"
-            NotifySound(id, label, id.replace('-', '_'), group)
-        }
-
-        val entries = listOf(Phone) + families + singles + None
+        val entries = listOf(Phone) + singles + None
 
         /** The sound [id]; null for one this version does not know. */
         fun of(id: String?) = entries.firstOrNull { it.id == id }
@@ -45,49 +38,30 @@ class NotifySound private constructor(val id: String, val label: String, private
 }
 
 private val SOUNDS = listOf(
-    "zen-notification" to "Zen notification",
-    "zen-mention" to "Zen mention",
-    "zen-receive" to "Zen receive",
-    "zen-info" to "Zen info",
-    "zen-success" to "Zen success",
-    "zen-complete" to "Zen complete",
-    "zen-reaction" to "Zen reaction",
-    "zen-warning" to "Zen warning",
-    "zen-error" to "Zen error",
-    "minimal-notification" to "Minimal notification",
-    "minimal-mention" to "Minimal mention",
-    "minimal-receive" to "Minimal receive",
-    "minimal-info" to "Minimal info",
-    "minimal-success" to "Minimal success",
-    "minimal-complete" to "Minimal complete",
-    "minimal-reaction" to "Minimal reaction",
-    "minimal-warning" to "Minimal warning",
-    "minimal-error" to "Minimal error",
-    "cinematic-notification" to "Cinematic notification",
-    "cinematic-mention" to "Cinematic mention",
-    "cinematic-info" to "Cinematic info",
-    "cinematic-success" to "Cinematic success",
-    "cinematic-complete" to "Cinematic complete",
-    "cinematic-reaction" to "Cinematic reaction",
-    "cinematic-warning" to "Cinematic warning",
-    "cinematic-error" to "Cinematic error",
-    "kenney-notification-pop" to "Notification pop",
-    "kenney-success-chime" to "Success chime",
-    "kenney-confirmation-001" to "Confirmation 1",
-    "kenney-confirmation-002" to "Confirmation 2",
-    "kenney-drop-002" to "Drop 2",
-    "kenney-pep-sound-1" to "Pep 1",
-    "kenney-pep-sound-2" to "Pep 2",
-    "kenney-pep-sound-3" to "Pep 3",
-    "kenney-pep-sound-4" to "Pep 4",
-    "kenney-pep-sound-5" to "Pep 5",
-    "kenney-question-001" to "Question 1",
-    "kenney-question-002" to "Question 2",
-    "kenney-question-003" to "Question 3",
-    "kenney-question-004" to "Question 4",
-    "kenney-select-003" to "Select 3",
-    "kenney-select-004" to "Select 4",
-    "kenney-select-005" to "Select 5",
+    Triple("message", "Message", "For a message"),
+    Triple("soft", "Soft", "For a message"),
+    Triple("toast", "Toast", "For a message"),
+    Triple("ping", "Ping", "For a message"),
+    Triple("instant", "Instant", "For a message"),
+    Triple("letter", "Letter", "For a message"),
+    Triple("question", "Question", "For a question"),
+    Triple("double-tap", "Double tap", "For a question"),
+    Triple("dutdut", "Dutdut", "For a question"),
+    Triple("bell", "Bell", "For a question"),
+    Triple("marimba", "Marimba", "For good news"),
+    Triple("pop", "Pop", "For good news"),
+    Triple("vibraphone", "Vibraphone", "For good news"),
+    Triple("triad", "Triad", "For good news"),
+    Triple("complete", "Complete", "For good news"),
+    Triple("plugged-in", "Plugged in", "For good news"),
+    Triple("going-up", "Going up", "For good news"),
+    Triple("bright", "Bright", "For good news"),
+    Triple("chime", "Chime", "For good news"),
+    Triple("error", "Error", "For trouble"),
+    Triple("warning", "Warning", "For trouble"),
+    Triple("battery-low", "Battery low", "For trouble"),
+    Triple("going-down", "Going down", "For trouble"),
+    Triple("celesta", "Celesta", "For trouble"),
 )
 
 /** What Settings asks of the notifications' sound. The screens hold this, so that their tests play it. */

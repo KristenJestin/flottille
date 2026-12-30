@@ -330,8 +330,8 @@ mod tests {
         let mut changes = nothing();
         changes.project = Some("app".into());
         changes.kinds = vec!["report=centre".into(), "ticket=default".into()];
-        changes.sound = Some("minimal".into());
-        changes.sound_kinds = vec!["report=off".into(), "request=zen-info".into()];
+        changes.sound = Some("celesta".into());
+        changes.sound_kinds = vec!["report=off".into(), "request=warning".into()];
         changes.volume = Some(70);
         changes.quiet = Some("22:00-08:00".into());
         changes.days = vec!["mon".into(), "tue".into()];
@@ -343,8 +343,8 @@ mod tests {
             params,
             json!({"project": "app",
                 "kinds": {"report": "centre", "ticket": "default"},
-                "sound": {"choice": "minimal", "volume": 70, "kinds": {"report": false},
-                    "own": {"request": "zen-info"}},
+                "sound": {"choice": "celesta", "volume": 70, "kinds": {"report": false},
+                    "own": {"request": "warning"}},
                 "quiet": {"on": true, "from": "22:00", "to": "08:00", "days": ["mon", "tue"]},
                 "do_not_disturb": {"on": true, "until": 3_601_000}})
         );
