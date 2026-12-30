@@ -61,6 +61,7 @@ pub static PROVIDER: Provider = Provider {
     stated_tool,
     command,
     env,
+    server: |_| None,
     session_meta,
     // The server's `enabled_tools`, set when its thread starts, filter out every tool they do not
     // name.

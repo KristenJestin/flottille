@@ -140,6 +140,41 @@ What each bridge gives:
 (background terminals) and `shell_tool`. Bare mode turns them off through `CODEX_CONFIG`
 (nested objects, never dotted keys) and needs the adapter patch described in `hemera.md` §2.
 
+## OpenCode
+
+What `opencode acp` says while its model's provider refuses it, read in its source at the tag
+`v1.19.0` (under `packages/`), and in the log of a real session at a free model's limit:
+
+- **A request tried again: nothing over ACP.** OpenCode sends a refused request again by itself
+  (`opencode/src/session/retry.ts`): 5 times at most, 2 s then twice as long each time, or after the
+  provider's `retry-after`, however long, in one silent wait. Its ACP agent reads the
+  `session.status` that says so for `idle` only (`opencode/src/acp/event.ts`).
+- **Its own server says it.** `opencode acp` always runs OpenCode's HTTP server on 127.0.0.1
+  (`opencode/src/cli/cmd/acp.ts`), the one its ACP agent is itself a client of. `--port=<n>` gives it
+  a port, else it takes 4096 or any free one and says it nowhere. A port given that is taken ends
+  the process. `GET /global/event`, with HTTP Basic's `opencode:<OPENCODE_SERVER_PASSWORD>`, is a
+  stream of events, one JSON object per `data:` line:
+
+  ```json
+  {"directory": "/work/app", "payload": {"type": "session.status", "properties": {
+    "sessionID": "ses_…", "status": {"type": "retry", "attempt": 1,
+      "message": "Free usage exceeded, subscribe to Go", "next": 1798646000000,
+      "action": {"reason": "free_tier_limit", "provider": "opencode", "title": "Free limit reached",
+        "message": "…", "label": "subscribe", "link": "https://opencode.ai/go"}}}}}
+  ```
+
+  `next` is when it tries again, in ms. `action` is there for the limits of OpenCode's own models
+  alone: `free_tier_limit`, and `account_rate_limit` for its paid plan, whose `message` says which
+  limit and when it resets, and whose `link` names the user's workspace. `busy` follows when the
+  request is sent again. Nothing says it twice: who was not listening does not hear it.
+- **A request given up on** ends the prompt with an ACP error, `-32603`, message `Internal error:
+  <the provider's words>`, `data` `{"service": "session", "errorName": "APIError"}`
+  (`opencode/src/acp/service.ts`, `promptResponse`); `UnknownError` for one that is no HTTP answer,
+  `ContextOverflowError` for a conversation too long. A sign-in missing is `-32000`. The HTTP status
+  is in the server's `session.error` only (`error.data.statusCode`), said before the prompt's answer.
+- **A cancel** (`session/cancel`) ends the wait of a retry at once: the prompt is answered
+  `cancelled`.
+
 ## Use of a subscription
 
 The Claude Agent SDK documentation says third-party developers may not offer claude.ai login or

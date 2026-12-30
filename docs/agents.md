@@ -510,7 +510,8 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   /login`…, only when it gave no code), Codex's `unauthorized`, or the 401 its request got
   (`httpStatusCode` 401 in its error's kind, as `httpConnectionFailed` when no login is there at
   all), never its text: a number in it means nothing. A service unreachable, overloaded or failing
-  never fails a prompt: the bridges end that turn `end_turn` with a `sessionFailure`, and the session goes on. A login gone ends
+  never fails a prompt: the bridges end that turn `end_turn` with a `sessionFailure`, and the session goes on
+  (OpenCode's own error for it is read the same way, "Bare mode for OpenCode"). A login gone ends
   the turn `failed`: what it was sent is given back (`delivery.given_back`, queued again), the
   session stays, its process is let go as after an idle release (`agent.released`, reason
   `failed`), and the agent is idle with a `state_reason` that says what to do (`Claude's login
@@ -634,7 +635,7 @@ after.
 | `OPENCODE_DISABLE_EXTERNAL_SKILLS` | `1` | Skills from outside its folder (`opencode/src/effect/runtime-flags.ts:20`). |
 | `OPENCODE_PURE` | `1` | External plugins (`opencode/src/plugin/index.ts:181`). |
 | `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_LSP_DOWNLOAD` | `1` | Nothing installed or updated behind the user's back (`opencode/src/cli/upgrade.ts:23`). |
-| `OPENCODE_SERVER_PASSWORD` | 32 random hexadecimal digits, new for each process | The HTTP server `opencode acp` runs for itself, which has shell and terminal routes and is open to anyone on the machine without a password (`opencode/src/cli/cmd/serve.ts:15`). |
+| `OPENCODE_SERVER_PASSWORD` | 32 random hexadecimal digits, new for each process | The HTTP server `opencode acp` runs for itself, which has shell and terminal routes and is open to anyone on the machine without a password (`opencode/src/cli/cmd/serve.ts:15`). The daemon listens to it with this password ("Limits and errors", below). |
 | `OPENCODE_CONFIG_CONTENT` | below | Merged after every file it reads (`core/src/flag/flag.ts:22`, `opencode/src/config/config.ts`). |
 
 ```json
@@ -703,8 +704,25 @@ after.
   (`opencode/src/acp/usage.ts:210`), always with the size (ACP requires it). Flottille does
   nothing for it: the daemon records each update as it comes, so the row follows whenever OpenCode
   sends one, within or at the end of a turn (what OpenCode's own schedule is was not checked: its
-  sources are not in this repository); a provider error ends the prompt with an ACP error
-  (`opencode/src/acp/service.ts:839-890`), not with the `sessionFailure` extension.
+  sources are not in this repository).
+- **Limits and errors** (`crates/flottille/src/opencode_events.rs`): OpenCode's ACP agent says nothing
+  while OpenCode sends a refused request again, however long it waits, and has no `sessionFailure`
+  extension. Its own HTTP server says it (`docs/reference/acp.md`, "OpenCode"): the daemon gives it a
+  port free at that moment (`--port`) and listens to its events with the password it set. They end as
+  the bridges' do:
+  - a request tried again is an `agent.provider_wait`: the agent is not taken for stuck;
+  - a usage limit (one OpenCode names, or a wait of 5 minutes and more that the provider asked for)
+    is an `agent.provider_limit`, its reset with it when the provider gave one, and the turn is
+    cancelled, which ends it `end_turn`, as another provider's: OpenCode would wait in silence, and
+    a replacement would be refused again. The limit is of the session's model alone: one account
+    of OpenCode's signs in to many model providers;
+  - a request OpenCode gives up on (the prompt's error, `APIError` or `UnknownError`, or a sign-in
+    missing) is an `agent.provider_error` with the provider's words, an `agent.provider_limit` when its
+    HTTP status is 402 or 429; the turn ends `end_turn` and the session goes on. Any other error
+    fails the agent, as before.
+
+  What is not understood, or not heard (another version, a server that does not answer), changes
+  nothing: the turn goes as ACP says it. The judge and the listing of the models do not listen.
 - **Models**: the `model` option's values are `<provider>/<model>`; the effort option lists the
   variants of the current model only (`opencode/src/acp/config-option.ts`).
 - **No package installed**: at every start OpenCode installs its plugin package,
@@ -1664,7 +1682,7 @@ Every 5 seconds, the daemon looks at what only time decides:
 ## For tests and development
 
 - `FLOTTILLE_AGENT_COMMAND`: a program the daemon runs in place of every provider's, with no
-  argument; `FLOTTILLE_AGENT_COMMAND_CLAUDE`, `FLOTTILLE_AGENT_COMMAND_OPENCODE` and
+  argument but, for OpenCode, the port of its server (`--port=<n>`); `FLOTTILLE_AGENT_COMMAND_CLAUDE`, `FLOTTILLE_AGENT_COMMAND_OPENCODE` and
   `FLOTTILLE_AGENT_COMMAND_CODEX`, in place of one provider's (the tests run two fake agents standing for two providers this way). The
   provider's bare environment is still set; the program stands for the provider's program and
   sign-in, so the provider is ready when it is enabled, and its version is never asked. The tests run the fake ACP agent this way (`crates/flottille-fake-agent`, whose

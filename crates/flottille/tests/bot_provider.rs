@@ -412,6 +412,10 @@ fn a_limited_bot_goes_on_at_once_with_another_provider() {
     answered(&user, &id, "good morning");
     send(&user, &id, "ship the export");
     eventually("its limit", || show(&user, &id)["quota"].is_object());
+    // Which is Claude's: the other provider answers the same message.
+    let script = json!({"models": models("opencode"), "turns": [{"when": "", "do": [
+        {"mcp": {"tool": "tell", "arguments": {"text": "Shipped."}}}]}]});
+    user.provider_script("opencode", script);
 
     moved(&user, &id, "opencode");
 

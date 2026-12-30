@@ -62,6 +62,10 @@ pub struct Provider {
     pub command: fn() -> Result<Program, String>,
     /// The variables Flottille sets on the agent's process for its bare mode.
     pub env: fn(&Paths, &Agent) -> Result<Env, String>,
+    /// The HTTP server its agent runs beside ACP, given a port of its own (`--port`), when what
+    /// its model's provider refuses is said there alone (`opencode_events.rs`); it takes the
+    /// variables of [`Provider::env`].
+    pub server: fn(&Env) -> Option<crate::opencode_events::Server>,
     /// `_meta` of `session/new`, `session/load` and `session/resume`.
     pub session_meta: fn(&str, &[String]) -> Value,
     /// Whether a running session of its agent can take tools its role gained (`docs/tools.md`,
@@ -201,21 +205,29 @@ pub struct Launch {
     pub args: Vec<OsString>,
     /// Set on the process, after the daemon's environment less what is withheld.
     pub env: Vec<(OsString, OsString)>,
+    /// The server it runs beside ACP, to listen to.
+    pub server: Option<crate::opencode_events::Server>,
 }
 
 /// The provider's agent for that agent: its program, or, for tests and development, the one
 /// `FLOTTILLE_AGENT_COMMAND_<NAME>` or `FLOTTILLE_AGENT_COMMAND` names in its place (run with no
-/// argument), and its bare environment either way. A sentence the user can act on when
+/// argument but the port of its server), and its bare environment either way. A sentence the user can act on when
 /// something is missing.
 pub fn launch(provider: &Provider, paths: &Paths, agent: &Agent) -> Result<Launch, String> {
-    let (program, args) = match overridden(provider) {
+    let (program, mut args) = match overridden(provider) {
         Some(program) => (program, Vec::new()),
         None => (provider.command)()?,
     };
+    let env = (provider.env)(paths, agent)?;
+    let server = (provider.server)(&env);
+    if let Some(server) = &server {
+        args.push(format!("--port={}", server.port()).into());
+    }
     Ok(Launch {
         program,
         args,
-        env: (provider.env)(paths, agent)?,
+        env,
+        server,
     })
 }
 

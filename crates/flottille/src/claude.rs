@@ -53,6 +53,7 @@ pub static PROVIDER: Provider = Provider {
     stated_tool,
     command,
     env,
+    server: |_| None,
     session_meta,
     // `--allowedTools` is fixed with its process, but the tools it lacks ask permission of the
     // bridge, which the daemon answers from the role's list as it is now.
