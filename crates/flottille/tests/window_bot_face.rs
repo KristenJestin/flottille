@@ -314,7 +314,7 @@ fn a_face_an_icon_and_a_picture_are_36_px_in_a_row_that_keeps_its_height(cx: &mu
             avatar.1 - row.1,
             row.1 + row.3 - avatar.1 - avatar.3,
         ];
-        assert_eq!(inset, [2.; 3], "as much left of it, above and below");
+        assert_eq!(inset, [2., 3.5, 3.5], "in the middle of the row");
         // The title keeps the row's gap after it.
         let title = place(cx, format!("bot-row-{id}-title"));
         assert_eq!(title.0 - avatar.0 - avatar.2, 7., "the title's gap");

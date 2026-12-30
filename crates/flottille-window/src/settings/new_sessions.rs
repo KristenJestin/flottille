@@ -223,11 +223,13 @@ impl SettingsPage {
             .flex()
             .items_center()
             .justify_between()
+            // In a narrow window the choice goes under its words, never squeezing them.
+            .flex_wrap()
             .gap(space::LG)
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(160.))
                     .flex()
                     .flex_col()
                     .gap(space::XS)

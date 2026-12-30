@@ -764,7 +764,7 @@ fn edge(cx: &mut VisualTestContext, id: &str) -> Option<gpui_kit::Hsla> {
                 (quad.bounds.origin.x.0 - bounds.origin.x.0).abs() < 1.0
                     && (quad.bounds.origin.y.0 - bounds.origin.y.0).abs() < 1.0
                     && (quad.bounds.size.width.0 - bounds.size.width.0).abs() < 1.0
-                    && quad.border_widths.top.0 > 0.0
+                    && quad.border_color.a > 0.0
             })
             .map(|quad| quad.border_color)
     })
@@ -778,13 +778,15 @@ fn the_edge_of_a_guidance_moves_to_the_focus_colour(cx: &mut TestAppContext) {
     let (shell, cx) = window(&pc, cx);
     all_machines(&shell, cx);
     let field = text_field(&shell, "rules", cx);
-    let rest = edge(cx, "all-rules-box").expect("the box's edge");
+    // At rest a field has no edge.
+    let rest = edge(cx, "all-rules-box");
+    assert_eq!(rest, None);
 
     field.update_in(cx, |field, window, cx| field.focus(window, cx));
     let mut edges = Vec::new();
     for _ in 0..30 {
         step(&shell, cx);
-        edges.extend(edge(cx, "all-rules-box"));
+        edges.push(edge(cx, "all-rules-box"));
     }
 
     let focused = *edges.last().expect("the box's edge");

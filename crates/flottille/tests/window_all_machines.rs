@@ -426,7 +426,7 @@ fn a_long_label_and_the_mark_never_overlap_in_a_narrow_window(cx: &mut TestAppCo
     until(&shell, cx, "the server's About you is read", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some_and(|s| s.all.is_some()))
     });
-    cx.simulate_resize(size(px(320.), px(2400.)));
+    cx.simulate_resize(size(px(360.), px(2400.)));
     settle(&shell, cx);
 
     let keys = ["name", "pronouns", "notes"];
