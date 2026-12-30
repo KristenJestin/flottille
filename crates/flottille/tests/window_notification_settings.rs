@@ -372,8 +372,7 @@ fn choosing_the_default_plays_it_once_and_stores_it(cx: &mut TestAppContext) {
         label("notify-sound-choice", cx).as_deref() == Some("Celesta")
     });
 
-    click("notify-sound-choice", cx);
-    click("notify-sound-choice-default", cx);
+    pick("notify-sound-choice", "each kind", "default", cx);
 
     until(&shell, cx, "the daemon keeps the default", |_| {
         settings_of(&user)["sound"]["choice"] == "default"
