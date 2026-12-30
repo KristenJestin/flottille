@@ -230,7 +230,11 @@ impl Shell {
         if self.providers.known {
             let mode = reply.read(cx).mode.clone();
             let chosen = self.providers.judge.is_some();
-            mode.update(cx, |mode, cx| mode.set_judge_chosen(chosen, cx));
+            let open = self.providers.environments_open;
+            mode.update(cx, |mode, cx| {
+                mode.set_judge_chosen(chosen, cx);
+                mode.set_environments_open(open, cx);
+            });
         }
         let (follow, layout, status) = (self.follow.clone(), self.layout, status.clone());
         let dock = self

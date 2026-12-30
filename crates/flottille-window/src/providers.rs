@@ -114,6 +114,9 @@ pub struct Providers {
     pub new_session_mode: Option<String>,
     /// How the user wants sessions titled, for every project; `None` when they said nothing.
     pub new_session_title_rule: Option<String>,
+    /// A confined command of this machine can read the environment of the user's other programs
+    /// (macOS), which the choice of a mode says.
+    pub environments_open: bool,
 }
 
 /// The provider, the model and the effort a new session starts on, as the user chose them.
@@ -400,6 +403,7 @@ impl Providers {
                 }),
                 new_session_mode: text(&answer["new_session_mode"]),
                 new_session_title_rule: text(&answer["new_session_title_rule"]),
+                environments_open: answer["environments_open"] == true,
             },
             Err(error) => Providers {
                 list: Vec::new(),
@@ -410,6 +414,7 @@ impl Providers {
                 new_session: None,
                 new_session_mode: None,
                 new_session_title_rule: None,
+                environments_open: false,
             },
         }
     }
