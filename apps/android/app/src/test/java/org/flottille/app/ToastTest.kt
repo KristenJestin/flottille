@@ -19,13 +19,18 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -64,7 +69,7 @@ internal fun SemanticsNodeInteractionsProvider.assertToast(words: String, palett
     val layouts = mutableListOf<TextLayoutResult>()
     said.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
     assertEquals("the ink of “$words”", if (failed) palette.fail else palette.text, layouts.single().layoutInput.style.color)
-    val fill = onNodeWithTag("toast", useUnmergedTree = true).fetchSemanticsNode().config.getOrNull(FillColour)
+    val fill = onNode(hasTestTag("toast") and hasAnyDescendant(hasText(words)), useUnmergedTree = true).fetchSemanticsNode().config.getOrNull(FillColour)
     assertEquals("the fill of “$words”", if (failed) palette.failBg else palette.card, fill)
 }
 
@@ -102,8 +107,9 @@ internal fun SemanticsNodeInteractionsProvider.assertSaid(words: String?, mode: 
 }
 
 /**
- * The phone's toasts: a failure alone is red, in both themes (#2570), and none covers a control nor
- * says what a control in sight says (#2576); a screen reader says each as it comes (#2594). What each
+ * The phone's toasts, at the top, one under the other (#2677): a failure alone is red, in both themes
+ * (#2570), and none covers a control of a sheet, a menu or the composer nor says what a control in
+ * sight says (#2576); a screen reader says each as it comes (#2594). What each
  * other screen says is checked beside its own scenarios, by [assertToast].
  */
 @RunWith(RobolectricTestRunner::class)
@@ -179,15 +185,27 @@ class ToastTest {
         Rect(positionInRoot.x, positionInRoot.y, positionInRoot.x + size.width, positionInRoot.y + size.height)
     }
 
-    /** The toast as it is drawn: its tag is on what its padding holds, 12 dp a side. */
-    private fun toast(): Rect = bounds("toast").inflate(24f)
+    private fun toast(): Rect = bounds("toast")
+
+    /** The toasts on screen from the top one, by their words. */
+    private fun toasts(): List<Pair<String, Rect>> = rule.onAllNodesWithTag("toast", useUnmergedTree = true).fetchSemanticsNodes().map { node ->
+        val words = node.children.firstNotNullOf { it.config.getOrNull(SemanticsProperties.Text) }.single().text
+        words to node.boundsInRoot
+    }.sortedBy { it.second.top }
+
+    /** The toasts leave by themselves. */
+    private fun gone() {
+        rule.mainClock.advanceTimeBy(6_000)
+        rule.waitForIdle()
+        rule.onNodeWithTag("toast").assertDoesNotExist()
+    }
 
     /** The toast is whole on the screen and over the sheet [sheet], whose Close is in sight. */
     private fun assertOver(sheet: String) {
         val toast = toast()
         assertTrue("on the screen: $toast", toast.top >= 0f && toast.height > 0f)
         assertTrue("over the sheet: $toast, ${bounds(sheet)}", toast.bottom <= bounds(sheet).top)
-        rule.onNodeWithContentDescription("Close").assertIsDisplayed()
+        rule.onNode(hasContentDescription("Close") and hasAnyAncestor(hasTestTag(sheet))).assertIsDisplayed()
     }
 
     /** The menu of Ada open, its work asked to be shown and refused: the menu stays. */
@@ -204,9 +222,9 @@ class ToastTest {
 
     private val unshown = "Its work could not be shown: $refusal"
 
-    /** Waits, frame by frame, for the toast on screen to start folding away. */
+    /** Waits, frame by frame, for the first toast on screen to start folding away. */
     private fun startsToLeave() {
-        val height = { rule.onNodeWithTag("toast", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height }
+        val height = { rule.onNodeWithTag("toasts", useUnmergedTree = true).fetchSemanticsNode().size.height }
         val whole = height()
         rule.mainClock.autoAdvance = false
         var frames = 0
@@ -226,6 +244,7 @@ class ToastTest {
             default(phone)
             rule.waitForIdle()
             rule.assertToast("Bot saved", theme, failed = false)
+            gone()
         }
     }
 
@@ -284,9 +303,7 @@ class ToastTest {
         says(phone, "The sessions of laptop could not be read whole")
         assertOver("bot-settings")
         // Gone, the sheet has its height again.
-        rule.mainClock.advanceTimeBy(6_000)
-        rule.waitForIdle()
-        rule.onNodeWithTag("toast").assertDoesNotExist()
+        gone()
         assertEquals(whole, bounds("bot-settings").height)
     }
 
@@ -319,7 +336,7 @@ class ToastTest {
         rule.waitForIdle()
         rule.onNodeWithTag("bot-menu:work").assertIsOn()
         rule.assertToast(unshown, Palette.Light, failed = true)
-        assertTrue("under the switch", toast().top >= bounds("bot-menu:work").bottom)
+        assertTrue("over the menu", toast().bottom <= bounds("bot-menu:settings").top)
     }
 
     @Test
@@ -339,42 +356,68 @@ class ToastTest {
         phone.refuses("answer", true)
         tap("allow:4")
         rule.assertToast(refusal, Palette.Light, failed = true)
-        fun between() {
+        fun over() {
             val toast = toast()
-            assertTrue("over the composer: $toast", toast.bottom <= minOf(bounds("composer-bar").top, bounds("send").top))
-            assertTrue("under Allow: $toast, ${bounds("allow:4")}", toast.top >= bounds("allow:4").bottom)
+            assertTrue("over the request: $toast, ${bounds("allow:4")}", toast.bottom <= bounds("request:4").top)
             rule.onNodeWithTag("allow:4").assertIsDisplayed()
+            rule.onNodeWithTag("send").assertIsDisplayed()
         }
-        between()
-        val before = bounds("toast").top
+        over()
         val keyboard = WindowInsetsCompat.Builder()
             .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 600))
             .setVisible(WindowInsetsCompat.Type.ime(), true)
             .build()
         rule.runOnUiThread { ViewCompat.dispatchApplyWindowInsets(view, keyboard) }
         rule.waitForIdle()
-        between()
-        assertTrue("over the keyboard", bounds("toast").top <= before - 599f)
+        over()
     }
 
     @Test
-    fun a_toast_moves_with_the_sheet_that_opens_and_closes_under_it() {
+    fun the_toasts_stand_at_the_top_one_under_the_other_three_at_most() {
         val phone = start()
-        says(phone, "The sessions of laptop could not be read whole")
-        val resting = bounds("toast").top
-        rule.mainClock.autoAdvance = false
-        fun tops() = List(40) {
-            rule.mainClock.advanceTimeByFrame()
-            bounds("toast").top
-        }
-        rule.onNodeWithContentDescription("Session actions").performClick()
-        val up = tops()
-        assertTrue("it rises, frame by frame: $up", up.zipWithNext().all { (a, b) -> b <= a + 1f } && up.toSet().size > 5)
+        for (words in listOf("One", "Two", "Three", "Four")) says(phone, words)
+        val shown = toasts()
+        // The newest first; the oldest made way for it.
+        assertEquals(listOf("Four", "Three", "Two"), shown.map { it.first })
+        assertTrue("at the top: $shown", shown.first().second.top in 0f..40f)
+        assertTrue("one under the other: $shown", shown.zipWithNext().all { (a, b) -> b.second.top > a.second.bottom })
+        gone()
+    }
+
+    @Test
+    fun the_cross_of_a_toast_takes_that_one_away() {
+        val phone = start()
+        for (words in listOf("One", "Two")) says(phone, words)
+        rule.onAllNodesWithContentDescription("Close").assertCountEquals(2)
+        rule.onAllNodesWithTag("toast-close")[0].performClick()
+        rule.waitForIdle()
+        assertEquals(1, toasts().size)
+        rule.onNodeWithTag("toast-close").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("toast").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_same_words_again_are_one_toast() {
+        val phone = start()
+        actions()
+        phone.refuses("pin", true)
+        tap("pin")
+        tap("pin")
+        assertEquals(listOf(refusal), toasts().map { it.first })
+    }
+
+    @Test
+    fun a_short_toast_leaves_the_buttons_of_the_head_and_stays_as_a_sheet_opens_and_closes() {
+        val phone = start()
+        says(phone, "Not read whole")
+        val resting = toast()
+        actions()
         assertOver("session-menu")
-        rule.onNodeWithContentDescription("Close").performClick()
-        val down = tops()
-        assertTrue("it comes down, frame by frame: $down", down.zipWithNext().all { (a, b) -> b >= a - 1f } && down.toSet().size > 5)
-        assertEquals(resting, down.last(), 1f)
+        assertEquals(resting, toast())
+        rule.onNode(hasContentDescription("Close") and hasAnyAncestor(hasTestTag("session-menu"))).performClick()
+        rule.waitForIdle()
+        assertEquals(resting, toast())
     }
 
     /** [start] with a screen reader on, and what the app has it say of a toast. */
@@ -412,19 +455,17 @@ class ToastTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun a_toast_is_said_once_as_it_replaces_another_moves_and_folds_away() {
+    fun a_toast_is_said_once_as_another_comes_over_it_and_both_fold_away() {
         val (phone, said) = listening(ada)
         tap("open-bot-menu")
         work(phone)
         rule.waitForIdle()
-        // In its place, from the red of a failure to a card, and down as the menu closes.
         default(phone)
         rule.waitForIdle()
         assertEquals(listOf(unshown, "Bot saved"), said)
-        startsToLeave()
-        assertSaid(null, LiveRegionMode.Polite)
-        rule.mainClock.autoAdvance = true
+        rule.mainClock.advanceTimeBy(6_000)
         rule.waitForIdle()
+        assertSaid(null, LiveRegionMode.Polite)
         rule.onNodeWithTag("toast").assertDoesNotExist()
         assertEquals(listOf(unshown, "Bot saved"), said)
         // The same words again are a toast that comes.

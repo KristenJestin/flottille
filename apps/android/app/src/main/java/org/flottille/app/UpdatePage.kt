@@ -44,7 +44,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.time.ZoneId
 import kotlin.math.roundToInt
 import org.flottille.app.ui.ButtonKind
@@ -53,12 +52,12 @@ import org.flottille.app.ui.FadingWords
 import org.flottille.app.ui.FillingLine
 import org.flottille.app.ui.Group
 import org.flottille.app.ui.GroupRow
+import org.flottille.app.ui.Height
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.Leads
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.PageHead
-import org.flottille.app.ui.RowType
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.app.ui.Unfolding
@@ -161,7 +160,7 @@ private fun Under(model: UpdateModel, said: Said, modifier: Modifier = Modifier,
             // A count that grows is one moment: it does not fade at each percent.
             if (state is UpdateState.Downloading) UpdateState.Downloading::class else words,
             Modifier.weight(1f, fill = false).alpha(breathing(state == UpdateState.Looking)),
-            RowType.Under,
+            Type.Label,
             if (said.failed) palette.fail else palette.mute,
         )
         AnimatedVisibility(state == UpdateState.Updated, enter = fadeIn(Motion.spec(Motion.HOVER)), exit = fadeOut(Motion.spec(Motion.HOVER))) { DrawnCheck() }
@@ -251,7 +250,7 @@ fun UpdatePage(model: UpdateModel, machines: List<Machine>, onBack: () -> Unit) 
     val release = model.state.release
     Column(Modifier.fillMaxSize().background(palette.bg).testTag("update-page")) {
         PageHead(onBack, "update-back") { FadingWords(said.title, said.title, Modifier.semantics(mergeDescendants = true) {}.testTag("update-title"), Type.Title) }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = Space.Xl, end = Space.Xl, bottom = 32.dp)) {
             Under(
                 model,
                 said,
@@ -269,8 +268,8 @@ fun UpdatePage(model: UpdateModel, machines: List<Machine>, onBack: () -> Unit) 
             }
         }
         Box {
-            Column(Modifier.fillMaxWidth().padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = Space.Lg)) {
-                Unfolding(said.note) { note -> Label(note, Modifier.padding(bottom = Space.Md).testTag("update-note"), RowType.Under, palette.mute) }
+            Column(Modifier.fillMaxWidth().padding(start = Space.Xl, top = Space.Roomy, end = Space.Xl, bottom = Space.Lg)) {
+                Unfolding(said.note) { note -> Label(note, Modifier.padding(bottom = Space.Md).testTag("update-note"), Type.Label, palette.mute) }
                 Unfolding(said.act) { act ->
                     FButton(
                         act.label,
@@ -308,7 +307,7 @@ fun UpdatePage(model: UpdateModel, machines: List<Machine>, onBack: () -> Unit) 
     }
 }
 
-private val Wide = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+private val Wide = Modifier.fillMaxWidth().heightIn(min = Height.Button)
 
 /** What is new, by area (`whatsNew`): a quiet head for each, and its notes. */
 @Composable
@@ -319,11 +318,11 @@ private fun Notes(notes: String, modifier: Modifier) {
         lines.forEachIndexed { at, line ->
             when {
                 line.startsWith("### ") ->
-                    Label(line.removePrefix("### "), Modifier.padding(top = if (at == 0) 6.dp else Space.Lg, bottom = 6.dp), RowType.Head, palette.mute)
-                else -> Row(Modifier.padding(vertical = 6.dp)) {
+                    Label(line.removePrefix("### "), Modifier.padding(top = if (at == 0) Space.Tight else Space.Lg, bottom = Space.Tight), Type.Heading, palette.mute)
+                else -> Row(Modifier.padding(vertical = Space.Tight)) {
                     // In the middle of the first line, whatever the size of the text.
-                    val middle = with(LocalDensity.current) { 8.sp.toDp() }
-                    Box(Modifier.padding(start = 2.dp, top = middle, end = 10.dp).size(4.dp).background(palette.faint, CircleShape))
+                    val middle = with(LocalDensity.current) { (Type.Body.lineHeight / 2).toDp() - Space.Hair }
+                    Box(Modifier.padding(start = Space.Hair, top = middle, end = Space.Snug).size(4.dp).background(palette.faint, CircleShape))
                     Markdown(line.removePrefix("- ").trim())
                 }
             }
@@ -338,12 +337,12 @@ private val RUNS = Regex("""runs Flottille (\S+)""")
 private fun Together(machines: List<Machine>) {
     val palette = LocalPalette.current
     Column(Modifier.padding(top = Space.Lg).testTag("update-together")) {
-        Label("Goes with it", Modifier.padding(bottom = 6.dp), RowType.Head, palette.mute)
+        Label("Goes with it", Modifier.padding(bottom = Space.Tight), Type.Heading, palette.mute)
         machines.forEach { machine ->
-            Column(Modifier.padding(vertical = 10.dp).semantics(mergeDescendants = true) {}) {
-                Label(machine.name, style = RowType.Main)
+            Column(Modifier.padding(vertical = Space.Snug).semantics(mergeDescendants = true) {}) {
+                Label(machine.name, style = Type.Body)
                 val runs = RUNS.find(machine.why)?.let { "Runs ${it.groupValues[1]}: update it too" } ?: "Update it too"
-                Label("$runs, or your phone no longer reaches it.", style = RowType.Under, color = palette.mute)
+                Label("$runs, or your phone no longer reaches it.", style = Type.Label, color = palette.mute)
             }
         }
     }

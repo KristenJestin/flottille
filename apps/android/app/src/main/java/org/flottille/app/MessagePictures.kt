@@ -47,7 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +57,7 @@ import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.Entry
@@ -239,15 +239,15 @@ private fun pressedSize(source: MutableInteractionSource): State<Float> {
     return animateFloatAsState(if (pressed) Motion.PRESSED else 1f, Motion.spec(Motion.PRESS), label = "pressed size")
 }
 
-private val ChipType = Type.Label.copy(fontWeight = FontWeight.Medium)
+private val ChipType = Type.Chip.copy(fontWeight = FontWeight.Medium)
 
 /** The room the chip of [part] takes in the line. */
 internal fun pictureChipRoom(part: Part, measurer: TextMeasurer, density: Density): IntSize = with(density) {
     val words = measurer.measure("Image ${part.number}", ChipType, maxLines = 1).size
     // A pixel more: a room is cut to whole pixels.
     IntSize(
-        words.width + (6.dp + 14.sp.toDp() + 5.dp + 8.dp).roundToPx() + 2,
-        maxOf(words.height, 14.sp.roundToPx()) + 4.dp.roundToPx() + 1,
+        words.width + (6.dp + ChipType.fontSize.toDp() + 5.dp + 8.dp).roundToPx() + 2,
+        maxOf(words.height, ChipType.fontSize.roundToPx()) + 4.dp.roundToPx() + 1,
     )
 }
 
@@ -259,7 +259,7 @@ internal fun PictureChip(pictures: MessagePictures, entry: Entry, id: String, pa
     val pressed by source.collectIsPressedAsState()
     val fill by animateColorAsState(if (pressed) palette.hover else palette.sel, Motion.spec(Motion.HOVER), label = "picture chip")
     val sinks by pressedSize(source)
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RoundedCornerShape(Radius.Small)
     Row(
         Modifier
             .fillMaxSize()
@@ -278,7 +278,7 @@ internal fun PictureChip(pictures: MessagePictures, entry: Entry, id: String, pa
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(Icons.Image, palette.text, size = with(LocalDensity.current) { 14.sp.toDp() })
+        Glyph(Icons.Image, palette.text, size = with(LocalDensity.current) { ChipType.fontSize.toDp() })
         BasicText("Image ${part.number}", style = ChipType.copy(color = palette.text), maxLines = 1, softWrap = false)
     }
 }

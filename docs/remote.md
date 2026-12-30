@@ -1838,6 +1838,12 @@ As built (#818):
 - **Native**: Kotlin and Jetpack Compose for every screen. The colours, durations and easing curves
   of the kit (`gpui-design-system`, `src/motion.rs`) are copied as Compose tokens; **everything that
   moves is animated** in the app as in the window, with Compose's own animations.
+- **The look** (#2677) is in one file, `ui/Tokens.kt`: the window's colours under the kit's names for
+  their roles, Figtree for the text and DM Mono for code (`res/font`, their licences in
+  `assets/fonts`), and the phone's own sizes: text 16/23, detail 14/20, a page's title 18/23, a
+  button 46 high, a line 48, nothing that is tapped under 44, but a link within a line of words. By
+  day the orange is a fill, never a word. No screen writes a colour, a corner or a text size by hand
+  (`TokensTest`); `LookTest` draws each screen, light and dark, to `app/build/captures`.
 - **A Rust core, `flottille-mobile`**, exposed through UniFFI: the protocol client (the typed
   protocol of the preparation), the device key, joining through the hub, the member list and its
   checks, the link, the resumption after the last event seen, and a view state computed in Rust.
@@ -2241,10 +2247,11 @@ recreated.
 - **A toast is red for a failure alone** (#2570): what went well (`Copied`, `Bot saved`) is
   said in the quiet look of the phone's cards, as the window's successes. What was done in part only,
   and everything the core says by itself (`said`), is a failure.
-- **A toast covers no control** (#2576): it stands over the composer, over the keyboard, and over an
-  open sheet, and moves with them. The conversation makes room for it, so a request just answered
-  stays in sight. A sheet that would leave it no room gets shorter while it is there, its title and
-  Close in sight. **A control in sight that shows its new state says it alone** (the pin's switch, a
+- **The toasts stand at the top, one under the other, three at most** (#2677): the newest first, the
+  oldest making way for it; each leaves by itself, or by its cross. The same words again are one toast.
+  They stand over the top of the page and cover it meanwhile, far from the composer and from Send. A
+  bot's menu comes down under them, and a sheet that would go under them gets shorter while they are
+  there, its title and Close in sight (#2576). **A control in sight that shows its new state says it alone** (the pin's switch, a
   bot's `Show its work`, what it listens to paused or resumed): only its refusal is a toast.
 - **A screen reader says a toast as it comes** (#2594): a failure at once, over what is being said, a
   success after it. It says its words once, and nothing as the toast moves or folds away.

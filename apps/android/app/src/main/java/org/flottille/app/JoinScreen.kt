@@ -37,6 +37,7 @@ import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
@@ -127,9 +128,9 @@ private fun ScanStep(
             Modifier
                 .fillMaxWidth()
                 .height(260.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(Radius.Card))
                 .background(palette.card)
-                .border(1.dp, palette.line, RoundedCornerShape(16.dp)),
+                .border(1.dp, palette.line, RoundedCornerShape(Radius.Card)),
             contentAlignment = androidx.compose.ui.Alignment.Center,
         ) {
             scanner(::take)
@@ -156,17 +157,17 @@ private fun CardStep(phone: Phone, step: Step.Card, deviceName: String, back: ()
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(palette.card, RoundedCornerShape(16.dp))
-                .border(1.dp, palette.line, RoundedCornerShape(16.dp))
+                .background(palette.card, RoundedCornerShape(Radius.Card))
+                .border(1.dp, palette.line, RoundedCornerShape(Radius.Card))
                 .padding(Space.Lg),
             verticalArrangement = Arrangement.spacedBy(Space.Md),
         ) {
             Label("Your hub", style = Type.Heading, color = palette.mute)
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.Hair)) {
                 Label("Address", style = Type.Small, color = palette.faint)
                 Label(step.card.url)
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.Hair)) {
                 Label("Fingerprint", style = Type.Small, color = palette.faint)
                 Label(step.card.fingerprint)
             }
@@ -229,7 +230,7 @@ private fun DoneStep(role: String, onContinue: () -> Unit) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(palette.okBg, RoundedCornerShape(16.dp))
+                .background(palette.okBg, RoundedCornerShape(Radius.Card))
                 .padding(Space.Lg)
                 .testTag("joined"),
             verticalArrangement = Arrangement.spacedBy(Space.Sm),

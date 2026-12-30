@@ -228,10 +228,10 @@ class AppScreensTest {
         phone.state.value = phone.state.value.copy(said = listOf(missing))
         rule.onNodeWithText(missing).assertIsDisplayed()
 
-        // Another sentence comes alone: the first is not said again.
+        // Another sentence comes alone, over the first, which is not said again.
         phone.state.value = phone.state.value.copy(said = listOf(missing, "server refused to send its events: busy"))
         rule.onNodeWithText("server refused to send its events: busy").assertIsDisplayed()
-        rule.onNodeWithText(missing).assertDoesNotExist()
+        rule.onNodeWithText(missing).assertIsDisplayed()
     }
 
     @Test

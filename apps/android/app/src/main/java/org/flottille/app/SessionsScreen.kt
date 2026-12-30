@@ -65,21 +65,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.time.ZoneId
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Glyph
+import org.flottille.app.ui.Height
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
+import org.flottille.app.ui.Mono
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
@@ -447,7 +447,8 @@ private fun BotsHeader(open: Boolean, bots: List<org.flottille.core.Bot>, modifi
             .testTag("bots")
             .semantics { stateDescription = if (open) "Unfolded" else "Folded" }
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
-            .padding(start = 20.dp, end = Space.Lg, top = 7.dp, bottom = 7.dp),
+            .heightIn(min = Height.Target)
+            .padding(start = Space.Xl, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -495,7 +496,8 @@ private fun BotRow(
             .testTag("bot:${bot.machine}:${bot.bot}")
             .semantics(mergeDescendants = true) { stateDescription = said }
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onOpen)
-            .padding(start = 36.dp, end = Space.Lg, top = 7.dp, bottom = 7.dp),
+            .heightIn(min = Height.Line)
+            .padding(start = 36.dp, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -569,7 +571,8 @@ private fun ProjectHeader(line: Line.ProjectHeader, modifier: Modifier, onToggle
             .testTag(line.key)
             .semantics { stateDescription = if (line.open) "Unfolded" else "Folded" }
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
-            .padding(start = 20.dp, end = Space.Lg, top = 7.dp, bottom = 7.dp),
+            .heightIn(min = Height.Target)
+            .padding(start = Space.Xl, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -601,7 +604,7 @@ private fun RoutinesGroup(line: Line.Routines, modifier: Modifier) {
             .fillMaxWidth()
             .testTag(line.key)
             .semantics(mergeDescendants = true) {}
-            .padding(start = 36.dp, end = Space.Lg, top = 7.dp, bottom = 7.dp),
+            .padding(start = 36.dp, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -655,7 +658,7 @@ private fun EndedGroup(tree: Tree, folds: Folds, open: Boolean, view: PhoneView,
                     when (line) {
                         is Line.EndedProject -> Row(
                             move.fillMaxWidth().testTag(line.key).semantics(mergeDescendants = true) {}
-                                .padding(start = 20.dp, end = Space.Lg, top = 7.dp, bottom = 3.dp),
+                                .padding(start = Space.Xl, end = Space.Lg, top = Space.Sm, bottom = Space.Xs),
                             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -673,7 +676,7 @@ private fun EndedGroup(tree: Tree, folds: Folds, open: Boolean, view: PhoneView,
                         )
                         is Line.Unlisted -> Row(
                             move.fillMaxWidth().testTag(line.key).padding(horizontal = Space.Lg, vertical = Space.Sm),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(Space.Tight),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             MachineIcon(line.member, offline = true)
@@ -746,8 +749,9 @@ private fun SessionLine(
                     role = Role.Button,
                     onClick = { onOpen(session.machine, session.agent) },
                 )
-                .padding(start = if (line.led) 0.dp else Space.Lg, end = Space.Lg, top = 7.dp, bottom = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+                .heightIn(min = Height.Line)
+                .padding(start = if (line.led) 0.dp else Space.Lg, end = Space.Lg, top = Space.Xs, bottom = Space.Xs),
+            verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
                 // The machine is a mark on the row, not a group of the list (#1249, #1522).
@@ -765,11 +769,7 @@ private fun SessionLine(
                         BasicText(
                             it.words,
                             Modifier.testTag("about:$id"),
-                            style = Type.Body.copy(
-                                color = if (it.faint) palette.faint else palette.text,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 14.sp,
-                            ),
+                            style = Type.Body.copy(color = if (it.faint) palette.faint else palette.text, fontWeight = FontWeight.Medium),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -817,7 +817,7 @@ private fun SessionLine(
                         enter = fadeIn(Motion.spec(Motion.HOVER)),
                         exit = fadeOut(Motion.spec(Motion.HOVER)),
                     ) {
-                        BasicText(leadsLine(line.leads, palette.faint, palette.wait), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BasicText(leadsLine(line.leads, palette.faint, palette.waitInk), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     // Whom it waits on, in the `away` ink; the words fade as they change.
                     AnimatedVisibility(
@@ -868,7 +868,7 @@ private fun KeyOnSecondLine(key: String, tag: String) = KeyMotion(key) {
     Label(
         it,
         Modifier.padding(end = Space.Sm).testTag(tag),
-        style = Type.Small.copy(fontFamily = FontFamily.Monospace),
+        style = Type.Small.copy(fontFamily = Mono),
         color = LocalPalette.current.faint,
     )
 }
@@ -941,7 +941,7 @@ private fun MarkView(mark: Mark, said: String, tag: String, ago: String) {
             Canvas(Modifier.size(9.dp)) { drawCircle(palette.faint, style = Stroke(1.5.dp.toPx())) }
         }
         Mark.Rest -> Box(described, contentAlignment = Alignment.Center) {
-            Label(ago, style = Type.Small.copy(fontFamily = FontFamily.Default), color = palette.faint)
+            Label(ago, style = Type.Small, color = palette.faint)
         }
     }
 }
@@ -952,7 +952,7 @@ private fun FoldButton(session: SessionRow, open: Boolean, onFold: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .size(28.dp)
+            .size(Height.Target)
             .background(pressFill(source), CircleShape)
             .testTag("fold:${session.machine}:${session.agent}")
             .semantics {
