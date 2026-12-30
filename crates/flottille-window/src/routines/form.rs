@@ -723,6 +723,18 @@ impl Render for RoutineForm {
                     .ok();
                 })
         };
+        let unready = {
+            let shell = self.shell.upgrade();
+            let providers = shell.map(|shell| shell.read(cx).providers().clone());
+            let to_providers = crate::not_ready::opens_providers(self.shell.clone());
+            let this = cx.entity().downgrade();
+            let leaves = move |window: &mut Window, cx: &mut gpui_kit::App| {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+                to_providers(window, cx);
+            };
+            crate::not_ready::not_ready("routine", &providers.unwrap_or_default(), leaves, cx)
+        };
+        let model = div().flex().flex_col().child(model).child(unready);
         let trigger = {
             let this = cx.entity().downgrade();
             RadioChoices::new("routine-trigger-choice", "Starts")

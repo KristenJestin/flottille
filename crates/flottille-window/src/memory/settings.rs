@@ -1257,8 +1257,15 @@ impl MemorySettings {
                     .disabled(self.filing)
                     .on_click(cx.listener(|this, _, _, cx| this.file_now(cx))),
             );
+        let unready = crate::not_ready::not_ready(
+            "memory-writer",
+            &self.providers,
+            crate::not_ready::opens_providers(self.shell.clone()),
+            cx,
+        );
         let card = Self::card("memory-writer-card")
             .child(model)
+            .child(unready)
             .child(
                 presence(
                     "memory-writer-picked-line",

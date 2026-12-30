@@ -8,6 +8,8 @@ use flottille_core::provider;
 use gpui_design_system::{Chosen, ModelEntry};
 use serde_json::Value;
 
+use crate::sentences::say;
+
 /// The `provider.list` reads, numbered as they are asked, whoever asks: answers come back in any
 /// order, and one older than an answer applied is dropped (`Shell`).
 static READS: AtomicU64 = AtomicU64::new(0);
@@ -238,6 +240,27 @@ impl Provider {
         }
     }
 
+    /// Why it is not ready, in the daemon's words: its clause may end with how to change a file, and
+    /// stops before it.
+    fn reason(&self) -> Option<&str> {
+        let why = self.why.as_deref()?;
+        let why = why.strip_prefix("is not ready: ").unwrap_or(why);
+        why.split(" (").next()
+    }
+
+    /// What is said of it where a model is chosen, while it is enabled and offers none: why it is
+    /// not ready, or that it is being looked at again.
+    pub fn not_ready_line(&self) -> Option<String> {
+        if !self.enabled || self.ready {
+            return None;
+        }
+        if self.checking {
+            return Some(say!("models.checking", title = self.title));
+        }
+        let why = self.reason()?;
+        Some(say!("models.not_ready", title = self.title, why = why))
+    }
+
     /// What the settings page says of it, once, on its row (`docs/design.md` §10): `Ready ·
     /// signed in`, `Not signed in: run` (the command follows in a block to copy), `Not found on
     /// this machine` (a link to how to install it follows), or `Off: sessions that run keep
@@ -256,10 +279,7 @@ impl Provider {
         if self.checking {
             return "Checking…".into();
         }
-        if let Some(why) = &self.why {
-            // The daemon's clause may end with how to change a file: the line stops before it.
-            let why = why.strip_prefix("is not ready: ").unwrap_or(why);
-            let why = why.split(" (").next().unwrap_or(why);
+        if let Some(why) = self.reason() {
             return format!("Not ready: {why}");
         }
         match (self.login_present, &self.api_key) {
