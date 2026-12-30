@@ -3149,8 +3149,11 @@ fn keeps_failing(daemon: &Arc<Daemon>, id: &str, reason: &str) -> bool {
 /// parent is told. Whether it goes on.
 fn revive(daemon: &Arc<Daemon>, id: &str, how: &str, cut: bool) -> bool {
     let reason = format!("its process died{how}");
-    if keeps_failing(daemon, id, &reason) {
+    // What no turn began with waits again, before the agent may fail: a bot's wakes stay so.
+    if !cut {
         let _ = daemon.write(|store| Ok(((), store.give_back(id)?)));
+    }
+    if keeps_failing(daemon, id, &reason) {
         return false;
     }
     let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) else {
@@ -3163,13 +3166,8 @@ fn revive(daemon: &Arc<Daemon>, id: &str, how: &str, cut: bool) -> bool {
         store.count_new_start(id, &reason)?;
         Ok(((), None::<flottille_core::protocol::Event>))
     });
-    match cut {
-        true => {
-            let _ = daemon.read(|store| store.deliveries_taken(id));
-        }
-        false => {
-            let _ = daemon.write(|store| Ok(((), store.give_back(id)?)));
-        }
+    if cut {
+        let _ = daemon.read(|store| store.deliveries_taken(id));
     }
     change(
         daemon,

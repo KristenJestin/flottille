@@ -31,12 +31,11 @@ type Answer = Result<Value, Failure>;
 /// ask, report and end), answers no request of the gate's (they stay the user's), titles
 /// no session and reports to nobody. It ends a session of its scope with `agent_stop`. Those that
 /// act on the agent's own project can only fail for a bot, which has none.
-const LEFT_OUT: [&str; 10] = [
+const LEFT_OUT: [&str; 9] = [
     "agent_status",
     "approval_answer",
     "session_title",
     "report",
-    "wake",
     "tasks",
     "setup",
     "skills",
@@ -226,6 +225,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             let asked: Named = serde_json::from_value(params)?;
             let bot = find(daemon, &asked.bot)?;
             crate::bot_tasks::listed(daemon, &bot.id)
+        }
+        "bot.coming" => {
+            let asked: Named = serde_json::from_value(params)?;
+            let bot = find(daemon, &asked.bot)?;
+            Ok(crate::coming::of(daemon, &bot.id))
         }
         "bot.listens" | "bot.listen_pause" | "bot.listen_resume" | "bot.listen_remove" => {
             crate::listens::call(daemon, method, params)
@@ -3062,10 +3066,12 @@ mod tests {
         // room. `notebook`'s `edit` (#2442) took 200 more: some 40 cached tokens a call, for a
         // notebook of up to 8,000 characters no longer written whole at each compaction. `listen`
         // (#2397), listed short, took the room of what the role and the short texts said that a
-        // delivery, a guide or another line says too. A change
+        // delivery, a guide or another line says too. `wake` (#2752), listed short, and what the role
+        // says of the dates the user gives took 1,100 more, some 270 cached tokens a call: a bot
+        // that is not told to set a date leaves it in its notebook, and misses it. A change
         // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
-        const BOUND: usize = 62_200;
+        const BOUND: usize = 63_300;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));

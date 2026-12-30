@@ -1855,7 +1855,7 @@ fn on_the_runtime(method: &str) -> bool {
             | "routine.open"
             | "update.hold"
             | "update.release"
-    ) || ["subscription.", "exception.", "leave.", "inbox."]
+    ) || ["subscription.", "wake.", "exception.", "leave.", "inbox."]
         .iter()
         .any(|prefix| method.starts_with(prefix))
 }
@@ -2131,6 +2131,13 @@ fn handle(
         }
         method if method.starts_with("subscription.") => (
             match crate::subscriptions::call(daemon, method, request.params) {
+                Ok(result) => Message::result(id, result),
+                Err(failure) => failure.answer(Some(id)),
+            },
+            None,
+        ),
+        method if method.starts_with("wake.") => (
+            match crate::subscriptions::user_wake(daemon, method, request.params) {
                 Ok(result) => Message::result(id, result),
                 Err(failure) => failure.answer(Some(id)),
             },

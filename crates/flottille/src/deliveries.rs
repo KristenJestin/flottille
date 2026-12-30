@@ -33,7 +33,7 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 22] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 23] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
@@ -56,6 +56,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 22] = [
     crate::bot_sessions::PILOT_KIND,
     crate::bot_talk::KIND,
     crate::listens::KIND,
+    crate::subscriptions::WAKE_CHANGED,
 ];
 
 const MARK: &str = "[flottille:";
@@ -454,12 +455,13 @@ pub fn deliver_message(
 
 /// The kinds queued without a ring ([`queue`]): read with what wakes the agent next, they wake
 /// nobody themselves.
-const RING_NOBODY: [&str; 7] = [
+const RING_NOBODY: [&str; 8] = [
     crate::memory::digest::KIND,
     "mode",
     "tools",
     "browser",
     crate::subscriptions::REQUEST_ANSWERED,
+    crate::subscriptions::WAKE_CHANGED,
     crate::bots::NOTEBOOK_KIND,
     // Queued so by a release that subscribed a session to its ticket as it started.
     crate::automatic::KIND,
@@ -839,13 +841,14 @@ pub fn pump_joining(
 
 /// What may be read with another bot's message: what Flottille says of the session itself, which asks
 /// nothing.
-const BESIDE_A_BOT_S: [&str; 6] = [
+const BESIDE_A_BOT_S: [&str; 7] = [
     "instructions",
     crate::memory::digest::KIND,
     "resume",
     "mode",
     "tools",
     crate::bots::NOTEBOOK_KIND,
+    crate::subscriptions::WAKE_CHANGED,
 ];
 
 /// Keeps in `queued` what one prompt of a bot may hold, joined to one that took `joined` or not

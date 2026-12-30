@@ -24,6 +24,7 @@ use super::removal::{Removed, removal_toast};
 use super::waiting::RequestKey;
 use crate::actions::Command;
 use crate::browsers::BrowserList;
+use crate::coming::ComingList;
 use crate::exceptions::ExceptionList;
 use crate::leaves::LeaveList;
 use crate::listens::ListenList;
@@ -343,15 +344,18 @@ pub struct SessionRail {
     /// open at first (#1690).
     agents_open: bool,
     workspace_open: bool,
-    /// A bot's page's rail: its open tasks, its agents, then what it listens to, and no other
-    /// section (#2124, #2365). Which are unfolded is the shell's, which keeps it for the bot
+    /// A bot's page's rail: its open tasks, its agents, what is coming, then what it listens to,
+    /// and no other section (#2124, #2365, #2752). Which are unfolded is the shell's, which keeps it for the bot
     /// (#2251).
     bot: Option<Entity<crate::bot_tasks::TaskList>>,
     listens: Option<Entity<ListenList>>,
     /// How far its Tasks are scrolled within their height.
     tasks_scroll: ScrollHandle,
-    /// The same of what it listens to.
+    /// The same of what it listens to, and of what is coming.
     listens_scroll: ScrollHandle,
+    coming_scroll: ScrollHandle,
+    /// What is coming for the page's agent: a section of a bot's rail and of a session's.
+    pub(super) dates: Entity<ComingList>,
     /// The "⋯" of each of a bot's agents: open its conversation, stop it.
     bot_agent_menus: HashMap<String, Entity<Menu>>,
     /// The scroll to a task shown from its card, while it moves.
@@ -430,6 +434,8 @@ impl SessionRail {
         let menu = cx.new(|cx| workspace_menu_of(&page, &rail, removable, false, cx));
         let commands = cx.new(|_| CommandList::new(page.clone()).of_agent(root.clone()));
         let subscriptions = cx.new(|_| SubscriptionList::new(page.clone()));
+        let dates = cx.new(|_| ComingList::new(page.clone()));
+        cx.observe(&dates, |_, _, cx| cx.notify()).detach();
         let browsers = cx.new(|_| BrowserList::new(page.clone()));
         let leaves = cx.new(|_| LeaveList::new(page.clone(), root.clone()));
         let exceptions = cx.new(|_| ExceptionList::new(page.clone(), root.clone()));
@@ -474,6 +480,8 @@ impl SessionRail {
             listens: None,
             tasks_scroll: ScrollHandle::new(),
             listens_scroll: ScrollHandle::new(),
+            coming_scroll: ScrollHandle::new(),
+            dates,
             bot_agent_menus: HashMap::new(),
             scrolling: None,
             workspace_open: true,

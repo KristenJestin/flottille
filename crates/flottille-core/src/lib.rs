@@ -49,6 +49,7 @@ pub mod usage;
 pub mod user_line;
 pub mod variables;
 pub mod vault;
+pub mod wake;
 pub mod workspace;
 pub mod written_paths;
 

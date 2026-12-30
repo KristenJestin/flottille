@@ -37,7 +37,7 @@ pub const PIN: Icon = Icon::Lucide("pin");
 pub const LOOK: Icon = Icon::Lucide("palette");
 /// A bot whose look is a colour or a picture, in a choice that draws no avatar.
 pub const BOT: Icon = Icon::Lucide("bot");
-/// A bot's routines, in its menu (#2042).
+/// A bot's routines, in its menu (#2042) and among what is coming.
 pub const ROUTINES: Icon = Icon::Lucide("calendar-clock");
 /// A usage limit: how much of it is used.
 pub const GAUGE: Icon = Icon::Lucide("gauge");
