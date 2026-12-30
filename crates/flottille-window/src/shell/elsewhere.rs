@@ -655,13 +655,6 @@ impl Shell {
         });
     }
 
-    /// For a scenario of the window: `update` comes as one of its links' would, taken at the next
-    /// poll.
-    #[cfg(feature = "test-support")]
-    pub fn send_update(&self, update: Update) {
-        let _ = self.sender.unbounded_send(update);
-    }
-
     /// What the window heard of `machine` (its bell link's last event), made the first time.
     pub(super) fn heard_of(&mut self, machine: &str) -> Arc<Seen> {
         self.heard_there

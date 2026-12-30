@@ -21,6 +21,13 @@ use crate::page::Page;
 use crate::tree::{EndedNode, MachineNode, ProjectNode};
 
 impl Shell {
+    /// For a scenario of the window: `update` comes as one of its links' would, taken at the next
+    /// poll.
+    #[cfg(feature = "test-support")]
+    pub fn send_update(&self, update: Update) {
+        let _ = self.sender.unbounded_send(update);
+    }
+
     pub(super) fn apply(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         if self.answer_a_launch_shown(&update, window, cx) {
             return;
