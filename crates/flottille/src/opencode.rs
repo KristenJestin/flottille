@@ -279,6 +279,7 @@ pub fn environment(
 
 /// The folder of the sessions, made.
 pub fn make_session_folder(paths: &Paths) -> Result<PathBuf, String> {
+    ensure_private_dir(&folder(paths).join("config")).map_err(|e| e.to_string())?;
     let config = session_folder(paths);
     std::fs::create_dir_all(&config)
         .and_then(|()| std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o500)))
