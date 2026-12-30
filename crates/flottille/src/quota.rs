@@ -548,6 +548,22 @@ pub fn spent(daemon: &Daemon, provider: &str, account: &str, model: Option<&Stri
         })
 }
 
+/// When what stops an agent of `provider` on `account` and `model` ([`spent`]) is over, once known.
+pub fn spent_until(
+    daemon: &Daemon,
+    provider: &str,
+    account: &str,
+    model: Option<&String>,
+) -> Option<u64> {
+    let full = {
+        let read = daemon.provider_limits.lock().unwrap();
+        read.iter()
+            .find(|((of, on), _)| *of == provider && *on == account)
+            .and_then(|(_, (windows, _))| full_until(windows, now_ms()))
+    };
+    full.max(reset_of(daemon, provider, account, model))
+}
+
 /// The accounts, each with its provider, one of whose windows is full now.
 pub fn full_accounts(daemon: &Daemon) -> HashSet<(String, String)> {
     let now = now_ms();

@@ -217,6 +217,11 @@ pub enum MachineMessage {
     /// the receiver beside its sessions. A message of its own for the reason of `projects`.
     /// Answered `{}`, or refused.
     Coming(crate::ComingList),
+    /// The accounts of the sender's programs, as its user sees them (`docs/agents.md`, "Accounts"):
+    /// sent by a runner when a link is made and again when they change, kept by the receiver while
+    /// the link lasts, for its agents to name one. A message of its own for the reason of
+    /// `projects`. Answered `{}`, or refused.
+    Accounts(crate::AccountList),
     /// Events a program announced on the sender, for the receiver's bots that listen to it: only to
     /// a machine that said so (`listens`), kept by the sender until it is answered, each event
     /// taken once. Answered `{}`, `{"later": why}`, or refused.
@@ -424,15 +429,19 @@ pub struct LaunchAsk {
     /// child or the pilot of the session, has them all. Left out by a machine of before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
-    /// The Claude account of the caller's tree, by its name (`docs/agents.md`, "Accounts"): the
-    /// session runs on the account of that name of the receiver. Left out by a machine of before,
-    /// whose launch runs on the receiver's active account.
+    /// The Claude account the user chose for the caller, by its name (`docs/agents.md`, "Accounts"):
+    /// the session runs on the account of that name of the receiver when it has it, else on its
+    /// active one. Left out when they chose none. A machine of before says its tree's, chosen or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// The same of each other provider, by the provider's name, when it is not the first account: a
-    /// machine of before, which has a single one of them, reads every launch that names none.
+    /// The same of each other provider, by the provider's name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub accounts: std::collections::BTreeMap<String, String>,
+    /// The account of its provider the agent asked for (`agent_launch`'s `account`), as the user of
+    /// the receiver sees it, or by its first name: refused when the receiver has none of that name.
+    /// Left out when it named none; a machine of before refuses a launch that names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_account: Option<String>,
     /// The caller is a bot (`docs/bots.md`, "The sessions it launches"): the session it leads
     /// wakes it as one of its machine's does. Left out for any other caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]

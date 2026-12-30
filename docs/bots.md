@@ -143,7 +143,8 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   line in a workspace of its scope that names no project is checked as that workspace's project's
   (`docs/tools.md`).
 - **`project {"action": "machines"}`** lists the user's machines, whose names `agent_launch` and
-  `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
+  `bot_create` take as `machine`, and the accounts of their programs, which `agent_launch` takes as
+  `account` (`docs/tools.md`, "The project"): it is of no project.
 - **`project {"action": "done"}`** says what was done in its scope, or in one `project` of it, between
   two days ([`done.md`](done.md)): a read, which a routine asks with no more than its brief.
 - **`project {"action": "rules"}`** reads the rules of a project of its scope ("The rules of its
@@ -1120,8 +1121,9 @@ it said it. With one account there is nothing to choose, and nothing is shown.
   expired, what is written to it waits, and it goes once the user writes to it again or chooses
   another. Its settings show the account `not signed in` or `removed`: it never goes back to the
   active one by itself. An account a bot runs on is not removed: the refusal names the bot.
-- **Only the user chooses it**: no tool of a bot names an account, its own nor that of a bot it
-  creates. Its helpers and the sessions it launches start on the account it is on then, and those of another
+- **Only the user chooses it**: no tool of a bot changes its own account, nor names that of a bot it
+  creates. A session or a helper it launches runs on the account the user asked for, when they did
+  (`agent_launch`'s `account`, `docs/agents.md`, "The account of a launch"). Left out, they start on the account it is on then, and those of another
   provider on that provider's active account at each launch: its settings name the account of its own
   alone, so it holds no other, and the removal of one names a bot only when it runs on it.
 - **On another machine**, the accounts are that machine's, asked of it. One too old to say them

@@ -1238,7 +1238,9 @@ refusal names the root.
 
 Starts a root agent and gives it its first message, then returns at once: the agent works on its
 own. `--workspace <name>` runs it in a ready workspace (the project folder otherwise),
-`--provider <provider>` on a provider (the project's otherwise, for the agent's life), `--model
+`--provider <provider>` on a provider (the project's otherwise, for the agent's life), `--account
+<name>` on that account of it, by the name it is shown by or its first one (the active one otherwise; refused when it is not
+there, signed out or at its usage limit, `docs/agents.md`, "The account of a launch"), `--model
 <model>` asks for a model (the project's otherwise; never replaced by another), `--effort
 <effort>` for an effort of the model, `--role lead|worker` (`lead` by default), `--mode
 ask|auto|full` for the session's mode, its gate's from its first message (the default mode of

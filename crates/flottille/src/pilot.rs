@@ -594,6 +594,7 @@ fn agent_start(paths: &Paths, args: Value) -> Done {
         project,
         workspace,
         provider,
+        account: None,
         model,
         effort,
         mode: None,
