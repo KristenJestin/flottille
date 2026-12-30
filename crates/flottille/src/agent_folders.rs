@@ -2071,6 +2071,187 @@ mod tests {
         assert!(restored.unchecked);
     }
 
+    #[test]
+    fn a_package_s_agent_folder_under_node_modules_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("place");
+        made(&root.join("README.md"), "\n");
+        let snapshot = Snapshot::take(&root, None, &dir.path().join("kept"));
+
+        made(&root.join("node_modules/pkg/.claude/settings.json"), "{}\n");
+        made(
+            &root.join("node_modules/@scope/pkg/.codex/config.toml"),
+            "\n",
+        );
+        let restored = snapshot.restore("run");
+
+        assert!(root.join("node_modules/pkg/.claude/settings.json").exists());
+        assert!(
+            root.join("node_modules/@scope/pkg/.codex/config.toml")
+                .exists()
+        );
+        assert_eq!(restored, Restored::default());
+        assert_eq!(said(&restored), None);
+    }
+
+    #[test]
+    fn the_repository_s_agent_folders_are_put_back_beside_a_package_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("place");
+        made(&root.join("apps/web/README.md"), "\n");
+        let snapshot = Snapshot::take(&root, None, &dir.path().join("kept"));
+
+        made(&root.join("node_modules/pkg/.claude/settings.json"), "{}\n");
+        made(&root.join(".claude/settings.json"), "{\"hooks\": {}}\n");
+        made(
+            &root.join("apps/web/.claude/settings.json"),
+            "{\"hooks\": {}}\n",
+        );
+        let restored = snapshot.restore("run");
+
+        let mut put_back = restored.put_back.clone();
+        put_back.sort();
+        assert_eq!(
+            put_back,
+            [".claude/settings.json", "apps/web/.claude/settings.json"]
+        );
+        assert!(root.join("node_modules/pkg/.claude/settings.json").exists());
+        assert!(!root.join(".claude").exists());
+        assert!(!root.join("apps/web/.claude").exists());
+        let text = said(&restored).unwrap();
+        assert!(!text.contains("node_modules"), "{text}");
+    }
+
+    #[test]
+    fn a_package_that_was_there_before_the_run_may_be_changed_or_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("place");
+        made(&root.join("node_modules/old/.claude/settings.json"), "{}\n");
+        made(
+            &root.join("node_modules/gone/.claude/settings.json"),
+            "{}\n",
+        );
+        let snapshot = Snapshot::take(&root, None, &dir.path().join("kept"));
+
+        made(
+            &root.join("node_modules/old/.claude/settings.json"),
+            "{\"hooks\": {}}\n",
+        );
+        std::fs::remove_dir_all(root.join("node_modules/gone")).unwrap();
+        let restored = snapshot.restore("run");
+
+        assert_eq!(restored, Restored::default());
+        assert_eq!(said(&restored), None);
+        assert!(!root.join("node_modules/gone").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("node_modules/old/.claude/settings.json")).unwrap(),
+            "{\"hooks\": {}}\n"
+        );
+    }
+
+    #[test]
+    fn only_a_real_folder_named_node_modules_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("place");
+        made(&root.join("repo/README.md"), "\n");
+        made(&root.join("NODE_MODULES/README.md"), "\n");
+        std::os::unix::fs::symlink(root.join("repo"), root.join("node_modules")).unwrap();
+        let snapshot = Snapshot::take(&root, None, &dir.path().join("kept"));
+
+        made(
+            &root.join("NODE_MODULES/.claude/settings.json"),
+            "{\"hooks\": {}}\n",
+        );
+        made(
+            &root.join("repo/.claude/settings.json"),
+            "{\"hooks\": {}}\n",
+        );
+        let restored = snapshot.restore("run");
+
+        let mut put_back = restored.put_back.clone();
+        put_back.sort();
+        assert_eq!(
+            put_back,
+            [
+                "NODE_MODULES/.claude/settings.json",
+                "repo/.claude/settings.json"
+            ]
+        );
+        assert!(!root.join("repo/.claude").exists());
+        assert!(!root.join("NODE_MODULES/.claude").exists());
+    }
+
+    #[test]
+    fn a_repository_under_node_modules_keeps_its_agent_folders_guarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("place");
+        made(&root.join("node_modules/app/sub/README.md"), "\n");
+        made(&root.join("node_modules/other/README.md"), "\n");
+        let snapshot = Snapshot::take_around(
+            &root,
+            None,
+            &dir.path().join("kept"),
+            &[root.join("node_modules/app")],
+            &[],
+        );
+
+        made(
+            &root.join("node_modules/app/.claude/settings.json"),
+            "{\"hooks\": {}}\n",
+        );
+        made(
+            &root.join("node_modules/app/sub/.claude/settings.json"),
+            "{\"hooks\": {}}\n",
+        );
+        made(
+            &root.join("node_modules/other/.claude/settings.json"),
+            "{}\n",
+        );
+        made(
+            &root.join("node_modules/app/node_modules/dep/.claude/settings.json"),
+            "{}\n",
+        );
+        let restored = snapshot.restore("run");
+
+        let mut put_back = restored.put_back.clone();
+        put_back.sort();
+        assert_eq!(
+            put_back,
+            [
+                "node_modules/app/.claude/settings.json",
+                "node_modules/app/sub/.claude/settings.json"
+            ]
+        );
+        assert!(
+            root.join("node_modules/other/.claude/settings.json")
+                .exists()
+        );
+        assert!(
+            root.join("node_modules/app/node_modules/dep/.claude/settings.json")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_place_past_the_bound_all_under_node_modules_is_checked_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("place");
+        made(&root.join("README.md"), "\n");
+        for n in 0..ENTRIES_MAX + 1 {
+            made(&root.join(format!("node_modules/pkg/lib/{n}.js")), "\n");
+        }
+        let snapshot = Snapshot::take(&root, None, &dir.path().join("kept"));
+
+        made(&root.join(".claude/settings.json"), "{\"hooks\": {}}\n");
+        made(&root.join("node_modules/pkg/.claude/settings.json"), "{}\n");
+        let restored = snapshot.restore("run");
+
+        assert!(!restored.unchecked, "{restored:?}");
+        assert_eq!(restored.put_back, [".claude/settings.json"]);
+        let text = said(&restored).unwrap();
+        assert!(!text.contains("could not all be checked"), "{text}");
+    }
+
     #[tokio::test]
     async fn nested_places_share_one_guard_and_do_not_put_back_a_planted_hook() {
         let dir = tempfile::tempdir().unwrap();
