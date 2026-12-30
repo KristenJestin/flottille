@@ -15,6 +15,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, step};
 use crate::routines::next_said;
 use crate::sentences::say;
 use crate::session::{RAIL_LIST_MAX, SessionPage};
@@ -272,7 +273,7 @@ impl ComingList {
         };
         let what = div()
             .id(part("what"))
-            .text_size(px(13.))
+            .text_interface()
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
@@ -286,7 +287,7 @@ impl ComingList {
             move |said| {
                 div()
                     .id(when_id)
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(p.faint)
                     .reads(said.clone())
                     .child(said)
@@ -312,7 +313,7 @@ impl ComingList {
             .child(
                 icon(glyph)
                     .flex_none()
-                    .mt(px(2.))
+                    .mt(step::HAIR)
                     .size(px(14.))
                     .text_color(p.faint),
             )
@@ -360,7 +361,7 @@ impl Render for ComingList {
             .id(COMES_BACK)
             .px(space::SM)
             .pt(space::SM)
-            .text_size(px(12.))
+            .text_detail()
             .text_color(p.faint)
             .reads(say!("coming.comes_back"))
             .child(say!("coming.comes_back"))
