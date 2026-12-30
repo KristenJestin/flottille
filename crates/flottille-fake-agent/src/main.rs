@@ -88,7 +88,8 @@
 //!   and the prompt plays the next turn that matches. `answer_usage` is the `usage` its answer
 //!   carries, as OpenCode's does (none by default). A turn with `"error": "message"` plays its
 //!   steps, then answers the prompt with an error of that message, as an adapter whose provider
-//!   failed the turn (Claude's bridge, signed out) does.
+//!   failed the turn (Claude's bridge, signed out) does; with `error_data` beside it, the error is
+//!   ACP's internal one (-32603) and carries that `data`, as OpenCode's.
 //! - `prompt_cache`: the answer of every prompt carries the prompt cache's counts, as a model's
 //!   API keeps one: a system prompt (Claude's `_meta`, or the file OpenCode's configuration names)
 //!   of at least that many characters is written to the cache at its first prompt
@@ -105,6 +106,7 @@
 //! | `{"say_variable": "NAME"}` | the value of that variable of its environment, in three `agent_message_chunk`s |
 //! | `{"update": {…}}` | that session update, as it is |
 //! | `{"recall": true}` | an `agent_message_chunk` saying what the user said earlier in this session (`earlier you said: a | b`): the proof that a session kept its history |
+//! | `{"server_event": {"type": "session.status", "properties": {…}}}` | that event on the agent's own HTTP server, of this session ("Its server", below), its `properties.status.next_in` milliseconds turned into the instant `next` |
 //! | `{"think": "text"}` | an `agent_thought_chunk` |
 //! | `{"usage": {"used": 190000, "size": 200000}}` | a `usage_update` |
 //! | `{"compaction": true}` | a completed tool call carrying `_meta.jetbrains.air.contextCompaction`, as the Claude adapter reports a compaction |
@@ -128,11 +130,17 @@
 //! | `{"hang": true}` | goes silent until the turn is cancelled |
 //! | `{"child": true}` | starts a `sleep` in its own process group, as the CLI the adapter runs would be, and records its pid (`{"child": <pid>}`) |
 //! | `{"die": 3}` | exits at once with that code |
+//!
+//! # Its server
+//!
+//! Started with `--port=<n>`, it serves `GET /global/event` on that port of 127.0.0.1, as OpenCode
+//! does beside its ACP agent: a stream of events, to who gives the password of
+//! `OPENCODE_SERVER_PASSWORD` (401 without it).
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -176,7 +184,13 @@ fn main() {
         out: Arc::new(Mutex::new(std::io::stdout())),
         next_request: 0,
         options: HashMap::new(),
+        listeners: Arc::default(),
+        error_data: Value::Null,
     };
+    let port = std::env::args().find_map(|arg| arg.strip_prefix("--port=")?.parse().ok());
+    if let Some(port) = port {
+        serve_events(port, agent.listeners.clone());
+    }
     let env: Map<String, Value> = std::env::vars()
         .filter(|(name, _)| {
             name.starts_with("OPENCODE_") || name.starts_with("XDG_") || name == "CLAUDE_CONFIG_DIR"
@@ -258,9 +272,11 @@ fn main() {
         match answer {
             Ok(result) => agent.send(json!({"jsonrpc": "2.0", "id": id, "result": result})),
             Err(message) => {
-                agent.send(
-                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": message}}),
-                );
+                let error = match agent.error_data.take() {
+                    Value::Null => json!({"code": -32602, "message": message}),
+                    data => json!({"code": -32603, "message": message, "data": data}),
+                };
+                agent.send(json!({"jsonrpc": "2.0", "id": id, "error": error}));
                 if let Some(code) = agent.script["exit_after_open_error"].as_i64() {
                     std::process::exit(code as i32);
                 }
@@ -295,6 +311,82 @@ struct Agent {
     next_request: u64,
     /// The current value of each option, per session.
     options: HashMap<String, Map<String, Value>>,
+    /// Who listens to the events of its server.
+    listeners: Listeners,
+    /// The `data` of the error the prompt is answered with.
+    error_data: Value,
+}
+
+type Listeners = Arc<Mutex<Vec<TcpStream>>>;
+
+/// OpenCode's event stream on `port`, each listener that gives the password kept in `listeners`.
+fn serve_events(port: u16, listeners: Listeners) {
+    let password = std::env::var("OPENCODE_SERVER_PASSWORD").unwrap_or_default();
+    let authorization = format!(
+        "authorization: basic {}",
+        base64(format!("opencode:{password}").as_bytes())
+    );
+    let server = TcpListener::bind(("127.0.0.1", port)).expect("the port of --port is free");
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut head = Vec::new();
+            for line in BufReader::new(&stream).lines() {
+                match line {
+                    Ok(line) if !line.is_empty() => head.push(line),
+                    _ => break,
+                }
+            }
+            let asks = head
+                .first()
+                .is_some_and(|line| line.starts_with("GET /global/event "));
+            // The name of the header and of its scheme are of any case, never its value.
+            let known = head.iter().any(|line| {
+                line.len() == authorization.len()
+                    && line[..21].eq_ignore_ascii_case(&authorization[..21])
+                    && line[21..] == authorization[21..]
+            });
+            if !asks || !known {
+                let status = if known {
+                    "404 Not Found"
+                } else {
+                    "401 Unauthorized"
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                continue;
+            }
+            // Kept before it is answered: who was answered misses no event.
+            let mut listeners = listeners.lock().unwrap();
+            let connected = json!({"payload": {"type": "server.connected", "properties": {}}});
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                 event: message\ndata: {connected}\n\n"
+            );
+            listeners.push(stream);
+        }
+    });
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in bytes.chunks(3) {
+        let mut word = [0; 3];
+        word[..three.len()].copy_from_slice(three);
+        let word = u32::from_be_bytes([0, word[0], word[1], word[2]]);
+        for digit in 0..4 {
+            let index = (word >> (18 - 6 * digit)) & 63;
+            out.push(match digit <= three.len() {
+                true => char::from(DIGITS[index as usize]),
+                false => '=',
+            });
+        }
+    }
+    out
 }
 
 impl Agent {
@@ -460,6 +552,7 @@ impl Agent {
                     .unwrap_or_else(|| json!({"do": [{"say": "ok"}]}));
                 let stop = self.play(&session, &text, &turn, answered, cancelled);
                 if let Some(message) = turn["error"].as_str() {
+                    self.error_data = turn["error_data"].clone();
                     return Err(message.to_owned());
                 }
                 let mut answer = json!({"stopReason": stop});
@@ -647,6 +740,8 @@ impl Agent {
                 }
             } else if let Some(update) = step.get("update") {
                 self.notify(session, update.clone());
+            } else if let Some(event) = step.get("server_event") {
+                self.say_on_its_server(session, event.clone());
             } else if step["recall"] == true {
                 let said = self.said_by_the_user(session);
                 self.say(
@@ -710,6 +805,23 @@ impl Agent {
             return "cancelled".into();
         }
         turn["stop"].as_str().unwrap_or("end_turn").to_owned()
+    }
+
+    /// Sends `event`, of `session`, to who listens to its server.
+    fn say_on_its_server(&self, session: &str, mut event: Value) {
+        event["properties"]["sessionID"] = session.into();
+        let status = &mut event["properties"]["status"];
+        if let Some(wait) = status["next_in"].as_u64() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            status["next"] = (now + wait).into();
+        }
+        let said = json!({"directory": "/", "payload": event});
+        for listener in self.listeners.lock().unwrap().iter_mut() {
+            let _ = write!(listener, "event: message\ndata: {said}\n\n");
+        }
     }
 
     /// A `sleep` in this process's group, never waited for: it is meant to outlive this process.
