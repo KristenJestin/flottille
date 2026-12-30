@@ -1417,7 +1417,12 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
         "removal.open = false;",
         "the workspace it asks to remove is gone",
     ),
-    ("shell.rs", "logo", "builder.close();", "a drawing's path"),
+    (
+        "shell/top_bar.rs",
+        "logo",
+        "builder.close();",
+        "a drawing's path",
+    ),
     (
         "whats_new.rs",
         "open",
@@ -1526,7 +1531,7 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
         CLICKED,
     ),
     (
-        "shell.rs",
+        "shell/navigation.rs",
         "go",
         "self.close_modal(window, cx);",
         "the user goes to another page",
