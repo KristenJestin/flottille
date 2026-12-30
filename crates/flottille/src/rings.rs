@@ -140,6 +140,19 @@ impl Page {
     }
 }
 
+/// A bot's message and its question that come within this many milliseconds, in one turn, are
+/// heard once.
+const ONE_HEARING: u64 = 60_000;
+
+/// The last sound a bot's message or question made: what the next of the other kind, in the same
+/// turn, does not repeat.
+struct Chime {
+    kind: String,
+    /// The number of the `agent.prompted` event that began the turn it was said in.
+    turn: u64,
+    at: u64,
+}
+
 /// What rings, and what it rang.
 pub struct Rings {
     desktop: Desktop,
@@ -166,6 +179,9 @@ pub struct Rings {
     pub(crate) had: Mutex<HashSet<([u8; 32], u64)>>,
     /// What was on the desktop when the daemon before this one stopped, until `run` closes it.
     left: Mutex<Screen>,
+    /// The sound each bot's message or question last made, by the bot: kept in memory, so that a
+    /// restart between the two lets both ring.
+    chimed: Mutex<HashMap<String, Chime>>,
     /// The bus the desktop's notifications are shown on.
     bus: Mutex<Option<String>>,
     /// The notifications of this machine told to others, by their number: kept until each is told
@@ -206,6 +222,7 @@ impl Rings {
             held: Mutex::default(),
             had: Mutex::default(),
             left: Mutex::new(left),
+            chimed: Mutex::default(),
             bus: Mutex::new(None),
             told: Mutex::new(read(&folder.join(TOLD_FILE))),
             inputs: Mutex::default(),
@@ -625,8 +642,49 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
     {
         return;
     }
-    let says = says_of(daemon, notification, source);
+    let mut says = says_of(daemon, notification, source);
+    says.silent = heard_already(daemon, notification, &settings);
     crate::rings_across::ring(daemon, hears, says).await;
+}
+
+/// Whether a bot's message or question comes after the sound of the other kind, in the same turn
+/// and within a minute: what a bot tells and asks at once is heard once, the second shown as ever
+/// and with no sound. A sound is counted only if this machine's settings give it one (a kind
+/// turned off, the quiet hours and Do not disturb give none); where it rings is judged there.
+fn heard_already(daemon: &Daemon, notification: &Notification, settings: &Settings) -> bool {
+    if !matches!(notification.kind.as_str(), "told" | "question") {
+        return false;
+    }
+    let (Some(bot), Some(seq)) = (
+        notification.session.as_deref(),
+        notification.event.or(notification.question),
+    ) else {
+        return false;
+    };
+    let began = daemon.read(|store| store.agent_events_named_before(bot, "agent.prompted", seq, 1));
+    let turn = began
+        .ok()
+        .and_then(|found| found.first().map(|event| event.seq));
+    let turn = turn.unwrap_or(0);
+    let mut chimed = daemon.rings.chimed.lock().unwrap();
+    if let Some(first) = chimed.get(bot)
+        && first.turn == turn
+        && first.kind != notification.kind
+        && notification.at.saturating_sub(first.at) <= ONE_HEARING
+    {
+        return true;
+    }
+    if settings.sound_of(&notification.kind).is_some()
+        && !crate::notification_settings::muted(settings)
+    {
+        let chime = Chime {
+            kind: notification.kind.clone(),
+            turn,
+            at: notification.at,
+        };
+        chimed.insert(bot.to_owned(), chime);
+    }
+    false
 }
 
 /// Rings here a notification of this machine (`from` none) or of another: its sound, and then the

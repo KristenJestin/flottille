@@ -74,7 +74,11 @@ fn desk_on(pc: User) -> Option<Desk> {
             {"say": "Asked."}]},
         {"when": "again", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": "Merged."}}},
-            {"say": "Told the user."}]}
+            {"say": "Told the user."}]},
+        {"when": "tell then ask", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Export ready."}}},
+            {"mcp": {"tool": "ask", "arguments": {"question": "Ship it?"}}},
+            {"say": "Told and asked."}]}
     ]}));
     let at_pc = Screen::of(&pc)?;
     let at_server = Screen::of(&server)?;
@@ -213,6 +217,25 @@ fn a_question_of_a_bot_elsewhere_rings_on_the_desktop_the_user_is_at() {
     a_moment();
     let there = desk.at_server.desktop.notified();
     assert!(there.is_empty(), "{there:?}");
+    assert!(desk.at_server.played().is_empty());
+}
+
+#[test]
+fn a_bot_that_tells_and_asks_in_one_turn_is_heard_once_where_the_user_is() {
+    let Some(desk) = desk() else {
+        return;
+    };
+    let bot = bot(&desk);
+    let _window = at_the_pc(&desk);
+
+    send(&desk, &bot, "tell then ask");
+
+    // Two notifications on the pc, one sound there, the message's; none on the server.
+    let told = desk.at_pc.desktop.wait_for(2);
+    assert_eq!(told.len(), 2, "{told:?}");
+    a_moment();
+    assert_eq!(desk.at_pc.played(), ["zen-receive"]);
+    assert!(desk.at_server.desktop.notified().is_empty());
     assert!(desk.at_server.played().is_empty());
 }
 
