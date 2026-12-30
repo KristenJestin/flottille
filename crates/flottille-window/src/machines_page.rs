@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::a11y::Told as _;
 use crate::commands::{boxed, boxed_short, line_field, problem_line, spaced, stack};
+use crate::design::Scale as _;
 use crate::machines::{
     Ask, Asked, COLOURS, Hub, ICONS, Machines, Member, News, ROLES, Remote, how_it_failed,
     role_words, shade,
@@ -794,7 +795,7 @@ impl MachinesSection {
                 .child(mark(icon, colour))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_interface()
                         .text_color(p.text)
                         .child(name.clone()),
                 )
@@ -854,7 +855,7 @@ impl MachinesSection {
                 div()
                     .id("remote-notice")
                     .reads(REMOTE_OFF)
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_color(p.mute)
                     .child(REMOTE_OFF)
                     .test_support(),
@@ -913,7 +914,7 @@ impl MachinesSection {
                             div()
                                 .id("hub-reason")
                                 .reads(said.clone())
-                                .text_size(px(12.5))
+                                .text_detail()
                                 .text_color(p.mute)
                                 .child(said)
                                 .test_support()
@@ -1060,7 +1061,7 @@ impl MachinesSection {
                     div()
                         .id(ElementId::Name(format!("member-role-{name}-said").into()))
                         .reads(NOT_OFFERED)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.mute)
                         .child(NOT_OFFERED)
                         .test_support(),
@@ -1139,7 +1140,7 @@ impl MachinesSection {
                         div()
                             .id("devices-forgotten")
                             .reads(FORGOTTEN)
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.text)
                             .child(FORGOTTEN)
                             .test_support(),
@@ -1148,7 +1149,7 @@ impl MachinesSection {
                         div()
                             .id("devices-forgotten-sentence")
                             .reads(FORGOTTEN_SENTENCE)
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .child(FORGOTTEN_SENTENCE)
                             .test_support(),
@@ -1174,7 +1175,7 @@ impl MachinesSection {
                                     div()
                                         .id("devices-hub-down-line")
                                         .reads(said.clone())
-                                        .text_size(px(12.5))
+                                        .text_detail()
                                         .text_color(p.mute)
                                         .child(said)
                                         .test_support()
@@ -1386,7 +1387,7 @@ fn link_line(
         .id(id)
         .reads(said.clone())
         .opacity(fading)
-        .text_size(px(12.5))
+        .text_detail()
         .text_color(p.faint)
         .overflow_hidden()
         .whitespace_nowrap()

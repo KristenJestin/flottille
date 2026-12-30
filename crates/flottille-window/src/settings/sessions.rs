@@ -5,11 +5,12 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, div, px,
+    TestSupportExt as _, div,
 };
 
 use super::SettingsPage;
 use crate::actions::{Command, SessionsSetting};
+use crate::design::radius;
 use crate::sentences::{say, say_count};
 
 /// The days the Sessions select offers. The daemon takes any number from 1 to 90
@@ -181,10 +182,10 @@ impl SettingsPage {
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(switch)
             .child(presence(
                 "sessions-remind-block",
@@ -246,10 +247,10 @@ impl SettingsPage {
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(switch)
             .child(presence(
                 "sessions-days-block",
@@ -272,10 +273,10 @@ impl SettingsPage {
         let resume_card = div()
             .id("sessions-resume")
             .p(space::LG)
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(resume)
             .test_support();
         self.scoped(

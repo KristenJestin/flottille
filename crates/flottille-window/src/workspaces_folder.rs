@@ -11,8 +11,8 @@
 //! project's beside its settings' modal, as its other dialogs are.
 
 use gpui_design_system::{
-    Button, Field, Modal, RadioChoices, Section, Skeleton, Toast, Type as _, awaiting, changing,
-    follow_theme, palette, presence_of, space, toast,
+    Button, Field, Modal, RadioChoices, Section, Skeleton, Toast, awaiting, changing, follow_theme,
+    palette, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
+use crate::design::{self, Scale as _, radius};
 use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, VALUE};
 
@@ -449,7 +450,7 @@ impl WorkspacesFolder {
             div()
                 .id(problem_id.clone())
                 .reads(problem.clone())
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.fail)
                 .child(problem)
                 .test_support()
@@ -559,9 +560,9 @@ impl Render for WorkspacesFolder {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .h(px(32.))
+                            .h(design::FIELD)
                             .px(space::MD)
-                            .rounded(px(8.))
+                            .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(p.line2)
                             .flex()
@@ -573,7 +574,7 @@ impl Render for WorkspacesFolder {
                                     div()
                                         .id(own_id())
                                         .reads(folder.clone())
-                                        .mono(12.5)
+                                        .mono_code()
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .whitespace_nowrap()
@@ -595,7 +596,7 @@ impl Render for WorkspacesFolder {
             div()
                 .id(problem_id())
                 .reads(problem.clone())
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.fail)
                 .child(problem)
                 .test_support()
@@ -616,7 +617,7 @@ impl Render for WorkspacesFolder {
                 div()
                     .id(error_id())
                     .reads(error.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(error)
                     .test_support()
@@ -642,8 +643,8 @@ impl Render for WorkspacesFolder {
                 div()
                     .id(folder_id())
                     .reads(line.clone())
-                    .mono(12.5)
-                    .text_size(px(12.5))
+                    .mono_code()
+                    .text_detail()
                     .text_color(p.mute)
                     .child(line)
                     .test_support()

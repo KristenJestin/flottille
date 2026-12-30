@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use flottille_core::project::{OnFailure, SetupStep, TeardownStep};
 use gpui_design_system::{
     Button, CheckState, Checkbox, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing,
-    Menu, Modal, Section, Select, SelectOption, Toast, Type, icon, palette, presence, space, toast,
+    Menu, Modal, Section, Select, SelectOption, Toast, icon, palette, presence, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -30,6 +30,7 @@ use crate::actions::Command;
 use crate::commands::{
     boxed, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
 };
+use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::project::repository_label;
 
@@ -131,11 +132,11 @@ impl Render for Dragged {
         div()
             .px(space::MD)
             .py(space::SM)
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .bg(p.card2)
             .border_1()
             .border_color(p.line2)
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.text)
             .child(self.words.clone())
     }
@@ -993,7 +994,7 @@ impl SetupSection {
             .child(
                 div()
                     .w(px(16.))
-                    .mono(11.5)
+                    .mono_small()
                     .text_color(p.faint)
                     .child(SharedString::from(number.to_string())),
             );
@@ -1254,7 +1255,7 @@ impl SetupSection {
                 presence(
                     n("setup-root-note"),
                     form.kind == Kind::RootEntries,
-                    div().text_size(px(12.5)).text_color(p.mute).child(
+                    div().text_detail().text_color(p.mute).child(
                         "Links into the workspace folder every top-level entry of the project \
                          folder that is not a repository, .git or .gitignore.",
                     ),

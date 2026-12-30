@@ -16,6 +16,7 @@ use gpui_kit::{
 use crate::a11y::Told as _;
 use crate::actions::{Command, Pick};
 use crate::composer::{Pickers, agent_picker};
+use crate::design::{self, Scale as _};
 use crate::providers::{Provider, Providers};
 use crate::session_link::Pending;
 use crate::shell::Shell;
@@ -296,10 +297,10 @@ impl Render for SessionOptions {
         let model = div()
             .id("reply-model")
             .relative()
-            .h(px(28.))
+            .h(design::BUTTON)
             .flex()
             .items_center()
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.mute)
             .reads(SharedString::from(shown))
             // The ink fades inside: the tooltip that says why is drawn whole.

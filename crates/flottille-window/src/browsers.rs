@@ -44,6 +44,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use crate::live_view::{
     Keyed, Live, LiveFrame, LiveNews, PageDialog, keyed, to_page, to_page_edge, wheeled,
 };
@@ -311,7 +312,7 @@ fn group_heading(key: &str, name: &str, cx: &mut App) -> AnyElement {
         .id(ElementId::Name(format!("browser-group-{key}").into()))
         .px(space::SM)
         .pt(space::SM)
-        .mono(11.)
+        .mono_small()
         .text_color(p.mute)
         .overflow_hidden()
         .whitespace_nowrap()
@@ -950,7 +951,7 @@ impl BrowserList {
                 .id(id("name"))
                 .flex_1()
                 .min_w_0()
-                .mono(11.)
+                .mono_small()
                 .text_color(p.mute)
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -965,7 +966,7 @@ impl BrowserList {
                 move |said| {
                     div()
                         .id(line)
-                        .mono(11.)
+                        .mono_small()
                         .text_color(p.faint)
                         .reads(said.clone())
                         .child(said)
@@ -1071,7 +1072,7 @@ impl BrowserList {
                 div()
                     .id(line)
                     .min_w_0()
-                    .text_size(px(13.))
+                    .text_interface()
                     .medium()
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -1092,8 +1093,8 @@ impl BrowserList {
                 move |said| {
                     div()
                         .id(line)
-                        .mono(11.)
-                        .text_color(p.acc)
+                        .mono_small()
+                        .text_color(p.acc_ink())
                         .reads(said.clone())
                         .child(said)
                         .test_support()
@@ -1111,7 +1112,7 @@ impl BrowserList {
                     .relative()
                     .w_full()
                     .h(px(THUMB_HEIGHT))
-                    .rounded(px(8.))
+                    .rounded(radius::CONTROL)
                     .border_1()
                     .overflow_hidden()
                     .bg(p.card)
@@ -1134,7 +1135,7 @@ impl BrowserList {
                                 .top(px(6.))
                                 .right(px(6.))
                                 .size(px(22.))
-                                .rounded(px(6.))
+                                .rounded(radius::SMALL)
                                 .bg(p.bg)
                                 .flex()
                                 .items_center()
@@ -1155,7 +1156,7 @@ impl BrowserList {
                     changing(fade_id, said, move |said| {
                         div()
                             .id(line)
-                            .mono(11.)
+                            .mono_small()
                             .text_color(p.faint)
                             .reads(said.clone())
                             .child(said)
@@ -1208,7 +1209,7 @@ impl BrowserList {
                 div()
                     .id(line)
                     .w_full()
-                    .mono(11.)
+                    .mono_small()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -1236,7 +1237,7 @@ impl BrowserList {
                 }),
             move |d, hover, press| match opens {
                 true => d
-                    .text_color(mix(p.faint, p.acc, hover))
+                    .text_color(mix(p.faint, p.acc_ink(), hover))
                     .opacity(1.0 - 0.15 * press),
                 false => d,
             },
@@ -1311,7 +1312,7 @@ impl BrowserList {
                 move |said| {
                     div()
                         .id("browser-view-url")
-                        .mono(11.5)
+                        .mono_small()
                         .text_color(p.mute)
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -1340,7 +1341,7 @@ impl BrowserList {
             move |said| {
                 div()
                     .id("browser-view-failed")
-                    .text_size(px(11.5))
+                    .text_small()
                     .text_color(p.fail)
                     .reads(said.clone())
                     .child(said)
@@ -1351,7 +1352,7 @@ impl BrowserList {
         let footer = changing("browser-view-footer-fade", card.footer(), move |said| {
             div()
                 .id("browser-view-footer")
-                .text_size(px(11.5))
+                .text_small()
                 .text_color(p.faint)
                 .reads(said.clone())
                 .child(said)
@@ -1364,7 +1365,7 @@ impl BrowserList {
             move |said| {
                 div()
                     .id("browser-view-lost")
-                    .text_size(px(11.5))
+                    .text_small()
                     .text_color(p.faint)
                     .reads(said.clone())
                     .child(said)
@@ -1466,9 +1467,9 @@ impl BrowserList {
             .relative()
             .w_full()
             .h(px(VIEW_HEIGHT))
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .bg(p.card)
             .overflow_hidden()
             .cursor_default()
@@ -1590,14 +1591,14 @@ impl BrowserList {
                     .flex_col()
                     .gap(space::SM)
                     .p(space::SM)
-                    .rounded(px(8.))
+                    .rounded(radius::CONTROL)
                     .border_1()
-                    .border_color(p.line)
+                    .border_color(p.card)
                     .bg(p.card)
                     .child(
                         div()
                             .id("browser-view-dialog-message")
-                            .text_size(px(13.))
+                            .text_interface()
                             .reads(SharedString::from(dialog.message.clone()))
                             .child(dialog.message.clone())
                             .test_support(),
@@ -1711,7 +1712,7 @@ impl Render for BrowserList {
                         .id("rail-browser-error")
                         .px(space::SM)
                         .py(space::XS)
-                        .text_size(px(11.5))
+                        .text_small()
                         .text_color(p.fail)
                         .reads(error.clone())
                         .child(error)

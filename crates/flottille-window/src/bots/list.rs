@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Menu, TreeRow, Type as _, changing, fade, palette, presence, space,
+    Button, Icon, Item, Listing, Menu, TreeRow, changing, fade, palette, presence, space,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,6 +20,7 @@ use super::{
     no_bot_id, section_id,
 };
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::face::FaceSize;
 use crate::model::{Bot, BotLook, BotStatus, Launched};
 use crate::shell::Shell;
@@ -449,7 +450,7 @@ impl Render for BotsSection {
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .mono(12.)
+                            .mono_code()
                             .text_color(ink)
                             .reads(count.clone())
                             .child(count)
@@ -503,7 +504,7 @@ impl Render for BotsSection {
             .id(no_bot_id())
             .px(space::XS)
             .pb(space::XS)
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.faint)
             .reads(NO_BOT_YET)
             .child(NO_BOT_YET)
@@ -517,7 +518,7 @@ impl Render for BotsSection {
             .id(all_hidden_id())
             .px(space::XS)
             .pb(space::XS)
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.faint)
             .reads(ALL_HIDDEN)
             .child(ALL_HIDDEN)

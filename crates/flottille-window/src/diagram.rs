@@ -63,7 +63,7 @@ impl Colours {
             line2: css(p.line2),
             text: css(p.text),
             mute: css(p.mute),
-            acc: css(p.acc),
+            acc: css(p.acc_ink()),
             run: css(p.run),
             ok: css(p.ok),
             wait: css(p.wait),
@@ -72,7 +72,7 @@ impl Colours {
         }
     }
 
-    /// Mermaid's `base` theme, its variables in the window's colours and its face the kit's.
+    /// Mermaid's `base` theme, its variables in the window's colours and its face the window's.
     fn site_config(&self) -> SourcePresentationConfig {
         let slices = [
             &self.acc, &self.run, &self.ok, &self.wait, &self.fail, &self.mute,
@@ -140,7 +140,7 @@ impl Colours {
 }
 
 /// The face the diagram's text is written in: the window's, which GPUI draws the SVG with.
-const FACE: &str = "Geist, sans-serif";
+const FACE: &str = "Figtree, sans-serif";
 
 /// `#rrggbb` (or `rgba(..)` when it is see-through) for a colour of the palette.
 fn css(color: Hsla) -> String {
@@ -156,7 +156,7 @@ fn css(color: Hsla) -> String {
 
 /// The widths of the window's face, which the text of a diagram is measured with: the labels'
 /// boxes then fit the text GPUI draws. Read from GPUI's text system on the main thread (the
-/// kit's Geist is loaded there), then used on the drawing's own.
+/// window's own is loaded there), then used on the drawing's own.
 #[derive(Debug)]
 pub struct Face {
     /// Per em, by character, sorted.
@@ -169,7 +169,7 @@ impl Face {
     /// The face the window writes in, from its text system.
     pub fn of_window(cx: &gpui_kit::App) -> Self {
         let text = cx.text_system();
-        let id = text.resolve_font(&gpui_kit::font(gpui_design_system::typography::UI));
+        let id = text.resolve_font(&gpui_kit::font(crate::design::UI));
         let size = gpui_kit::px(100.);
         Self::from_advances(
             (' '..='~')

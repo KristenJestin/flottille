@@ -1,6 +1,7 @@
 //! The panel drawn.
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use crate::glyphs;
 use crate::state::AgentState;
 use std::collections::HashMap;
@@ -30,8 +31,7 @@ use super::tie::{
     says_what_it_waits_for, second_line, second_line_column, through_of, tie_at, tied,
 };
 use super::workspace::{
-    FACT_ICON, FACT_LABEL_SIZE, FACT_SIZE, REPOSITORY_SIZE, STATUS_SIZE, fact_line, pull_hover,
-    pull_row, skeleton_line, workspace_skeleton,
+    FACT_ICON, fact_line, pull_hover, pull_row, skeleton_line, workspace_skeleton,
 };
 use super::{
     AGENTS_LIST, AGENTS_SHARE, BotSection, RAIL_ROW, RailAgent, RailRow, SECTION_EDGE, SessionRail,
@@ -498,12 +498,12 @@ impl Render for SessionRail {
                     .gap(space::XS)
                     .h(px(18.))
                     .px(space::XS)
-                    .rounded(px(5.))
+                    .rounded(radius::SMALL)
                     .max_w(px(80.) * chip_t)
                     .opacity(chip_t)
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .mono(10.5)
+                    .mono_small()
                     .text_color(p.faint)
                     .cursor_pointer()
                     .aria_label(said.clone())
@@ -542,7 +542,7 @@ impl Render for SessionRail {
                         .flex()
                         .items_center()
                         .justify_end()
-                        .mono(10.5)
+                        .mono_small()
                         .text_color(p.faint)
                         .reads(SharedString::from(label))
                         .child(
@@ -564,7 +564,7 @@ impl Render for SessionRail {
                                     .w(px(32.) * bar)
                                     .h(px(3.))
                                     .flex_none()
-                                    .rounded(px(2.))
+                                    .rounded_full()
                                     .bg(p.line2)
                                     .opacity(bar)
                                     .overflow_hidden()
@@ -572,7 +572,7 @@ impl Render for SessionRail {
                                         div()
                                             .h_full()
                                             .w(px(32. * fill.clamp(0., 100.) / 100.) * bar)
-                                            .rounded(px(2.))
+                                            .rounded_full()
                                             .bg(p.mute),
                                     )
                                     .test_support(),
@@ -595,7 +595,7 @@ impl Render for SessionRail {
                 true => div()
                     .id(ElementId::Name(top_id.into()))
                     .medium()
-                    .text_size(px(13.))
+                    .text_interface()
                     .noted(SharedString::from(name.clone()))
                     // The rail's width less the mark's column and the "⋯": its words wrap there,
                     // not at its longest word.
@@ -608,7 +608,7 @@ impl Render for SessionRail {
                     div()
                         .id(ElementId::Name(top_id.into()))
                         .medium()
-                        .text_size(px(13.))
+                        .text_interface()
                         .text_ellipsis()
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -635,7 +635,7 @@ impl Render for SessionRail {
                 .gap(space::SM)
                 .pl(space::SM)
                 .pr(space::XS)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .cursor_pointer()
                 .child(
                     div()
@@ -689,7 +689,7 @@ impl Render for SessionRail {
                                     tipped_when_cut(
                                         div()
                                             .id(id)
-                                            .mono(11.)
+                                            .mono_small()
                                             .text_color(p.faint)
                                             .text_ellipsis()
                                             .overflow_hidden()
@@ -715,7 +715,7 @@ impl Render for SessionRail {
                                                     .id(ElementId::Name(
                                                         format!("rail-waiting-{id}").into(),
                                                     ))
-                                                    .mono(11.)
+                                                    .mono_small()
                                                     .text_color(p.faint)
                                                     .text_ellipsis()
                                                     .overflow_hidden()
@@ -743,7 +743,7 @@ impl Render for SessionRail {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded(px(6.))
+                                .rounded(radius::SMALL)
                                 .child(
                                     icon(Icon::Chevron)
                                         .size(px(12.))
@@ -1023,7 +1023,7 @@ impl Render for SessionRail {
                         .id("rail-agents-none")
                         .px(space::SM)
                         .py(space::XS)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.faint)
                         .child(flottille_protocol::words::NO_AGENT)
                         .test_support(),
@@ -1147,7 +1147,7 @@ impl Render for SessionRail {
                             .gap(space::SM)
                             .px(space::XS)
                             .pb(space::XS)
-                            .text_size(px(12.))
+                            .text_detail()
                             .text_color(p.faint)
                             .reads(said.clone())
                             .child(icon(glyphs::PIN).size(px(FACT_ICON)).text_color(p.faint))
@@ -1255,7 +1255,7 @@ impl Render for SessionRail {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .text_size(px(FACT_LABEL_SIZE))
+                    .text_detail()
                     .child(
                         div().w(px(FACT_ICON)).flex_none().child(
                             icon(match about.pull {
@@ -1274,7 +1274,7 @@ impl Render for SessionRail {
                             .gap(space::XS)
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .mono(FACT_SIZE)
+                            .mono_code()
                             .child(div().flex_none().child(key))
                             .children(about.title.clone().map(|title| {
                                 div()
@@ -1315,14 +1315,14 @@ impl Render for SessionRail {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .text_size(px(FACT_LABEL_SIZE))
+                    .text_detail()
                     .child(div().w(px(FACT_ICON)).flex_none())
                     .child(
                         div()
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .mono(FACT_SIZE)
+                            .mono_code()
                             .text_color(p.faint)
                             .child(said.clone()),
                     );
@@ -1407,7 +1407,7 @@ impl Render for SessionRail {
                                 .flex()
                                 .items_center()
                                 .gap(space::SM)
-                                .text_size(px(FACT_LABEL_SIZE))
+                                .text_detail()
                                 .text_color(p.away)
                                 .child(div().w(px(FACT_ICON)).flex_none().child(
                                     icon(glyphs::PERSON).size(px(FACT_ICON)).text_color(p.away),
@@ -1529,7 +1529,7 @@ impl Render for SessionRail {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(px(REPOSITORY_SIZE))
+                            .text_interface()
                             .medium()
                             .child(tipped(
                                 div()
@@ -1568,7 +1568,7 @@ impl Render for SessionRail {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .mono(11.5)
+                                    .mono_small()
                                     .child(changes)
                                     .test_support(),
                             )
@@ -1589,7 +1589,7 @@ impl Render for SessionRail {
                                     div()
                                         .id(ElementId::Name(format!("rail-status-{path}").into()))
                                         .pl(space::XL)
-                                        .mono(STATUS_SIZE)
+                                        .mono_small()
                                         .text_color(p.faint)
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -1736,7 +1736,7 @@ impl Render for SessionRail {
                 .gap(space::XS)
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .mono(FACT_SIZE)
+                .mono_code()
                 .when(url.is_some(), |d| d.cursor_pointer())
                 .aria_label(SharedString::from(
                     format!(
@@ -1946,7 +1946,7 @@ impl Render for SessionRail {
                                 .id("rail-removing")
                                 .px(space::XS)
                                 .py(space::XS)
-                                .text_size(px(11.5))
+                                .text_small()
                                 .text_color(p.faint)
                                 .child("Removing the workspace…")
                                 .reads("Removing the workspace…")
@@ -1966,7 +1966,7 @@ impl Render for SessionRail {
                                 .id("rail-no-forge")
                                 .px(space::XS)
                                 .py(space::XS)
-                                .text_size(px(11.5))
+                                .text_small()
                                 .text_color(p.faint)
                                 .children(no_forge.clone())
                                 .reads(no_forge.unwrap_or_default())
@@ -1977,7 +1977,7 @@ impl Render for SessionRail {
                                 .id("rail-forge-problem")
                                 .px(space::XS)
                                 .py(space::XS)
-                                .text_size(px(11.5))
+                                .text_small()
                                 .text_color(p.faint)
                                 .child(SharedString::from(problem))
                                 .test_support()
@@ -1991,13 +1991,13 @@ impl Render for SessionRail {
                                 .mx(space::XS)
                                 .my(space::XS)
                                 .px(space::SM)
-                                .rounded(px(7.))
+                                .rounded(radius::CONTROL)
                                 .bg(p.field)
                                 .border_1()
-                                .border_color(p.line2)
+                                .border_color(p.field_line)
                                 .flex()
                                 .items_center()
-                                .mono(11.5)
+                                .mono_small()
                                 .children(ticket_field.map(|field| {
                                     text_input(
                                         div().id("rail-ticket-input").flex_1(),
@@ -2018,7 +2018,7 @@ impl Render for SessionRail {
                                     .id("rail-ticket-error")
                                     .px(space::XS)
                                     .py(space::XS)
-                                    .text_size(px(11.5))
+                                    .text_small()
                                     .text_color(p.fail)
                                     .child(error)
                                     .test_support()
@@ -2042,7 +2042,7 @@ impl Render for SessionRail {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_ellipsis()
-                                            .mono(FACT_SIZE)
+                                            .mono_code()
                                             .child(SharedString::from(value)),
                                         said.clone(),
                                         window,

@@ -23,6 +23,7 @@ use super::{DAYS, Event, Routine, hour_of, mode_line, mode_said, schedule_said};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
+use crate::design::{Scale as _, radius};
 use crate::extensions::Then as Extension;
 use crate::opening::{For, Opened, Unread};
 use crate::project::input_frame;
@@ -795,7 +796,7 @@ impl Render for RoutineForm {
                 div()
                     .id("routine-summary")
                     .reads(said.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(ink)
                     .child(said)
                     .test_support()
@@ -810,12 +811,11 @@ impl Render for RoutineForm {
                 .min_h(px(84.))
                 .px(space::MD)
                 .py(space::SM)
-                .rounded(px(10.))
+                .rounded(radius::CARD)
                 .bg(p.field)
                 .border_1()
-                .border_color(p.line2)
-                .text_size(px(13.))
-                .line_height(px(20.))
+                .border_color(p.field_line)
+                .text_interface()
                 .child(self.f().prompt.clone())
                 .test_support(),
         )

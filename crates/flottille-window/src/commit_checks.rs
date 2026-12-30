@@ -11,8 +11,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, Field, Icon, ListCard, ListRow, Listing, Modal, Section, Skeleton, Toast, Type as _,
-    awaiting, follow_theme, growing, icon, palette, presence, presence_of, space, toast,
+    Button, Field, Icon, ListCard, ListRow, Listing, Modal, Section, Skeleton, Toast, awaiting,
+    follow_theme, growing, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, section_blocks, spaced, stack};
+use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread};
 use crate::project::{only_at_root, repository_label};
 use crate::project_settings::value_row;
@@ -535,7 +536,7 @@ impl CommitChecks {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .text_size(px(13.))
+                    .text_interface()
                     .child(icon(Icon::Repository).size(px(14.)).text_color(p.faint))
                     .child(SharedString::from(label.clone()))
                     .test_support(),
@@ -551,7 +552,7 @@ impl CommitChecks {
                             div()
                                 .id(proposed_id)
                                 .reads(line.clone())
-                                .text_size(px(12.5))
+                                .text_detail()
                                 .text_color(p.mute)
                                 .child(line)
                                 .test_support()
@@ -623,12 +624,11 @@ impl CommitChecks {
                 .id(id(&format!("{hook}-text")))
                 .px(space::MD)
                 .py(space::SM)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .bg(p.field)
                 .border_1()
-                .border_color(p.line2)
-                .mono(12.5)
-                .line_height(px(20.))
+                .border_color(p.field_line)
+                .mono_code()
                 .children(field)
                 .test_support();
             // The field grows by a line as a check is added, and its height eases there.
@@ -682,7 +682,7 @@ impl CommitChecks {
                                 "Left out of {}: {why}",
                                 proposal.from
                             )))
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .child(SharedString::from(format!(
                                 "Left out of {}: {why}",
@@ -759,7 +759,7 @@ impl CommitChecks {
                                 .min_h(px(30.))
                                 .flex()
                                 .items_center()
-                                .text_size(px(12.5))
+                                .text_detail()
                                 .text_color(p.mute)
                                 .child("Read in the repository's hooks, not saved yet"),
                         )
@@ -813,7 +813,7 @@ impl Render for CommitChecks {
                         div()
                             .id("commit-checks-unread")
                             .reads(why.clone())
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.fail)
                             .child(why)
                             .test_support()

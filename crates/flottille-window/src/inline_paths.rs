@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use gpui_design_system::color::mix;
-use gpui_design_system::{Type as _, palette, pressable, selectable, space};
+use gpui_design_system::{palette, pressable, selectable, space};
 use gpui_kit::base::markdown_ast as mdast;
 use gpui_kit::base::{InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -23,6 +23,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::conversation::ShownPath;
+use crate::design::{Scale as _, radius};
 
 /// The name of the Markdown node of a path made a link.
 pub const LINK: &str = "flottille-path";
@@ -253,7 +254,12 @@ fn link(
             .id(SharedString::from(id.clone()))
             .cursor_pointer()
             .aria_label(SharedString::from(label))
-            .when(code, |d| d.mono(size * 0.92).px(space::XS).rounded(px(4.)))
+            .when(code, |d| {
+                d.mono_code()
+                    .text_size(px(size * 0.92))
+                    .px(space::XS)
+                    .rounded(radius::SMALL)
+            })
             .child(selectable(
                 div()
                     .id(SharedString::from(format!("{id}-ink")))
@@ -263,7 +269,7 @@ fn link(
             ))
             .presses(move |_, window, cx| open(&paths, &path, window, cx)),
         move |d, hover, press| {
-            let ink = mix(p.acc, p.text, hover);
+            let ink = mix(p.acc_ink(), p.text, hover);
             d.text_color(ink)
                 .when(code, |d| d.bg(mix(p.card2, p.hover, hover)))
                 .opacity(1.0 - 0.2 * press)

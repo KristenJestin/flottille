@@ -27,6 +27,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::{Command, PastedCode};
 use crate::commands::{boxed, perform_later, problem_line, spaced};
+use crate::design::Scale as _;
 use crate::modals::Modals;
 
 /// The id of the sign-in's dialog, the one the window's host holds.
@@ -547,7 +548,7 @@ impl SignInSection {
             div()
                 .id(ElementId::Name(state_id.into()))
                 .reads(said.clone())
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(ink)
                 .child(said)
                 .test_support()
@@ -714,7 +715,7 @@ impl SignInSection {
                     .id("sign-in-address")
                     // The user's own to open: it may hold the code.
                     .noted(address.clone())
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_color(p.run)
                     .cursor_pointer()
                     .overflow_hidden()
@@ -743,7 +744,7 @@ impl SignInSection {
             div()
                 .id("sign-in-no-code")
                 .reads(NO_CODE_SENTENCE)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(NO_CODE_SENTENCE)
                 .test_support(),
@@ -765,7 +766,7 @@ impl SignInSection {
             flow.started,
             div()
                 .id("sign-in-waiting-line")
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(if flow.sent {
                     "The code was sent: waiting for the program to say it is signed in."

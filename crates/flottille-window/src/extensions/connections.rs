@@ -33,6 +33,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, optional_line, perform_later, problem_line, section_blocks,
     spaced, stack,
 };
+use crate::design::{Scale as _, radius};
 use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::providers::next_read;
@@ -2450,7 +2451,7 @@ impl ConnectionsSection {
                             div()
                                 .id(SharedString::from(format!("connection-elsewhere-{name}")))
                                 .reads(said.clone())
-                                .text_size(px(12.5))
+                                .text_detail()
                                 .text_color(mute)
                                 .child(said)
                                 .test_support()
@@ -2499,7 +2500,7 @@ impl ConnectionsSection {
                             "connection-browser-version-{name}"
                         )))
                         .reads(said.clone())
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(mute)
                         .child(said)
                         .test_support()
@@ -3218,7 +3219,7 @@ impl ConnectionsSection {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .mono(12.)
+            .mono_code()
             .medium()
             .text_color(p.text)
             .child(SharedString::from(action.name.clone()));
@@ -3344,7 +3345,7 @@ impl ConnectionsSection {
                     div()
                         .id(part("locked"))
                         .reads(SharedString::from(said.clone()))
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.mute)
                         .child(SharedString::from(said))
                         .test_support(),
@@ -3453,7 +3454,7 @@ impl ConnectionsSection {
                     .gap(space::SM)
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_detail()
                             .text_color(p.faint)
                             .child("Third-party text, given to an agent only when it asks for it."),
                     )
@@ -3488,7 +3489,7 @@ impl ConnectionsSection {
         let heading = |id: &str, title: &str| {
             div()
                 .id(SharedString::from(id.to_owned()))
-                .text_size(px(13.))
+                .text_interface()
                 .medium()
                 .text_color(p.text)
                 .child(SharedString::from(title.to_owned()))
@@ -3617,7 +3618,7 @@ impl ConnectionsSection {
                 div()
                     .id("connection-review-none")
                     .reads(said.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(said)
                     .test_support()
@@ -3645,7 +3646,7 @@ impl ConnectionsSection {
                     "connection-review-limit-{argument}"
                 )))
                 .reads(SharedString::from(said.clone()))
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(SharedString::from(said))
                 .test_support()
@@ -3658,8 +3659,8 @@ impl ConnectionsSection {
             div()
                 .id("connection-review-refused")
                 .reads(SharedString::from(said.clone()))
-                .text_size(px(12.5))
-                .text_color(p.wait)
+                .text_detail()
+                .text_color(p.wait_ink())
                 .child(SharedString::from(said))
                 .test_support()
         });
@@ -3811,7 +3812,7 @@ impl ConnectionsSection {
                 div()
                     .id("connection-review-left")
                     .reads(SharedString::from(sentence.clone()))
-                    .text_size(px(12.5))
+                    .text_detail()
                     .child(changing(
                         "connection-review-left-words",
                         sentence,
@@ -3844,7 +3845,7 @@ impl ConnectionsSection {
                     .w_full()
                     .h(px(7.))
                     .flex()
-                    .rounded(px(7.))
+                    .rounded(radius::CONTROL)
                     .overflow_hidden()
                     .bg(p.line)
                     .children(segments)
@@ -3867,7 +3868,7 @@ impl ConnectionsSection {
         let said = div()
             .id("connection-review-adapter")
             .reads(SharedString::from(adapter.said.clone()))
-            .text_size(px(13.))
+            .text_interface()
             .text_color(p.text)
             .child(SharedString::from(adapter.said.clone()))
             .test_support();
@@ -3876,7 +3877,7 @@ impl ConnectionsSection {
                 div()
                     .id("connection-review-adapter-changes-title")
                     .reads("What it changed")
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child("What it changed")
                     .test_support(),
@@ -3889,7 +3890,7 @@ impl ConnectionsSection {
                             "connection-review-adapter-change-{at}"
                         )))
                         .reads(SharedString::from(line.clone()))
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.mute)
                         .child(SharedString::from(line))
                         .test_support()
@@ -3959,7 +3960,7 @@ impl ConnectionsSection {
                 div()
                     .id("connection-review-tally")
                     .reads(SharedString::from(tally.clone()))
-                    .mono(11.)
+                    .mono_small()
                     .text_color(p.faint)
                     .child(SharedString::from(tally))
                     .test_support(),
@@ -4116,7 +4117,7 @@ impl ConnectionsSection {
                         div()
                             .id("connection-review-server")
                             .reads(SharedString::from(server.clone()))
-                            .mono(13.)
+                            .mono_code()
                             .text_color(p.text)
                             .child(SharedString::from(server))
                             .test_support()
@@ -4170,8 +4171,8 @@ impl ConnectionsSection {
                 div()
                     .id("connection-review-needs-entry")
                     .reads(SharedString::from(why.clone()))
-                    .text_size(px(12.5))
-                    .text_color(p.wait)
+                    .text_detail()
+                    .text_color(p.wait_ink())
                     .child(SharedString::from(why.clone()))
                     .test_support()
                     .into_any_element(),
@@ -4187,8 +4188,8 @@ impl ConnectionsSection {
                     div()
                         .id("connection-review-needs-sign-in")
                         .reads(SharedString::from(format!("{name} needs a sign-in")))
-                        .text_size(px(12.5))
-                        .text_color(p.wait)
+                        .text_detail()
+                        .text_color(p.wait_ink())
                         .child(SharedString::from(format!(
                             "Sign in to {name}: this review reads its server again by itself, \
                              and shows its actions."
@@ -4205,7 +4206,7 @@ impl ConnectionsSection {
                 div()
                     .id("connection-review-error")
                     .reads(SharedString::from(why.clone()))
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(SharedString::from(why.clone()))
                     .test_support()

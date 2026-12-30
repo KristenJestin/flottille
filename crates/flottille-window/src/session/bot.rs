@@ -1,14 +1,13 @@
 //! The page of a session that is a bot's: its head, its rail and its sections, what it is told.
 
 use crate::a11y::Told as _;
+use crate::design::{self, Scale as _, radius};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
-use gpui_design_system::{
-    Badge, Icon, Type, enter, fade, icon, palette, selectable, space, tipped,
-};
+use gpui_design_system::{Badge, Icon, enter, fade, icon, palette, selectable, space, tipped};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -243,9 +242,9 @@ impl SessionPage {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(28.))
+            .h(design::BUTTON)
             .px(space::SM)
-            .rounded(px(7.))
+            .rounded(radius::CONTROL)
             .cursor_pointer()
             .aria_label(tip)
             .aria_expanded(open)
@@ -277,7 +276,7 @@ impl SessionPage {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .opacity(closed)
-                    .mono(12.)
+                    .mono_code()
                     .reads(counts.clone())
                     .child(counts)
                     .test_support(),

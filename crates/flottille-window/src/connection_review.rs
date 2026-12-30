@@ -8,11 +8,12 @@
 use gpui_design_system::{Button, Card, palette, presence, space};
 use gpui_kit::{
     AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, WeakEntity, div, px,
+    TestSupportExt as _, WeakEntity, div,
 };
 
 use crate::a11y::Told as _;
 use crate::conversation::ConnectionReview;
+use crate::design::Scale as _;
 use crate::shell::Shell;
 
 /// The card: what waits, the actions to read, and the way into the review; it unfolds when the
@@ -32,7 +33,7 @@ pub fn card(
         .id(id("review-said"))
         .px(space::LG)
         .pt(space::MD)
-        .text_size(px(13.))
+        .text_interface()
         .reads(SharedString::from(said.clone()))
         .child(SharedString::from(said))
         .test_support();
@@ -42,7 +43,7 @@ pub fn card(
             .id(id("review-actions"))
             .px(space::LG)
             .pt(space::XS)
-            .text_size(px(13.))
+            .text_interface()
             .text_color(p.mute)
             .reads(SharedString::from(which.clone()))
             .child(SharedString::from(which))

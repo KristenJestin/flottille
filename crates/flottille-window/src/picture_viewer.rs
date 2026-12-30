@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{Button, Icon, fade, space};
 use gpui_kit::{
@@ -467,7 +468,7 @@ impl Render for PictureViewer {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_color(palette.mute)
                     .child(said)
                     .test_support(),

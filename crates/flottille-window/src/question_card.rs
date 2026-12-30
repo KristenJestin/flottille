@@ -42,6 +42,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::commands::{spaced, stack};
+use crate::design::{Scale as _, radius};
 use crate::dock_layout::{Capped, Fitted, Growth, Room, Sheet, Sight};
 use crate::session::{MarkdownText, SessionPage};
 
@@ -668,12 +669,11 @@ impl QuestionCard {
                 .noted("Your answer")
                 .px(space::MD)
                 .py(space::XS)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .bg(p.field)
                 .border_1()
-                .border_color(p.line2)
-                .text_size(px(13.))
-                .line_height(px(20.))
+                .border_color(p.field_line)
+                .text_interface()
                 .child(other_field)
                 .test_support();
             gpui_design_system::growing(id(format!("answer-{n}-height")), frame)
@@ -709,12 +709,11 @@ impl QuestionCard {
                 .id(id(format!("{part}-{n}-frame")))
                 .px(space::MD)
                 .py(space::XS)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .bg(p.field)
                 .border_1()
-                .border_color(p.line2)
-                .text_size(px(13.))
-                .line_height(px(20.))
+                .border_color(p.field_line)
+                .text_interface()
                 .child(field)
                 .test_support();
             let field = div().ml(space::XXL).child(Field::new(
@@ -731,7 +730,7 @@ impl QuestionCard {
                 .flex_none()
                 .ml_auto()
                 .whitespace_nowrap()
-                .text_size(px(12.))
+                .text_detail()
                 .text_color(p.faint)
                 .child("several")
                 .test_support()
@@ -744,7 +743,7 @@ impl QuestionCard {
                 div()
                     .flex_none()
                     .w(space::XL)
-                    .mono(12.)
+                    .mono_code()
                     .text_color(p.faint)
                     .child(format!("{}", n + 1)),
             )
@@ -752,8 +751,8 @@ impl QuestionCard {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_interface()
+                    .medium()
                     .child(self.texts[n].view(id(format!("question-{n}-text")))),
             )
             .children(several);
@@ -857,7 +856,7 @@ impl QuestionCard {
             .items_center()
             .justify_center()
             .size(px(28.))
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .cursor_pointer()
             .presses(cx.listener(|this, _, _, cx| {
                 // The header around it folds on a click too.
@@ -920,7 +919,7 @@ impl QuestionCard {
                 .reads(text.clone())
                 .flex_none()
                 .whitespace_nowrap()
-                .text_size(px(12.))
+                .text_detail()
                 .text_color(p.faint)
                 .child(text)
                 .test_support()
@@ -950,7 +949,7 @@ impl QuestionCard {
                     .id(id("question-when"))
                     .flex_none()
                     .whitespace_nowrap()
-                    .mono(11.)
+                    .mono_small()
                     .font_weight(FontWeight::NORMAL)
                     .text_color(p.faint)
                     .child(self.meta(cx))
@@ -964,7 +963,7 @@ impl QuestionCard {
         let header = div()
             .id(id("question-head"))
             .w_full()
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.fold(!this.folded, cx)))
             .child(head(
@@ -972,7 +971,7 @@ impl QuestionCard {
                 "question",
                 &self.title,
                 "asks you",
-                (p.wait, p.wait_bg),
+                (p.wait_ink(), p.wait_bg),
                 Some(trailing),
             ));
         let header = hoverable(header, move |d, hover| d.bg(p.hover.opacity(hover * 0.5)));
@@ -982,8 +981,8 @@ impl QuestionCard {
             .pl(space::LG)
             .pr(space::MD)
             .py(space::MD)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
+            .text_interface()
+            .medium()
             .title_text()
             .child(header);
         let current = self.current;
@@ -1013,7 +1012,7 @@ impl QuestionCard {
                 div()
                     .id(id)
                     .reads(text.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(text)
                     .test_support()
@@ -1031,7 +1030,7 @@ impl QuestionCard {
                 div()
                     .id(id)
                     .reads(text.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(text)
                     .test_support()
@@ -1054,7 +1053,7 @@ impl QuestionCard {
                         div()
                             .id(id("answer-keys"))
                             .noted("Ctrl+Enter")
-                            .mono(11.5)
+                            .mono_small()
                             .text_color(p.faint)
                             .child("Ctrl+Enter")
                             .test_support(),
@@ -1144,9 +1143,9 @@ impl QuestionCard {
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(px(12.))
+                        .rounded(radius::CARD)
                         .border_2()
-                        .border_color(p.focus_ring.opacity(ring)),
+                        .border_color(p.ring_ink().opacity(ring)),
                 )
                 .test_support()
                 .into_any_element()
@@ -1207,7 +1206,7 @@ impl QuestionCard {
                         .reads(text.clone())
                         .flex_none()
                         .whitespace_nowrap()
-                        .mono(11.5)
+                        .mono_small()
                         .text_color(p.faint)
                         .child(text)
                         .test_support()
@@ -1272,8 +1271,8 @@ fn head(
                 .rounded_full()
                 .bg(fill)
                 .text_color(ink)
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
+                .text_small()
+                .medium()
                 .child(tag)
                 .test_support(),
         )
@@ -1345,7 +1344,7 @@ pub fn answered_card(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .text_size(px(13.))
+                .text_interface()
                 .font_weight(weight)
                 .text_color(ink)
                 .children(
@@ -1371,7 +1370,7 @@ pub fn answered_card(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.mute)
                             .child(SharedString::from(format!("{} · {asked}", n + 1))),
                         format!("{} · {asked}", n + 1),

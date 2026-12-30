@@ -7,7 +7,7 @@
 //! What the window knows of them is a global ([`Tunnels`]), so that every row that draws a run
 //! says its tunnel ([`TunnelLines`]) without each page being given them.
 
-use gpui_design_system::{Button, Item, Listing, Palette, Toast, Type as _, space, toast};
+use gpui_design_system::{Button, Item, Listing, Palette, Toast, space, toast};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled, Subscription, TestSupportExt as _, WeakEntity, div,
@@ -15,6 +15,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::shell::Shell;
 
 /// One tunnel the window holds.
@@ -431,7 +432,7 @@ fn line(tunnel: &Tunnel, p: Palette) -> AnyElement {
         .items_center()
         .gap(space::SM)
         .pt(space::XS)
-        .mono(11.)
+        .mono_small()
         .text_color(p.faint)
         .reads(SharedString::from(said.clone()))
         .child(div().min_w_0().truncate().child(SharedString::from(said)))

@@ -5,6 +5,7 @@
 //! unfolds when an exception is given and folds away when it ends, withdrawn or with its session.
 //! The list stops at the rail's maximum height and scrolls inside it.
 
+use gpui_design_system::TextStep;
 use gpui_design_system::{
     Button, Icon, Item, Listing, Palette, ScrollArea, Type, icon, palette, presence, space,
 };
@@ -16,6 +17,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::runs::{rail_fold, rail_section};
 use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
@@ -150,10 +152,10 @@ impl ExceptionList {
         let covers = row.covers();
         let why = row.why.clone();
         let since = row.since();
-        let line = |part: &str, text: String, size: f32| {
+        let line = |part: &str, text: String, step: TextStep| {
             div()
                 .id(id(part))
-                .text_size(px(size))
+                .on_step(step)
                 .text_color(p.faint)
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -185,7 +187,7 @@ impl ExceptionList {
                     .child(
                         div()
                             .id(id("said"))
-                            .text_size(px(13.))
+                            .text_interface()
                             .medium()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -194,12 +196,12 @@ impl ExceptionList {
                             .child(SharedString::from(said))
                             .test_support(),
                     )
-                    .child(line("covers", covers, 12.))
-                    .child(line("why", why, 12.))
+                    .child(line("covers", covers, TextStep::Detail))
+                    .child(line("why", why, TextStep::Detail))
                     .when(row.session != self.root, |held| {
-                        held.child(line("holder", row.holder(), 11.5))
+                        held.child(line("holder", row.holder(), TextStep::Small))
                     })
-                    .child(line("since", since, 11.5)),
+                    .child(line("since", since, TextStep::Small)),
             )
             .child(withdraw)
             .into_any_element()

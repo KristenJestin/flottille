@@ -2,6 +2,7 @@
 //! ([`SessionPage`]).
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::state::Status;
 use gpui_design_system::{Modal, Type, palette, presence_of, space};
 use gpui_kit::{
@@ -652,7 +653,7 @@ fn silent_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoEle
                 .bg(p.wait_bg)
                 .border_b_1()
                 .border_color(p.wait_line)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.text)
                 .child(line)
                 .test_support()
@@ -678,7 +679,7 @@ fn build_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoElem
                 .bg(p.wait_bg)
                 .border_b_1()
                 .border_color(p.wait_line)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.text)
                 .child(line)
                 .test_support()
@@ -703,7 +704,7 @@ fn held_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoEleme
                 .bg(p.wait_bg)
                 .border_b_1()
                 .border_color(p.wait_line)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.text)
                 .child(line)
                 .test_support()

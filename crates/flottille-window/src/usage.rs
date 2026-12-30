@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::ShellOf;
+use crate::design::Scale as _;
 
 /// The periods offered, in days, and their words.
 pub const PERIODS: [(&str, &str); 3] = [("7", "7 days"), ("30", "30 days"), ("90", "90 days")];
@@ -315,7 +316,7 @@ impl UsageSection {
                     skeleton,
                     div()
                         .id("usage-summary-failed")
-                        .text_size(px(13.))
+                        .text_interface()
                         .text_color(palette(cx).mute)
                         .children(failed.map(SharedString::from))
                         .test_support(),
@@ -335,7 +336,7 @@ impl UsageSection {
                         .reads(text.clone())
                         .flex_none()
                         .whitespace_nowrap()
-                        .text_size(px(13.))
+                        .text_interface()
                         .child(text)
                         .test_support()
                         .into_any_element()
@@ -410,7 +411,7 @@ impl UsageSection {
                             .id("usage-summary-period-note")
                             .pt(space::SM)
                             .reads(PERIOD_NOTE)
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .child(PERIOD_NOTE)
                             .test_support(),
@@ -423,7 +424,7 @@ impl UsageSection {
                                 div()
                                     .id("usage-summary-unknown")
                                     .reads(line.clone())
-                                    .text_size(px(12.5))
+                                    .text_detail()
                                     .text_color(p.mute)
                                     .child(line)
                                     .test_support()
@@ -525,7 +526,7 @@ impl UsageSection {
                             .reads(text.clone())
                             .flex_none()
                             .whitespace_nowrap()
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.text)
                             .child(text)
                             .test_support()
@@ -622,7 +623,7 @@ impl UsageSection {
                             div()
                                 .id(ElementId::Name(format!("usage-{by}-empty").into()))
                                 .reads(line.clone())
-                                .text_size(px(13.))
+                                .text_interface()
                                 .text_color(p.mute)
                                 .child(line)
                                 .test_support()
@@ -699,7 +700,7 @@ impl UsageSection {
                             .reads(text.clone())
                             .flex_none()
                             .whitespace_nowrap()
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.text)
                             .child(text)
                             .test_support()
@@ -744,7 +745,7 @@ impl UsageSection {
                             div()
                                 .id("usage-calls-empty")
                                 .reads(line.clone())
-                                .text_size(px(13.))
+                                .text_interface()
                                 .text_color(p.mute)
                                 .child(line)
                                 .test_support()
@@ -784,7 +785,7 @@ impl UsageSection {
                             .reads(text.clone())
                             .flex_none()
                             .whitespace_nowrap()
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.text)
                             .child(text)
                             .test_support()
@@ -1188,7 +1189,7 @@ fn amount(id: &str, text: String, ink: gpui_kit::Hsla) -> AnyElement {
                 .reads(text.clone())
                 .flex_none()
                 .whitespace_nowrap()
-                .text_size(px(13.))
+                .text_interface()
                 .text_color(ink)
                 .child(text)
                 .test_support()
@@ -1220,7 +1221,7 @@ fn muted(id: &str, line: SharedString, ink: gpui_kit::Hsla) -> AnyElement {
     div()
         .id(ElementId::Name(id.to_owned().into()))
         .reads(line.clone())
-        .text_size(px(12.5))
+        .text_detail()
         .text_color(ink)
         .child(line)
         .test_support()

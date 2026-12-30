@@ -14,12 +14,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::a11y::Told as _;
 use crate::actions::{Command, Pick, Target};
 use crate::attachments::{Attachments, STILL_SCALING};
+use crate::design::{Scale as _, radius};
 use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::mode::ModeSwitch;
 use crate::providers::{Provider, Providers};
@@ -1042,7 +1043,7 @@ impl Composer {
                 .flex()
                 .items_center()
                 .gap(space::XS)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child("No provider is ready.")
                 .child(hoverable(
@@ -1060,7 +1061,7 @@ impl Composer {
                                 })
                                 .ok();
                         }),
-                    move |d, t| d.text_color(mix(p.text, p.acc, t)),
+                    move |d, t| d.text_color(mix(p.text, p.acc_ink(), t)),
                 )),
         )
     }
@@ -1293,8 +1294,7 @@ impl Render for Composer {
             .id("composer-field")
             .px(space::LG)
             .py(space::MD)
-            .text_size(px(14.))
-            .line_height(px(21.))
+            .text_reading()
             .cursor_text()
             .child(self.tokens.clone())
             .on_click(cx.listener(|this, _, window, cx| {
@@ -1308,33 +1308,15 @@ impl Render for Composer {
             Self::attached_of,
         )
         .p(space::SM)
-        .rounded(px(16.))
+        .rounded(radius::DIALOG)
         .bg(p.shell)
         .border_1()
-        .border_color(p.line)
-        .shadow_lg()
+        .border_color(mix(p.line, p.focus_line, focus))
         .ui_text()
         .text_color(p.text)
         .test_support()
         .child(strip)
-        .child(
-            div()
-                .rounded(px(11.))
-                .bg(p.field)
-                .border_1()
-                .border_color(mix(p.field_line, p.focus_line, focus))
-                .when(focus > 0.0, |d| {
-                    d.shadow(vec![gpui_kit::BoxShadow {
-                        color: p.focus_ring.opacity(focus),
-                        offset: gpui_kit::point(px(0.), px(0.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(3.),
-                        inset: false,
-                    }])
-                })
-                .overflow_hidden()
-                .child(body),
-        )
+        .child(div().overflow_hidden().child(body))
         .child(self.render_pickers(window, cx).into_any_element())
         .children(self.render_not_ready(cx))
         .child(presence_of(
@@ -1347,7 +1329,7 @@ impl Render for Composer {
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(warning)
                     .test_support()
@@ -1364,7 +1346,7 @@ impl Render for Composer {
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(why)
                     .test_support()
@@ -1381,7 +1363,7 @@ impl Render for Composer {
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(asked)
                     .test_support()
@@ -1397,7 +1379,7 @@ impl Render for Composer {
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(why)
                     .into_any_element()
@@ -1410,7 +1392,7 @@ impl Render for Composer {
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(SharedString::from(why)),
             )
@@ -1424,7 +1406,7 @@ impl Render for Composer {
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(error)
                     .into_any_element()
@@ -1438,7 +1420,7 @@ impl Render for Composer {
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)
-                    .mono(11.5)
+                    .mono_small()
                     .text_color(p.faint)
                     .child("Starting…"),
             ))

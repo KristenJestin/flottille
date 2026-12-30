@@ -318,7 +318,7 @@ fn a_pilot_s_summary_stays_inside_its_row_at_one_line_high(cx: &mut TestAppConte
         summary.right() <= row.right() && summary.bottom() <= row.bottom(),
         "inside the row: {summary:?} in {row:?}"
     );
-    assert!(summary.size.height <= px(17.), "one line high: {summary:?}");
+    assert!(summary.size.height <= px(19.), "one line high: {summary:?}");
     // The row is as high as one that sums up nothing.
     assert_eq!(
         row.size.height,
@@ -398,7 +398,7 @@ fn a_long_wait_stays_inside_its_row_at_one_line_high(cx: &mut TestAppContext) {
         waits.right() <= row.right() && waits.bottom() <= row.bottom(),
         "inside the row: {waits:?} in {row:?}"
     );
-    assert!(waits.size.height <= px(17.), "one line high: {waits:?}");
+    assert!(waits.size.height <= px(19.), "one line high: {waits:?}");
     // The row is as high as one that waits for nothing.
     assert_eq!(
         row.size.height,
@@ -497,7 +497,7 @@ fn a_long_summary_stays_inside_its_row_at_one_line_high(cx: &mut TestAppContext)
         summary.right() <= row.right() && summary.bottom() <= row.bottom(),
         "inside the row: {summary:?} in {row:?}"
     );
-    assert!(summary.size.height <= px(17.), "one line high: {summary:?}");
+    assert!(summary.size.height <= px(19.), "one line high: {summary:?}");
 }
 
 const QUESTION: &str = "Cover the logout too?";

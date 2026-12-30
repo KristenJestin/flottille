@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::stack;
+use crate::design::Scale as _;
 use crate::shell::Shell;
 
 /// One line: its words and the pull request that made it.
@@ -290,12 +291,12 @@ impl WhatsNew {
             .aria_label(label.clone())
             .flex_none()
             .cursor_pointer()
-            .mono(12.)
+            .mono_code()
             .child(label)
             .presses(move |_, _, cx| {
                 this.update(cx, |this, cx| this.open_link(&url, cx)).ok();
             });
-        hoverable(link, move |d, t| d.text_color(mix(p.faint, p.acc, t))).into_any_element()
+        hoverable(link, move |d, t| d.text_color(mix(p.faint, p.acc_ink(), t))).into_any_element()
     }
 
     fn link_of(&self, id: &str, change: &Change, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -359,7 +360,7 @@ impl WhatsNew {
             .flex()
             .items_baseline()
             .gap(space::SM)
-            .text_size(px(13.))
+            .text_interface()
             .child(
                 div()
                     .id(ElementId::Name(id.into()))
@@ -394,7 +395,7 @@ impl WhatsNew {
                         .gap(space::XS)
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_detail()
                                 .text_color(p.mute)
                                 .child(scope.name.clone().unwrap_or_else(|| "General".to_owned())),
                         )
@@ -408,8 +409,8 @@ impl WhatsNew {
                     .gap(space::SM)
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_detail()
+                            .medium()
                             .text_color(p.text)
                             .child(group.title.clone()),
                     )
@@ -458,7 +459,7 @@ impl Render for WhatsNew {
                 div()
                     .id("whats-new-range")
                     .reads(said.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(said)
                     .test_support()
@@ -507,7 +508,7 @@ impl Render for WhatsNew {
                         div()
                             .id("whats-new-failed")
                             .reads(why.clone())
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.fail)
                             .child(why)
                             .test_support(),

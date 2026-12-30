@@ -4,7 +4,7 @@
 //! A session opens its page there; a machine that is off is greyed and its sessions do not open.
 
 use gpui_design_system::motion::PANEL;
-use gpui_design_system::{FlatRow, Item, Listing, Type, fade, palette, space};
+use gpui_design_system::{FlatRow, Item, Listing, fade, palette, space};
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     Styled, TestSupportExt as _, Window, div, px,
@@ -14,6 +14,7 @@ use super::{
     SessionLine, machine_block_id, machine_session_ago_id, machine_session_mark_id, session_row_id,
 };
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use crate::model::ago;
 use crate::shell::{Selection, now_ms};
 
@@ -109,8 +110,7 @@ impl Render for MachineBlock {
             .child(
                 div()
                     .flex_none()
-                    .medium()
-                    .text_size(px(14.))
+                    .text_heading()
                     .text_color(p.text)
                     .child(SharedString::from(name.clone())),
             )
@@ -120,7 +120,7 @@ impl Render for MachineBlock {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(SharedString::from(data.state.clone())),
             );
@@ -177,7 +177,7 @@ impl Render for MachineBlock {
         div()
             .id(machine_block_id(&name))
             .reads(said)
-            .rounded(px(10.))
+            .rounded(radius::CARD)
             .py(space::XS)
             .flex()
             .flex_col()

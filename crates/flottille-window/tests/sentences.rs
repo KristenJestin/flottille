@@ -182,7 +182,12 @@ const NOT_MOVED: &[(&str, usize)] = &[
 
 /// The sources whose texts with a space are for a program, or for us: a drawing and its errors on
 /// the command line, a query of a grammar, the window's log.
-const NO_SCREEN: [&str; 3] = ["face/still.rs", "highlight.rs", "window_log.rs"];
+const NO_SCREEN: [&str; 4] = [
+    "design.rs",
+    "face/still.rs",
+    "highlight.rs",
+    "window_log.rs",
+];
 
 /// The names of programs and of a thing's own, the same in every language.
 const NAMES: [&str; 4] = ["Brave Search", "DuckDuckGo", "Flottille", "Omarchy"];

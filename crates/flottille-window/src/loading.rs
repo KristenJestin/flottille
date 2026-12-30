@@ -12,8 +12,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_design_system::TextStep;
 use gpui_design_system::motion::PANEL;
-use gpui_design_system::typography::BODY;
 use gpui_design_system::{
     Button, Palette, Skeleton, awaiting, enter, fade, palette, presence_of, space,
 };
@@ -25,6 +25,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::commands::spaced;
+use crate::design::{line_of, radius, size_of};
 use crate::session::SessionPage;
 
 /// The sidebar's rows, as the projects' will be: a line each.
@@ -196,15 +197,13 @@ impl Render for ConversationLoading {
         let line = |key: String, share: f32, right: bool| {
             div()
                 .w_full()
-                .h(px(BODY * 1.5))
+                .h(px(line_of(TextStep::Interface)))
                 .flex()
                 .items_center()
                 .when(right, |d| d.justify_end())
-                .child(
-                    div()
-                        .w(relative(share))
-                        .child(Skeleton::new(ElementId::Name(key.into())).h(px(BODY))),
-                )
+                .child(div().w(relative(share)).child(
+                    Skeleton::new(ElementId::Name(key.into())).h(px(size_of(TextStep::Interface))),
+                ))
         };
         let skeleton =
             (waiting || shown > 0.0).then(|| {
@@ -371,10 +370,10 @@ impl Render for SessionStarting {
                 .id("session-starting-message")
                 .max_w(px(540.))
                 .bg(p.card2)
-                .rounded_tl(px(14.))
-                .rounded_tr(px(14.))
-                .rounded_bl(px(14.))
-                .rounded_br(px(4.))
+                .rounded_tl(radius::BUBBLE)
+                .rounded_tr(radius::BUBBLE)
+                .rounded_bl(radius::BUBBLE)
+                .rounded_br(radius::TAIL)
                 .p(space::SM)
                 .flex()
                 .flex_col()
@@ -393,7 +392,7 @@ impl Render for SessionStarting {
             .children(ANSWER.iter().enumerate().map(|(at, share)| {
                 div()
                     .w_full()
-                    .h(px(BODY * 1.5))
+                    .h(px(line_of(TextStep::Interface)))
                     .flex()
                     .items_center()
                     .child(
@@ -401,7 +400,7 @@ impl Render for SessionStarting {
                             Skeleton::new(ElementId::Name(
                                 format!("session-starting-answer-{at}").into(),
                             ))
-                            .h(px(BODY)),
+                            .h(px(size_of(TextStep::Interface))),
                         ),
                     )
             }))

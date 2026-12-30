@@ -1,6 +1,7 @@
 //! The agents of the panel: a row on another machine, a bot's agent, their menus.
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius, step};
 use crate::glyphs;
 use crate::state::AgentState;
 use std::rc::Rc;
@@ -83,7 +84,7 @@ pub(super) fn remote_row(
     let words = tipped_when_cut(
         div()
             .id(ElementId::Name(format!("{id}-words").into()))
-            .mono(11.)
+            .mono_small()
             .text_color(mix(p.faint, ink, asking))
             .text_ellipsis()
             .overflow_hidden()
@@ -124,7 +125,7 @@ pub(super) fn remote_row(
         .gap(space::SM)
         .pl(space::SM)
         .pr(space::XS)
-        .rounded(px(8.))
+        .rounded(radius::CONTROL)
         .opacity(1.0 - 0.45 * off)
         .cursor_pointer()
         .child(
@@ -144,7 +145,7 @@ pub(super) fn remote_row(
                                 .flex_1()
                                 .min_w_0()
                                 .medium()
-                                .text_size(px(13.))
+                                .text_interface()
                                 .text_ellipsis()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -330,12 +331,12 @@ pub(super) fn bot_agent_row(row: BotAgentRow, window: &mut Window, cx: &mut App)
         .gap(space::SM)
         .px(space::SM)
         .py(space::XS)
-        .rounded(px(8.))
+        .rounded(radius::CONTROL)
         .cursor_pointer()
         .child(
             div()
                 .id(ElementId::Name(format!("rail-mark-{id}").into()))
-                .mt(px(2.))
+                .mt(step::HAIR)
                 .flex_none()
                 .child(mark)
                 .test_support(),
@@ -350,7 +351,7 @@ pub(super) fn bot_agent_row(row: BotAgentRow, window: &mut Window, cx: &mut App)
                     div()
                         .id(ElementId::Name(format!("rail-name-{id}").into()))
                         .medium()
-                        .text_size(px(13.))
+                        .text_interface()
                         .noted(name.clone())
                         .child(name)
                         .test_support(),
@@ -358,7 +359,7 @@ pub(super) fn bot_agent_row(row: BotAgentRow, window: &mut Window, cx: &mut App)
                 .child(
                     div()
                         .id(ElementId::Name(format!("rail-said-{id}").into()))
-                        .mono(11.5)
+                        .mono_small()
                         .text_color(p.faint)
                         .reads(said.clone())
                         .child(changing(

@@ -15,6 +15,7 @@
 //! and the launch stays held, Try again resuming at that step.
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -263,7 +264,7 @@ pub(crate) fn losses_block(
             rows.push(
                 div()
                     .when(!first, |d| d.pt(space::SM))
-                    .text_size(px(11.))
+                    .text_small()
                     .medium()
                     .text_color(ink)
                     .child(heading)
@@ -273,7 +274,7 @@ pub(crate) fn losses_block(
         if !group.cause.is_empty() {
             rows.push(
                 div()
-                    .text_size(px(11.))
+                    .text_small()
                     .text_color(p.faint)
                     .child(group.cause)
                     .into_any_element(),
@@ -291,7 +292,7 @@ pub(crate) fn losses_block(
         .min_w_0()
         .flex()
         .flex_col()
-        .text_size(px(12.))
+        .text_detail()
         .reads(text)
         .children(rows)
         .test_support()
@@ -740,7 +741,7 @@ impl Waiting {
             .child(
                 one_line(div().id(id("approval-title")))
                     .flex_1()
-                    .text_size(px(13.))
+                    .text_interface()
                     .semibold()
                     .reads(SharedString::from(title.clone()))
                     .child(SharedString::from(title))
@@ -749,7 +750,7 @@ impl Waiting {
             .child(
                 div()
                     .flex_none()
-                    .mono(11.)
+                    .mono_small()
                     .text_color(p.faint)
                     .child(SharedString::from(format!("#{number}"))),
             );
@@ -759,7 +760,7 @@ impl Waiting {
             .flex()
             .flex_col()
             .gap(space::SM)
-            .text_size(px(12.))
+            .text_detail()
             .text_color(p.mute)
             .children(
                 card.call
@@ -768,7 +769,7 @@ impl Waiting {
                     .map(|call| {
                         div()
                             .id(id("approval-call"))
-                            .mono(11.5)
+                            .mono_small()
                             .reads(call.clone())
                             .child(SharedString::from(call))
                             .test_support()
@@ -848,7 +849,7 @@ impl Waiting {
                     div()
                         .id(id("approval-source"))
                         .reads(SharedString::from(source.clone()))
-                        .mono(11.)
+                        .mono_small()
                         .text_color(p.faint)
                         .child(SharedString::from(source))
                         .test_support(),
@@ -872,8 +873,8 @@ impl Waiting {
             .flex_col()
             .px(space::MD)
             .py(space::SM)
-            .rounded(px(12.))
-            .bg(p.card)
+            .rounded(radius::CARD)
+            .bg(p.wait_bg)
             .border_1()
             .border_color(tones.card_edge)
             .child(
@@ -892,7 +893,7 @@ impl Waiting {
                             })
                             .min_w_0()
                             .whitespace_normal()
-                            .mono(11.5)
+                            .mono_small()
                             .text_color(p.mute)
                             .reads(SharedString::from(line.clone()))
                             .child(SharedString::from(line))
@@ -928,7 +929,7 @@ impl Waiting {
                                     .id(id("approval-class"))
                                     .flex_none()
                                     .reads(class)
-                                    .mono(10.)
+                                    .mono_small()
                                     .medium()
                                     .text_color(ink)
                                     .child(class.to_uppercase())
@@ -936,7 +937,7 @@ impl Waiting {
                             )
                             .child(
                                 one_line(div().id(id("approval-reason")))
-                                    .text_size(px(12.))
+                                    .text_detail()
                                     .text_color(p.faint)
                                     .reads(SharedString::from(reason.clone()))
                                     .child(SharedString::from(reason))
@@ -992,7 +993,7 @@ impl Waiting {
                         div()
                             .id(line)
                             .reads(error.clone())
-                            .text_size(px(12.))
+                            .text_detail()
                             .text_color(p.fail)
                             .child(error)
                             .test_support()
@@ -1050,7 +1051,7 @@ impl Waiting {
         div()
             .id(id("approval"))
             .p(space::XS)
-            .rounded(px(14.))
+            .rounded(radius::CARD)
             .bg(p.wait.opacity(0.28 * lit))
             .child(body)
             .test_support()
@@ -1107,7 +1108,7 @@ impl Waiting {
                     .id(crate::vault_ask::part(key, "title"))
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.))
+                    .text_interface()
                     .semibold()
                     .reads(title)
                     .child(title)
@@ -1116,7 +1117,7 @@ impl Waiting {
             .child(
                 div()
                     .flex_none()
-                    .mono(11.)
+                    .mono_small()
                     .text_color(p.faint)
                     .child(SharedString::from(format!("#{number}"))),
             );
@@ -1126,7 +1127,7 @@ impl Waiting {
             .flex()
             .flex_col()
             .gap(space::SM)
-            .text_size(px(12.))
+            .text_detail()
             .text_color(p.mute)
             .children(crate::vault_ask::details(
                 key,
@@ -1150,8 +1151,8 @@ impl Waiting {
             .flex_col()
             .px(space::MD)
             .py(space::SM)
-            .rounded(px(12.))
-            .bg(p.card)
+            .rounded(radius::CARD)
+            .bg(p.wait_bg)
             .border_1()
             .border_color(held_tones(p).card_edge)
             .child(
@@ -1201,7 +1202,7 @@ impl Waiting {
         div()
             .id(ElementId::Name(format!("vault-ask-{key}").into()))
             .p(space::XS)
-            .rounded(px(14.))
+            .rounded(radius::CARD)
             .child(body)
             .test_support()
             .into_any_element()
@@ -1321,7 +1322,7 @@ impl Waiting {
             true => div()
                 .size(px(8.))
                 .rounded_full()
-                .bg(held_tones(p).ink)
+                .bg(p.wait)
                 .into_any_element(),
             false => self.dot.clone().into_any_element(),
         }
@@ -1402,9 +1403,9 @@ impl Render for Waiting {
                 // Its count stays at its end, in the colour of what waits for the user.
                 .trailing(
                     div()
-                        .mono(11.)
+                        .mono_small()
                         .medium()
-                        .text_color(p.wait)
+                        .text_color(p.wait_ink())
                         .children((count > 0).then(|| SharedString::from(count.to_string()))),
                 )
                 .child(
@@ -1477,14 +1478,14 @@ fn files_block(key: &RequestKey, needs: &Needs, run: &Run, p: Palette) -> impl I
         .gap(space::XS)
         .child(
             div()
-                .mono(11.)
+                .mono_small()
                 .text_color(p.faint)
                 .child(SharedString::from(head)),
         )
         .child(
             div()
                 .id(id("approval-sharing"))
-                .text_size(px(12.))
+                .text_detail()
                 .text_color(p.mute)
                 .reads(SharedString::from(consent.clone()))
                 .child(SharedString::from(consent))
@@ -1527,7 +1528,7 @@ fn details_toggle(
         .flex()
         .items_center()
         .gap(space::XS)
-        .text_size(px(12.))
+        .text_detail()
         .cursor_pointer()
         .child("Details")
         .child(
@@ -1558,9 +1559,9 @@ const UNFOLDED: Duration = Duration::from_millis(PANEL.as_millis() as u64 + 32);
 /// The tones of a request held for the user, on the rail's card and on the conversation's line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HeldTones {
-    /// The dot and the class tag.
+    /// The class tag.
     pub ink: gpui_kit::Hsla,
-    /// The card's border, over the card.
+    /// The card's border.
     pub card_edge: gpui_kit::Hsla,
     /// The conversation line's border once pointed at.
     pub line_edge: gpui_kit::Hsla,
@@ -1570,8 +1571,8 @@ pub(crate) struct HeldTones {
 /// ink is for what was refused or failed.
 pub(crate) fn held_tones(p: Palette) -> HeldTones {
     HeldTones {
-        ink: p.wait,
-        card_edge: mix(p.wait, p.card, 0.7),
+        ink: p.wait_ink(),
+        card_edge: p.wait_line,
         line_edge: p.wait_line,
     }
 }
@@ -1590,7 +1591,7 @@ mod tests {
     use gpui_design_system::{Palette, theme::Shade};
 
     fn palettes() -> [Palette; 2] {
-        [Palette::own(Shade::Light), Palette::own(Shade::Dark)]
+        [Shade::Light, Shade::Dark].map(crate::design::palette)
     }
 
     #[test]
@@ -1653,7 +1654,7 @@ mod tests {
                 card_edge,
                 line_edge,
             } = held_tones(p);
-            assert_eq!(ink, p.wait, "the dot and the tag");
+            assert_eq!(ink, p.wait_ink(), "the tag");
             assert_ne!(ink, p.fail);
             assert_ne!(
                 card_edge,
@@ -1667,7 +1668,7 @@ mod tests {
     fn the_rail_card_and_the_conversation_line_agree() {
         for p in palettes() {
             assert_eq!(held_tones(p).line_edge, p.wait_line);
-            assert_eq!(held_tones(p).ink, p.wait);
+            assert_eq!(held_tones(p).ink, p.wait_ink());
         }
     }
 

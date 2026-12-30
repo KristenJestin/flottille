@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::dock_layout::{Dock, Fitted, Room, Stage};
 use crate::loading::SessionStarting;
 use crate::question_card::QuestionCard;
@@ -260,7 +261,7 @@ impl AskDock {
                 div()
                     .id("ask-dock-count")
                     .pb(space::SM)
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(p.faint)
                     .reads(said.clone())
                     .child(said)
@@ -430,7 +431,7 @@ impl Talk {
                 .mx_auto()
                 .px(beside)
                 .pb(space::SM)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(ink)
                 .reads(said.clone())
                 // It changes while it stays: the new words fade in.
@@ -463,7 +464,7 @@ impl Talk {
                     .flex()
                     .items_center()
                     .gap(space::MD)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(ink)
                     .child(
                         div()

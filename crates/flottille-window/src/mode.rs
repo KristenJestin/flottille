@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 
 use crate::actions::Command;
+use crate::design::{self, Scale as _};
 use crate::settings::Reveal;
 use crate::shell::Shell;
 
@@ -221,11 +222,11 @@ impl Render for ModeSwitch {
         let shell = self.shell.clone();
         div()
             .id(id("-bar"))
-            .h(px(28.))
+            .h(design::BUTTON)
             .px(space::SM)
             .flex()
             .items_center()
-            .text_size(px(12.5))
+            .text_detail()
             // A compact select sits at the start of its flex line: a column centres it in the bar.
             .child(
                 div()
@@ -262,7 +263,7 @@ impl Render for ModeSwitch {
                     0,
                     div()
                         .id(id("-said"))
-                        .ml(px(8.))
+                        .ml(space::SM)
                         .text_color(p.fail)
                         .child(SharedString::from(said))
                         .test_support(),

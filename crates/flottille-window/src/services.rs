@@ -4,6 +4,7 @@
 //! every change, start and stop is the daemon's (`service.*`).
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
@@ -13,7 +14,7 @@ use gpui_design_system::drawer::Closed;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
     Button, Confirm, Drawer, EmptyLine, Field, Icon, LabelledLine, ListCard, ListRow, Listing,
-    Menu, PageHeader, Palette, Placement, Section, Switch, Toast, Type, enter, fade, icon, palette,
+    Menu, PageHeader, Palette, Placement, Section, Switch, Toast, enter, fade, icon, palette,
     presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
@@ -429,7 +430,7 @@ impl Render for ServiceForm {
                 .h(px(32.))
                 .flex()
                 .items_center()
-                .mono(12.5)
+                .mono_code()
                 .text_color(p.mute)
                 .child(SharedString::from(name.clone()))
                 .test_support()
@@ -776,7 +777,7 @@ impl ServicesPage {
                     .child(
                         div()
                             .id(ElementId::Name(format!("tunnels-machine-{machine}").into()))
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .reads(SharedString::from(machine.clone()))
                             .child(SharedString::from(machine.clone()))
@@ -1239,7 +1240,7 @@ impl ServicesPage {
             .child(address_link(
                 link_id.clone(),
                 url,
-                12.,
+                gpui_design_system::TextStep::Code,
                 move |url, cx| crate::tunnels::open_address(run.as_deref(), url, cx),
                 window,
                 cx,
@@ -1281,7 +1282,7 @@ impl ServicesPage {
                         .id(outside_id.clone())
                         .reads(said.clone())
                         .pt(space::XS)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.mute)
                         .child(said)
                         .test_support()
@@ -1305,8 +1306,8 @@ impl ServicesPage {
                     div()
                         .id(stopped_id.clone())
                         .reads(said.clone())
-                        .text_size(px(12.5))
-                        .text_color(p.wait)
+                        .text_detail()
+                        .text_color(p.wait_ink())
                         .child(said)
                         .test_support()
                         .into_any_element()
@@ -1448,7 +1449,7 @@ impl ServicesPage {
                 .flex()
                 .flex_col()
                 .gap(space::XS)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .children(lines)
                 .test_support(),

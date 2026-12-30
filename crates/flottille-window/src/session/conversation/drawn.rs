@@ -1,6 +1,7 @@
 //! The conversation drawn: a group's line, its head, the hour, a row that folds.
 
 use crate::a11y::{Told as _, article};
+use crate::design::Scale as _;
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,8 +9,8 @@ use std::time::Duration;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, Motion, PANEL};
 use gpui_design_system::{
-    Button, Icon, Type, changing, enter, fold_frame, hoverable, icon, palette, presence,
-    presence_of, space, tint, tipped, tipped_when_cut, turning,
+    Button, Icon, changing, enter, fold_frame, hoverable, icon, palette, presence, presence_of,
+    space, tint, tipped, tipped_when_cut, turning,
 };
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::{
@@ -155,7 +156,7 @@ impl ConversationView {
                 .gap(space::SM)
                 .py(space::XS)
                 .cursor_pointer()
-                .mono(12.)
+                .mono_code()
                 .aria_label(said.clone())
                 .aria_expanded(open)
                 .child(
@@ -377,8 +378,7 @@ impl ConversationView {
         let line = div()
             .id(id)
             .h(px(TIME_LINE))
-            .line_height(px(TIME_LINE))
-            .mono(12.)
+            .mono_code()
             .text_color(palette(cx).faint)
             .reads(said.clone())
             .child(changing(text, said, |said| {
@@ -461,7 +461,7 @@ impl ConversationView {
             let line = div().w_full().flex().justify_center().pb(row_gap()).child(
                 div()
                     .id(id)
-                    .mono(11.)
+                    .mono_small()
                     .text_color(p.faint)
                     .reads(said.clone())
                     .child(said)

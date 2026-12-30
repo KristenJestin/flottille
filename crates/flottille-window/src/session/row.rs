@@ -4,6 +4,7 @@ mod drawn;
 pub(super) mod parts;
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use crate::state::{AgentState, Pill, StateIcon, Status};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -13,8 +14,8 @@ use std::sync::Arc;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
-    Button, Icon, Listing, Palette, Piece, PulsingLabel, Toast, Type, changing, fold_frame,
-    hoverable, icon, palette, space, toast,
+    Button, Icon, Listing, Palette, Piece, PulsingLabel, Toast, changing, fold_frame, hoverable,
+    icon, palette, space, toast,
 };
 use gpui_kit::base::TextSelectionScopeId;
 use gpui_kit::base::text::TextViewState;
@@ -195,7 +196,7 @@ pub(crate) fn thumbnails(
                 .flex_none()
                 .w(width)
                 .h(height)
-                .rounded(px(9.))
+                .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(p.line2)
                 .bg(p.card)
@@ -216,7 +217,7 @@ pub(crate) fn thumbnails(
                     .child(
                         gpui_kit::img(picture.clone())
                             .size_full()
-                            .rounded(px(9.))
+                            .rounded(radius::CONTROL)
                             .object_fit(gpui_kit::ObjectFit::Cover),
                     ),
                 move |d, t| d.border_color(mix(p.line2, p.mute, t)),
@@ -582,7 +583,7 @@ impl Row {
                     .flex()
                     .items_center()
                     .gap(space::XS)
-                    .text_size(px(11.5))
+                    .text_small()
                     .text_color(p.faint)
                     .reads(said.clone())
                     .child(icon(Icon::Clock).size(px(11.)).text_color(p.faint))
@@ -621,7 +622,7 @@ impl Row {
                         .flex()
                         .items_center()
                         .gap(space::XS)
-                        .text_size(px(11.5))
+                        .text_small()
                         .text_color(p.fail)
                         .reads(said.clone())
                         .child(
@@ -1165,7 +1166,7 @@ fn cut_said(id: ElementId, cut: Option<u64>, ink: gpui_kit::Hsla) -> impl IntoEl
     });
     div()
         .id(id)
-        .mono(11.5)
+        .mono_small()
         .text_color(ink)
         .when_some(said.clone(), |d, said| d.reads(said))
         .children(said)

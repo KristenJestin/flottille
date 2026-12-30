@@ -183,10 +183,10 @@ of the window's sources in `crates/flottille-window/tests/window_rules.rs` (each
 the wrong code first).
 
 1. **Buttons: four kinds, one size.** Primary (filled accent, at most one per view: Save, Create,
-   Send, Allow), Secondary (transparent, bordered: a page's or a section's actions), Quiet (no
+   Send, Allow), Secondary (filled a step over a card: a page's or a section's actions), Quiet (no
    border: Cancel, Deny, lesser actions), Danger (filled fail colour: only the action of a
-   confirmation of something destructive). Every text button is 30 px high, 13 px medium; an icon
-   button is a 28 px square with a tooltip, anchored to it (below, centred, above when there is no
+   confirmation of something destructive). Every text button is 32 px high, on the interface step; an icon
+   button is a 32 px square with a tooltip, anchored to it (below, centred, above when there is no
    room below, inside the window; never GPUI's `.tooltip(..)`, which opens under the pointer).
    **[test]** `Button` takes no size, and the kit's `tests/tooltips.rs` holds the
    tooltip. A page header holds at most two secondary buttons, on the title's line, and a "⋯" menu for the rest
@@ -287,10 +287,11 @@ the wrong code first).
    step, skill, command, task, entry; **Check again** for any read made anew) and the same thing
    the same name everywhere ("Rules for every project" in Settings and in a project). Durations,
    not seconds ("stops after 10 min").
-9. **Spacing**: the scale 4, 8, 12, 16, 24, 32, 48 px (`gpui_design_system::space`). **[test]** the
+9. **Spacing**: the scale 4, 8, 12, 16, 24, 32, 48 px (`gpui_design_system::space`), and 2, 6, 10,
+   14 px for what is set inside a line (`design::step`). **[test]** the
    constants, and a scan refusing any other gap or padding literal in the window crate. A page's
-   column is 880 px at most with 32 px between its sections; a dialog is 520 px (640 wide) with
-   24 px of padding.
+   column is 880 px at most with 32 px between its sections; a dialog is 560 px (640 wide) with
+   28 px on its sides.
    **A block that comes and goes holds the space above it itself**: `presence(..).space(g)` (and
    `presence_of`, and `problem_line`'s `above`) is a margin that unfolds and folds away with the
    block, whatever its parent is. The parent is a column without a gap: a gap it had would show at
@@ -446,6 +447,27 @@ The components that hold them:
 
 `cargo run --example components`, in the kit, shows them on one page (`--dialog`, `--confirm`,
 `--drawer`, `--menu` open one of them), for a capture in a headless compositor.
+
+## The look
+
+The window's values are in one module, `crates/flottille-window/src/design.rs`: the colours in both
+shades, the faces, the scale of the texts, the radii, the heights, the shadows, the durations and
+the curves. `design::init` gives them to the kit (`init_with_tokens`), whose components draw with
+them; what the window draws itself takes the same ones by their name:
+
+| What | How |
+|---|---|
+| a text | `.text_title()` 20, `.text_heading()` 14 and heavier, `.text_reading()` 15 (a message, what is written), `.text_interface()` 14, `.text_detail()` 13, `.text_small()` 12; `.mono_code()` 13 and `.mono_small()` 12 in DM Mono (`design::Scale`): the size, its line and its weight together. A step with a weight of its own (heading, small, title) is said before a `.semibold()` that must win |
+| a radius | `design::radius::{SMALL, CONTROL, CARD, DIALOG}`, `BUBBLE` and `TAIL` for a message; what is round is `.rounded_full()` |
+| a button's or a field's height | `design::BUTTON` (32), `design::FIELD` (36) |
+| a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
+| a colour | a role of `palette(cx)`. A word in the primary is `p.acc_ink()`, a word of what waits for the user `p.wait_ink()`: by day the orange is a fill, never a word. The faintest ink over `card2` or `sel` is `p.faint_over(1.)` |
+
+Figtree is cut at 400, 500, 550 (the words of a button and of a label) and 600, one file each:
+GPUI chooses a file by its weight and does not move a variable one. A followed desktop theme keeps
+its own colours: a control is painted with roles (`Paints`), never with a colour.
+**[test]** `design.rs`'s own (every ink at 4.5:1 on each surface, the figures of one width), and
+`a_new_size_or_colour_written_by_hand_is_refused` (`window_rules.rs`).
 
 ## The sentences
 
@@ -619,7 +641,7 @@ scrolled to.
   (`svg`, `layout-dagre` and the flowchart, sequence, state, class, ER and pie kinds; no ELK, no
   export, no system font): Mermaid's `base` theme with the window's colours as its variables (the
   target palette), the `resvg_safe` pipeline (no `<foreignObject>`), the labels measured with the
-  window's Geist as GPUI's text system gives it (`Face`, a host measurer), an SVG at twice its
+  window's Figtree as GPUI's text system gives it (`Face`, a host measurer), an SVG at twice its
   size since GPUI rasterises an SVG at its own, drawn by `img()` through the resvg GPUI already
   has. merman writes and reads no file. A source over 12 KB or 400 lines stays its source with the
   reason; merman's interactive limits (a nesting deeper than 256, too many edges, too much layout

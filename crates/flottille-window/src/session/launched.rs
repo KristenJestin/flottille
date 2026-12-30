@@ -1,11 +1,12 @@
 //! What a session launched, shown over it or read alone: who it answers, how it is stopped.
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use std::collections::HashMap;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
-use gpui_design_system::{Button, Toast, Type, fade, hoverable, palette, presence, space, toast};
+use gpui_design_system::{Button, Toast, fade, hoverable, palette, presence, space, toast};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement,
@@ -330,7 +331,7 @@ impl SessionPage {
                 .id("session-launched-by-link")
                 .flex()
                 .gap(space::XS)
-                .mono(12.)
+                .mono_code()
                 .cursor_pointer()
                 .aria_label(SharedString::from(format!("launched by {said}")))
                 .child(div().text_color(p.faint).child("launched by"))
@@ -385,11 +386,11 @@ impl SessionPage {
             .border_1()
             .border_dashed()
             .border_color(p.line2)
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .pl(space::LG)
             .pr(space::MD)
             .py(space::MD)
-            .text_size(px(13.))
+            .text_interface()
             .text_color(p.mute)
             .reads(said.clone())
             .child(div().flex_1().min_w_0().child(SharedString::from(said)))
@@ -473,7 +474,7 @@ impl SessionPage {
             .overflow_hidden()
             .opacity(t)
             .when(t < 1.0, |d| d.max_w(px(320. * t)))
-            .text_size(px(12.))
+            .text_detail()
             .text_color(p.faint)
             // The title on one line, cut, in emphasis: never a sentence wrapped around it.
             .child(gpui_design_system::quoted(

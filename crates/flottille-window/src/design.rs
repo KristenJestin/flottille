@@ -1,0 +1,513 @@
+//! Flottille's own look, in one place: its colours, faces, scale of texts, radii, steps, shadows
+//! and motion. The kit holds the mechanism and a neutral default; [`init`](crate::init) gives it
+//! what is here, and a screen names a value of this module, never a size or a colour of its own
+//! (`tests/window_rules.rs`).
+//!
+//! A desktop theme that is followed keeps its own colours: what a control is painted with is given
+//! as a role of the palette ([`Paints`]), which such a theme has too.
+
+use std::borrow::Cow;
+use std::time::Duration;
+
+use gpui_design_system::color::{hex, mix, over};
+use gpui_design_system::look::{Fonts, Role};
+use gpui_design_system::motion::Curve;
+use gpui_design_system::theme::Shade;
+use gpui_design_system::typography::add_fonts;
+use gpui_design_system::{
+    Afloat, Dialogs, Durations, Heights, Identity, Look, Paints, Palette, Radii, Sizes, SoftShadow,
+    TextStep, TextStyle, Tokens, Type, Typeset,
+};
+use gpui_kit::{App, BoxShadow, FontWeight, Hsla, Pixels, Styled, px, rgba, transparent_black};
+
+/// The face of every text.
+pub const UI: &str = "Figtree";
+/// The face of code, paths and counts.
+pub const MONO: &str = "DM Mono";
+
+/// Figtree is one variable file, cut at the weights the window uses: a face is chosen by its
+/// weight, and the words of a button and a label are at 550. Their licences are beside them.
+const FONTS: [&[u8]; 6] = [
+    include_bytes!("../assets/fonts/Figtree-Regular.ttf"),
+    include_bytes!("../assets/fonts/Figtree-Medium.ttf"),
+    include_bytes!("../assets/fonts/Figtree-Label.ttf"),
+    include_bytes!("../assets/fonts/Figtree-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/DMMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/DMMono-Medium.ttf"),
+];
+
+/// How round a surface is. What is round by nature is `rounded_full()`.
+pub mod radius {
+    use gpui_kit::{Pixels, px};
+
+    /// A tag, a thumbnail, a small mark.
+    pub const SMALL: Pixels = px(6.);
+    /// A control, a line of a list.
+    pub const CONTROL: Pixels = px(9.);
+    /// A card, a menu, a toast, a field of several lines.
+    pub const CARD: Pixels = px(14.);
+    /// A dialog, the composer.
+    pub const DIALOG: Pixels = px(18.);
+    /// A message's bubble.
+    pub const BUBBLE: Pixels = px(16.);
+    /// The corner of a bubble on the side of who wrote it.
+    pub const TAIL: Pixels = px(5.);
+}
+
+/// The small distances the kit's `space` has no name for; a screen takes the others there.
+pub mod step {
+    use gpui_kit::{Pixels, px};
+
+    /// 2 px: what sets a mark on the first line of its text.
+    pub const HAIR: Pixels = px(2.);
+    /// 6 px.
+    pub const TIGHT: Pixels = px(6.);
+    /// 10 px.
+    pub const SNUG: Pixels = px(10.);
+    /// 14 px.
+    pub const WIDE: Pixels = px(14.);
+}
+
+/// The height of a field of one line.
+pub const FIELD: Pixels = px(36.);
+/// The height of a button, and the side of one that is only an icon.
+pub const BUTTON: Pixels = px(32.);
+
+/// A step of the scale: its size, its line and its weight.
+const fn style(step: TextStep) -> TextStyle {
+    let (size, line, weight) = match step {
+        TextStep::Title => (20., 26., 600.),
+        TextStep::Large => (26., 34., 600.),
+        TextStep::Heading => (14., 21., 600.),
+        TextStep::Reading => (15., 23., 400.),
+        TextStep::Interface => (14., 21., 400.),
+        TextStep::Detail => (13., 19., 400.),
+        TextStep::Code => (13., 21., 400.),
+        TextStep::Small => (12., 18., 500.),
+    };
+    TextStyle { size, line, weight }
+}
+
+const STEPS: [TextStep; 8] = [
+    TextStep::Title,
+    TextStep::Large,
+    TextStep::Heading,
+    TextStep::Reading,
+    TextStep::Interface,
+    TextStep::Detail,
+    TextStep::Code,
+    TextStep::Small,
+];
+
+/// The size of a text of `step`, for what is measured or drawn by hand.
+pub const fn size_of(step: TextStep) -> f32 {
+    style(step).size
+}
+
+/// The line of a text of `step`.
+pub const fn line_of(step: TextStep) -> f32 {
+    style(step).line
+}
+
+/// A text on a step of the scale. A step at the weight of a text keeps the weight around it, so
+/// that a chosen row's words stay heavier whatever their size.
+pub trait Scale: Styled + Sized {
+    fn on_step(self, step: TextStep) -> Self {
+        let TextStyle { size, line, weight } = style(step);
+        let sized = self.text_size(px(size)).line_height(px(line));
+        match weight > FontWeight::NORMAL.0 {
+            true => sized.font_weight(FontWeight(weight)),
+            false => sized,
+        }
+    }
+
+    /// 20 px: the title of a page or of a dialog.
+    fn text_title(self) -> Self {
+        self.on_step(TextStep::Title)
+    }
+
+    /// 14 px, heavier: the title of a section or of a card.
+    fn text_heading(self) -> Self {
+        self.on_step(TextStep::Heading)
+    }
+
+    /// 15 px: what is read at length, or written.
+    fn text_reading(self) -> Self {
+        self.on_step(TextStep::Reading)
+    }
+
+    /// 14 px: the words of the interface.
+    fn text_interface(self) -> Self {
+        self.on_step(TextStep::Interface)
+    }
+
+    /// 13 px: what is said under or beside them.
+    fn text_detail(self) -> Self {
+        self.on_step(TextStep::Detail)
+    }
+
+    /// 12 px: a caption, a count.
+    fn text_small(self) -> Self {
+        self.on_step(TextStep::Small)
+    }
+
+    /// Code and paths.
+    fn mono_code(self) -> Self {
+        self.mono(size_of(TextStep::Code)).on_step(TextStep::Code)
+    }
+
+    /// The smallest code: a count, a time, a key.
+    fn mono_small(self) -> Self {
+        self.mono(size_of(TextStep::Code)).on_step(TextStep::Small)
+    }
+}
+
+impl<T: Styled> Scale for T {}
+
+/// The colours, in both shades. What the drawing does not name is mixed from what it does.
+pub fn palette(shade: Shade) -> Palette {
+    let light = shade == Shade::Light;
+    let pick = |dark: u32, day: u32| hex(if light { day } else { dark });
+    let ground = pick(0x111010, 0xf3f3f1);
+    let sheet = pick(0x171616, 0xfefdfd);
+    let raised = pick(0x1f1e1e, 0xf7f6f4);
+    let raised2 = pick(0x2a2928, 0xeceae8);
+    let line = pick(0x262525, 0xe6e5e2);
+    let text = pick(0xeeedec, 0x1e1c1b);
+    let mute = pick(0xaca9a7, 0x5a5755);
+    // The orange: what the user presses, and what waits for them.
+    let orange = pick(0xff7d4a, 0xff9557);
+    let on_orange = hex(0x2a0f04);
+    let run = pick(0x7fa8ff, 0x2a56bf);
+    let ok = pick(0x6fc48b, 0x1c7440);
+    let fail = pick(0xf0776c, 0xb3322a);
+    let kit = Palette::own(shade);
+    let wash = |colour: Hsla| over(colour, 0.12, sheet);
+    let shade_of = |strength: u8| match light {
+        true => rgba(0x281e_1400 | u32::from(strength)),
+        false => rgba(u32::from(strength)),
+    };
+    Palette {
+        body: ground,
+        rail: ground,
+        side: ground,
+        bg: sheet,
+        card: raised,
+        shell: raised,
+        card2: raised2,
+        line,
+        // The edge of what floats, and of a box to tick.
+        line2: over(text, 0.12, raised),
+        hover: pick(0x1c1b1b, 0xefeeec),
+        sel: pick(0x2d2b2a, 0xe2e0de),
+        text,
+        mute,
+        faint: pick(0x8d8b88, 0x6b6865),
+        faint_over: Some(mute),
+        acc: orange,
+        on_acc: on_orange,
+        // A link and a match are in the text's ink: the orange is never said for nothing.
+        acc_ink: Some(text),
+        wait: orange,
+        on_wait: on_orange,
+        // By day the orange is a fill, never a word.
+        wait_ink: light.then_some(text),
+        wait_bg: pick(0x26211f, 0xf7f3ef),
+        wait_line: pick(0x533124, 0xfee2d2),
+        // A veil and no edge: a field then reads on the page and on a card.
+        field: text.opacity(0.03),
+        field_line: transparent_black(),
+        focus_line: mix(raised, text, 0.26),
+        focus_ring: raised2,
+        focus: Some(pick(0xa25435, 0xffbf99)),
+        run,
+        run_bg: wash(run),
+        ok,
+        ok_bg: wash(ok),
+        add: wash(ok),
+        fail,
+        fail_bg: wash(fail),
+        del: wash(fail),
+        on_fail: sheet,
+        fail_line: over(fail, 0.3, raised),
+        pend: kit.pend,
+        pend_bg: wash(kit.pend),
+        away: kit.away,
+        away_bg: wash(kit.away),
+        scrim: shade_of(if light { 0x29 } else { 0x6b }).into(),
+        // Full strength by night: each shadow takes its share (`SHADE`).
+        shadow: shade_of(if light { 0x61 } else { 0xff }).into(),
+    }
+}
+
+/// The share of the palette's shadow what floats takes: black at 42 % by night, a brown at 16 %
+/// by day. A followed theme's is black at full strength, which asks for the same share.
+const SHADE: f32 = 0.42;
+
+fn look() -> Look {
+    Look {
+        fonts: Fonts {
+            ui: UI.into(),
+            ..Fonts::default()
+        },
+        sizes: Sizes {
+            button: BUTTON,
+            icon_button: BUTTON,
+            field: FIELD,
+            segmented: px(34.),
+            segment_padding: px(12.),
+            ..Sizes::default()
+        },
+        ..Look::default()
+    }
+}
+
+fn tokens() -> Tokens {
+    let below = |y: f32, blur: f32| SoftShadow {
+        strength: SHADE,
+        ..SoftShadow::new(px(y), px(blur))
+    };
+    let ms = Duration::from_millis;
+    STEPS
+        .into_iter()
+        .fold(Tokens::new(), |tokens, step| tokens.text(step, style(step)))
+        .label_weight(550.)
+        .radii(Radii {
+            small: radius::SMALL,
+            control: radius::CONTROL,
+            card: radius::CARD,
+            dialog: radius::DIALOG,
+        })
+        // The last is a distance of the page, which stays where it is.
+        .steps([2., 4., 6., 8., 10., 12., 14., 16., 20., 28., 48.].map(px))
+        .shadow(Afloat::Tooltip, below(6., 18.))
+        .shadow(Afloat::Menu, below(16., 44.))
+        .shadow(Afloat::Action, below(6., 18.))
+        .shadow(Afloat::Toast, below(14., 36.))
+        .shadow(Afloat::Dialog, below(30., 80.))
+        .durations(Durations {
+            hover: ms(140),
+            enter: ms(240),
+            panel: ms(280),
+            cover: ms(420),
+            ..Durations::default()
+        })
+        .curve(Curve::Bezier(0.215, 0.61, 0.355, 1.))
+        .small_curve(Curve::Bezier(0.3, 1.25, 0.5, 1.))
+        .heights(Heights {
+            select: Some(px(34.)),
+            row: Some(px(34.)),
+            setting: Some(px(52.)),
+            // The 64 px of a page's header come with the pages: here it would push them down.
+            header: None,
+            switch: Some(px(22.)),
+        })
+        .ring(px(2.))
+        .icon(px(18.))
+        .paints(Paints {
+            secondary: Some(Role::Card2),
+            hover_over: Some(Role::Card2),
+            field_over: Some(Role::Card2),
+            segment: Some(Role::Card2),
+            entry: Some(Role::Text),
+            card_line: Some(Role::Card),
+            dialog: Some(Role::Bg),
+        })
+        .dialogs(Dialogs {
+            title: Some(TextStep::Title),
+            side: Some(px(28.)),
+            width: Some(px(560.)),
+            foot_line: true,
+        })
+}
+
+/// The shadow of what a screen floats itself.
+pub fn shadow(afloat: Afloat, p: &Palette) -> Vec<BoxShadow> {
+    tokens().soft_shadow(afloat, p).into_iter().collect()
+}
+
+/// The fill and the ink of the logo's tile. The logo stays neutral: the orange says something.
+pub fn logo(p: &Palette) -> (Hsla, Hsla) {
+    match p.acc_ink {
+        Some(ink) => (ink, p.bg),
+        None => (p.acc, p.on_acc),
+    }
+}
+
+/// Starts the kit in Flottille's look.
+pub(crate) fn init(identity: Identity, cx: &mut App) {
+    add_fonts(FONTS.map(Cow::Borrowed), cx);
+    let typeset = Typeset::new().mono(MONO);
+    gpui_design_system::init_with_tokens(identity, look(), typeset, tokens(), cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_design_system::color::contrast;
+
+    const READS: f32 = 4.5;
+
+    fn each_shade() -> [(Shade, Palette); 2] {
+        [Shade::Dark, Shade::Light].map(|shade| (shade, palette(shade)))
+    }
+
+    #[test]
+    fn every_ink_reads_on_each_surface_it_is_drawn_on() {
+        for (shade, p) in each_shade() {
+            let veil = |under: Hsla| over(p.text, p.field.a, under);
+            let quiet = [
+                ("ground", p.body),
+                ("sheet", p.bg),
+                ("raised", p.card),
+                ("hover", p.hover),
+                ("a field", veil(p.bg)),
+                ("a field on a card", veil(p.card)),
+                ("a request", p.wait_bg),
+            ];
+            let over_them = [("raised2", p.card2), ("chosen", p.sel)];
+            let inks = [
+                ("text", p.text),
+                ("mute", p.mute),
+                ("link", p.acc_ink()),
+                ("waits", p.wait_ink()),
+                ("runs", p.run),
+                ("failed", p.fail),
+                ("pending", p.pend),
+                ("away", p.away),
+            ];
+            let mut drawn = Vec::new();
+            for (ink, colour) in inks {
+                for (surface, under) in quiet.iter().chain(&over_them) {
+                    drawn.push((ink, colour, *surface, *under));
+                }
+            }
+            for (surface, under) in quiet {
+                drawn.push(("faint", p.faint, surface, under));
+                drawn.push(("done", p.ok, surface, under));
+            }
+            for (surface, under) in over_them {
+                drawn.push(("faint", p.faint_over(1.), surface, under));
+            }
+            drawn.extend([
+                ("done", p.ok, "raised2", p.card2),
+                ("a button", p.on_acc, "the orange", p.acc),
+                ("a badge", p.on_wait, "the orange", p.wait),
+                ("a danger button", p.on_fail, "the red", p.fail),
+                ("runs", p.run, "its tint", p.run_bg),
+                ("done", p.ok, "its tint", p.ok_bg),
+                ("failed", p.fail, "its tint", p.fail_bg),
+                ("pending", p.pend, "its tint", p.pend_bg),
+                ("away", p.away, "its tint", p.away_bg),
+                ("text", p.text, "a line added", p.add),
+                ("text", p.text, "a line removed", p.del),
+            ]);
+            for (ink, colour, surface, under) in drawn {
+                let ratio = contrast(colour, under);
+                assert!(ratio >= READS, "{shade:?}: {ink} on {surface}: {ratio:.2}");
+            }
+            // On a chosen line what is done is a sign, not a word.
+            assert!(contrast(p.ok, p.sel) >= 3., "{shade:?}");
+        }
+    }
+
+    #[test]
+    fn by_day_the_orange_is_a_fill_and_never_a_word() {
+        let p = palette(Shade::Light);
+        assert_eq!(p.wait_ink(), p.text);
+        assert_eq!(p.acc_ink(), p.text);
+        assert_eq!(p.ring_ink(), p.text, "the ring stands out by day too");
+        let p = palette(Shade::Dark);
+        assert_eq!(p.wait_ink(), p.wait);
+        assert_eq!(p.ring_ink(), hex(0xa25435));
+    }
+
+    #[test]
+    fn the_shadows_are_a_black_at_42_and_a_brown_at_16_per_cent() {
+        for (shade, strength) in [(Shade::Dark, 0.42), (Shade::Light, 0.16)] {
+            for afloat in [Afloat::Menu, Afloat::Toast, Afloat::Dialog] {
+                let drawn = shadow(afloat, &palette(shade));
+                assert!((drawn[0].color.a - strength).abs() < 0.005, "{shade:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_screens_and_the_kit_share_one_scale() {
+        let given = tokens();
+        for step in STEPS {
+            assert_eq!(given.text_style(step), style(step), "{step:?}");
+        }
+        assert_eq!(
+            given.radius(gpui_design_system::Round::Dialog),
+            radius::DIALOG
+        );
+    }
+
+    /// The glyph of each figure as the window draws it: with tabular figures (`tnum`), where the
+    /// face has them.
+    fn figures(face: &ttf_parser::Face) -> Vec<ttf_parser::GlyphId> {
+        use ttf_parser::Tag;
+        use ttf_parser::gsub::{SingleSubstitution, SubstitutionSubtable};
+        let tabular = |glyph: ttf_parser::GlyphId| {
+            let table = face.tables().gsub?;
+            let feature = table.features.find(Tag::from_bytes(b"tnum"))?;
+            feature.lookup_indices.into_iter().find_map(|at| {
+                let lookup = table.lookups.get(at)?;
+                lookup
+                    .subtables
+                    .into_iter::<SubstitutionSubtable>()
+                    .find_map(|subtable| match subtable {
+                        SubstitutionSubtable::Single(SingleSubstitution::Format1 {
+                            coverage,
+                            delta,
+                        }) => coverage
+                            .contains(glyph)
+                            .then(|| ttf_parser::GlyphId(glyph.0.wrapping_add_signed(delta))),
+                        SubstitutionSubtable::Single(SingleSubstitution::Format2 {
+                            coverage,
+                            substitutes,
+                        }) => substitutes.get(coverage.get(glyph)?),
+                        _ => None,
+                    })
+            })
+        };
+        ('0'..='9')
+            .map(|figure| {
+                let glyph = face.glyph_index(figure).expect("a figure");
+                tabular(glyph).unwrap_or(glyph)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_figures_of_a_column_have_one_width() {
+        for file in FONTS {
+            let face = ttf_parser::Face::parse(file, 0).expect("a font");
+            let widths: Vec<_> = figures(&face)
+                .into_iter()
+                .map(|glyph| face.glyph_hor_advance(glyph).expect("a width"))
+                .collect();
+            assert!(widths.iter().all(|w| *w == widths[0]), "{widths:?}");
+        }
+    }
+
+    #[test]
+    fn each_weight_the_window_asks_has_a_file_of_its_own() {
+        let weights = FONTS.map(|file| {
+            let face = ttf_parser::Face::parse(file, 0).expect("a font");
+            let family = face.names().into_iter().find_map(|name| {
+                (name.name_id == ttf_parser::name_id::TYPOGRAPHIC_FAMILY
+                    || name.name_id == ttf_parser::name_id::FAMILY)
+                    .then(|| name.to_string())
+                    .flatten()
+                    .filter(|name| name == UI || name.starts_with(MONO))
+            });
+            (family.is_some(), face.weight().to_number())
+        });
+        assert_eq!(
+            weights,
+            [400, 500, 550, 600, 400, 500].map(|weight| (true, weight))
+        );
+    }
+}

@@ -10,10 +10,9 @@ use std::time::{Duration, Instant};
 use flottille_protocol::listens::{Heard, Listen, Tag, ago, code_spans, deaf_said};
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
-use gpui_design_system::typography::MONO;
 use gpui_design_system::{
-    Button, Confirm, Icon, Item, Listing, Palette, Placement, Type as _, changing, fade, hoverable,
-    icon, palette, presence, presence_of, space, turning,
+    Button, Confirm, Icon, Item, Listing, Palette, Placement, changing, fade, hoverable, icon,
+    palette, presence, presence_of, space, turning,
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, Entity, HighlightStyle, InteractiveElement, IntoElement,
@@ -25,6 +24,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::ListenAct;
 use crate::bot_tasks::rail_tag;
+use crate::design::{Scale as _, radius, step};
 use crate::message_times;
 use crate::session::SessionPage;
 use crate::shell::now_ms;
@@ -271,10 +271,10 @@ impl ListenList {
             .gap(space::SM)
             .min_w_0()
             .p(space::SM)
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .cursor_pointer()
             .child(
-                div().flex_none().w(px(18.)).mt(px(2.)).child(
+                div().flex_none().w(px(18.)).mt(step::HAIR).child(
                     icon(crate::glyphs::LISTENS)
                         .size(px(15.))
                         .text_color(mix(mix(p.mute, p.faint, paused), p.run, hit))
@@ -295,7 +295,7 @@ impl ListenList {
                         move |title| {
                             div()
                                 .id(title_id)
-                                .text_size(px(13.5))
+                                .text_interface()
                                 .text_color(mix(p.text, p.faint, paused))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -312,13 +312,13 @@ impl ListenList {
                             .items_center()
                             .gap(space::SM)
                             .min_w_0()
-                            .text_size(px(12.))
+                            .text_detail()
                             .text_color(p.faint)
                             .noted(sign)
                             .children(tag.map(|tag| {
                                 let (ink, tint) = match tag {
                                     Tag::Paused => (p.mute, p.card2),
-                                    Tag::TooMany => (p.wait, p.wait_bg),
+                                    Tag::TooMany => (p.wait_ink(), p.wait_bg),
                                 };
                                 rail_tag(tag_id, tag.said().into(), ink, tint)
                             }))
@@ -329,7 +329,7 @@ impl ListenList {
             )
             .child(
                 icon(Icon::Chevron)
-                    .mt(px(4.))
+                    .mt(space::XS)
                     .size(px(12.))
                     .flex_none()
                     .text_color(p.faint)
@@ -353,13 +353,12 @@ impl ListenList {
     fn body(&mut self, listen: &Listen, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let id = listen.id;
         let part = |name: &str| part_id(id, name);
-        let key =
-            move |said: &'static str| div().text_size(px(12.)).text_color(p.faint).child(said);
+        let key = move |said: &'static str| div().text_detail().text_color(p.faint).child(said);
         let words = move |id: ElementId| {
             move |said: SharedString| {
                 div()
                     .id(id)
-                    .mono(12.)
+                    .mono_code()
                     .text_color(p.text)
                     .reads(said.clone())
                     .child(said)
@@ -406,7 +405,7 @@ impl ListenList {
                     .flex()
                     .items_start()
                     .gap(space::SM)
-                    .mono(11.5)
+                    .mono_small()
                     .child(div().flex_1().min_w_0().child(changing(
                         part("said-fade"),
                         said,
@@ -452,7 +451,7 @@ impl ListenList {
             .border_color(p.line2)
             .flex()
             .flex_col()
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.mute)
             .child(key("Listens to"))
             .child(changing(
@@ -490,11 +489,9 @@ impl ListenList {
                                             .with_highlights(
                                                 spans.iter().map(|span| (span.clone(), code)),
                                             )
-                                            .with_font_family_overrides(
-                                                spans
-                                                    .iter()
-                                                    .map(|span| (span.clone(), MONO.into())),
-                                            ),
+                                            .with_font_family_overrides(spans.iter().map(|span| {
+                                                (span.clone(), crate::design::MONO.into())
+                                            })),
                                     )
                                     .test_support(),
                             )
@@ -606,7 +603,7 @@ impl Render for ListenList {
                         .id("bot-listens-deaf")
                         .px(space::SM)
                         .py(space::XS)
-                        .text_size(px(12.))
+                        .text_detail()
                         .text_color(p.faint)
                         .reads(said.clone())
                         .child(said)

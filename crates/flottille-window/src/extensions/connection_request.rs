@@ -669,7 +669,7 @@ impl ConnectionRequest {
     /// this connection sends it to (**Bind it to <host>**). Each unfolds and folds away with its
     /// gap, as the dialog reads the request again.
     fn widenings(&self, proposal: &Proposal, cx: &Context<Self>) -> AnyElement {
-        let wait = palette(cx).wait;
+        let wait = palette(cx).wait_ink();
         let current = Self::widenings_of(proposal);
         let this = cx.entity().downgrade();
         let busy = self.widening || self.deciding;
@@ -1061,7 +1061,7 @@ impl ConnectionRequest {
                             .min_w_0()
                             .whitespace_normal()
                             .text_color(match secret.differs {
-                                true => p.wait,
+                                true => p.wait_ink(),
                                 false => p.text,
                             })
                             .reads(SharedString::from(said.clone()))

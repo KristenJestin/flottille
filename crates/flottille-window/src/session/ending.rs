@@ -1,12 +1,12 @@
 //! The end of a session and what follows it: the question, the line that says why, Resume.
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 
 use gpui_design_system::{Button, Modal, palette, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, Div, InteractiveElement, ParentElement, SharedString, Styled, TestSupportExt as _,
-    div, px,
+    Context, Div, InteractiveElement, ParentElement, SharedString, Styled, TestSupportExt as _, div,
 };
 
 use super::SessionPage;
@@ -135,7 +135,7 @@ impl SessionPage {
             .child(
                 div()
                     .id("session-end-question")
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(SharedString::from(
                         self.end_question()
@@ -171,11 +171,11 @@ impl SessionPage {
                     .border_1()
                     .border_dashed()
                     .border_color(p.line2)
-                    .rounded(px(12.))
+                    .rounded(radius::CARD)
                     .pl(space::LG)
                     .pr(space::MD)
                     .py(space::MD)
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_color(p.mute)
                     .reads(said.clone())
                     .child(div().flex_1().min_w_0().child(SharedString::from(said)))
@@ -192,7 +192,7 @@ impl SessionPage {
                 div()
                     .id("session-resume-error")
                     .px(space::MD)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(error)
                     .test_support()

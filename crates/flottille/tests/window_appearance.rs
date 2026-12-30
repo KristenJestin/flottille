@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::design::palette as own;
 use flottille_window::link::Connect;
 use flottille_window::settings::SettingsPage;
-use gpui_design_system::Palette;
 use gpui_design_system::appearance::{self, Source};
 use gpui_design_system::color::hex;
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::theme::palette;
+use gpui_design_system::theme::{Shade, palette};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -195,7 +195,7 @@ fn choosing_flottille_light_changes_the_drawn_background_and_ink(cx: &mut TestAp
         stored(&user) == json!({"theme": "flottille", "shade": "dark"})
     });
     settle(cx);
-    assert_eq!(cx.update(|_, cx| palette(cx)), Palette::base());
+    assert_eq!(cx.update(|_, cx| palette(cx)), own(Shade::Dark));
     assert!(shown("appearance-shade", cx), "the shade unfolds");
     assert_eq!(selected("appearance-shade-dark", cx), Some(true));
 
@@ -208,14 +208,26 @@ fn choosing_flottille_light_changes_the_drawn_background_and_ink(cx: &mut TestAp
     cx.executor().advance_clock(Duration::from_millis(120));
     let partway = cx.update(|_, cx| palette(cx));
     assert!(
-        partway != Palette::base() && partway != Palette::light(),
+        partway != own(Shade::Dark) && partway != own(Shade::Light),
         "no jump"
     );
     settle(cx);
     let p = cx.update(|_, cx| palette(cx));
-    assert_eq!(p, Palette::light());
+    assert_eq!(p, own(Shade::Light));
     assert!(p.bg.l > 0.9 && p.text.l < 0.2, "a light page, a dark ink");
     assert_eq!(selected("appearance-shade-light", cx), Some(true));
+}
+
+#[gpui_kit::test]
+fn a_followed_theme_keeps_its_own_colours_with_the_faces_of_the_window(cx: &mut TestAppContext) {
+    let user = user(true);
+    let (_shell, cx) = window(&user, cx);
+    let p = cx.update(|_, cx| palette(cx));
+    assert_eq!((p.acc, p.bg), (hex(0xf0883e), hex(0x0e1116)));
+    assert_eq!(p.acc_ink(), p.acc, "its links keep its accent");
+    assert_eq!(gpui_design_system::look().fonts.ui, "Figtree");
+    let set = |step| gpui_design_system::tokens().text_style(step);
+    assert_eq!(set(gpui_design_system::TextStep::Interface).size, 14.);
 }
 
 #[gpui_kit::test]
@@ -228,7 +240,7 @@ fn choosing_omarchy_with_a_test_theme_folder_follows_it(cx: &mut TestAppContext)
     .unwrap();
     let (shell, cx) = window(&user, cx);
     open_appearance(&shell, cx);
-    assert_eq!(cx.update(|_, cx| palette(cx)), Palette::light());
+    assert_eq!(cx.update(|_, cx| palette(cx)), own(Shade::Light));
     assert_eq!(selected("appearance-theme-flottille", cx), Some(true));
 
     click("appearance-theme-omarchy", cx);
@@ -324,7 +336,7 @@ fn the_choice_survives_a_new_window_read_back_from_the_daemon(cx: &mut TestAppCo
         cx.update(|_, cx| appearance::shown(cx)).source == Source::Theme("flottille".into())
     });
     settle(cx);
-    assert_eq!(cx.update(|_, cx| palette(cx)), Palette::light());
+    assert_eq!(cx.update(|_, cx| palette(cx)), own(Shade::Light));
 
     // Another client changes it: the window follows.
     user.call(
@@ -436,7 +448,7 @@ fn a_choice_the_daemon_refuses_says_so_in_a_toast_and_shows_the_kept_appearance_
     });
     settle(cx);
     assert_eq!(selected("appearance-shade-dark", cx), Some(true));
-    assert_eq!(cx.update(|_, cx| palette(cx)), Palette::base());
+    assert_eq!(cx.update(|_, cx| palette(cx)), own(Shade::Dark));
 }
 
 #[gpui_kit::test]
@@ -475,6 +487,6 @@ fn two_quick_choices_end_on_the_last_one_in_the_window_and_in_the_daemon(cx: &mu
         stored(&user) == json!({"theme": "flottille", "shade": "dark"})
     });
     settle(cx);
-    assert_eq!(cx.update(|_, cx| palette(cx)), Palette::base());
+    assert_eq!(cx.update(|_, cx| palette(cx)), own(Shade::Dark));
     assert_eq!(selected("appearance-shade-dark", cx), Some(true));
 }

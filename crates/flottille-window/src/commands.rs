@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use flottille_core::commands::TEMPLATES;
 use gpui_design_system::{
     Button, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, Section,
-    Toast, Type, follow_theme, icon, palette, presence, presence_of, space, toast,
+    Toast, follow_theme, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -22,6 +22,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::{ClaudeKind, Command, CommandWrite};
 use crate::claude::{Found, found_block};
+use crate::design::{self, Scale as _, radius};
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::shell::Shell;
 
@@ -138,7 +139,7 @@ pub(crate) fn boxed(
     field: impl IntoElement,
     cx: &App,
 ) -> impl IntoElement {
-    boxed_edged(id, field, palette(cx).line2, cx)
+    boxed_edged(id, field, palette(cx).field_line, cx)
 }
 
 /// [`boxed`] for a short value (a name, a word, a number): as wide as what it holds, at most
@@ -164,16 +165,16 @@ pub(crate) fn boxed_edged(
     let p = palette(cx);
     div()
         .id(id)
-        .min_h(px(32.))
+        .min_h(design::FIELD)
         .px(space::MD)
         .py(space::XS)
-        .rounded(px(8.))
+        .rounded(radius::CONTROL)
         .bg(p.field)
         .border_1()
         .border_color(edge)
         .flex()
         .items_center()
-        .mono(12.5)
+        .mono_code()
         .child(field)
         .test_support()
 }
@@ -191,7 +192,7 @@ pub(crate) fn problem_line(
         div()
             .id(id)
             .reads(problem.clone())
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.fail)
             .child(problem)
             .test_support()
@@ -211,10 +212,10 @@ pub(crate) fn optional_line(id: &'static str, cx: &App) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(space::SM)
-        .child(div().mono(11.).text_color(p.faint).child("Optional"))
+        .child(div().mono_small().text_color(p.faint).child("Optional"))
         .child(
             div()
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child("everything below can stay empty"),
         )
@@ -843,7 +844,7 @@ impl CommandsSection {
                         .h(px(32.))
                         .flex()
                         .items_center()
-                        .mono(12.5)
+                        .mono_code()
                         .text_color(p.mute)
                         .child(SharedString::from(format!("/{name}")))
                         .test_support()
@@ -880,11 +881,11 @@ impl CommandsSection {
                             .min_h(px(96.))
                             .px(space::MD)
                             .py(space::SM)
-                            .rounded(px(8.))
+                            .rounded(radius::CONTROL)
                             .bg(p.field)
                             .border_1()
-                            .border_color(p.line2)
-                            .text_size(px(12.5))
+                            .border_color(p.field_line)
+                            .text_detail()
                             .child(fields.instructions.clone())
                             .test_support(),
                     ))

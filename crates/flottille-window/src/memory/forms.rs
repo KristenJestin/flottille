@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use super::tab::Then;
 use super::{Entry, Kind, Owner, field_label};
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced, stack};
+use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread};
 
 fn ask(
@@ -424,12 +425,11 @@ impl Render for EntryForm {
             .min_h(px(84.))
             .px(space::MD)
             .py(space::SM)
-            .rounded(px(10.))
+            .rounded(radius::CARD)
             .bg(p.field)
             .border_1()
-            .border_color(p.line2)
-            .text_size(px(13.))
-            .line_height(px(20.))
+            .border_color(p.field_line)
+            .text_interface()
             .child(body_field)
             .test_support();
         let column = stack(space::MD)

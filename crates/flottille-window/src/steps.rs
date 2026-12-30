@@ -4,8 +4,10 @@
 use std::rc::Rc;
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
+use crate::design::step;
 use gpui_design_system::motion::PANEL;
-use gpui_design_system::{Type, changed, hoverable, palette, tint, tipped_when_cut};
+use gpui_design_system::{Type, changed, hoverable, palette, space, tint, tipped_when_cut};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
@@ -123,7 +125,7 @@ impl RenderOnce for StepRow {
                 .id(self.time_id)
                 .reads(time.clone())
                 .flex_none()
-                .mono(11.)
+                .mono_small()
                 .text_color(p.faint)
                 .opacity(faded)
                 .child(time)
@@ -137,13 +139,13 @@ impl RenderOnce for StepRow {
             .id(self.id)
             .reads(SharedString::from(said))
             .min_h(px(30.))
-            .px(px(14.))
-            .when(wrapped, |d| d.py(px(4.)))
+            .px(step::WIDE)
+            .when(wrapped, |d| d.py(space::XS))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(step::SNUG)
             .ui_text()
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(ink)
             .child(
                 div()
@@ -159,10 +161,10 @@ impl RenderOnce for StepRow {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .when(wrapped, |d| d.flex_col().items_start().gap(px(2.)))
+                    .when(wrapped, |d| d.flex_col().items_start().gap(step::HAIR))
                     .when(!wrapped, |d| {
                         d.items_baseline()
-                            .gap(px(5.))
+                            .gap(step::TIGHT)
                             .overflow_hidden()
                             .whitespace_nowrap()
                     })
@@ -188,7 +190,7 @@ impl RenderOnce for StepRow {
                                 .when(wrapped, |d| d.max_w_full())
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .mono(12.)
+                                .mono_code()
                                 .child(object.clone()),
                             object,
                             window,

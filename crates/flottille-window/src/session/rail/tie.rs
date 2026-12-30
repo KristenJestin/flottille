@@ -1,7 +1,9 @@
 //! The lines that tie each agent of the panel to the one that launched it.
 
+use crate::design::line_of;
 use std::collections::HashMap;
 
+use gpui_design_system::TextStep;
 use gpui_design_system::{Palette, Tie, TieAt, enter, space, tree_through, tree_tie_at};
 use gpui_kit::{App, Div, ElementId, IntoElement, ParentElement, Pixels, Styled, div, px};
 
@@ -12,9 +14,9 @@ pub(super) const MARK: f32 = 16.;
 /// The side of a machine's icon on the row of a launch on another machine.
 pub(super) const REMOTE_MARK: f32 = 13.;
 /// The height of a row's first line, which holds its icon.
-pub(crate) const FIRST_LINE: f32 = 20.;
-/// The height of a row's second line, in the mono face at 11 pixels.
-const SECOND_LINE: f32 = 15.;
+pub(crate) const FIRST_LINE: f32 = line_of(TextStep::Interface);
+/// The height of a row's second line, a small one.
+const SECOND_LINE: f32 = line_of(TextStep::Small);
 
 /// Where a row of the rail at `depth` puts its status icon, the one place the lines that tie the
 /// rows read it from (#1641): the middle of the icon from the row's left, and from the row's top,

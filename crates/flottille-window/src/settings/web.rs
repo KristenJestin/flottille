@@ -3,12 +3,13 @@
 use gpui_design_system::{Button, Field, Toast, enter, palette, presence, space, toast};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, TestSupportExt as _, Window, div, px,
+    SharedString, Styled, TestSupportExt as _, Window, div,
 };
 
 use super::SettingsPage;
 use crate::a11y::Told as _;
 use crate::actions::{Command, KeyTyped};
+use crate::design::{Scale as _, radius};
 use crate::sentences::say;
 
 /// The feature whose key is the web search's (`docs/vault.md`, "Feature keys").
@@ -119,7 +120,7 @@ impl SettingsPage {
                 div()
                     .id(SharedString::from(format!("web-key-{name}")))
                     .reads(text)
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(ink)
                     .child(text)
                     .test_support(),
@@ -135,15 +136,15 @@ impl SettingsPage {
             .flex()
             .flex_col()
             .gap(space::SM)
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(
                 div()
                     .id("web-sentence")
                     .reads(web_sentence())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(web_sentence())
                     .test_support(),

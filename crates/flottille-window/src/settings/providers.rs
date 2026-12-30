@@ -1,8 +1,8 @@
 //! Agents, the providers: a row each, with its switch, its accounts and what it lacks.
 
 use gpui_design_system::{
-    Button, Section, Skeleton, Switch, Toast, Type as _, awaiting, changing, hoverable, palette,
-    presence, presence_of, space, tipped, toast,
+    Button, Section, Skeleton, Switch, Toast, awaiting, changing, hoverable, palette, presence,
+    presence_of, space, tipped, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -14,6 +14,7 @@ use super::SettingsPage;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{spaced, stack};
+use crate::design::{Scale as _, radius};
 use crate::providers::{Provider, Providers};
 use crate::sentences::say;
 
@@ -155,7 +156,7 @@ impl SettingsPage {
                 .flex()
                 .items_center()
                 .gap(space::SM)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(state_color)
                 .child(mark)
                 // The daemon's sentence wraps rather than run past the row.
@@ -182,31 +183,32 @@ impl SettingsPage {
             div(),
         );
         // How to accept what it found, by name: the lines to copy, and where they go.
-        let consent = presence_of(
-            format!("provider-accept-{}-block", provider.name),
-            provider.offered_consent().map(SharedString::from),
-            {
-                let name = provider.name.clone();
-                move |lines| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::SM)
-                        .child(div().text_size(px(12.5)).text_color(p.mute).child(
-                            SharedString::from(say!("settings.providers.accept", name = name)),
-                        ))
-                        .children(lines.split('\n').enumerate().map(|(at, line)| {
-                            crate::programs::command_row(
-                                format!("provider-accept-{name}-{at}"),
-                                SharedString::from(line.to_owned()),
-                                p,
-                            )
-                        }))
-                        .into_any_element()
-                }
-            },
-        )
-        .space(space::SM);
+        let consent =
+            presence_of(
+                format!("provider-accept-{}-block", provider.name),
+                provider.offered_consent().map(SharedString::from),
+                {
+                    let name = provider.name.clone();
+                    move |lines| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::SM)
+                            .child(div().text_detail().text_color(p.mute).child(
+                                SharedString::from(say!("settings.providers.accept", name = name)),
+                            ))
+                            .children(lines.split('\n').enumerate().map(|(at, line)| {
+                                crate::programs::command_row(
+                                    format!("provider-accept-{name}-{at}"),
+                                    SharedString::from(line.to_owned()),
+                                    p,
+                                )
+                            }))
+                            .into_any_element()
+                    }
+                },
+            )
+            .space(space::SM);
         // What it offers is looked at again, its sign-in with it: one Check again on the row.
         let again = presence(
             format!("provider-check-{}-block", provider.name),
@@ -233,11 +235,11 @@ impl SettingsPage {
                 ))
                 .reads(SharedString::from(version.clone()))
                 .flex_none()
-                .mono(11.)
+                .mono_small()
                 .text_color(p.faint)
                 .px(space::SM)
                 .py(space::XS)
-                .rounded(px(5.))
+                .rounded(radius::SMALL)
                 .border_1()
                 .border_color(p.line)
                 .whitespace_nowrap()
@@ -290,7 +292,7 @@ impl SettingsPage {
                         div()
                             .id(ElementId::Name(id.into()))
                             .reads(limits.clone())
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .child(limits)
                             .test_support()
@@ -313,7 +315,7 @@ impl SettingsPage {
                     div()
                         .id(ElementId::Name(id.clone().into()))
                         .reads(warnings.clone())
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.faint)
                         .child(warnings)
                         .test_support()
@@ -338,7 +340,7 @@ impl SettingsPage {
                         div()
                             .id(ElementId::Name(id.into()))
                             .aria_label(page)
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.run)
                             .cursor_pointer()
                             .child(SharedString::from(say!(
@@ -403,10 +405,10 @@ impl SettingsPage {
             .id("provider-list")
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .children(rows.into_iter().enumerate().map(|(at, row)| {
                 div()
                     .when(at > 0, |d| d.border_t_1().border_color(p.line))
@@ -435,7 +437,7 @@ impl SettingsPage {
                         move |error| {
                             div()
                                 .id("providers-error")
-                                .text_size(px(12.5))
+                                .text_detail()
                                 .text_color(p.fail)
                                 .child(error)
                                 .test_support()

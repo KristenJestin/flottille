@@ -1,13 +1,15 @@
 //! The commands typed with "/" in the composer.
 
 use crate::a11y::Told as _;
+use crate::design::{self, Scale as _, radius};
 
+use gpui_design_system::Afloat;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{ListRow, palette, presence, section_label, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Styled,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    TestSupportExt as _, WeakEntity, Window, div,
 };
 
 use super::Reply;
@@ -319,7 +321,7 @@ impl Reply {
             .reads("No command of this project yet: add one in its settings.")
             .px(space::MD)
             .py(space::SM)
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.faint)
             .child("No command of this project yet: add one in its settings.")
             .test_support();
@@ -327,11 +329,11 @@ impl Reply {
             .id("slash-list")
             .when(open, |card| card.occlude())
             .p(space::SM)
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
             .border_color(p.line2)
-            .shadow_lg()
+            .shadow(design::shadow(Afloat::Menu, &p))
             .flex()
             .flex_col()
             // The rows are `Item`s, which fold the gap of this column: it keeps it, and the labels

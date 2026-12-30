@@ -27,6 +27,7 @@ use crate::actions::{Command, VaultWrite};
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, perform_later, problem_line, spaced,
 };
+use crate::design::Scale as _;
 use crate::extensions::connections::Server;
 use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, said_opening};
@@ -420,7 +421,7 @@ pub fn entry_row(id: ElementId, entry: &VaultEntry, tagged: bool, cx: &App) -> L
                 div()
                     .id(SharedString::from(format!("vault-shared-{name}")))
                     .reads(said.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(mute)
                     .child(said)
                     .test_support()
@@ -1673,7 +1674,7 @@ impl VaultSection {
                         div()
                             .id(first_id.clone())
                             .reads(said.clone())
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(mute)
                             .child(said)
                             .test_support()
@@ -1715,7 +1716,7 @@ impl VaultSection {
                         div()
                             .id("vault-url-widens")
                             .reads(said.clone())
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(mute)
                             .child(said)
                             .test_support()
@@ -1872,7 +1873,7 @@ impl VaultSection {
                 div()
                     .id(id)
                     .reads(said.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(mute)
                     .child(said)
                     .test_support()
@@ -2059,7 +2060,7 @@ impl VaultSection {
                                 div()
                                     .id("vault-connection-note")
                                     .reads(note.clone())
-                                    .text_size(px(12.5))
+                                    .text_detail()
                                     .text_color(p.mute)
                                     .child(note)
                                     .test_support()
@@ -2077,7 +2078,7 @@ impl VaultSection {
                                 div()
                                     .id("vault-every-project-note")
                                     .reads(note.clone())
-                                    .text_size(px(12.5))
+                                    .text_detail()
                                     .text_color(p.mute)
                                     .child(note)
                                     .test_support()
@@ -2193,7 +2194,7 @@ impl VaultSection {
                                 div()
                                     .id("vault-keys-sentence")
                                     .reads(FEATURE_KEYS_SENTENCE)
-                                    .text_size(px(12.5))
+                                    .text_detail()
                                     .text_color(p.mute)
                                     .child(FEATURE_KEYS_SENTENCE)
                                     .test_support(),

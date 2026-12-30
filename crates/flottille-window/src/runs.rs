@@ -8,6 +8,7 @@
 //! output is untouched.
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, line_of, radius, size_of};
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::cell::Cell;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flottille_core::ansi;
+use gpui_design_system::TextStep;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{MODAL, Motion, PANEL, SWAP_FROM};
 use gpui_design_system::{
@@ -414,7 +416,7 @@ pub(crate) fn ink(color: ansi::Color, p: &Palette) -> Hsla {
         (0, _) => p.faint,
         (1, _) => p.fail,
         (2, _) => p.ok,
-        (3, _) => p.wait,
+        (3, _) => p.wait_ink(),
         (4, _) => p.run,
         (5, _) => mix(p.run, p.fail, 0.5),
         (6, _) => mix(p.run, p.ok, 0.5),
@@ -434,7 +436,7 @@ pub fn coloured_line(id: ElementId, text: &str, base: Hsla, p: &Palette) -> impl
         .id(id)
         .flex()
         .flex_none()
-        .mono(11.5)
+        .mono_small()
         .text_color(base)
         .whitespace_nowrap()
         .overflow_hidden()
@@ -468,7 +470,7 @@ pub fn card(
         .gap(space::SM)
         .px(space::MD)
         .py(space::SM)
-        .rounded(px(8.))
+        .rounded(radius::CONTROL)
         .border_1()
         .border_color(p.line)
         .cursor_pointer()
@@ -479,7 +481,7 @@ pub fn card(
                 .id(id("line"))
                 .flex_1()
                 .min_w_0()
-                .mono(12.5)
+                .mono_code()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -491,7 +493,7 @@ pub fn card(
             div()
                 .id(id("allowed"))
                 .flex_none()
-                .text_size(px(11.5))
+                .text_small()
                 .text_color(p.faint)
                 .child(SharedString::from(format!("allowed by {by}")))
                 .test_support()
@@ -503,7 +505,7 @@ pub fn card(
                 .flex()
                 .items_center()
                 .gap(space::XS)
-                .mono(11.5)
+                .mono_small()
                 .text_color(color)
                 .reads(SharedString::from(said.clone()))
                 .child(icon(mark).size(px(12.)).text_color(color))
@@ -517,7 +519,7 @@ pub fn card(
             div()
                 .id(id("seconds"))
                 .flex_none()
-                .mono(11.)
+                .mono_small()
                 .text_color(p.faint)
                 .child(SharedString::from(seconds((seconds_taken * 1000.) as u64)))
                 .test_support()
@@ -652,9 +654,9 @@ pub(crate) fn ended_row(
         .items_center()
         .gap(space::SM)
         .px(space::SM)
-        .rounded(px(7.))
+        .rounded(radius::CONTROL)
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_detail()
         .child(
             icon(Icon::Chevron)
                 .size(px(11.))
@@ -875,7 +877,7 @@ pub fn address_shown(url: &str) -> String {
 pub fn address_link(
     id: ElementId,
     url: &str,
-    size: f32,
+    step: TextStep,
     open: impl Fn(&str, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -892,7 +894,8 @@ pub fn address_link(
         .gap(space::XS)
         .min_w_0()
         .cursor_pointer()
-        .mono(size)
+        .mono_code()
+        .on_step(step)
         .child(
             div()
                 .id(id.clone())
@@ -904,7 +907,11 @@ pub fn address_link(
                 .child(SharedString::from(shown))
                 .test_support(),
         )
-        .child(icon(Icon::OpenInEditor).size(px(size - 1.)).flex_none())
+        .child(
+            icon(Icon::OpenInEditor)
+                .size(px(size_of(step) - 1.))
+                .flex_none(),
+        )
         .presses({
             let url = url.clone();
             move |_, _, cx| {
@@ -912,13 +919,13 @@ pub fn address_link(
                 open(&url, cx);
             }
         });
-    let link = hoverable(link, move |d, t| d.text_color(mix(p.acc, p.text, t)));
+    let link = hoverable(link, move |d, t| d.text_color(mix(p.acc_ink(), p.text, t)));
     let tipped_frame = div()
         .id(ElementId::Name(format!("{id}-tip").into()))
         .flex()
         .min_w_0()
         .child(link);
-    tipped(tipped_frame, url, size + 6., window, cx).into_any_element()
+    tipped(tipped_frame, url, line_of(step), window, cx).into_any_element()
 }
 
 /// The rail's Runs section: nothing while the session ran no command.
@@ -1189,7 +1196,7 @@ impl CommandList {
                 address_link(
                     id("link"),
                     url,
-                    11.,
+                    TextStep::Small,
                     move |url, cx| open_run_address(&run, machine.as_ref(), url, cx),
                     window,
                     cx,
@@ -1204,7 +1211,7 @@ impl CommandList {
             tipped_when_cut(
                 div()
                     .id(id)
-                    .mono(11.)
+                    .mono_small()
                     .text_color(p.faint)
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -1235,7 +1242,7 @@ impl CommandList {
             .items_start()
             .gap(space::SM)
             .p(space::SM)
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .cursor_pointer()
             .presses(open)
             .child(run_mark(
@@ -1259,7 +1266,7 @@ impl CommandList {
                     .child(tipped_when_cut(
                         div()
                             .id(id("line"))
-                            .mono(12.5)
+                            .mono_code()
                             .medium()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -1275,7 +1282,7 @@ impl CommandList {
                             .flex()
                             .items_center()
                             .gap(space::XS)
-                            .mono(11.)
+                            .mono_small()
                             .text_color(p.faint)
                             .when(ended, |d| {
                                 d.child(
@@ -1322,8 +1329,8 @@ impl CommandList {
                         !ended && !row.needs_stopped.is_empty(),
                         div()
                             .id(id("needs"))
-                            .mono(11.)
-                            .text_color(p.wait)
+                            .mono_small()
+                            .text_color(p.wait_ink())
                             .reads(SharedString::from(needs_said(&row.needs_stopped)))
                             .child(SharedString::from(needs_said(&row.needs_stopped)))
                             .test_support(),
@@ -1451,7 +1458,7 @@ impl Render for CommandList {
                     .id("rail-runs-error")
                     .px(space::SM)
                     .py(space::XS)
-                    .text_size(px(11.5))
+                    .text_small()
                     .text_color(p.fail)
                     .child(error)
                     .test_support()
@@ -1854,7 +1861,7 @@ fn fact(prefix: &str, fact: &Fact, value: impl IntoElement, p: &Palette) -> AnyE
         .flex()
         .items_start()
         .gap(space::LG)
-        .text_size(px(12.5))
+        .text_detail()
         .child(
             div()
                 .w(px(96.))
@@ -1867,7 +1874,7 @@ fn fact(prefix: &str, fact: &Fact, value: impl IntoElement, p: &Palette) -> AnyE
                 .id(ElementId::Name(format!("{prefix}-{}", fact.id).into()))
                 .flex_1()
                 .min_w_0()
-                .mono(12.)
+                .mono_code()
                 .reads(SharedString::from(fact.value.clone()))
                 .child(value)
                 .test_support(),
@@ -1886,10 +1893,10 @@ fn inline_fact(fact: &Fact, value: Option<AnyElement>, p: &Palette) -> AnyElemen
         .gap(space::SM)
         .min_w_0()
         .max_w_full()
-        .text_size(px(12.5))
+        .text_detail()
         .reads(SharedString::from(fact.value.clone()))
         .child(div().flex_none().text_color(p.faint).child(fact.key))
-        .child(div().min_w_0().mono(12.).child(
+        .child(div().min_w_0().mono_code().child(
             value.unwrap_or_else(|| SharedString::from(fact.value.clone()).into_any_element()),
         ))
         .test_support()
@@ -1968,11 +1975,11 @@ impl CommandPanel {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .child(div().text_size(px(12.5)).medium().child("Output"))
+                    .child(div().text_detail().medium().child("Output"))
                     .child(
                         div()
                             .flex_1()
-                            .mono(11.)
+                            .mono_small()
                             .text_color(p.faint)
                             .child("follows the end"),
                     )
@@ -1985,10 +1992,10 @@ impl CommandPanel {
                     .min_h_0()
                     .py(space::SM)
                     .px(space::MD)
-                    .rounded(px(8.))
+                    .rounded(radius::CONTROL)
                     .bg(p.field)
                     .border_1()
-                    .border_color(p.line)
+                    .border_color(p.field_line)
                     .overflow_y_scroll()
                     .track_scroll(&feed.scroll)
                     .flex()
@@ -1997,7 +2004,7 @@ impl CommandPanel {
                         d.when(shown.earlier, |d| {
                             d.child(
                                 div()
-                                    .mono(11.)
+                                    .mono_small()
                                     .text_color(p.faint)
                                     .child("(earlier lines are left out)"),
                             )
@@ -2022,7 +2029,7 @@ impl CommandPanel {
                         .children(arrived)
                     })
                     .when(shown.as_ref().is_none_or(|s| s.lines.is_empty()), |d| {
-                        d.child(div().mono(11.5).text_color(p.faint).child(match shown {
+                        d.child(div().mono_small().text_color(p.faint).child(match shown {
                             Some(_) => "(no output yet)",
                             None => "Reading…",
                         }))
@@ -2057,7 +2064,7 @@ impl Render for CommandPanel {
             return root.child(
                 div()
                     .p(space::XL)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child("Reading…"),
             );
@@ -2087,7 +2094,7 @@ impl Render for CommandPanel {
         let page = self.page.clone();
         let owner = self.page.clone();
         // Built from the address it had, so that it still shows while it folds away.
-        let link = |id: &str, size: f32, window: &mut Window, cx: &mut App| {
+        let link = |id: &str, step: TextStep, window: &mut Window, cx: &mut App| {
             row.url
                 .as_deref()
                 .map(|url| {
@@ -2096,7 +2103,7 @@ impl Render for CommandPanel {
                     address_link(
                         ElementId::Name(id.to_owned().into()),
                         url,
-                        size,
+                        step,
                         move |url, cx| open_run_address(&run, machine.as_ref(), url, cx),
                         window,
                         cx,
@@ -2108,12 +2115,12 @@ impl Render for CommandPanel {
         let drawer_link = presence(
             "run-drawer-link-presence",
             linked,
-            link("run-drawer-link", 12., window, cx),
+            link("run-drawer-link", TextStep::Code, window, cx),
         );
         let modal_link = presence(
             "run-modal-link-presence",
             linked,
-            link("run-modal-link", 12.5, window, cx),
+            link("run-modal-link", TextStep::Code, window, cx),
         );
         // Stop and Restart, in the drawer's header and in the modal's: a step of a setup is the
         // daemon's, nobody runs it again from here.
@@ -2181,7 +2188,7 @@ impl Render for CommandPanel {
                         .child(
                             div()
                                 .id("run-drawer-line")
-                                .mono(14.)
+                                .mono_code()
                                 .medium()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -2193,7 +2200,7 @@ impl Render for CommandPanel {
                         .child(
                             div()
                                 .id("run-drawer-sub")
-                                .text_size(px(12.))
+                                .text_detail()
                                 .text_color(if running { p.faint } else { color })
                                 .reads(SharedString::from(sub.clone()))
                                 .child(SharedString::from(sub.clone()))

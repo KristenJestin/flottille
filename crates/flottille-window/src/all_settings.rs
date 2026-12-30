@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, boxed_short, line_field, perform_later};
+use crate::design::{Scale as _, radius};
 use crate::shared_mark::{OnlyMark, SharedMark};
 
 /// The sections of All machines, top to bottom, after About you.
@@ -854,7 +855,7 @@ impl AllSettings {
                 div()
                     .id(ElementId::Name(format!("all-{id}-default").into()))
                     .reads(DEFAULT_SAID)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(DEFAULT_SAID)
                     .test_support(),
@@ -897,11 +898,11 @@ impl AllSettings {
                     .min_h(px(96.))
                     .px(space::MD)
                     .py(space::SM)
-                    .rounded(px(8.))
+                    .rounded(radius::CONTROL)
                     .bg(p.field)
                     .border_1()
-                    .border_color(mix(p.line2, p.focus_line, focus))
-                    .text_size(px(12.5))
+                    .border_color(mix(p.field_line, p.focus_line, focus))
+                    .text_detail()
                     .children(field)
                     .test_support(),
             ))
@@ -1013,7 +1014,7 @@ impl AllSettings {
             .child(
                 div()
                     .id(ElementId::Name(format!("all-{id}-label").into()))
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.text)
                     .child(label)
                     .test_support(),
@@ -1093,10 +1094,10 @@ impl AllSettings {
                 .flex()
                 .flex_col()
                 .gap(space::MD)
-                .rounded(px(12.))
+                .rounded(radius::CARD)
                 .bg(p.card)
                 .border_1()
-                .border_color(p.line)
+                .border_color(p.card)
         };
         let (title, sentence, body): (&str, &str, AnyElement) = match section {
             "all-new-sessions" => (
@@ -1414,7 +1415,7 @@ impl AllSettings {
                 .id("all-connections-kept")
                 .reads(said.clone())
                 .pt(space::SM)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(mute)
                 .child(said)
                 .test_support()
@@ -1558,7 +1559,7 @@ pub fn scoped(section: Section, scope: Option<&Scope>, cx: &gpui_kit::App) -> Se
             div()
                 .id(ElementId::Name(id.into()))
                 .reads(said.clone())
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(said)
                 .test_support(),
@@ -1619,7 +1620,7 @@ pub fn around(
             div()
                 .id(ElementId::Name(id.into()))
                 .reads(said.clone())
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(said)
                 .test_support(),
@@ -1665,7 +1666,7 @@ pub fn around(
                         div()
                             .id(ElementId::Name(format!("shared-{part}-ignored").into()))
                             .reads(said.clone())
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(muted)
                             .child(said)
                             .test_support(),

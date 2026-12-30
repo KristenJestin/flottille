@@ -20,14 +20,15 @@
 //! Dismiss and Accept: the entry and what uses it, or what the entry kept becomes and whether the
 //! two secrets are the same (the daemon's word, said to the user alone).
 
-use gpui_design_system::{Button, Palette, Type as _, presence, space};
+use gpui_design_system::{Button, Palette, presence, space};
 use gpui_kit::{
     AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, WeakEntity, div, px,
+    TestSupportExt as _, WeakEntity, div,
 };
 
 use crate::a11y::Told as _;
 use crate::conversation::{VaultAsk, VaultChange, VaultProposal};
+use crate::design::Scale as _;
 use crate::session::RequestKey;
 use crate::shell::Shell;
 use crate::vault::{EVERY_PROJECT, VaultEntry};
@@ -71,7 +72,7 @@ pub fn line(at: usize, ask: &VaultAsk, p: Palette) -> AnyElement {
     let line = div()
         .id(id("line"))
         .flex()
-        .mono(12.)
+        .mono_code()
         .text_color(p.faint)
         .reads(said.clone())
         .child(
@@ -111,7 +112,7 @@ fn labelled(
     let line = div()
         .id(part(key, name))
         .flex()
-        .text_size(px(12.))
+        .text_detail()
         .reads(SharedString::from(said));
     match stacked {
         true => line.flex_col().gap(space::XS),
@@ -262,7 +263,7 @@ pub fn details(key: &RequestKey, ask: &VaultAsk, source: String, p: Palette) -> 
     lines.push(
         div()
             .id(part(key, "source"))
-            .mono(11.)
+            .mono_small()
             .text_color(p.faint)
             .reads(SharedString::from(source.clone()))
             .child(SharedString::from(source))

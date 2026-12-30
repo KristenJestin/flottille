@@ -14,7 +14,7 @@ use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Button, ChipOption, ChipPicker, Confirm, Drawer, EmptyLine, Field, Icon, LabelledLine,
     ListCard, ListRow, Listing, Menu, Modal, RadioChoices, Section, Select, SelectOption, Switch,
-    Toast, Type, fade, palette, presence, space, toast,
+    Toast, fade, palette, presence, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,6 +31,7 @@ use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
     section_blocks, spaced, stack,
 };
+use crate::design::Scale as _;
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::project::{only_at_root, repository_label};
 use crate::runs::{CommandList, CommandOutput, CommandPanel, CommandRow, Watch};
@@ -1613,7 +1614,7 @@ impl TasksSection {
                 .h(px(32.))
                 .flex()
                 .items_center()
-                .mono(12.5)
+                .mono_code()
                 .text_color(p.mute)
                 .child(SharedString::from(name.clone()))
                 .test_support()
@@ -1754,7 +1755,7 @@ fn restart_field(
     let none = div()
         .id("task-no-restart")
         .reads(said.clone())
-        .text_size(px(12.5))
+        .text_detail()
         .text_color(p.faint)
         .child(said)
         .test_support();
@@ -1778,7 +1779,7 @@ fn restart_field(
         .child(spaced(
             space::SM,
             div()
-                .text_size(px(12.))
+                .text_detail()
                 .text_color(p.faint)
                 .child("Once it succeeds, their runs in the same place start again."),
         ))
@@ -1829,7 +1830,7 @@ pub(crate) fn needs_field<V: 'static>(
         div()
             .id(ElementId::Name(format!("{prefix}-no-needs").into()))
             .reads(said.clone())
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(ink)
             .child(said)
             .test_support()
@@ -1854,7 +1855,7 @@ pub(crate) fn needs_field<V: 'static>(
         .child(picker)
         .child(
             div()
-                .text_size(px(12.))
+                .text_detail()
                 .text_color(p.faint)
                 .child("Started first, and waited for until ready."),
         )

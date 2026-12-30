@@ -7,8 +7,8 @@
 
 use gpui_design_system::motion::{HOVER, PANEL};
 use gpui_design_system::{
-    Button, Icon, Palette, Toast, Type, fade, hoverable, icon, palette, presence, presence_of,
-    space, tint, tipped, toast,
+    Button, Icon, Palette, Toast, fade, hoverable, icon, palette, presence, presence_of, space,
+    tint, tipped, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, stack};
+use crate::design::Scale as _;
 use crate::shell::Shell;
 
 /// One program's state for one host, as `project.programs` says it.
@@ -387,7 +388,7 @@ fn copied_row(id: String, command: SharedString, told: bool, p: Palette) -> AnyE
                 })
                 .flex_1()
                 .min_w_0()
-                .mono(12.)
+                .mono_code()
                 .text_color(p.text)
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -442,7 +443,7 @@ impl RenderOnce for StateLine {
                         div()
                             .id(ElementId::Name(line_id.into()))
                             .reads(said.clone())
-                            .text_size(px(12.))
+                            .text_detail()
                             .text_color(ink)
                             .child(said)
                             .test_support()
@@ -532,7 +533,7 @@ impl RenderOnce for ProgramValue {
             .flex()
             .items_center()
             .gap(space::XS)
-            .mono(12.)
+            .mono_code()
             .text_color(p.mute)
             .child(
                 div()
@@ -564,7 +565,7 @@ impl RenderOnce for ProgramValue {
                 div()
                     .id(self.label_id)
                     .reads(self.label)
-                    .text_size(px(11.))
+                    .text_small()
                     .text_color(p.faint)
                     .child(self.label)
                     .test_support(),
@@ -600,7 +601,7 @@ pub fn program_block(
                 div()
                     .id(ElementId::Name(link_id.into()))
                     .aria_label(page.clone())
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(p.run)
                     .cursor_pointer()
                     .child(SharedString::from(format!("Install it: {page}")))

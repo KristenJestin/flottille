@@ -2567,10 +2567,14 @@ and nothing switches at start-up when the choice did not change; a choice made f
 client changes it with the usual cross-fade. With no copy, or one that cannot be read, the window
 draws in the default above, as it always did. The
 light palette has the dark one's roles, its surfaces a step toward the ink from a near-white page
-(never white cards), every text at WCAG AA on each surface it is drawn on. Only the keys of a theme file that name a colour are read: another string (`mode = "light"`, a name) is ignored, a colour key with a value that is not a colour refuses the theme. A light theme
+(never white cards), every text at WCAG AA on each surface it is drawn on. **The orange is what the
+user presses (the main button) and what waits for them, and nothing else**: a link and a match are in
+the text's ink, and by day the orange is a fill only, its words in the text's ink. Only the keys of a theme file that name a colour are read: another string (`mode = "light"`, a name) is ignored, a colour key with a value that is not a colour refuses the theme. A light theme
 gets a light palette: the body and the bars are shaded toward the foreground (below the background in lightness), and
 the cards toward it too, never to white.
-Shapes, type and motion do not change with the theme. A state is drawn the same
+Shapes, type and motion do not change with the theme: Figtree for every text, DM Mono for code,
+paths and counts. The values of the look are in one file, `crates/flottille-window/src/design.rs`
+(`reference/gpui.md`, "The look"). A state is drawn the same
 everywhere, by shape as well as colour.
 
 Rules from `reference/gpui.md` apply from day one: a view per moving part, the reply field in its

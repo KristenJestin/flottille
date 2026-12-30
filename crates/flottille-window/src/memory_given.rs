@@ -1,9 +1,10 @@
 //! What an agent was given of the memory, drawn under its line in a conversation: the list is
 //! every client's ([`flottille_protocol::memory_given`]).
 
+use crate::design::Scale as _;
 use gpui_design_system::{Palette, Type as _, space};
 use gpui_kit::{
-    HighlightStyle, IntoElement, ParentElement as _, SharedString, Styled as _, StyledText, div, px,
+    HighlightStyle, IntoElement, ParentElement as _, SharedString, Styled as _, StyledText, div,
 };
 
 pub use flottille_protocol::memory_given::{Line, OF_A_BOT, lines, plain};
@@ -14,7 +15,7 @@ pub fn drawn(lines: Vec<Line>, p: Palette) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(space::XS)
-        .text_size(px(13.))
+        .text_interface()
         .whitespace_normal()
         .children(lines.into_iter().map(|line| {
             match line {

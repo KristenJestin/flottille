@@ -11,6 +11,7 @@
 //! each forge against its remote and keeps the file's comments.
 
 use crate::a11y::Told as _;
+use crate::design::{self, Scale as _, radius, step};
 use crate::glyphs;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -88,8 +89,7 @@ pub(crate) fn value_row(
         div()
             .id(value_id)
             .reads(said.clone())
-            .mono(12.5)
-            .line_height(px(20.))
+            .mono_code()
             .text_color(ink)
             .line_clamp(4)
             .text_ellipsis()
@@ -106,10 +106,10 @@ pub(crate) fn value_row(
                 .id(id("box"))
                 .flex_1()
                 .min_w_0()
-                .min_h(px(32.))
+                .min_h(design::FIELD)
                 .px(space::MD)
                 .py(space::XS)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(p.line2)
                 .flex()
@@ -129,15 +129,15 @@ pub fn field_frame(
     let p = palette(cx);
     div()
         .id(id.into())
-        .h(px(32.))
+        .h(design::FIELD)
         .px(space::MD)
-        .rounded(px(8.))
+        .rounded(radius::CONTROL)
         .bg(p.field)
         .border_1()
-        .border_color(p.line2)
+        .border_color(p.field_line)
         .flex()
         .items_center()
-        .mono(12.5)
+        .mono_code()
         .child(Input::new(field))
         .test_support()
 }
@@ -1911,7 +1911,7 @@ impl ProjectSettingsPage {
                         div()
                             .id(label_id)
                             .reads(label)
-                            .text_size(px(11.))
+                            .text_small()
                             .text_color(p.faint)
                             .child(label)
                             .test_support(),
@@ -1920,7 +1920,7 @@ impl ProjectSettingsPage {
                         div()
                             .id(id)
                             .reads(SharedString::from(text.clone()))
-                            .mono(12.)
+                            .mono_code()
                             .text_color(p.mute)
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -1951,7 +1951,7 @@ impl ProjectSettingsPage {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().text_size(px(11.)).text_color(p.faint).child("Forge"))
+                    .child(div().text_small().text_color(p.faint).child("Forge"))
                     .child(
                         div()
                             .flex()
@@ -1963,7 +1963,7 @@ impl ProjectSettingsPage {
                                     .reads(SharedString::from(said.clone()))
                                     .flex_1()
                                     .min_w_0()
-                                    .mono(12.)
+                                    .mono_code()
                                     .text_color(p.run)
                                     .whitespace_nowrap()
                                     .overflow_hidden()
@@ -1977,11 +1977,11 @@ impl ProjectSettingsPage {
                                     .aria_label("Use")
                                     .flex_none()
                                     .px(space::SM)
-                                    .rounded(px(5.))
+                                    .rounded(radius::SMALL)
                                     .border_1()
                                     .border_color(p.line2)
-                                    .text_size(px(11.))
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_small()
+                                    .medium()
                                     .text_color(p.text)
                                     .cursor_pointer()
                                     .child("Use")
@@ -2003,12 +2003,12 @@ impl ProjectSettingsPage {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().text_size(px(11.)).text_color(p.faint).child("Forge"))
+                .child(div().text_small().text_color(p.faint).child("Forge"))
                 .child(
                     div()
                         .id(id("forge"))
                         .reads(SharedString::from(forge_said(forge)))
-                        .mono(12.)
+                        .mono_code()
                         .text_color(p.fail)
                         .whitespace_nowrap()
                         .overflow_hidden()
@@ -2067,7 +2067,7 @@ impl ProjectSettingsPage {
             cx,
         );
         div()
-            .mt(px(6.))
+            .mt(step::TIGHT)
             .flex()
             .flex_col()
             .child(
@@ -2385,7 +2385,7 @@ impl ProjectSettingsPage {
             .detail(SharedString::from(detail))
             .below(
                 div()
-                    .mt(px(6.))
+                    .mt(step::TIGHT)
                     .flex()
                     .flex_col()
                     .children(reads_with)
@@ -2588,7 +2588,7 @@ impl ProjectSettingsPage {
             .child(
                 div()
                     .id("depends-field-hint")
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(hint)
                     .test_support(),
@@ -2800,8 +2800,8 @@ impl ProjectSettingsPage {
                                     move |said| {
                                         div()
                                             .id("forge-disagrees")
-                                            .text_size(px(12.5))
-                                            .text_color(p.wait)
+                                            .text_detail()
+                                            .text_color(p.wait_ink())
                                             .child(said)
                                             .test_support()
                                             .into_any_element()
@@ -2868,8 +2868,8 @@ impl ProjectSettingsPage {
                 let github = if paths.is_empty() {
                     div()
                         .id("tracker-no-github")
-                        .text_size(px(12.5))
-                        .text_color(p.wait)
+                        .text_detail()
+                        .text_color(p.wait_ink())
                         .child(
                             "No repository of the project is on GitHub: give one its forge in \
                              Repositories first.",
@@ -2954,7 +2954,7 @@ impl ProjectSettingsPage {
                 div()
                     .id(SharedString::from(format!("tracker-key-{name}")))
                     .reads(SharedString::from(format!("Key: {text}")))
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(ink)
                     .child(format!("Key: {text}"))
                     .test_support(),
@@ -2967,7 +2967,7 @@ impl ProjectSettingsPage {
             true => div()
                 .id("tracker-lend-none")
                 .reads(NO_CONNECTION)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(NO_CONNECTION)
                 .test_support()
@@ -3006,7 +3006,7 @@ impl ProjectSettingsPage {
                 div()
                     .id("tracker-lend-note")
                     .reads(LEND_NOTE)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(LEND_NOTE)
                     .test_support(),
@@ -3048,7 +3048,7 @@ impl ProjectSettingsPage {
                                 .id("tracker-lend")
                                 .aria_label("Lend it to agents too")
                                 .aria_expanded(self.lend_open)
-                                .text_size(px(12.))
+                                .text_detail()
                                 .text_color(p.run)
                                 .cursor_pointer()
                                 .child("Lend it to agents too")
@@ -3510,7 +3510,7 @@ impl ProjectSettingsPage {
         let path = div()
             .id("project-settings-header-path")
             .reads(folder.clone())
-            .mono(12.)
+            .mono_code()
             .text_color(p.mute)
             .overflow_hidden()
             .text_ellipsis()
@@ -3551,8 +3551,8 @@ impl Render for ProjectSettingsPage {
                             div()
                                 .id("project-settings-unread")
                                 .reads(line.clone())
-                                .text_size(px(12.5))
-                                .text_color(p.wait)
+                                .text_detail()
+                                .text_color(p.wait_ink())
                                 .child(line)
                                 .test_support(),
                         )
@@ -3573,8 +3573,8 @@ impl Render for ProjectSettingsPage {
                             div()
                                 .id("project-settings-unlent")
                                 .reads(line.clone())
-                                .text_size(px(12.5))
-                                .text_color(p.wait)
+                                .text_detail()
+                                .text_color(p.wait_ink())
                                 .child(line)
                                 .test_support(),
                         )
@@ -3590,7 +3590,7 @@ impl Render for ProjectSettingsPage {
                         .child(
                             div()
                                 .id("project-settings-error")
-                                .text_size(px(12.5))
+                                .text_detail()
                                 .text_color(p.fail)
                                 .child(error)
                                 .test_support(),

@@ -25,6 +25,7 @@ pub mod composer;
 pub mod connection_review;
 pub mod conventions;
 pub mod conversation;
+pub mod design;
 pub mod device;
 pub mod diagram;
 pub mod dialogs;
@@ -150,7 +151,7 @@ pub fn identity(env: gpui_design_system::omarchy::Environment) -> gpui_design_sy
         .themes([gpui_design_system::Theme::new(
             OWN_THEME,
             "Flottille",
-            gpui_design_system::Palette::own,
+            design::palette,
         )])
         .desktop(gpui_design_system::omarchy::Omarchy::new(env))
 }
@@ -162,7 +163,7 @@ pub fn init(cx: &mut gpui_kit::App) {
 
 /// [`init`] with the desktop described by `env` rather than read from the machine.
 pub fn init_with(env: gpui_design_system::omarchy::Environment, cx: &mut gpui_kit::App) {
-    gpui_design_system::init(identity(env), cx);
+    design::init(identity(env), cx);
     // The window's own timings, which its views and its connections record to.
     timings::window(cx);
     clock::init(cx);

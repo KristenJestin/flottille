@@ -16,9 +16,10 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::clock;
+use crate::design::{Scale as _, radius};
 use gpui_design_system::motion::{Motion, PANEL, SWAP_FROM};
-use gpui_design_system::theme::{Palette, palette, radius};
-use gpui_design_system::{Icon, Type};
+use gpui_design_system::theme::{Palette, palette};
+use gpui_design_system::{Icon, TextStep, Type};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentState {
@@ -105,7 +106,7 @@ impl AgentState {
     pub fn colors(self, p: &Palette) -> (Hsla, Hsla) {
         match self {
             Self::Running => (p.run, p.run_bg),
-            Self::NeedsYou => (p.wait, p.wait_bg),
+            Self::NeedsYou => (p.wait_ink(), p.wait_bg),
             Self::Completed => (p.ok, p.ok_bg),
             Self::Failed => (p.fail, p.fail_bg),
             Self::Waiting => (p.pend, p.pend_bg),
@@ -506,7 +507,10 @@ fn cross(color: Hsla) -> gpui_kit::Canvas<()> {
     )
 }
 
-/// A state's pill: mono 10 px, weight 500, uppercase, 4×6 px padding, radius 5.
+/// The size of a pill's words, which its swap scales.
+const PILL_TEXT: f32 = crate::design::size_of(TextStep::Small);
+
+/// A state's pill: the smallest code, uppercase, 4×6 px padding, the radius of a small mark.
 pub struct Pill {
     shown: Shown,
     /// The pill says nothing while the state is `Running`: the icon beside it already does.
@@ -553,15 +557,15 @@ impl Render for Pill {
             .test_support()
             .noted(state.label().to_lowercase())
             .flex_none()
+            .whitespace_nowrap()
             .px(px(6. * scale))
             .py(px(4. * scale))
-            .rounded(radius::PILL)
+            .rounded(radius::SMALL)
             .bg(bg)
             .text_color(ink)
-            .mono(10. * scale)
-            .line_height(px(10. * scale))
-            .medium()
-            .whitespace_nowrap()
+            .mono_small()
+            .text_size(px(PILL_TEXT * scale))
+            .line_height(px(PILL_TEXT * scale))
             .opacity(opacity)
             .child(state.label())
             .into_any_element()

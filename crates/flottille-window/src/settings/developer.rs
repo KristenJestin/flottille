@@ -6,12 +6,13 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, TestSupportExt as _, div, px,
+    Styled, TestSupportExt as _, div,
 };
 
 use super::SettingsPage;
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::design::{Scale as _, radius};
 use crate::sentences::say;
 
 /// The developer mode as the daemon says it (`developer.show`).
@@ -302,7 +303,7 @@ impl SettingsPage {
                                 div()
                                     .flex()
                                     .gap(space::SM)
-                                    .text_size(px(13.))
+                                    .text_interface()
                                     .child(say!("settings.findings.count", count = count))
                                     .child(
                                         div()
@@ -315,7 +316,7 @@ impl SettingsPage {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_detail()
                                     .text_color(p.mute)
                                     .child(say!("settings.findings.hint")),
                             ),
@@ -375,10 +376,10 @@ impl SettingsPage {
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(switch)
             .child(
                 presence_of("developer-file-line", file, move |file| {
@@ -390,7 +391,7 @@ impl SettingsPage {
                         .flex()
                         .items_center()
                         .gap(space::SM)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .child(
                             div()
                                 .flex_none()
@@ -401,7 +402,7 @@ impl SettingsPage {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .font_family(gpui_design_system::typography::MONO)
+                                .font_family(crate::design::MONO)
                                 .text_color(p.faint)
                                 .child(file),
                         )
@@ -459,13 +460,13 @@ impl SettingsPage {
             .flex()
             .flex_col()
             .gap(space::SM)
-            .text_size(px(12.5))
+            .text_detail()
             .child(
                 div()
                     .id("timings-summary-lines")
                     .flex()
                     .flex_col()
-                    .font_family(gpui_design_system::typography::MONO)
+                    .font_family(crate::design::MONO)
                     .text_color(p.faint)
                     .children(lines.into_iter().map(|line| div().child(line)))
                     .test_support(),
@@ -487,7 +488,7 @@ impl SettingsPage {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .font_family(gpui_design_system::typography::MONO)
+                            .font_family(crate::design::MONO)
                             .text_color(p.faint)
                             .child(file),
                     )

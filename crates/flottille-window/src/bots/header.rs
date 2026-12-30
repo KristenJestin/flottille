@@ -17,6 +17,7 @@ use super::{
     bot_settings_button_id, routines_entry,
 };
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::face::FaceSize;
 use crate::model::Bot;
 use crate::shell::Shell;
@@ -256,8 +257,7 @@ pub fn header(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(14.))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_heading()
                 .opacity(fade)
                 .reads(name.clone())
                 .child(name)

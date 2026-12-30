@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::design::Scale as _;
 use crate::glyphs;
 use crate::programs::ProgramState;
 use crate::providers::Provider;
@@ -279,7 +280,7 @@ impl Render for CheckSection {
                             .reads(said.clone())
                             .flex_none()
                             .whitespace_nowrap()
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.text)
                             .child(said)
                             .test_support()
@@ -346,7 +347,7 @@ impl Render for CheckSection {
                     .reads(SharedString::from(sandbox.0.clone()))
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_color(p.text)
                     .child(SharedString::from(sandbox.0))
                     .test_support(),
@@ -377,7 +378,7 @@ impl Render for CheckSection {
                             .reads(SharedString::from(mark))
                             .flex_none()
                             .whitespace_nowrap()
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.text)
                             .child(SharedString::from(mark))
                             .test_support(),

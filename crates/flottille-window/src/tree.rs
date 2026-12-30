@@ -4,18 +4,20 @@
 //! a folded project, and the "Ended" group, show the strongest mark of what they hold.
 
 use crate::a11y::Told as _;
+use crate::design::{self, Scale as _, radius};
 use crate::glyphs;
 use crate::sight::in_sight;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 
+use gpui_design_system::TextStep;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, PANEL};
 use gpui_design_system::{
     Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, Progress, ReorderGroup,
-    Reorderable, TreeRow, Type as _, changed, changing, fade, hoverable, meta, palette, presence,
-    presence_of, section_label, space, tipped, tipped_when_cut, tree_children, turning,
+    Reorderable, TreeRow, changed, changing, fade, hoverable, meta, palette, presence, presence_of,
+    section_label, space, tipped, tipped_when_cut, tree_children, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -670,14 +672,14 @@ impl Sidebar {
             let small = |id: ElementId, text: &str| {
                 changing(id, text.to_owned(), move |text| {
                     div()
-                        .text_size(px(12.))
+                        .text_detail()
                         .text_color(p.mute)
                         .child(text)
                         .into_any_element()
                 })
             };
             let title = div()
-                .text_size(px(13.))
+                .text_interface()
                 .text_color(p.text)
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -692,7 +694,7 @@ impl Sidebar {
                     .flex()
                     .flex_col()
                     .gap(space::XS)
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(p.mute)
                     .reads(format!("{}: {used}", place.title))
                     .child(
@@ -736,7 +738,7 @@ impl Sidebar {
                 .py(space::SM)
                 .flex()
                 .gap(space::SM)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(mix(p.line, p.pend, 0.3))
                 .aria_label(SharedString::from(said))
@@ -1286,7 +1288,7 @@ impl Render for Sidebar {
         .child(
             div()
                 .id("sidebar-end-question")
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(SharedString::from(end_sentence(count)))
                 .test_support(),
@@ -1374,7 +1376,7 @@ impl Render for Sidebar {
                         .reads(line.clone())
                         .px(space::LG)
                         .pb(space::MD)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.fail)
                         .child(line)
                         .test_support()
@@ -1846,7 +1848,7 @@ impl Render for ProjectNode {
                 .id(project_offline_id(&self.id_name()))
                 .pl(space::XXL)
                 .pb(space::XS)
-                .text_size(px(11.5))
+                .text_small()
                 .text_color(p.faint)
                 .reads(SharedString::from(since.clone()))
                 .child(SharedString::from(since))
@@ -1861,7 +1863,7 @@ impl Render for ProjectNode {
                 .id(project_unconfigured_id(&self.name))
                 .pl(space::XXL)
                 .pb(space::XS)
-                .text_size(px(11.5))
+                .text_small()
                 .text_color(p.faint)
                 .reads(SharedString::from(MISSING))
                 .child(SharedString::from(MISSING))
@@ -2198,7 +2200,7 @@ impl Render for EndedNode {
                         .reads(line.clone())
                         .px(space::LG)
                         .pb(space::SM)
-                        .text_size(px(12.))
+                        .text_detail()
                         .text_color(p.faint)
                         .child(line)
                         .test_support()
@@ -2448,7 +2450,7 @@ impl SessionRow {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .mono(11.)
+                .mono_small()
                 .opacity(opacity)
                 .child(self.key_shown.clone()),
             self.key_shown.clone(),
@@ -3115,7 +3117,7 @@ const WAITS_WIDTH: f32 = 400.;
 /// How wide the key may unfold on the second line.
 const KEY_WIDTH: f32 = 160.;
 /// The height of a session's second line.
-const LINE: f32 = 16.;
+const LINE: f32 = design::line_of(TextStep::Small);
 
 /// The element id of what a pilot says of the sessions it leads, on its second line after the
 /// place: labelled `4 child sessions · 1 needs you · 1 red check`.
@@ -3148,7 +3150,7 @@ impl SessionRow {
             .items_center()
             .h(px(LINE))
             .overflow_hidden()
-            .text_size(px(11.5))
+            .text_small()
             .text_color(p.away)
             .gap(space::SM)
             .children(self.key_chip(window, cx))
@@ -3319,7 +3321,7 @@ impl SessionRow {
             .gap_x(space::SM)
             .h(px(LINE))
             .overflow_hidden()
-            .text_size(px(11.5))
+            .text_small()
             .text_color(p.faint)
             .child(
                 // One line that never wraps, so that a long wait is cut with an ellipsis instead
@@ -3601,7 +3603,7 @@ impl SessionRow {
             .min_w_0()
             .h(px(LINE))
             .overflow_hidden()
-            .text_size(px(11.5))
+            .text_small()
             .text_color(p.faint)
             .child(self.machine_mark(&p))
             .child(changing(

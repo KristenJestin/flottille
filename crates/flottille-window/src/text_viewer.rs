@@ -4,7 +4,7 @@
 //! One viewer is held by the session's page and drawn once, at the end of it: the modal takes no
 //! room where it is drawn. A chip's click calls [`TextViewer::show`].
 
-use gpui_design_system::{Button, Type, palette, space};
+use gpui_design_system::{Button, palette, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 
 /// The lines drawn: a text of a million lines is not a million rows. What follows is counted.
 const MAX_LINES: usize = 2_000;
@@ -197,14 +198,14 @@ impl Render for TextViewer {
                 .overflow_y_scroll()
                 .py(space::SM)
                 .px(space::MD)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .bg(p.field)
                 .border_1()
-                .border_color(p.line)
+                .border_color(p.field_line)
                 .children(self.lines.iter().enumerate().map(|(n, line)| {
                     div()
                         .id(ElementId::Name(format!("pasted-text-line-{n}").into()))
-                        .mono(12.)
+                        .mono_code()
                         .text_color(p.text)
                         .reads(line.clone())
                         .child(line.clone())

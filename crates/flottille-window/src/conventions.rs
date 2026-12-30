@@ -10,17 +10,18 @@
 //! `provider.set_new_session_title_rule` saves.
 
 use gpui_design_system::{
-    Button, Field, Modal, Section, Toast, Type as _, follow_theme, growing, palette, space, toast,
+    Button, Field, Modal, Section, Toast, follow_theme, growing, palette, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _,
-    Window, div, px,
+    Window, div,
 };
 
 use crate::actions::Command;
 use crate::commands::perform_later;
+use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread, VALUE};
 use crate::project_settings::{field_frame, styled_input, value_row};
 
@@ -496,12 +497,11 @@ impl Convention {
                     .id(id("text"))
                     .px(space::MD)
                     .py(space::SM)
-                    .rounded(px(8.))
+                    .rounded(radius::CONTROL)
                     .bg(p.field)
                     .border_1()
-                    .border_color(p.line2)
-                    .mono(12.5)
-                    .line_height(px(20.))
+                    .border_color(p.field_line)
+                    .mono_code()
                     .child(field)
                     .test_support();
                 // The field grows by a line as the template does, and its height eases there.

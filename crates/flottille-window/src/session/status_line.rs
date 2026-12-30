@@ -1,6 +1,7 @@
 //! The line under the composer: what the agent runs on.
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use std::time::Duration;
 
 use gpui_design_system::motion::{Motion, PANEL};
@@ -68,7 +69,7 @@ impl Render for StatusLine {
                 div()
                     .id(id)
                     .reads(text.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -109,7 +110,7 @@ pub(super) fn ruled(row: ElementId, words: ElementId, said: SharedString, cx: &A
         .flex()
         .items_center()
         .gap(space::MD)
-        .text_size(px(12.))
+        .text_detail()
         .text_color(p.faint)
         .reads(said.clone())
         .child(rule())

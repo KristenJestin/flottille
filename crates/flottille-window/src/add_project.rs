@@ -10,8 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Field, ListCard, ListRow, Toast, Type, enter, palette, presence, presence_of, space,
-    toast,
+    Button, Field, ListCard, ListRow, Toast, enter, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -24,6 +23,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::problem_line;
+use crate::design::Scale as _;
 use crate::opening::{For, Opened};
 use crate::project_settings::{field_frame, styled_input};
 use crate::shell::Shell;
@@ -492,7 +492,7 @@ impl AddProject {
                 control,
             ))
             .child(
-                div().text_size(px(12.5)).text_color(p.mute).child(
+                div().text_detail().text_color(p.mute).child(
                     "The project lives in that machine's folders, and its sessions run there.",
                 ),
             )
@@ -507,7 +507,7 @@ impl AddProject {
                 .flex()
                 .flex_col()
                 .gap(space::LG)
-                .child(div().text_size(px(12.5)).text_color(palette(cx).mute).child(
+                .child(div().text_detail().text_color(palette(cx).mute).child(
                     "A folder that is a Git repository, or holds some one or two levels down. \
                      Nothing is written in it.",
                 ))
@@ -530,7 +530,7 @@ impl AddProject {
         };
         let p = palette(cx);
         let intro = div()
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.mute)
             .child(SharedString::from(format!(
                 "Folders of {machine}. Paths are picked, never typed."
@@ -545,7 +545,7 @@ impl AddProject {
                     .child(
                         div()
                             .id("add-project-folders-reading")
-                            .mono(11.5)
+                            .mono_small()
                             .text_color(p.faint)
                             .child("Reading its folders…")
                             .test_support(),
@@ -632,7 +632,7 @@ impl AddProject {
                 div()
                     .id("add-project-path")
                     .reads(path.clone())
-                    .mono(12.)
+                    .mono_code()
                     .text_color(p.faint)
                     .child(path)
                     .test_support(),
@@ -647,7 +647,7 @@ impl AddProject {
                         div()
                             .id("add-project-empty")
                             .reads(line.clone())
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.faint)
                             .child(line)
                             .test_support()
@@ -678,7 +678,7 @@ impl Render for AddProject {
                 .flex()
                 .flex_col()
                 .gap(space::XS)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(SharedString::from(format!(
                     "{} in {}, with {} {}:",
@@ -699,7 +699,7 @@ impl Render for AddProject {
                         ))
                         .reads(name.clone())
                         .pl(space::MD)
-                        .mono(12.)
+                        .mono_code()
                         .text_color(p.text)
                         .child(name)
                         .test_support()
@@ -715,7 +715,7 @@ impl Render for AddProject {
             true => enter(
                 "add-project-busy",
                 0,
-                div().mono(11.5).text_color(p.faint).child("Adding…"),
+                div().mono_small().text_color(p.faint).child("Adding…"),
             )
             .into_any_element(),
             false => Button::primary("add-project-next", "Add project")
@@ -766,7 +766,7 @@ impl Render for AddProject {
                     self.detecting,
                     div()
                         .id("add-project-looking")
-                        .mono(11.5)
+                        .mono_small()
                         .text_color(p.faint)
                         .child("Looking…")
                         .test_support(),
