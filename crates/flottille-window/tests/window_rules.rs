@@ -624,7 +624,10 @@ fn a_character_in_the_place_of_an_icon_is_refused_in_the_words_of_the_window_and
         let said = source.split("#[cfg(test)]").next().unwrap();
         let read = path.ends_with("flottille-protocol/src/words.rs");
         let marks = text_marks(said).into_iter();
-        let marks = marks.filter(|(_, line)| !(read && line.contains("strip_")));
+        let marks = marks.filter(|(_, line)| {
+            // Kotlin's comments of several lines.
+            !line.starts_with(['*', '/']) && !(read && line.contains("strip_"))
+        });
         found.extend(marks.map(|(at, line)| format!("{}:{at}: {line}", path.display())));
     }
     assert!(
@@ -1624,12 +1627,6 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
         "follow_removal",
         "removal.open = false;",
         "the workspace it asks to remove is gone",
-    ),
-    (
-        "shell/top_bar.rs",
-        "logo",
-        "builder.close();",
-        "a drawing's path",
     ),
     (
         "whats_new.rs",

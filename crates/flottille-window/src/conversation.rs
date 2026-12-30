@@ -2955,7 +2955,7 @@ impl Conversation {
                 }
             }
             ("brief" | "parent", Some(parent)) => Block::Message {
-                from: format!("{parent} to {}", self.me),
+                from: say!("conversation.sent_to", from = parent, to = self.me),
                 text: body,
                 images: Vec::new(),
                 commands: None,

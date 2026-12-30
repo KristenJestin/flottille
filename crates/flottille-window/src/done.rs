@@ -224,7 +224,7 @@ fn date_said(day: &str) -> String {
 /// A span as the user reads it: `1h30`, `2h`, `45m`.
 fn from_to(said: &str) -> String {
     match said.split_once(" → ") {
-        Some((from, to)) => say!("done.from_to", from = from, to = to),
+        Some((from, to)) => say!("common.from_to", from = from, to = to),
         None => said.to_owned(),
     }
 }

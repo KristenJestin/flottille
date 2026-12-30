@@ -10,6 +10,7 @@ common:
   open_folder: "Open folder"
   more: "More"
   change: "Change…"
+  from_to: "from %{from} to %{to}"
 
 days:
   mon: "Mon"
@@ -54,8 +55,8 @@ coming:
 connections:
   copy_to: "Copy to a machine…"
 
-done:
-  from_to: "from %{from} to %{to}"
+conversation:
+  sent_to: "%{from} to %{to}"
 
 picture:
   smaller: "Smaller"

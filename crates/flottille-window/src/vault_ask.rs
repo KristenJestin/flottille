@@ -160,7 +160,11 @@ fn change_said(change: &VaultChange) -> (&'static str, String) {
     };
     (
         label,
-        format!("from {} to {}", side(&change.before), side(&change.after)),
+        say!(
+            "common.from_to",
+            from = side(&change.before),
+            to = side(&change.after)
+        ),
     )
 }
 
