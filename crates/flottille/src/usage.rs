@@ -1,7 +1,7 @@
 //! `usage.stats` (`docs/usage.md`, `docs/protocol.md`): the weighted tokens the agents of this
-//! machine used over a period, split by day, model, provider, role, tuning, effort, purpose,
-//! account or session, or by two of them, and the tasks they went to, with the cost per merged task and the
-//! cost of a review.
+//! machine used over a period, split by hour, day, model, provider, role, tuning, effort,
+//! purpose, account, bot or session, or by two of them, and the tasks they went to, with the cost
+//! per merged task and the cost of a review; and the bot each turn is for, as it is recorded.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -27,6 +27,7 @@ const SESSIONS: usize = 20;
 pub enum By {
     #[default]
     Day,
+    Hour,
     Model,
     Provider,
     Role,
@@ -34,11 +35,13 @@ pub enum By {
     Effort,
     Purpose,
     Account,
+    Bot,
     Session,
 }
 
-const BYS: [By; 9] = [
+const BYS: [By; 11] = [
     By::Day,
+    By::Hour,
     By::Model,
     By::Provider,
     By::Role,
@@ -46,6 +49,7 @@ const BYS: [By; 9] = [
     By::Effort,
     By::Purpose,
     By::Account,
+    By::Bot,
     By::Session,
 ];
 
@@ -63,8 +67,8 @@ impl TryFrom<String> for Split {
                 .find(|by| by_name(*by) == name)
                 .ok_or_else(|| {
                     format!(
-                        "no split `{name}`: day, model, provider, role, tuning, effort, purpose, \
-                         account or session"
+                        "no split `{name}`: day, hour, model, provider, role, tuning, effort, \
+                         purpose, account, bot or session"
                     )
                 })
         };
@@ -140,10 +144,13 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             "the period starts after it ends",
         ));
     }
-    // The turns and the models their agents recorded, in one access.
-    let (mut rows, models) = daemon.read(|store| {
+    // The turns, those of the period before, as long, and the models their agents recorded, in one
+    // access.
+    let since_before = since.saturating_sub(until - since);
+    let (mut rows, before, models) = daemon.read(|store| {
         Ok((
             store.turn_usage_between(asked.project.as_deref(), since, until)?,
+            store.turn_usage_between(asked.project.as_deref(), since_before, since)?,
             store.turn_models(ALIASED)?,
         ))
     })?;
@@ -204,6 +211,11 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             if row.agent == row.session && row.title.is_some() {
                 *title = row.title.as_deref();
             }
+            // A bot by its name now, or the one its turns were recorded under.
+            if let Some(bot) = row.bot.as_deref().filter(|bot| !bot.is_empty()) {
+                let name = then.entry(bot).or_default();
+                *name = row.bot_name.as_deref().or(*name);
+            }
         }
         let sessions: Vec<String> = then.keys().map(|session| (*session).to_owned()).collect();
         // A bot is a part of its own, named by its name.
@@ -230,6 +242,8 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         "weights": {"input": INPUT, "cache_write": CACHE_WRITE, "cache_read": CACHE_READ,
             "output": OUTPUT},
         "total": sum(&all),
+        "before": {"since": since_before, "until": since,
+            "total": sum(&before.iter().collect::<Vec<_>>())},
         "filled": filled(&all),
         "weeks": weeks(&all, &unserved, (since, until), &read),
         "costliest": costliest(&all, &unserved, &read),
@@ -598,6 +612,72 @@ fn masked_head(text: &str, secrets: &Secrets) -> String {
     secrets.mask(&window[..secrets.settled(window)])
 }
 
+/// The most launchers read above an agent.
+const LAUNCHERS: usize = 64;
+
+/// The bot the turns of `agent` are for (`docs/usage.md`, "The bot"), as they are recorded: its id
+/// and its name, an empty id when they are for none, nothing when it is not known. The bot is the
+/// agent itself, or the first one above it among what launched it: its parent, the agent that
+/// launched its session, and so on, on every machine alike. Of an agent of another machine, its
+/// launch here says whether it is a bot, and the ghost of its session what launched it there.
+pub fn bot_of(daemon: &Daemon, agent: &str) -> (Option<String>, Option<String>) {
+    let of = |bot: &str| (Some(bot.to_owned()), bot_name(daemon, bot));
+    let of_none = (Some(String::new()), None);
+    let not_known = (None, None);
+    let own_key = crate::link::remote_of(daemon).map(|remote| remote.own_key());
+    let mut at = agent.to_owned();
+    for _ in 0..LAUNCHERS {
+        let Some((id, machine)) = at.split_once('@') else {
+            if crate::bots::is_bot(daemon, &at) {
+                return of(&at);
+            }
+            let Ok(Some(found)) = daemon.read(|store| store.agent(&at)) else {
+                return not_known;
+            };
+            let Some(up) = crate::across::parent_of(daemon, &found).or(found.launched_by) else {
+                return of_none;
+            };
+            at = match crate::across::launcher_there(daemon, &at, &up) {
+                Some((bot, true)) => return of(bot.split('@').next().unwrap_or_default()),
+                Some((session, false)) => session,
+                None => up,
+            };
+            continue;
+        };
+        if own_key.as_ref().is_ok_and(|own| own == machine) {
+            at = id.to_owned();
+            continue;
+        }
+        if crate::link::bot_stood_in(daemon, &at).is_some() {
+            return of(id);
+        }
+        let Ok(Some(line)) = daemon.read(|store| store.ghost_line(machine, id)) else {
+            return not_known;
+        };
+        if let Some(bot) = line["bot"].as_str() {
+            return of(bot);
+        }
+        at = match line["launched_by"].as_str() {
+            None => return of_none,
+            Some(up) if up.contains('@') => up.to_owned(),
+            Some(up) => format!("{up}@{machine}"),
+        };
+    }
+    not_known
+}
+
+/// The name of the bot `id`, of this machine or of another that lists it.
+fn bot_name(daemon: &Daemon, id: &str) -> Option<String> {
+    if let Some(bot) = crate::bots::of_record(daemon, id) {
+        return Some(bot.name);
+    }
+    let kept = daemon.read(|store| store.machine_sessions()).ok()?;
+    kept.iter()
+        .flat_map(|(_, _, list, _)| list["bots"].as_array().into_iter().flatten())
+        .find(|bot| bot["id"] == id)
+        .and_then(|bot| Some(bot["name"].as_str()?.to_owned()))
+}
+
 /// What a split reads beside the rows: the machine's time zone, the tasks' outcomes, the
 /// sessions' titles.
 struct Read {
@@ -677,8 +757,9 @@ fn resolve_aliases(models: &[(String, String)], rows: &mut [TurnUsage]) -> HashS
 }
 
 /// `rows` split `by`: each part with its sums and its tasks, in the order of its key, and, split
-/// by two, its own parts by the second. Sessions come the costliest first, the first
-/// [`SESSIONS`] named and the rest summed in one part, its key empty, which says how many it holds.
+/// by two, its own parts by the second. Hours come as they passed. Bots and sessions come the
+/// costliest first, of the sessions the first [`SESSIONS`] named and the rest summed in one part,
+/// its key empty, which says how many it holds.
 fn groups(rows: &[&TurnUsage], by: Split, read: &Read) -> Vec<Value> {
     let mut parts: BTreeMap<String, Vec<&TurnUsage>> = BTreeMap::new();
     for row in rows {
@@ -688,12 +769,16 @@ fn groups(rows: &[&TurnUsage], by: Split, read: &Read) -> Vec<Value> {
         .into_iter()
         .map(|(key, rows)| (key, rows, None))
         .collect();
-    if by.0 == By::Session {
+    if by.0 == By::Hour {
+        // The names of an hour that comes twice are not in the order they passed.
+        parts.sort_by_key(|(_, rows, _)| rows.iter().map(|row| row.started_at).min());
+    }
+    if matches!(by.0, By::Bot | By::Session) {
         let cost = |rows: &[&TurnUsage]| -> f64 {
             rows.iter().map(|row| usage::weighted(&row.used)).sum()
         };
         parts.sort_by(|a, b| cost(&b.1).total_cmp(&cost(&a.1)).then(a.0.cmp(&b.0)));
-        if parts.len() > SESSIONS {
+        if by.0 == By::Session && parts.len() > SESSIONS {
             let rest = parts.split_off(SESSIONS);
             let others = rest.len();
             let rows = rest.into_iter().flat_map(|(_, rows, _)| rows).collect();
@@ -708,7 +793,7 @@ fn groups(rows: &[&TurnUsage], by: Split, read: &Read) -> Vec<Value> {
             group["tasks"] = tasks(rows, &read.outcomes);
             match others {
                 Some(others) => group["others"] = json!(others),
-                None if by.0 == By::Session => {
+                None if matches!(by.0, By::Bot | By::Session) => {
                     group["title"] = json!(read.titles.get(key).cloned().flatten())
                 }
                 None if by.0 == By::Model && read.aliases.contains(key) => {
@@ -771,6 +856,7 @@ fn reviews(rows: &[&TurnUsage], per_task: Option<f64>) -> Value {
 fn by_name(by: By) -> &'static str {
     match by {
         By::Day => "day",
+        By::Hour => "hour",
         By::Model => "model",
         By::Provider => "provider",
         By::Role => "role",
@@ -778,6 +864,7 @@ fn by_name(by: By) -> &'static str {
         By::Effort => "effort",
         By::Purpose => "purpose",
         By::Account => "account",
+        By::Bot => "bot",
         By::Session => "session",
     }
 }
@@ -787,6 +874,13 @@ fn key(row: &TurnUsage, by: By, read: &Read) -> String {
     match by {
         By::Day => Timestamp::from_millisecond(row.started_at as i64)
             .map(|at| at.to_zoned(read.zone.clone()).date().to_string())
+            .unwrap_or_default(),
+        // With its offset from UTC: the hour that comes twice as the clocks go back is two hours.
+        By::Hour => Timestamp::from_millisecond(row.started_at as i64)
+            .map(|at| {
+                let at = at.to_zoned(read.zone.clone());
+                at.strftime("%Y-%m-%dT%H:00%:z").to_string()
+            })
             .unwrap_or_default(),
         By::Model => row.used.model.clone().unwrap_or_default(),
         By::Provider => row.provider.clone(),
@@ -806,6 +900,7 @@ fn key(row: &TurnUsage, by: By, read: &Read) -> String {
             }
             account => account.unwrap_or_else(|| UNKNOWN.to_owned()),
         },
+        By::Bot => row.bot.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
         By::Session => row.session.clone(),
     }
 }

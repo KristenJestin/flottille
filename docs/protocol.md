@@ -4450,8 +4450,9 @@ weighted tokens, and the tasks they went to (`docs/usage.md`). `since` and `unti
 milliseconds: the turns that started in `[since, until)` count; `until` is now and `since` 30 days
 before it when left out (`invalid-params` when `since` is after `until`). `project` keeps one
 project's turns, every project's without. `by` splits them: `day` (the default, a day of the
-machine's time zone, `2026-11-30`), `model`, `provider`, `role`, `tuning`, `effort`, `purpose`,
-`account` or `session`, or by two joined by a comma (`purpose,effort`), each part of the first split by the
+machine's time zone, `2026-11-30`), `hour` (an hour there with its offset from UTC,
+`2026-11-30T14:00+01:00`), `model`, `provider`, `role`, `tuning`, `effort`, `purpose`,
+`account`, `bot` or `session`, or by two joined by a comma (`purpose,effort`), each part of the first split by the
 second (`invalid-params` for another word, or the same twice); `also` lists other splits of the same turns, answered in one call. It answers:
 
 ```json
@@ -4461,6 +4462,8 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
   "total": {"weighted": 1350.0, "input": 300, "output": 20, "cache_read": 1000,
             "cache_write": 40, "missing": 0, "cache_read_share": 0.074,
             "cache_hit": 0.746, "too_short_to_cache": false},
+  "before": {"since": 1790408000000, "until": 1793000000000,
+             "total": {"weighted": 1200.0, "...": "..."}},
   "tasks": {"merged": 1, "failed": 1, "in_progress": 0, "unknown": 0, "finished_cost": 1250.0,
             "cost_per_merged_task": 1250.0},
   "filled": {"instructions": 300.0, "files": 450.0, "tools": 350.0, "replies": 100.0,
@@ -4492,7 +4495,8 @@ was cache reads (`null` with nothing used), `cache_hit`, the part of the context
 `cache_read` and `cache_write`) read from the cache (`null` with no context; `docs/usage.md`, "The
 cache"), and `too_short_to_cache`, true when tokens were used and every turn was Claude's and said
 its cache writes and reads, all 0: its prompts were under what the model caches (`docs/usage.md`,
-"The small model and the cache"). `tasks` counts the workspaces the turns were in by
+"The small model and the cache"). `before` is the period before, as long, which ends at `since`: its
+`total` alone, the same parts. `tasks` counts the workspaces the turns were in by
 outcome (`merged`, `failed`, `in_progress`, and `unknown` for a project with no forge), with the
 cost of the finished ones and the cost per merged task (`null` when none was merged). `reviews`
 is the cost of a review (`docs/usage.md`, "The cost of a review"): the turns of `review`, their
@@ -4504,7 +4508,10 @@ not said, no tuning on, or no effort; `unknown` an effort or a purpose a turn re
 does not say), has the same parts as `total` and its own `tasks`. Split by `account`, a key is the
 name of the account the turn ran on (`Codex · Work` when another provider's turns have that name
 too), `unknown` for a turn
-recorded before the account was. Split by `purpose`, a key is one
+recorded before the account was. Split by `hour`, the groups come in the order the hours passed; an
+hour, as a day, with no turn is left out. Split by `bot`, a key is the bot's id, empty for the turns
+of none and `unknown` for those whose bot is not known (`docs/usage.md`, "The bot"), with its name as
+`title` (`null` for these two); the groups come the costliest first. Split by `purpose`, a key is one
 of `session`, `review`, `judge`, `compaction`, `routine`, `memory` and `bot`. Split by `model`, a row of
 Claude recorded with an alias is counted under the model it stood for when its agent's rows say it, and
 a group of an alias whose model is not known has `"alias": true` (`docs/usage.md`, "The

@@ -2148,11 +2148,13 @@ Do not disturb: off
 What the agents of this machine used, in weighted tokens (`docs/usage.md`), what a merged task
 cost: the tasks merged, failed and in progress, and the cost of the finished ones over the number
 merged, and what a review cost: how many, one on average, its agents and efforts, and its share of
-a merged task. `--since` reads from a number of days back (`7d`) or from a day (`2026-11-01`), the
-last 30 days without; `--project` keeps one project; `--by` splits the tokens by `day` (the
-default), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
+a merged task. The total is said with its change from the period before, as long, when that one had
+turns. `--since` reads from a number of days (`7d`) or of hours (`12h`) back, or from a day
+(`2026-11-01`), the last 30 days without; `--project` keeps one project; `--by` splits the tokens by `day` (the
+default), `hour` (the machine's own), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
 `session`, `review`, `judge`, `compaction`, `routine`, `memory`, `bot`), `account` (the account the
-turn ran on, `docs/agents.md`, "Accounts") or `session` (the 20 costliest,
+turn ran on, `docs/agents.md`, "Accounts"), `bot` (each bot with all it launched, `No bot`, and
+`Not recorded` for the turns whose bot is not known, `docs/usage.md`, "The bot") or `session` (the 20 costliest,
 the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
 by the second. A part whose prompts were all too short for the model to cache says so instead of
 its 0 % of cache reads (`docs/usage.md`, "The small model and the cache"). `--json` prints
@@ -2161,7 +2163,7 @@ its 0 % of cache reads (`docs/usage.md`, "The small model and the cache"). `--js
 ```
 $ flottille usage --since 7d --by purpose,effort
 Usage of every project, 2026-11-25 to 2026-12-02
-Weighted tokens: 1,204,310 (cache reads 41%)
+Weighted tokens: 1,204,310 (cache reads 41%) · +12% from the period before
 Tasks: 4 merged, 1 failed, 2 in progress · cost per merged task 251,880
 Reviews: 6, 98,120 each (4 agents each, at xhigh) · 39% of a merged task
 By purpose, effort:
@@ -2171,6 +2173,11 @@ By purpose, effort:
     xhigh  588,720 (cache reads 44%)
   session  603,190 (cache reads 40%)
     high  603,190 (cache reads 40%)
+$ flottille usage --since 7d --by bot
+…
+By bot:
+  Ada (4f2a9c01d3e8)  803,120 (cache reads 43%)
+  No bot  401,190 (cache reads 37%)
 ```
 
 ### `flottille done [--from <day>] [--to <day>] [--project <P> | --bot <B>] [--by <who>] [--by-ticket] [--fresh] [--json]`

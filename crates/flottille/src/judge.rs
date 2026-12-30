@@ -1177,6 +1177,7 @@ fn record(
     answer: &Value,
 ) {
     let ended_at = flottille_core::store::now_ms();
+    let (bot, bot_name) = crate::usage::bot_of(daemon, counted.session);
     let rows: Vec<TurnUsage> = crate::acp::used(answer)
         .into_iter()
         .map(|used| TurnUsage {
@@ -1212,6 +1213,8 @@ fn record(
                     .or_else(|| crate::accounts::active_name(model.provider))
                     .as_deref(),
             )),
+            bot: bot.clone(),
+            bot_name: bot_name.clone(),
         })
         .collect();
     if let Err(error) = daemon.write(|store| Ok((store.record_turn_usage(&rows)?, None))) {

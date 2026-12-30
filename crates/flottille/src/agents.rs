@@ -3942,6 +3942,7 @@ impl Recorder {
                 tuning.split(',').chain([crate::memory::digest::KIND]),
             );
         }
+        let (bot, bot_name) = crate::usage::bot_of(&self.daemon, &agent.id);
         let output = used.iter().filter_map(|used| used.output).sum();
         let filled = crate::filled::turn_ended(&self.daemon, &agent, output);
         let rows: Vec<TurnUsage> = used
@@ -3967,6 +3968,8 @@ impl Recorder {
                 review: review.clone(),
                 filled: Some(filled),
                 account: Some(crate::accounts::of(&agent)),
+                bot: bot.clone(),
+                bot_name: bot_name.clone(),
             })
             .collect();
         if let Err(error) = self

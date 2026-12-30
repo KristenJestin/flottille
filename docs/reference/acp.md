@@ -84,7 +84,9 @@ the turn (milliseconds), its stop reason, the tokens (`input`, `output`, `cache_
 and what filled the agent's context at the end of the turn (`filled_instructions`,
 `filled_files`, `filled_tools`, `filled_replies`, `filled_compaction`, `filled_memory`, in
 estimated tokens;
-`docs/usage.md`, "Where the tokens go"), `NULL` in a row of the judge or the compactor.
+`docs/usage.md`, "Where the tokens go"), `NULL` in a row of the judge or the compactor, and the bot
+the turn was for (`bot`, its id, empty for none, `NULL` when not known, and `bot_name`;
+`docs/usage.md`, "The bot").
 The Auto judge's and the compactor's one turn is recorded too, from the same answer, in the session
 it worked for. A count the agent did not give is `NULL`, never 0. The rows are history: they
 hold no reference to the agents or the workspaces, and stay when those go. The statistics read

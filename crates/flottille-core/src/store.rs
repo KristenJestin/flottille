@@ -2240,6 +2240,47 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bots ADD COLUMN helper_provider TEXT;
 "#,
     ),
+    (
+        "turn_bot",
+        r#"
+    -- The bot each turn was for (#2706, `docs/usage.md`, "The bot"): its id, empty for none, NULL
+    -- while it is not known, and its name then.
+    ALTER TABLE turn_usage ADD COLUMN bot TEXT;
+    ALTER TABLE turn_usage ADD COLUMN bot_name TEXT;
+    -- The turns of before, by their session, while it is known: down from each bot, of this machine
+    -- or of another whose launch here said so, and from each session of the user's own, to what they
+    -- launched. A session detached, or released by a bot that is gone, says no longer whose it was.
+    CREATE TEMP TABLE bot_of (agent TEXT PRIMARY KEY, bot TEXT NOT NULL, name TEXT) STRICT;
+    WITH RECURSIVE down(agent, bot, name) AS (
+        SELECT id, id, name FROM bots
+        UNION
+        SELECT caller || '@' || machine, caller, (
+            SELECT json_extract(said.value, '$.name')
+            FROM machine_sessions, json_each(machine_sessions.list, '$.bots') AS said
+            WHERE machine_sessions.machine = launches.machine
+              AND json_extract(said.value, '$.id') = launches.caller
+        ) FROM launches
+        WHERE way = 'in'
+          AND CASE WHEN json_valid(asked) THEN json_type(asked, '$.asked.bot') END = 'object'
+        UNION
+        SELECT id, '', NULL FROM agents
+        WHERE parent IS NULL AND launched_by IS NULL AND detached_from IS NULL
+          AND instr(id, '@') = 0 AND id NOT IN (SELECT id FROM bots)
+          AND id NOT IN (SELECT agent FROM launches WHERE way = 'in' AND agent IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM deliveries
+              WHERE deliveries.agent = agents.id AND deliveries.kind = 'launched')
+        UNION
+        SELECT agents.id, down.bot, down.name FROM down JOIN agents ON agents.parent = down.agent
+        UNION
+        SELECT agents.id, down.bot, down.name FROM down
+            JOIN agents ON agents.launched_by = down.agent
+    )
+    INSERT OR IGNORE INTO bot_of SELECT agent, bot, name FROM down;
+    UPDATE turn_usage SET bot = bot_of.bot, bot_name = bot_of.name
+        FROM bot_of WHERE bot_of.agent = turn_usage.session;
+    DROP TABLE bot_of;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -7717,9 +7758,9 @@ impl Store {
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
                  cache_write, reasoning, cost_usd, tuning, effort, purpose, review, \
                  filled_instructions, filled_files, filled_tools, filled_replies, \
-                 filled_compaction, account, filled_memory) \
+                 filled_compaction, account, filled_memory, bot, bot_name) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
             )?;
             for row in rows {
                 let used = &row.used;
@@ -7751,7 +7792,9 @@ impl Store {
                     row.filled.map(|filled| filled.replies),
                     row.filled.map(|filled| filled.compaction),
                     row.account,
-                    row.filled.map(|filled| filled.memory)
+                    row.filled.map(|filled| filled.memory),
+                    row.bot,
+                    row.bot_name
                 ])?;
             }
         }
@@ -7880,7 +7923,8 @@ impl Store {
             "SELECT agent, title, session, project, workspace, provider, role, model, started_at, \
              ended_at, stop_reason, input, output, cache_read, cache_write, reasoning, cost_usd, \
              tuning, effort, purpose, review, filled_instructions, filled_files, filled_tools, \
-             filled_replies, filled_compaction, account, filled_memory FROM turn_usage \
+             filled_replies, filled_compaction, account, filled_memory, bot, bot_name \
+             FROM turn_usage \
              WHERE {filter} ORDER BY id"
         ))?;
         let rows = statement.query_map(values, |row| {
@@ -7910,6 +7954,8 @@ impl Store {
                 review: row.get(20)?,
                 filled: filled(row, 21, 27)?,
                 account: row.get(26)?,
+                bot: row.get(28)?,
+                bot_name: row.get(29)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -10124,7 +10170,8 @@ fn migrate_with(
         )));
     }
     // A new store (schema 0) is made in a moment: only one a former build wrote is updated.
-    if applied > 0 && applied < migrations.len() {
+    let mut migrated = applied < migrations.len();
+    if applied > 0 && migrated {
         updating();
     }
     for migration in &migrations[applied..] {
@@ -10148,6 +10195,7 @@ fn migrate_with(
         if !done {
             transaction.execute_batch(migration)?;
             transaction.execute("INSERT INTO named_migrations (name) VALUES (?1)", [name])?;
+            migrated = true;
         }
     }
     if alpha {
@@ -10161,7 +10209,7 @@ fn migrate_with(
     transaction.commit()?;
     // A migration of a large store (an index over millions of events) went through the WAL,
     // which SQLite never shrinks by itself: it is given back once, before anything else runs.
-    if applied < migrations.len() {
+    if migrated {
         connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     }
     Ok(())
@@ -15337,6 +15385,8 @@ mod tests {
                 memory: 6,
             }),
             account: Some("Work 1".into()),
+            bot: Some("b1".into()),
+            bot_name: Some("Ada".into()),
         };
         store.record_turn_usage(std::slice::from_ref(&row)).unwrap();
 
@@ -15348,6 +15398,165 @@ mod tests {
 
         assert_eq!(store.agent(&agent.id).unwrap(), None);
         assert_eq!(store.turn_usage().unwrap(), [row]);
+    }
+
+    /// A store as it was before a turn recorded its bot.
+    fn before_the_bot_of_a_turn(mut connection: Connection) -> Connection {
+        let at = NAMED_MIGRATIONS
+            .iter()
+            .position(|(name, _)| *name == "turn_bot")
+            .unwrap();
+        migrate_with(&mut connection, MIGRATIONS, &NAMED_MIGRATIONS[..at], || {}).unwrap();
+        connection
+    }
+
+    fn agent_of_before(connection: &Connection, id: &str, parent: Option<&str>, by: Option<&str>) {
+        connection
+            .execute(
+                "INSERT INTO agents (id, provider, role, project, folder, state, created_at, \
+                 updated_at, instructions, tools, parent, launched_by, led) \
+                 VALUES (?1, 'claude', 'lead', 'app', '/app', 'idle', 0, 0, '', '[]', ?2, ?3, \
+                 ?3 IS NOT NULL)",
+                params![id, parent, by],
+            )
+            .unwrap();
+    }
+
+    fn turn_of_before(connection: &Connection, agent: &str, session: &str) {
+        connection
+            .prepare_cached(
+                "INSERT INTO turn_usage (agent, session, project, provider, role, started_at, \
+                 ended_at, stop_reason, input) \
+                 VALUES (?1, ?2, 'app', 'claude', 'lead', 5, 6, 'end_turn', 100)",
+            )
+            .unwrap()
+            .execute(params![agent, session])
+            .unwrap();
+    }
+
+    fn bot_of_before(connection: &Connection, id: &str, name: &str) {
+        connection
+            .execute(
+                "INSERT INTO bots (id, name, role, look, mode, created_at, updated_at) \
+                 VALUES (?1, ?2, '', '{}', 'ask', 0, 0)",
+                params![id, name],
+            )
+            .unwrap();
+        agent_of_before(connection, id, None, None);
+    }
+
+    #[test]
+    fn a_store_of_before_joins_its_turns_to_the_bots_still_known() {
+        let connection = before_the_bot_of_a_turn(Connection::open_in_memory().unwrap());
+        bot_of_before(&connection, "b1", "Ada");
+        agent_of_before(&connection, "s1", None, Some("b1"));
+        agent_of_before(&connection, "h1", Some("s1"), None);
+        agent_of_before(&connection, "s2", None, Some("s1"));
+        agent_of_before(&connection, "mine", None, None);
+        // One the user detached: whose it was then is not said any more.
+        agent_of_before(&connection, "apart", None, None);
+        connection
+            .execute(
+                "UPDATE agents SET detached_from = 'b1' WHERE id = 'apart'",
+                [],
+            )
+            .unwrap();
+        // One a bot of another machine launched here.
+        agent_of_before(&connection, "b2@aa", None, None);
+        agent_of_before(&connection, "s3", None, Some("b2@aa"));
+        connection
+            .execute(
+                "INSERT INTO launches (way, machine, launch, caller, kind, project, state, agent, \
+                 asked, at) VALUES ('in', 'aa', 'l1', 'b2', 'led', 'app', 'started', 's3', \
+                 '{\"asked\": {\"bot\": {\"all\": true}}}', 1)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO machine_sessions (machine, name, list, at) VALUES ('aa', 'server', \
+                 '{\"sessions\": [], \"bots\": [{\"id\": \"b2\", \"name\": \"Bo\"}]}', 1)",
+                [],
+            )
+            .unwrap();
+        for (agent, session) in [
+            ("b1", "b1"),
+            ("s1", "s1"),
+            ("h1", "s1"),
+            ("judge", "s1"),
+            ("s2", "s2"),
+            ("s3", "s3"),
+            ("mine", "mine"),
+            ("apart", "apart"),
+            ("gone", "gone"),
+        ] {
+            turn_of_before(&connection, agent, session);
+        }
+
+        let store = Store::prepare(connection, || {}).unwrap();
+
+        let rows = store.turn_usage().unwrap();
+        let bots: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.agent.as_str(),
+                    row.bot.as_deref(),
+                    row.bot_name.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            bots,
+            [
+                ("b1", Some("b1"), Some("Ada")),
+                ("s1", Some("b1"), Some("Ada")),
+                ("h1", Some("b1"), Some("Ada")),
+                ("judge", Some("b1"), Some("Ada")),
+                ("s2", Some("b1"), Some("Ada")),
+                ("s3", Some("b2"), Some("Bo")),
+                ("mine", Some(""), None),
+                ("apart", None, None),
+                ("gone", None, None),
+            ]
+        );
+    }
+
+    /// What the update costs the start of a daemon on a large store: its time is printed, not
+    /// asserted (a debug build).
+    #[test]
+    fn a_store_of_before_with_200000_turns_is_joined_in_one_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection =
+            before_the_bot_of_a_turn(Connection::open(dir.path().join("flottille.db")).unwrap());
+        bot_of_before(&connection, "b1", "Ada");
+        for n in 0..2_000 {
+            let by = (n % 2 == 0).then_some("b1");
+            agent_of_before(&connection, &format!("s{n}"), None, by);
+        }
+        connection.execute_batch("BEGIN").unwrap();
+        for n in 0..200_000 {
+            let session = format!("s{}", n % 2_000);
+            turn_of_before(&connection, &session, &session);
+        }
+        connection.execute_batch("COMMIT").unwrap();
+
+        let began = std::time::Instant::now();
+        let store = Store::prepare(connection, || {}).unwrap();
+        println!(
+            "200,000 turns joined to their bots in {:?}",
+            began.elapsed()
+        );
+
+        let of_bot: u64 = store
+            .connection
+            .query_row(
+                "SELECT count(*) FROM turn_usage WHERE bot = 'b1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(of_bot, 100_000);
     }
 
     #[test]
@@ -15406,6 +15615,8 @@ mod tests {
             review: None,
             filled: None,
             account: None,
+            bot: None,
+            bot_name: None,
         };
         store
             .record_turn_usage(&[
