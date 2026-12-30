@@ -141,20 +141,14 @@ one place a colour is still written outside it is `public/favicon.svg`, a static
 - **Motion**: the window's grammar (`motion.rs`): ease-out cubic, hover 140 ms (the default of every
   `transition-*`), an entrance of 240 ms rising 6 px, a panel or state 280 ms, siblings 70 ms apart;
   reduced motion honoured.
-- **Mark**: the hull and two sails, taken verbatim from the brand's `mark.svg`
-  (`assets/brand/` of the flottille repository). The sails are filled right triangles and the hull
-  a cubic curve, all using `currentColor` so the tile's colours drive them through Tailwind tokens
-  (`bg-primary`, `text-primary-foreground`). `Logo.astro` is the only home of the inline mark;
-  `Wordmark.astro` pairs it with the name. The favicon (`public/favicon.svg`) is the brand's
-  `favicon.svg`, verbatim; it may hold hardcoded colours as a static file. The apple-touch-icon
-  (`public/apple-touch-icon.png`) and the manifest icon (`public/icon-512.png`) come from the
-  brand's `png/icon-full-512.png` and `png/icon-512.png`. The social-preview PNGs
-  (`public/social-preview.png`, `public/social-preview-fr.png`, 1280 × 640) are rendered from the
-  brand's SVGs by Playwright; they feed the `og:image` per locale in `Base.astro`. To regenerate
-  them after a brand change, run `tools/brand.sh` in the brand folder, then:
-  ```sh
-  bun run brand:social <path-to-flottille/assets/brand>
-  ```
+- **Mark**: the boat, taken verbatim from the brand's `mark.svg` (`assets/brand/`), bare, in the ink
+  of the text (`currentColor`). `Logo.astro` is the only home of the inline mark; `Wordmark.astro`
+  pairs it with the name. The favicon (`public/favicon.svg`) is the brand's `icon-small.svg`,
+  verbatim; it may hold hardcoded colours as a static file. `tools/brand.sh` writes it, the
+  apple-touch-icon (`public/apple-touch-icon.png`), the manifest icon (`public/icon-512.png`) and the
+  social previews. The social-preview PNGs
+  (`public/social-preview.png`, `public/social-preview-fr.png`, 1280 × 640) are the brand's; they
+  feed the `og:image` per locale in `Base.astro`.
 
 ## The demo
 
