@@ -12,6 +12,7 @@ use common::User;
 use common::mcp::{Answer, Mcp, server_of};
 use flottille_core::protocol::Event;
 use flottille_core::store::Store;
+use flottille_core::subscription::{NO_DEADLINE, Subscription};
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::session::{SessionPage, state_of};
@@ -1218,31 +1219,26 @@ const ROW: gpui_kit::Pixels = px(flottille_window::session::RAIL_LINE);
 /// The most the list is tall.
 const LIST_MAX: gpui_kit::Pixels = px(flottille_window::session::RAIL_LIST_MAX);
 
-/// [`lead`], its agent waiting on `count` wakes, for as many reasons.
-fn lead_waking(user: &User, count: usize) -> (String, Mcp) {
+/// [`lead`], its agent waiting on `count` pull requests, written as a restart would find them.
+fn lead_waiting(user: &User, count: u64) -> (String, Mcp) {
     let (lead, mcp) = lead(user);
-    let answer = mcp.call("wake", json!({"minutes": 20, "why": "the deploy number 0"}));
-    assert!(!answer.error, "{}", answer.text);
-    for n in 1..count {
-        wake(user, n);
+    let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    for n in 0..count {
+        let subscription = Subscription {
+            id: format!("sub-{n}"),
+            agent: lead.clone(),
+            source: "forge".into(),
+            target: json!({"project": "app", "workspace": "login", "repository": "api",
+                "number": 100 + n}),
+            events: vec!["checks".into()],
+            from: "anyone".into(),
+            seen: json!({}),
+            created_at: n,
+            expires_at: NO_DEADLINE,
+        };
+        store.subscribe(&subscription).unwrap();
     }
     (lead, mcp)
-}
-
-/// One more wake of the agent, the `n`th: the daemon keeps one wake an agent asked for, so the
-/// others are written beside it, as a restart would find them.
-fn wake(user: &User, n: usize) {
-    let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
-    let mut wake = store
-        .subscriptions()
-        .unwrap()
-        .into_iter()
-        .find(|s| s.source == "timer")
-        .unwrap();
-    wake.id = format!("{}-{n}", wake.id);
-    wake.target = json!({"why": format!("the deploy number {n}")});
-    wake.expires_at += n as u64 * 60_000;
-    store.subscribe(&wake).unwrap();
 }
 
 /// What the tooltip of `id` says, once the pointer rested on it.
@@ -1289,7 +1285,7 @@ fn expanded(cx: &mut VisualTestContext, id: &str) -> Option<bool> {
 #[gpui_kit::test]
 fn the_subscriptions_section_is_folded_at_first_and_shows_its_count(cx: &mut TestAppContext) {
     let user = user();
-    let (lead, _mcp) = lead_waking(&user, 8);
+    let (lead, _mcp) = lead_waiting(&user, 8);
     let (shell, cx) = listed(&user, &lead, 8, cx);
 
     assert_eq!(expanded(cx, HEADING), Some(false), "folded at first");
@@ -1370,7 +1366,7 @@ fn a_subscription_is_one_line_with_its_details_in_its_tooltip(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn eight_subscriptions_scroll_inside_a_list_of_bounded_height(cx: &mut TestAppContext) {
     let user = user();
-    let (lead, _mcp) = lead_waking(&user, 8);
+    let (lead, _mcp) = lead_waiting(&user, 8);
     let (_shell, cx) = listed(&user, &lead, 8, cx);
     unfold_subscriptions(cx);
 
@@ -1392,7 +1388,7 @@ fn eight_subscriptions_scroll_inside_a_list_of_bounded_height(cx: &mut TestAppCo
 fn the_section_under_subscriptions_stays_in_sight(cx: &mut TestAppContext) {
     let user = user();
     // Twenty of them, drawn whole, would run far past the bottom of the window.
-    let (lead, _mcp) = lead_waking(&user, 20);
+    let (lead, _mcp) = lead_waiting(&user, 20);
     // And under them, the session holds an exception: the rail's Exceptions section.
     Store::open(&user.path("state/flottille/flottille.db"))
         .unwrap()
@@ -1428,7 +1424,7 @@ fn the_section_under_subscriptions_stays_in_sight(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn two_subscriptions_take_their_own_height_with_no_scrollbar(cx: &mut TestAppContext) {
     let user = user();
-    let (lead, _mcp) = lead_waking(&user, 2);
+    let (lead, _mcp) = lead_waiting(&user, 2);
     let (_shell, cx) = listed(&user, &lead, 2, cx);
     unfold_subscriptions(cx);
 
@@ -1444,7 +1440,7 @@ fn two_subscriptions_take_their_own_height_with_no_scrollbar(cx: &mut TestAppCon
 fn a_subscription_that_opens_unfolds_inside_the_scrolling_list(cx: &mut TestAppContext) {
     let user = user();
     script(&user, pull());
-    let (lead, mcp) = lead_waking(&user, 7);
+    let (lead, mcp) = lead_waiting(&user, 7);
     let (shell, cx) = listed(&user, &lead, 7, cx);
     unfold_subscriptions(cx);
     let page = session_page(&shell, cx);

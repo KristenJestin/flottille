@@ -1245,6 +1245,8 @@ impl Shell {
             let conversation = page.read(cx).conversation().clone();
             let listens = page.read(cx).bot_listen_list().clone();
             let tasks = page.read(cx).bot_task_list().clone();
+            let coming = page.read(cx).coming().clone();
+            coming.update(cx, |list, cx| list.tick(now, cx));
             conversation.update(cx, |view, cx| view.tick(now, cx));
             tasks.update(cx, |list, cx| list.tick(now, cx));
             listens.update(cx, |list, cx| list.tick(now, cx));

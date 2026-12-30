@@ -99,6 +99,7 @@ use gpui_kit::{
 
 use crate::actions::Command;
 use crate::browsers::BrowserList;
+use crate::coming::ComingList;
 use crate::conversation::VaultAsk;
 use crate::end_led::LedEnd;
 use crate::exceptions::ExceptionList;
@@ -176,6 +177,8 @@ pub struct SessionPage {
     tree: Vec<TreeAgent>,
     /// A bot's open tasks, the Tasks section of its rail (`docs/bots.md`, "Its rail").
     bot_tasks: Entity<crate::bot_tasks::TaskList>,
+    /// What is coming for its agent, in its rail: a bot's, or a session's.
+    coming: Entity<ComingList>,
     /// What it listens to, in its rail too.
     bot_listens: Entity<ListenList>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
@@ -422,6 +425,7 @@ impl SessionPage {
             narrow: layout == Layout::Narrow,
         };
         let talk = cx.new(|_| crate::ask_dock::Talk::new(this, ask_dock.clone(), says));
+        let coming = rail.read(cx).dates.clone();
         let mut page = Self {
             shell: shell.clone(),
             machine,
@@ -435,6 +439,7 @@ impl SessionPage {
             launches: HashMap::new(),
             tree: Vec::new(),
             bot_tasks: cx.new(|_| crate::bot_tasks::TaskList::new(shell.clone())),
+            coming,
             bot_listens: {
                 let page = cx.entity().downgrade();
                 cx.new(|_| ListenList::new(page))

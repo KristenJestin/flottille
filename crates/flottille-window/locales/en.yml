@@ -24,6 +24,30 @@ mode:
   auto: "Auto"
   full: "Full"
 
+coming:
+  title: "Coming up"
+  comes_back: "Comes back"
+  next: "%{often}, next on %{at}"
+  next_there: "%{often}, next on %{at}, on %{machine}"
+  remove: "Remove"
+  removed: "Removed"
+  not_removed: "Not removed"
+  days:
+    every: "every day"
+    weekdays: "weekdays"
+    weekends: "weekends"
+    mondays: "every Monday"
+    tuesdays: "every Tuesday"
+    wednesdays: "every Wednesday"
+    thursdays: "every Thursday"
+    fridays: "every Friday"
+    saturdays: "every Saturday"
+    sundays: "every Sunday"
+  removal:
+    title: "Remove this date?"
+    of_a_bot: "%{bot} no longer comes back to “%{what}” on %{at}. It is told at its next turn."
+    of_an_agent: "The agent no longer comes back to “%{what}” on %{at}. It is told at its next turn."
+
 settings:
   judge:
     none: "No judge"

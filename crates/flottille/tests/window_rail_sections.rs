@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_core::store::Store;
+use flottille_core::subscription::{NO_DEADLINE, Subscription};
 use flottille_window::Shell;
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
@@ -20,10 +21,11 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 /// Each section of the rail: its heading, its name, and the section the heading folds.
-const SECTIONS: [(&str, &str, &str); 7] = [
+const SECTIONS: [(&str, &str, &str); 8] = [
     ("rail-agents-heading", "Agents", "rail-agents"),
     ("rail-workspace-heading", "Workspace", "rail-workspace"),
     ("rail-runs-heading", "Runs", "rail-runs"),
+    ("rail-coming-heading", "Coming up", "rail-coming"),
     (
         "rail-subscriptions-heading",
         "Subscriptions",
@@ -133,7 +135,21 @@ fn everything(user: &User) -> (String, Mcp) {
     // A run of the project's task, which ends.
     let run = mcp.call("run", json!({"task": "check"}));
     assert!(!run.error, "{}", run.text);
-    // A subscription.
+    // A pull request it waits for, written as a restart would find it, and a date it keeps.
+    Store::open(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .subscribe(&Subscription {
+            id: "sub-1".into(),
+            agent: agent.clone(),
+            source: "forge".into(),
+            target: json!({"project": "app", "repository": ".", "number": 12}),
+            events: vec!["checks".into()],
+            from: "anyone".into(),
+            seen: json!({}),
+            created_at: 1,
+            expires_at: NO_DEADLINE,
+        })
+        .unwrap();
     let wake = mcp.call("wake", json!({"minutes": 20, "why": "the deploy"}));
     assert!(!wake.error, "{}", wake.text);
     // A request left waiting for the user.
@@ -342,7 +358,7 @@ fn a_folded_section_stays_folded_when_the_rail_refreshes(cx: &mut TestAppContext
         cx.update(|window, cx| window.click(heading, cx));
         settle(cx);
     }
-    // Something new for the rail: another wake, which takes the first one's place in its list.
+    // Something new for the rail: another wake.
     let wake = mcp.call("wake", json!({"minutes": 30, "why": "the second deploy"}));
     assert!(!wake.error, "{}", wake.text);
     until(&shell, cx, "the rail lists the new wake", |cx| {
@@ -352,7 +368,7 @@ fn a_folded_section_stays_folded_when_the_rail_refreshes(cx: &mut TestAppContext
                     .read(cx)
                     .rows()
                     .iter()
-                    .any(|row| row.pull == "Wake: the second deploy")
+                    .any(|row| row.pull == "the second deploy")
             })
         })
     });

@@ -38,9 +38,11 @@ use super::{
     fold_key, held_said, review_findings, review_said, tokens,
 };
 use crate::actions::{Command, RepositoryStatus};
+use crate::coming::ComingList;
 use crate::listens::ListenList;
 use crate::project::removal_refused;
 use crate::runs::{rail_fold, rail_section};
+use crate::sentences::say;
 use crate::session::RAIL;
 use crate::session::about::{About, is_that_pull, pull_number, same_ticket, ticket_key};
 use crate::session::menu::PINNED;
@@ -316,8 +318,12 @@ impl Render for SessionRail {
             .rows()
             .iter()
             .filter(|row| row.wake)
-            .map(|row| (row.agent.clone(), row.expires_at))
-            .collect();
+            .fold(HashMap::new(), |mut wakes, row| {
+                // The next one, of those it has.
+                let next = wakes.entry(row.agent.clone()).or_insert(row.expires_at);
+                *next = row.expires_at.min(*next);
+                wakes
+            });
         // The bar of a gauge unfolds, its gap with it, once the window's size is known.
         let bars: HashMap<String, f32> = self
             .agents
@@ -972,7 +978,8 @@ impl Render for SessionRail {
                 cx,
             ));
         }
-        // A bot's rail: its open tasks, its agents, then what it listens to when it does (#2365),
+        // A bot's rail: its open tasks, its agents, what is coming (#2752) and what it listens to
+        // when there is some (#2365),
         // each counted by its heading, all in sight at once (#2124, #2251), and what waits for the
         // user, pinned under them as in a session's (#2327); nothing else of a session's.
         if let Some(tasks) = self.bot.clone() {
@@ -1062,6 +1069,21 @@ impl Render for SessionRail {
                     list: agents.into_any_element(),
                 },
             ];
+            // What is coming is a section only while something is, as what it listens to is.
+            let coming = self.dates.clone();
+            let count = coming.read(cx).rows().len();
+            let coming_there = fade("rail-coming-there", count > 0, PANEL, window, cx);
+            if coming_there > 0. {
+                sections.push(BotSection {
+                    name: crate::coming::SECTION,
+                    heading: crate::coming::HEADING,
+                    title: say!("coming.title"),
+                    count,
+                    area: crate::coming::AREA,
+                    scroll: &self.coming_scroll,
+                    list: coming.clone().into_any_element(),
+                });
+            }
             // What it listens to is a section only while it listens to something: it unfolds with
             // the first and folds away with the last.
             let listens = self.listens.clone();
@@ -1089,17 +1111,24 @@ impl Render for SessionRail {
                     section.drawn(open, &self.page, &rail, window, cx)
                 })
                 .collect();
-            if let Some(section) = sections.get_mut(2) {
+            // Those that come and go, after the two that stay.
+            let comes_and_goes = [coming_there, there]
+                .into_iter()
+                .filter(|there| *there > 0.);
+            for (section, there) in sections.iter_mut().skip(2).zip(comes_and_goes) {
                 section.there = there;
             }
-            let removal = listens.map(|list| ListenList::confirm(&list, cx));
+            let removals = [
+                Some(ComingList::confirm(&coming, cx)),
+                listens.map(|list| ListenList::confirm(&list, cx)),
+            ];
             return div()
                 .id("rail")
                 .size_full()
                 .flex()
                 .flex_col()
                 .opacity(shown)
-                .children(removal)
+                .children(removals.into_iter().flatten())
                 .child(
                     div()
                         .flex_1()
@@ -2104,12 +2133,14 @@ impl Render for SessionRail {
                     .ok();
             })
         });
+        let removal = ComingList::confirm(&self.dates, cx);
         div()
             .id("rail")
             .size_full()
             .flex()
             .flex_col()
             .children(confirm)
+            .child(removal)
             .child(
                 div()
                     .id("rail-scroll")
@@ -2125,6 +2156,7 @@ impl Render for SessionRail {
                     .child(agents)
                     .child(self.browsers.clone())
                     .child(workspace)
+                    .child(self.dates.clone())
                     .child(self.subscriptions.clone())
                     .child(self.leaves.clone())
                     .child(self.exceptions.clone())
