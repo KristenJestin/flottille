@@ -256,7 +256,8 @@ settings:
       desktop_volume: "Your desktop plays its own sound, at the desktop's volume."
       hint: "A short sound when something rings. Quiet hours and Do not disturb mute it."
       others: "Other"
-      families: "A sound for each kind"
+      each_kind: "A sound for each kind"
+      credits: "Nine of the sounds are WoodenBeaver's, by Mads Rosendahl, changed, under CC BY-SA 3.0 (creativecommons.org/licenses/by-sa/3.0); the others are CC0. Who made each is in assets/sounds/README.md of Flottille's sources."
     quiet:
       from: "From"
       to: "To"

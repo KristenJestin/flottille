@@ -553,14 +553,12 @@ enum NotificationsAction {
         /// What a kind does, `<kind>=<ring|centre|off|default>`; repeat for several
         #[arg(long = "kind", value_name = "KIND=LEVEL")]
         kinds: Vec<String>,
-        /// The sound, for every kind: on, off, or which: a family (zen, minimal, cinematic), one
-        /// sound (zen-mention, kenney-drop-002…), desktop (its own) or none
+        /// The sound, for every kind: on, off, or which: default (each kind's own sound), one
+        /// sound (message, double-tap, celesta…), desktop (its own) or none
         ///
-        /// With a family each kind rings with its own sound of it. Each family has complete,
-        /// error, info, mention, notification, reaction, receive (not cinematic), success and
-        /// warning, named `zen-mention`. Kenney's are kenney-confirmation-001 and -002,
-        /// kenney-drop-002, kenney-notification-pop, kenney-pep-sound-1 to -5,
-        /// kenney-question-001 to -004, kenney-select-003 to -005 and kenney-success-chime.
+        /// The sounds are message, soft, toast, ping, instant, letter, question, double-tap,
+        /// dutdut, bell, marimba, pop, vibraphone, triad, complete, plugged-in, going-up, bright,
+        /// chime, error, warning, battery-low, going-down and celesta.
         #[arg(long, value_name = "on|off|SOUND")]
         sound: Option<String>,
         /// A kind's own sound, `<kind>=<on|off|default|one sound>`; repeat for several

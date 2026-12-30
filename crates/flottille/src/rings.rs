@@ -943,7 +943,7 @@ fn asked_of(daemon: &Daemon, notification: &Notification) -> Option<(Vec<Questio
 }
 
 /// Plays a sound for a notification of `kind`, which nothing waits for; the desktop's own is the
-/// default here, and a family its sound for the kind.
+/// default here, and `DEFAULT_SOUND` the default sound of the kind.
 fn play(daemon: &Arc<Daemon>, sound: &str, kind: &str, volume: f32) {
     let sound = match sound {
         DESKTOP_SOUND => DEFAULT_SOUND,
@@ -954,7 +954,7 @@ fn play(daemon: &Arc<Daemon>, sound: &str, kind: &str, volume: f32) {
     tokio::spawn(async move { daemon.rings.sounds.play(&sound, volume).await });
 }
 
-/// The sound the user just chose for `kind` (empty for every kind: a family's notification), heard
+/// The sound the user just chose for `kind` (empty for every kind: the default's), heard
 /// once at the volume set: what they asked for now is not muted by the quiet hours nor Do not
 /// disturb. The desktop's is heard with a notification of its own, which it does not keep.
 pub fn preview(daemon: &Arc<Daemon>, sound: &str, kind: &str, volume: f32) {
