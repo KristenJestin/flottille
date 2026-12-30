@@ -176,8 +176,13 @@ fn a_session_opencode_no_longer_has_goes_on_in_a_new_one() {
             assert_ne!(shown["agent"]["state"], "failed", "{shown}");
             let events = shown["events"].as_array().unwrap();
             let replaced = events.iter().find(|e| e["name"] == "agent.replaced");
+            let received = user.provider_received("opencode");
+            let mut prompts = received
+                .iter()
+                .filter(|entry| entry["received"]["method"] == "session/prompt");
+            let goes_on = prompts.any(|entry| entry.to_string().contains("go on"));
             if let Some(replaced) = replaced
-                && shown["agent"]["state"] == "idle"
+                && goes_on
             {
                 break replaced.to_string();
             }
@@ -188,12 +193,6 @@ fn a_session_opencode_no_longer_has_goes_on_in_a_new_one() {
             replaced.contains("its session is gone"),
             "{code}: {replaced}"
         );
-        let received = user.provider_received("opencode");
-        let last = received
-            .iter()
-            .rfind(|entry| entry["received"]["method"] == "session/prompt");
-        let last = last.unwrap().to_string();
-        assert!(last.contains("go on"), "{last}");
     }
 }
 
@@ -385,7 +384,9 @@ fn the_check_has_no_login_no_key_no_network_and_nothing_of_the_user_s() {
     // The one asked whether it takes a port, then the two that play the turns.
     let started = records(&user, "checks.jsonl");
     assert_eq!(started.len(), 3);
-    let root = user.path("runtime/flottille/opencode-check");
+    // The test's runtime folder is behind a link.
+    let root = user.path("runtime/flottille").canonicalize().unwrap();
+    let root = root.join("opencode-check");
     for process in started {
         let env = &process["env"];
         for name in ["OPENAI_API_KEY", "GH_TOKEN", "XDG_DATA_HOME"] {

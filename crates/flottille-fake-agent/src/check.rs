@@ -53,6 +53,8 @@ pub fn answered(dir: &Path, script: &Value) -> bool {
     if let Some(version) = script["version"].as_str()
         && given("--version")
     {
+        // Less than the real one takes to start.
+        std::thread::sleep(Duration::from_millis(100));
         println!("opencode v{version}");
         return true;
     }
