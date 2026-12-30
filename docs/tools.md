@@ -1372,7 +1372,8 @@ named in it.
   with nothing lists them.
 - **The time is the machine's**, as a routine's: an hour that does not exist, as the clocks go
   forward, is as much later (02:30 is 03:30), and one that comes twice, as they go back, is its first;
-  the answer says so. The hour asked is what is kept: a machine whose time zone changes wakes the
+  the answer says so. The answer names the zone (`Europe/Paris, UTC+01:00`), which is not the user's own
+  when the agent runs on a server. The hour asked is what is kept: a machine whose time zone changes wakes the
   agent at that hour of its new clocks. What was asked in `minutes` is an instant, and stays.
 - **Refused, with the reason**: a time past and one too far, saying what time it is on the machine; a
   day without an hour; a twenty-first, with those set.
@@ -1383,7 +1384,8 @@ named in it.
   when it was due and how late it is. **Several missed come in one wake**: `Woken by the timer: 3 wakes
   came due.`, then each with when it was due and its `why`.
 - An agent that ends takes its wakes with it. A bot whose agent failed comes back by itself, and its
-  wakes wait for it.
+  wakes wait for it: those to come, and one due while its program could not start, which it reads once
+  it is back, once. A wake is told and ends in one write: a daemon killed at the hour loses none.
 - **The user sees them** (`docs/bots.md`, "What is coming"; a session's panel, `docs/design.md` §5.6),
   and sets, changes and removes one within the same limits (`wake.add`, `wake.change`, `wake.remove`,
   `docs/protocol.md`): the agent is told with whatever wakes it next (`wake-changed`), and nobody is

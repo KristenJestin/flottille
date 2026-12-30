@@ -7,6 +7,8 @@
 use flottille_core::routine::Routine;
 use flottille_core::store::now_ms;
 use flottille_link::{ComingList, ComingRun, MOST_SESSIONS};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
@@ -49,7 +51,11 @@ pub(crate) fn of(daemon: &Daemon, bot: &str) -> Value {
         });
     let mut routines: Vec<Value> = here.chain(there).collect();
     routines.sort_by_key(|routine| routine["at"].as_u64());
-    json!({"bot": bot, "wakes": wakes, "routines": routines})
+    // The hours are those of this machine's clocks, which a client elsewhere has not.
+    let zone = TimeZone::system();
+    let offset = zone.to_offset(Timestamp::now()).seconds();
+    json!({"bot": bot, "wakes": wakes, "routines": routines,
+        "zone": {"name": zone.iana_name(), "offset": offset}})
 }
 
 fn run(routine: &str, name: &str, schedule: &str, at: u64, machine: Option<&str>) -> Value {

@@ -237,6 +237,22 @@ fn two_dates_set_each_wakes_the_agent_at_its_hour_with_its_why() {
 }
 
 #[test]
+fn the_answer_names_the_zone_of_the_machine_s_clocks() {
+    let user = user().with_env("TZ", "Etc/UTC");
+    let (_, mcp) = agent(&user);
+    let start = now(&user);
+    let at = clock(start + DAY, &TimeZone::UTC);
+
+    let set = wake(&mcp, json!({"at": at, "why": "the demo"}));
+    assert!(set.contains(&at) && set.contains("UTC+00:00"), "{set}");
+    // So does the list, and one moved.
+    let listed = wake(&mcp, json!({}));
+    assert!(listed.contains("UTC+00:00"), "{listed}");
+    let moved = wake(&mcp, json!({"number": 1, "minutes": 60}));
+    assert!(moved.contains("UTC+00:00"), "{moved}");
+}
+
+#[test]
 fn one_moved_one_dropped_the_others_stay() {
     let user = in_paris();
     let (id, mcp) = agent(&user);

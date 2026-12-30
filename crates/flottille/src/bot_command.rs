@@ -4,6 +4,7 @@
 use clap::Subcommand;
 use flottille_core::paths::Paths;
 use flottille_protocol::words::provider_title;
+use jiff::tz::{Offset, TimeZone};
 use serde_json::{Map, Value, json};
 
 use crate::client::Client;
@@ -620,6 +621,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                 ("why", why.map(Value::from)),
             ]);
             let listed = client.request("bot.coming", json!({"bot": bot}))?;
+            let zone = zone_of(&listed);
             let named = |number: u64| {
                 rows(&listed, "wakes")
                     .iter()
@@ -637,7 +639,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     let wake = named(number)?;
                     if !yes {
                         crate::project_command::confirm(
-                            &format!("Remove {}?", wake_text(wake)),
+                            &format!("Remove {}?", wake_text(wake, &zone)),
                             "not removed",
                             "use --yes to remove it without asking",
                         )?;
@@ -660,7 +662,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     "at": wake["expires_at"], "why": wake["target"]["why"]});
                 format!(
                     "{done}: {}\n{bot} is told at its next turn.",
-                    wake_text(&wake)
+                    wake_text(&wake, &zone)
                 )
             });
         }
@@ -932,24 +934,43 @@ fn given<const N: usize>(fields: [(&str, Option<Value>); N]) -> Map<String, Valu
     fields.into_iter().filter_map(given).collect()
 }
 
-fn at_text(row: &Value) -> String {
+/// The clocks of the bot's machine, as `bot.coming` says them; those here when it does not.
+fn zone_of(listed: &Value) -> TimeZone {
+    let said = &listed["zone"];
+    let named = || TimeZone::get(said["name"].as_str()?).ok();
+    let fixed = || {
+        let seconds = i32::try_from(said["offset"].as_i64()?).ok()?;
+        Some(TimeZone::fixed(Offset::from_seconds(seconds).ok()?))
+    };
+    named().or_else(fixed).unwrap_or_else(TimeZone::system)
+}
+
+/// When `row` comes, on the clocks of the bot's machine, `zone`: named when they are not at the
+/// hour of those here.
+fn at_text(row: &Value, zone: &TimeZone) -> String {
     let at = row["at"].as_u64().unwrap_or_default();
-    flottille_core::wake::said(at, &jiff::tz::TimeZone::system())
+    let said = flottille_core::wake::said(at, zone);
+    match said == flottille_core::wake::said(at, &TimeZone::system()) {
+        true => said,
+        false => format!("{said} ({})", flottille_core::wake::zone_said(at, zone)),
+    }
 }
 
 /// `1  Monday 2027-01-11 08:30  the demo: read notes/demo.md`.
-fn wake_text(wake: &Value) -> String {
+fn wake_text(wake: &Value, zone: &TimeZone) -> String {
     format!(
         "{}  {}  {}",
         wake["number"],
-        at_text(wake),
+        at_text(wake, zone),
         one_line(&wake["why"])
     )
 }
 
 /// What `bot.coming` answered, a line each: its dates, then what comes back, the next one first.
 fn coming_text(listed: &Value) -> String {
-    let mut lines: Vec<String> = rows(listed, "wakes").iter().map(wake_text).collect();
+    let zone = zone_of(listed);
+    let wakes = rows(listed, "wakes").iter();
+    let mut lines: Vec<String> = wakes.map(|wake| wake_text(wake, &zone)).collect();
     let routines = rows(listed, "routines");
     if !routines.is_empty() {
         lines.push("Comes back:".into());
@@ -961,7 +982,10 @@ fn coming_text(listed: &Value) -> String {
             None => String::new(),
         };
         let (name, schedule) = (one_line(&routine["name"]), text("schedule"));
-        format!("  {name}: {schedule}, next on {}{on}", at_text(routine))
+        format!(
+            "  {name}: {schedule}, next on {}{on}",
+            at_text(routine, &zone)
+        )
     }));
     match lines.is_empty() {
         true => "Nothing is coming. Give it a date, in words or with --add.".to_owned(),

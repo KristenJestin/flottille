@@ -6,7 +6,7 @@
 use crate::common::mcp::Mcp;
 use crate::remote_bot_reads::machines;
 use crate::remote_bot_scope::{bot, passed};
-use crate::remote_deliveries::off;
+use crate::remote_deliveries::{off, on};
 use crate::remote_launch::{Machine, eventually};
 
 use serde_json::{Value, json};
@@ -83,6 +83,35 @@ fn a_routine_a_bot_made_on_another_machine_is_among_what_is_coming() {
     // Off, its machine still has it to run.
     off(&server);
     assert!(there().is_some());
+}
+
+/// The machine that holds the routine restarted since it last said it, and the routine was paused
+/// before it said anything again.
+#[test]
+fn a_routine_paused_after_a_restart_of_its_machine_is_no_longer_coming() {
+    let (_hub, pc, server) = machines();
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    passed(&mcp.call(
+        "routine",
+        json!({"action": "create", "project": "site", "name": "pages",
+            "schedule": "every day 07:00", "prompt": "List the pages to review"}),
+    ));
+    eventually("the routine said here", || {
+        coming(&pc, &ada, "routines").len() == 1
+    });
+
+    off(&pc);
+    off(&server);
+    on(&server);
+    server
+        .user
+        .call("routine.pause", json!({"routine": "pages"}))
+        .unwrap();
+    on(&pc);
+
+    eventually("nothing comes back", || {
+        coming(&pc, &ada, "routines").is_empty()
+    });
 }
 
 #[test]

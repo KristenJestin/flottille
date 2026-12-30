@@ -1766,7 +1766,8 @@ and the machine that runs it when it is another. The bot sets the dates itself: 
 
 `--add` sets it one, `--why` saying what it will need then; `--change <n>` changes that one's hour, its
 words or both; `--remove <n>` removes it, once you confirmed it, its words and its date shown, or with
-`--yes`. The hour is the machine's (`docs/tools.md`, "Waking later"), and the limits are the bot's own.
+`--yes`. The hour is the one of the bot's machine (`docs/tools.md`, "Waking later"), and its
+zone is named beside each when it is not the hour here (`Monday 2027-01-11 14:00 (Etc/UTC, UTC+00:00)`); the limits are the bot's own.
 The bot is told at its next turn. `--json` prints `bot.coming`'s answer, or the wake.
 
 ```

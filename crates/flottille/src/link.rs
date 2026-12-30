@@ -1271,12 +1271,8 @@ impl Remote {
         }
         if let Some(coming) = coming {
             self.coming.send_if_modified(|current| {
-                // None is said until there is one to say, which a machine of before refuses.
-                let nothing = coming.as_ref().is_none_or(|list| list.runs.is_empty());
-                let changed = *current != coming && !(current.is_none() && nothing);
-                if changed {
-                    *current = coming;
-                }
+                let changed = *current != coming;
+                *current = coming;
                 changed
             });
         }

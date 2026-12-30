@@ -4280,12 +4280,15 @@ parts, each the next one first (`docs/bots.md`, "What is coming").
  "wakes": [{"wake": "sub-9e8d7c6b5a40", "number": 1, "at": 1799652600000,
    "why": "the demo: read notes/demo.md"}],
  "routines": [{"routine": "8c1d2e3f4a5b", "name": "Reviews", "schedule": "every day 07:00",
-   "at": 1799046000000, "machine": null}]}
+   "at": 1799046000000, "machine": null}],
+ "zone": {"name": "Europe/Paris", "offset": 3600}}
 ```
 
 - `at` is when, in milliseconds: a routine's is its next run. One with none is not there.
 - `wake` is its id, which `wake.change` and `wake.remove` take; `number` what the bot calls it by.
 - `machine` is the name of the other machine the routine runs on, `null` for this one.
+- `zone` is whose clocks an hour given to `wake.add` is read on, the machine's: its name, `null` when it
+  has none, and how far east of UTC it is now, in seconds.
 
 #### `bot.listens`
 

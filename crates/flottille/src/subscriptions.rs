@@ -62,14 +62,15 @@ const REPORTS_CHARS: usize = 40_000;
 pub const WHY_CHARS: usize = 600;
 /// How much of its `why` a wake is listed with, in characters.
 const LISTED_WHY: usize = 80;
-/// A wake nearer than this is what its agent waits for between turns; one further away is a date
-/// it keeps, and the agent is at rest.
-pub const NEAR_MS: u64 = 24 * 3_600_000;
+pub use flottille_core::subscription::NEAR_MS;
 /// Past this, a wake says how late it is.
 const LATE_MS: u64 = 5 * 60_000;
 /// The kind of the delivery that says the user set, changed or removed a wake: read with what wakes
 /// the agent next.
 pub const WAKE_CHANGED: &str = "wake-changed";
+/// What the ids of the deliveries that tell of wakes start with, due or [`WAKE_CHANGED`]: a bot
+/// whose agent failed reads them once it is back (`tree::end`).
+pub const WAKES_TOLD: &str = "wake-";
 /// Held while the wakes of an agent are read, then written: their numbers and their count.
 static WAKING: crate::locks::Lock<()> = crate::locks::Lock::named("WAKING", ());
 
@@ -1925,7 +1926,8 @@ fn still_set(wakes: &[Subscription]) -> String {
                 .iter()
                 .map(|wake| format!("- {}", wake_line(wake)))
                 .collect();
-            format!("Your wakes, by number:\n{}", lines.join("\n"))
+            let zone = wake::zone_said(now_ms(), &TimeZone::system());
+            format!("Your wakes, by number, in {zone}:\n{}", lines.join("\n"))
         }
     }
 }
@@ -1964,7 +1966,11 @@ fn hour_of(asked: &Wake, now: u64) -> Result<Option<Hour>, String> {
         return Ok(Some(Hour {
             due,
             wall: None,
-            said: format!("in {minutes} min, {}", wake::said(due, &zone)),
+            said: format!(
+                "in {minutes} min, {} ({})",
+                wake::said(due, &zone),
+                wake::zone_said(due, &zone)
+            ),
         }));
     }
     let Some(at) = &asked.at else {
@@ -1973,7 +1979,7 @@ fn hour_of(asked: &Wake, now: u64) -> Result<Option<Hour>, String> {
     let here = format!(
         "it is {} on this machine ({})",
         wake::said(now, &zone),
-        zone.iana_name().unwrap_or("its own time zone")
+        wake::zone_said(now, &zone)
     );
     let Some((wall, (due, shown))) =
         wake::parse(at).and_then(|wall| Some((wall, wake::instant(wall, &zone)?)))
@@ -2001,7 +2007,11 @@ fn hour_of(asked: &Wake, now: u64) -> Result<Option<Hour>, String> {
     };
     Ok(Some(Hour {
         due,
-        said: format!("on {}{clocks}", wake::said(due, &zone)),
+        said: format!(
+            "on {} ({}){clocks}",
+            wake::said(due, &zone),
+            wake::zone_said(due, &zone)
+        ),
         wall: Some(wall),
     }))
 }
@@ -2290,25 +2300,38 @@ fn wake_the_due(daemon: &Arc<Daemon>) {
             if wake.expires_at > now {
                 continue;
             }
-            let there = daemon.read(|store| store.agent(&wake.agent));
-            if matches!(&there, Ok(Some(agent)) if !agent.state.is_final())
-                && end(daemon, &wake, "delivered")
-            {
-                due.entry(wake.agent.clone()).or_default().push(wake);
-            }
+            due.entry(wake.agent.clone()).or_default().push(wake);
         }
+        due.retain(|agent, wakes| {
+            wakes.sort_by_key(|wake| wake.expires_at);
+            tell_due(daemon, agent, wakes, now)
+        });
     }
-    for (agent, mut wakes) in due {
-        wakes.sort_by_key(|wake| wake.expires_at);
-        deliveries::deliver(
-            daemon,
-            &agent,
-            "subscription",
-            Some(format!("subscription-{}", wakes[0].id)),
-            &woken_with(&wakes, now),
-            approval::BETWEEN_TURNS,
-        );
+    for agent in due.keys() {
+        deliveries::ring(daemon, agent);
     }
+}
+
+/// Tells `agent` its `wakes`, which end with it. Whether it was told: an agent that failed is not,
+/// and its wakes stay due.
+fn tell_due(daemon: &Daemon, agent: &str, wakes: &[Subscription], now: u64) -> bool {
+    let delivery = deliveries::delivery_of(
+        agent,
+        "subscription",
+        Some(format!("{WAKES_TOLD}due-{}", wakes[0].id)),
+        &crate::commands::Message::plain(&woken_with(wakes, now)),
+        approval::BETWEEN_TURNS,
+        Vec::new(),
+    );
+    let ids: Vec<String> = wakes.iter().map(|wake| wake.id.clone()).collect();
+    let told = daemon.write_all(|store| {
+        let events = store.deliver_wakes(&ids, &delivery)?;
+        Ok((events.is_some(), events.unwrap_or_default()))
+    });
+    told.unwrap_or_else(|error| {
+        eprintln!("flottille daemon: agent {agent}: its wakes cannot be told: {error}");
+        false
+    })
 }
 
 /// The wake, its instant read again from the hour asked: the zone of the machine may have changed

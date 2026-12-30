@@ -56,6 +56,18 @@ pub fn said(ms: u64, zone: &TimeZone) -> String {
         .unwrap_or_default()
 }
 
+/// Whose clocks those of `zone` are at `ms`: `Europe/Paris, UTC+01:00`, or its offset alone when it
+/// has no name.
+pub fn zone_said(ms: u64, zone: &TimeZone) -> String {
+    let offset = on_clocks(ms, zone)
+        .map(|at| at.strftime("UTC%:z").to_string())
+        .unwrap_or_default();
+    match zone.iana_name() {
+        Some(name) => format!("{name}, {offset}"),
+        None => offset,
+    }
+}
+
 /// A year after `now` on the clocks of `zone`: the furthest a wake is set.
 pub fn a_year_after(now: u64, zone: &TimeZone) -> u64 {
     on_clocks(now, zone)
@@ -116,6 +128,20 @@ mod tests {
         let (paris, _) = instant(at, &zone("Europe/Paris")).unwrap();
         let (york, _) = instant(at, &zone("America/New_York")).unwrap();
         assert_eq!(york - paris, 6 * 3_600_000);
+    }
+
+    #[test]
+    fn a_zone_is_said_by_its_name_and_its_offset_that_day() {
+        let paris = zone("Europe/Paris");
+        let at = |at: &str| instant(parse(at).unwrap(), &paris).unwrap().0;
+        for (day, said) in [
+            ("2027-01-11 08:30", "Europe/Paris, UTC+01:00"),
+            ("2027-07-11 08:30", "Europe/Paris, UTC+02:00"),
+        ] {
+            assert_eq!(zone_said(at(day), &paris), said);
+        }
+        let fixed = TimeZone::fixed(jiff::tz::Offset::constant(-3));
+        assert_eq!(zone_said(0, &fixed), "UTC-03:00");
     }
 
     #[test]

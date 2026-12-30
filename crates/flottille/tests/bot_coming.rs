@@ -369,6 +369,89 @@ fn a_bot_whose_agent_failed_keeps_its_wakes_and_is_woken_once_back() {
     eventually("the wake", || holds(&user, "Woken by the timer: the demo"));
 }
 
+/// Its program cannot start at the hour, `broken` saying how: its agent fails, and comes back once
+/// the program does. The wake waits for it, and comes once.
+fn due_while_its_program_cannot_start(broken: &str, value: Value) {
+    let user = user();
+    let (id, mcp) = ada(&user);
+    let start = now(&user);
+    passed(
+        &mcp,
+        "wake",
+        json!({"at": clock(start + 2 * DAY), "why": "the demo"}),
+    );
+    drop(mcp);
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let file = user.path("fake/script.json");
+    let played = std::fs::read_to_string(&file).unwrap();
+    let mut script: Value = serde_json::from_str(&played).unwrap();
+    script[broken] = value;
+    std::fs::write(&file, script.to_string()).unwrap();
+    user.status();
+
+    user.call("test.advance", json!({"ms": 2 * DAY})).unwrap();
+    eventually("its agent failed", || {
+        Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_agent_events(&id, "agent.failed", 1)
+            .unwrap()
+            .len()
+            == 1
+    });
+    assert!(!holds(&user, "Woken by the timer"));
+
+    std::fs::write(&file, &played).unwrap();
+    eventually("the wake", || {
+        user.call("test.advance", json!({"ms": 2_000})).unwrap();
+        holds(&user, "Woken by the timer: the demo")
+    });
+    eventually("the bot at rest", || rests(&user, &id));
+    user.call("test.advance", json!({"ms": 60_000})).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    let told = prompts(&user).concat();
+    assert_eq!(told.matches("Woken by the timer").count(), 1, "{told}");
+    assert!(whys(&user, &id).is_empty());
+}
+
+#[test]
+fn a_wake_due_as_the_bot_s_program_refuses_to_open_reaches_it_once_it_is_back() {
+    due_while_its_program_cannot_start("open_error", json!("overloaded"));
+}
+
+#[test]
+fn a_wake_due_as_the_bot_s_program_dies_as_it_starts_reaches_it_once_it_is_back() {
+    due_while_its_program_cannot_start("die_on_open", json!(3));
+}
+
+/// The hour is the one of the bot's machine: a user whose clocks are others is told whose it is.
+#[test]
+fn the_command_line_names_the_zone_of_the_bot_s_machine_when_it_is_another() {
+    let user = user().with_env("TZ", "Etc/UTC");
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    user.status();
+    let (_, _mcp) = ada(&user);
+    let day = Timestamp::from_millisecond((now(&user) + 2 * DAY) as i64)
+        .unwrap()
+        .to_zoned(TimeZone::UTC)
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let hour = format!("{day} 14:00");
+    // On the same clocks, there is nothing to name.
+    let set = cli(&user, &["--add", "--at", &hour, "--why", "the demo"]);
+    assert!(set.contains(&hour) && !set.contains("UTC"), "{set}");
+
+    // The daemon stays where it is; the user's terminal is in Tokyo.
+    let user = user.with_env("TZ", "Asia/Tokyo");
+    for said in [
+        cli(&user, &[]),
+        cli(&user, &["--change", "1", "--why", "the demo again"]),
+        cli_refused(&user, &["--remove", "1"]),
+    ] {
+        assert!(said.contains(&hour), "{said}");
+        assert!(said.contains("UTC+00:00"), "{said}");
+    }
+}
+
 /// Twelve days ahead, through a compaction and a restart; a change of program is
 /// `bot_provider.rs`'s.
 #[test]

@@ -8129,17 +8129,45 @@ impl Store {
         Ok(event)
     }
 
+    /// The wakes `wakes`, subscriptions that came due, are told to their agent by `delivery` and end,
+    /// in one transaction: a daemon killed meanwhile loses none, and tells none twice. The events
+    /// of it; `None`, nothing changed, when the agent has ended.
+    pub fn deliver_wakes(
+        &mut self,
+        wakes: &[String],
+        delivery: &Delivery,
+    ) -> Result<Option<Vec<Event>>> {
+        let transaction = self.connection.transaction()?;
+        let Some(queued) = deliver_in(&transaction, delivery)? else {
+            return Ok(None);
+        };
+        let mut events = vec![queued];
+        for wake in wakes {
+            transaction.execute("DELETE FROM subscriptions WHERE id = ?1", params![wake])?;
+            events.push(append_event(
+                &transaction,
+                "subscription.ended",
+                json!({"agent": delivery.agent, "subscription": wake, "why": "delivered"}),
+            )?);
+        }
+        transaction.commit()?;
+        Ok(Some(events))
+    }
+
     /// Every delivery of the agent not sent yet is superseded: it stopped. Their
-    /// `delivery.superseded` event, when there were some.
-    pub fn supersede(&mut self, agent: &str) -> Result<Option<Event>> {
+    /// `delivery.superseded` event, when there were some. Those queued whose id starts with `kept`
+    /// wait for the agent to come back: no turn was given them.
+    pub fn supersede(&mut self, agent: &str, kept: Option<&str>) -> Result<Option<Event>> {
         let transaction = self.connection.transaction()?;
         let ids: Vec<String> = {
             let mut statement = transaction.prepare_cached(
                 "UPDATE deliveries SET state = 'superseded' \
-                 WHERE agent = ?1 AND state IN ('queued', 'sending') RETURNING id",
+                 WHERE agent = ?1 AND state IN ('queued', 'sending') \
+                 AND NOT (state = 'queued' AND ?2 IS NOT NULL \
+                 AND substr(id, 1, length(?2)) = ?2) RETURNING id",
             )?;
             statement
-                .query_map(params![agent], |row| row.get(0))?
+                .query_map(params![agent, kept], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?
         };
         let event = if ids.is_empty() {
@@ -13203,6 +13231,64 @@ mod tests {
     }
 
     #[test]
+    fn wakes_end_as_they_are_told_and_not_when_their_agent_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("flottille.db")).unwrap();
+        store
+            .create_agent(&an_agent(), ("agent.created", json!({})))
+            .unwrap();
+        let agent = "0123456789ab";
+        let wake = |id: &str| Subscription {
+            id: id.into(),
+            agent: agent.into(),
+            source: "timer".into(),
+            target: json!({"why": id}),
+            events: vec!["wake".into()],
+            from: "anyone".into(),
+            seen: json!({}),
+            created_at: 1,
+            expires_at: 2,
+        };
+        let told = |id: &str| a_delivery(id, "subscription");
+        for id in ["w1", "w2", "w3"] {
+            store.subscribe(&wake(id)).unwrap();
+        }
+
+        let events = store
+            .deliver_wakes(&["w1".into(), "w2".into()], &told("wake-due-w1"))
+            .unwrap()
+            .unwrap();
+        let names: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "delivery.queued",
+                "subscription.ended",
+                "subscription.ended"
+            ]
+        );
+        assert_eq!(store.subscriptions().unwrap(), [wake("w3")]);
+
+        // It failed before it read them: what was told waits, and what is due stays due.
+        store.deliver(&told("report-1")).unwrap();
+        let gone = store.supersede(agent, Some("wake-")).unwrap().unwrap();
+        assert_eq!(gone.data["deliveries"], json!(["report-1"]));
+        assert_eq!(store.deliveries(agent, "queued").unwrap().len(), 1);
+        let failed = AgentChange {
+            state: Some(AgentState::Failed),
+            ..AgentChange::default()
+        };
+        store.change_agent(agent, failed, None).unwrap();
+        assert!(
+            store
+                .deliver_wakes(&["w3".into()], &told("wake-due-w3"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.subscriptions().unwrap(), [wake("w3")]);
+    }
+
+    #[test]
     fn a_subscription_is_kept_across_a_reopening_and_replaces_the_agent_s_own_on_its_target() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("flottille.db");
@@ -13331,10 +13417,10 @@ mod tests {
         assert_eq!(store.delivery("d1").unwrap().unwrap().state, "sent");
 
         assert_eq!(
-            store.supersede(agent).unwrap().unwrap().data["deliveries"],
+            store.supersede(agent, None).unwrap().unwrap().data["deliveries"],
             json!(["d2"])
         );
-        assert!(store.supersede(agent).unwrap().is_none());
+        assert!(store.supersede(agent, None).unwrap().is_none());
         assert_eq!(store.last_deliveries(agent, 1).unwrap()[0].id, "d2");
     }
 
