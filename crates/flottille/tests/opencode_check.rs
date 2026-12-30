@@ -141,7 +141,7 @@ fn a_session_is_opened_in_opencode_s_own_empty_folder_and_never_in_the_project()
     assert_eq!(common::mode(own.clone()), 0o500);
     assert_eq!(std::fs::read_dir(&own).unwrap().count(), 0);
     // A session of an older Flottille, which keeps the project for its folder, is not found again.
-    let database = own.join("../../sessions.db");
+    let database = own.join("../../own-sessions.db");
     assert_eq!(
         Path::new(started["env"]["OPENCODE_DB"].as_str().unwrap()).file_name(),
         database.file_name()
@@ -188,10 +188,10 @@ fn a_session_opencode_no_longer_has_goes_on_in_a_new_one() {
             "{code}: {replaced}"
         );
         let received = user.provider_received("opencode");
-        let prompts = received
+        let last = received
             .iter()
-            .filter(|entry| entry["received"]["method"] == "session/prompt");
-        let last = prompts.last().unwrap().to_string();
+            .rfind(|entry| entry["received"]["method"] == "session/prompt");
+        let last = last.unwrap().to_string();
         assert!(last.contains("go on"), "{last}");
     }
 }

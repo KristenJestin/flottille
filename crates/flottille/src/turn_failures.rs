@@ -162,14 +162,15 @@ mod tests {
     #[test]
     fn an_error_of_opencode_2_s_model_is_said_in_its_words_and_a_limit_with_its_wait() {
         let failed = |name: &str, more: serde_json::Value| {
-            let mut data = serde_json::json!({"service": "session", "errorName": name});
+            let mut data =
+                serde_json::json!({"service": "session", "errorName": format!("provider.{name}")});
             for (field, value) in more.as_object().unwrap() {
                 data[field] = value.clone();
             }
             Error::new(-32603, "Internal error: Out of credits").data(data)
         };
         let quota = failed(
-            "provider.quota",
+            "quota",
             serde_json::json!({"status": 402, "retryAfterMs": 7_200_000}),
         );
         assert_eq!(
@@ -177,9 +178,9 @@ mod tests {
             Some("Out of credits".to_owned())
         );
         assert_eq!(limit_of(&quota), Some(Some(7_200_000)));
-        let free = failed("provider.free-limit", serde_json::json!({}));
+        let free = failed("free-limit", serde_json::json!({}));
         assert_eq!(limit_of(&free), Some(None));
-        let refused = failed("provider.auth", serde_json::json!({"status": 403}));
+        let refused = failed("auth", serde_json::json!({"status": 403}));
         assert!(of_the_provider("opencode", &refused).is_some());
         assert_eq!(limit_of(&refused), None);
     }

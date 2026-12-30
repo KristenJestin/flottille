@@ -631,7 +631,7 @@ gate), seen on the published 1.19.0 and 1.19.6. From its own configuration folde
 above. OpenCode therefore tells the model another working folder than the agent's; the agent's
 instructions name the real one, where Flottille's tools work. A session keeps the folder it was made in
 whatever the one it is opened again in: the database has another name than that of older Flottilles
-(`sessions.db`, not `opencode.db`), so that a session of theirs is not found, and goes on in a new
+(`own-sessions.db`, not `opencode.db`), so that a session of theirs is not found, and goes on in a new
 one with its handoff ("Replacement", below). OpenCode has no code of ACP's for a session it does not have:
 1.x fails its `session` service, 2.x names the session (`turn_failures::session_gone`).
 
@@ -641,7 +641,7 @@ one with its handoff ("Replacement", below). OpenCode has no code of ACP's for a
 | `XDG_STATE_HOME`, `XDG_CACHE_HOME` | `<data>/agents/opencode/state`, `…/cache` | Its state (`model.json`, the models used last, which pick a new session's default model: `opencode/src/provider/provider.ts:2035`) and its cache (the model catalogue, packages: `core/src/global.ts:11-14`), which stay the user's and which Flottille's runs would write. |
 | `OPENCODE_TEST_HOME` | `<data>/agents/opencode/home` | The home it reads `~/.opencode`, `~/.claude/CLAUDE.md` and skills from (`core/src/global.ts:19`). |
 | `OPENCODE_TEST_MANAGED_CONFIG_DIR` | `<data>/agents/opencode/managed` | The machine's managed settings, `/etc/opencode`, which come after every other file (`opencode/src/config/managed.ts:32`). |
-| `OPENCODE_DB` | `<data>/agents/opencode/sessions.db` | Its sessions, kept apart from the user's; with them a signed-in OpenCode account, whose organisation settings would be merged (`core/src/database/database.ts:44`). |
+| `OPENCODE_DB` | `<data>/agents/opencode/own-sessions.db` | Its sessions, kept apart from the user's; with them a signed-in OpenCode account, whose organisation settings would be merged (`core/src/database/database.ts:44`). |
 | `OPENCODE_DISABLE_PROJECT_CONFIG` | `1` | The project's `opencode.json`, `.opencode/` and `AGENTS.md` (`opencode/src/config/paths.ts:27`, `core/src/instruction-context.ts:48`). |
 | `OPENCODE_DISABLE_CLAUDE_CODE` | `1` | `CLAUDE.md` files and Claude Code skills (`opencode/src/effect/runtime-flags.ts:22-29`, `opencode/src/session/instruction.ts:62-66`). |
 | `OPENCODE_DISABLE_EXTERNAL_SKILLS` | `1` | Skills from outside its folder (`opencode/src/effect/runtime-flags.ts:20`). |

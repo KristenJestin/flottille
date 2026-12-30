@@ -1031,9 +1031,8 @@ fn opencode_of_any_version_is_ready_in_settings_and_its_old_line_said_useless(
         label(cx, "provider-warning-opencode")
             .is_some_and(|said| said.contains("no longer counts for OpenCode"))
     });
-    until(&shell, cx, "it can be checked again", |cx| {
-        visible(cx, "provider-check-opencode")
-    });
+    settle(cx);
+    assert!(visible(cx, "provider-check-opencode"));
 }
 
 #[gpui_kit::test]

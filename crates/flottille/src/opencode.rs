@@ -268,7 +268,7 @@ pub fn bare(
         // Its sessions, and no signed-in OpenCode account to bring an organisation's settings. Not
         // `opencode.db`, that of older Flottilles: a session made there keeps the project for its
         // folder, whatever the one it is opened again in (`session_folder`).
-        ("OPENCODE_DB".into(), path("sessions.db")),
+        ("OPENCODE_DB".into(), path("own-sessions.db")),
         ("OPENCODE_DISABLE_PROJECT_CONFIG".into(), "1".into()),
         ("OPENCODE_DISABLE_CLAUDE_CODE".into(), "1".into()),
         ("OPENCODE_DISABLE_EXTERNAL_SKILLS".into(), "1".into()),
@@ -434,7 +434,7 @@ mod tests {
                 "OPENCODE_TEST_MANAGED_CONFIG_DIR",
                 format!("{data}/managed"),
             ),
-            ("OPENCODE_DB", format!("{data}/sessions.db")),
+            ("OPENCODE_DB", format!("{data}/own-sessions.db")),
             ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
             ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
             ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".into()),
