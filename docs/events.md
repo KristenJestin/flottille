@@ -144,7 +144,7 @@ one row of kind `usage_limit` of the first and resolves it with the second.
 |---|---|
 | `provider` | The provider's name. |
 | `account` | The account's name, empty for a provider that has one. |
-| `model` | The model the limit is of (`opus`), empty for the whole account's. |
+| `model` | The model the limit is of: a word of its id (`opus`), or its whole id when that has a `/` (`opencode/big-pickle`, OpenCode's); empty for the whole account's. |
 | `since` | When it was first said, ms: the same in both events. |
 | `reset_at` | `provider.limited`: when it resets, ms; `null` when it is not known. |
 | `title`, `says` | `provider.limited`: what the notification says. |
@@ -1315,6 +1315,9 @@ another model is not carried over.
 The provider makes the agent wait, refuses it for a limit, or fails its turn for another reason
 once its retries are spent (`message`, when it says one). Each with `agent` and `replay`. A limit
 or an error ends the turn (`agent.turn_ended`): the agent lives on and takes the next message.
+`agent.provider_limit` carries `reset_at` when the agent said a usage limit by itself (OpenCode's):
+when it resets, ms, `null` when it is not known. Without it, the words are read (`docs/design.md`
+§5.9).
 
 #### `agent.permission_answered`
 

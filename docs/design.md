@@ -710,7 +710,9 @@ one session alone: 3 minutes, then twice as long each time, an hour at most. **T
 account's**, kept once for all its sessions (`quota_limits`,
 said by `provider.limited` and `provider.limit_over`): of the provider, its account
 (`docs/agents.md`, "Accounts") and, when the provider names one ("your Opus limit"), of the
-sessions on that model alone.
+sessions on that model alone. OpenCode says a limit, and the instant it resets, by itself
+(`docs/agents.md`, "Limits and errors"): always the model's, as one account of it signs in to many
+model providers.
 
 **Its reset is a date**: read from the words after `resets` (Claude), the next occurrence of that
 time of day, on that date when they give one, in the zone they name in brackets, the machine's when

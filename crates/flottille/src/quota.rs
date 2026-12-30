@@ -76,7 +76,8 @@ const DAY_PASSED_MS: i64 = 7 * 24 * 60 * 60_000;
 const FARTHEST_MS: i64 = 35 * 24 * 60 * 60_000;
 
 /// The recognisers, by provider: another provider's wording is one more entry.
-const RECOGNISERS: &[(&str, Recogniser)] = &[("claude", claude), ("codex", codex)];
+const RECOGNISERS: &[(&str, Recogniser)] =
+    &[("claude", claude), ("codex", codex), ("opencode", opencode)];
 
 /// Claude's bridge reports a limit whatever Claude Code's sentence is (its own for a spent usage,
 /// or none known when a rate limit was rejected): the reset is after `resets`, when it is there:
@@ -90,6 +91,11 @@ fn claude(text: &str, said: u64) -> Option<Option<u64>> {
 
 /// Codex's bridge reports a limit by its kind. Its reset is in the windows its account says.
 fn codex(_text: &str, _said: u64) -> Option<Option<u64>> {
+    Some(None)
+}
+
+/// OpenCode says a limit by itself, and its reset as an instant beside the words (`reset_at`).
+fn opencode(_text: &str, _said: u64) -> Option<Option<u64>> {
     Some(None)
 }
 
@@ -264,7 +270,17 @@ fn took(agent: &Agent) -> Option<&String> {
 }
 
 pub fn of_model(limit: &QuotaLimit, model: Option<&String>) -> bool {
-    limit.model.is_empty() || model.is_some_and(|model| model.to_lowercase().contains(&limit.model))
+    limit.model.is_empty()
+        || model.is_some_and(|model| match whole_id(&limit.model) {
+            true => model.to_lowercase() == limit.model,
+            false => model.to_lowercase().contains(&limit.model),
+        })
+}
+
+/// Whether the model of a limit is an id with its model provider (OpenCode's `openai/gpt-5`), which
+/// is not that of `openai/gpt-5-mini`, rather than a family's word.
+fn whole_id(model: &str) -> bool {
+    model.contains('/')
 }
 
 /// The limit of `limits` that stops `agent` the longest: one with no known reset first.
@@ -283,8 +299,12 @@ pub fn limits(daemon: &Daemon) -> Vec<QuotaLimit> {
 }
 
 /// The model the limit `text` tells is of, for the turn of `agent` it stopped: empty for the whole
-/// account's. The agent's own word for its model (`default`) when it names none.
+/// account's. The agent's own word for its model (`default`) when it names none. OpenCode's is always
+/// of the model: one account of OpenCode's signs in to many model providers, each with its limits.
 fn model_of(text: &str, agent: &Agent) -> String {
+    if agent.provider == crate::opencode::PROVIDER.name {
+        return took(agent).map_or_else(String::new, |model| model.to_lowercase());
+    }
     let named = text.split(['·', '.']).next().unwrap_or_default();
     let named = named.to_lowercase();
     let Some(family) = FAMILIES.iter().find(|family| named.contains(*family)) else {
@@ -745,14 +765,13 @@ pub fn turn_ended(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
         })
         .collect();
     if let Some(reset) = recognise(&agent.provider, &texts, now_ms()) {
-        let seq = told.last().map_or(0, |event| event.seq);
-        return refused(
-            daemon,
-            &agent,
-            texts.last().map_or("", String::as_str),
-            reset,
-            seq,
-        );
+        let last = told.last();
+        let seq = last.map_or(0, |event| event.seq);
+        let text = texts.last().map_or("", String::as_str);
+        // A usage limit said as one, with the instant it resets or `null`.
+        let instant = last.and_then(|event| event.data.get("reset_at"));
+        let reset = instant.map_or(reset, Value::as_u64);
+        return refused(daemon, &agent, text, reset, instant.is_some(), seq);
     }
     let failed = stop_reason == "failed" || !during("agent.provider_error").is_empty();
     if failed {
@@ -797,8 +816,9 @@ fn a_day_after(at: u64, past: u64) -> bool {
 /// The turn of `agent` was refused with `text`, said by the event `seq`, its reset `reset` when the
 /// words say it. It is its account's limit when they are a usage limit's, say a reset, or one of
 /// its windows is full: told once, and those that wait on it already follow its reset. Anything else
-/// passes: the agent alone waits a few minutes.
-fn refused(daemon: &Daemon, agent: &Agent, text: &str, reset: Option<u64>, seq: u64) {
+/// passes: the agent alone waits a few minutes. `stated` when the provider said a usage limit by
+/// itself, `reset` its very instant, rather than words read here.
+fn refused(daemon: &Daemon, agent: &Agent, text: &str, reset: Option<u64>, stated: bool, seq: u64) {
     let now = now_ms();
     let windows = windows_of(daemon, agent);
     let model = model_of(text, agent);
@@ -808,7 +828,8 @@ fn refused(daemon: &Daemon, agent: &Agent, text: &str, reset: Option<u64>, seq: 
             .then(|| full_until(&windows, now))
             .flatten()
     });
-    let of_account = said.is_some()
+    let of_account = stated
+        || said.is_some()
         || full(&windows, now)
         || crate::bridge::USAGE_LIMIT
             .iter()
@@ -846,7 +867,7 @@ fn refused(daemon: &Daemon, agent: &Agent, text: &str, reset: Option<u64>, seq: 
         .and_then(|known| known.reset_at.filter(|at| *at <= now).or(known.passed_at));
     let said = match (said, past) {
         (Some(at), Some(past))
-            if at > now && reset.is_some() && !dated(text) && a_day_after(at, past) =>
+            if at > now && reset.is_some() && !stated && !dated(text) && a_day_after(at, past) =>
         {
             Some(past)
         }
@@ -920,10 +941,11 @@ fn refused(daemon: &Daemon, agent: &Agent, text: &str, reset: Option<u64>, seq: 
 fn said_of(daemon: &Daemon, limit: &QuotaLimit) -> Value {
     let provider = crate::providers::get(&limit.provider).map_or(&*limit.provider, |p| p.title);
     let family = FAMILIES.iter().find(|family| limit.model == **family);
-    let of = family.map_or_else(
-        || "usage limit".to_owned(),
-        |family| format!("{} limit", capitalised(family)),
-    );
+    let of = match family {
+        Some(family) => format!("{} limit", capitalised(family)),
+        None if whole_id(&limit.model) => format!("usage limit of {}", limit.model),
+        None => "usage limit".to_owned(),
+    };
     let on = match limit.account.as_str() {
         "" | flottille_core::provider::DEFAULT_ACCOUNT => String::new(),
         account => format!(" on {account}"),
