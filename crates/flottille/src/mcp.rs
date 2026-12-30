@@ -6213,8 +6213,6 @@ mod tests {
         }
     }
 
-    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[test]
     fn pushed_lists_the_remote_branches_through_the_daemon_s_git() {
         let dir = tempfile::tempdir().unwrap();

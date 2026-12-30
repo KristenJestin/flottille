@@ -79,11 +79,22 @@ pub static PROVIDER: Provider = Provider {
     says_every_effort: false,
     // Its cache is its model provider's, whichever the user signed in to (`docs/agents.md`).
     cache_lifetime: || None,
-    unready: providers::ready_here,
+    unready,
     forget_process,
     forget_session,
     forget_agent,
 };
+
+/// Why no agent of OpenCode's runs on macOS: OpenCode takes the password of its own server, which
+/// has routes that run commands, by its environment alone, and a confined command reads that there.
+/// It would have its commands run by OpenCode, which nothing confines.
+fn unready() -> Option<String> {
+    crate::confine::ENVIRONMENTS_OPEN.then(|| {
+        "is not ready on macOS yet: a confined command could read the password of the server \
+         OpenCode runs for itself, and run what it wants through it. Use Claude or Codex there"
+            .into()
+    })
+}
 
 /// Whether a variable of the daemon's environment stays out of OpenCode's (`docs/agents.md`).
 /// The user's own OpenCode settings would undo the bare mode: Flottille sets the ones it needs.
@@ -534,6 +545,12 @@ mod tests {
         ] {
             assert_eq!(withheld(name), gone, "{name}");
         }
+    }
+
+    #[test]
+    fn opencode_is_not_ready_where_a_confined_command_reads_its_server_s_password() {
+        let why = unready();
+        assert_eq!(why.is_some(), cfg!(target_os = "macos"), "{why:?}");
     }
 
     #[test]

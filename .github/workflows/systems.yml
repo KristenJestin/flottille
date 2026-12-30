@@ -23,6 +23,7 @@ on:
       - "crates/flottille/src/place.rs"
       - "crates/flottille/tests/every_system.rs"
       - "crates/flottille/tests/group/systems.rs"
+      - "crates/flottille/tests/mac_sandbox.rs"
       - "crates/flottille-client/**"
       - "crates/flottille-core/**"
       - "crates/flottille-face/**"

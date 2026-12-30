@@ -1596,8 +1596,8 @@ pub fn within_runs_reach(landlock: i64, namespaces: bool) -> Option<String> {
 
 /// [`within_runs_reach`] on this machine.
 pub fn out_of_reach() -> Result<(), String> {
-    if crate::confine::cannot().is_some() {
-        return Err(crate::confine::CANNOT_CONNECT.to_owned());
+    if let Some(why) = crate::confine::cannot_connect() {
+        return Err(why.to_owned());
     }
     match within_runs_reach(crate::confine::landlock(), crate::confine::private_mounts()) {
         Some(why) => Err(why),

@@ -2618,6 +2618,10 @@ fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failur
         "new_session_mode": settings.new_session_mode.as_str(),
         "new_session_title_rule": settings.new_session_title_rule,
     });
+    // Where the mode is chosen, what Ask and Auto leave open there is said (`docs/vault.md`).
+    if crate::confine::ENVIRONMENTS_OPEN {
+        answer["environments_open"] = json!(true);
+    }
     if let Some(project) = project {
         let provider = project_provider(project, &settings);
         answer["project"] = json!({

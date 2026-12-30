@@ -276,7 +276,8 @@ about five minutes, not twenty.
 the unit tests, of every crate the window is made of: `flottille-protocol`, `flottille-system`,
 `flottille-face`, `flottille-core`, `flottille-link`, `flottille-client` and `flottille-window`. On
 macOS it takes the daemon's crate too: clippy, its unit tests, and the group of its integration tests
-that says what the daemon does on every system, `group_systems` (`tests/every_system.rs`). The other
+that says what the daemon does on every system, `group_systems` (`tests/every_system.rs`, and
+`tests/mac_sandbox.rs`, the attacks on the sandbox of macOS). The other
 groups rest on Linux, each saying what for at its top. It
 runs on each push to `dev`, and on a pull request that touches one of them (of the daemon's crate,
 what a system does its own way alone: the macOS runners are few), `Cargo.toml`,

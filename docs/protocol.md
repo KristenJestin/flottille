@@ -534,9 +534,10 @@ user's SSH agent is lent to a push the gate lets through (`ssh_lent`: false when
 reads could be written by a confined command, the reason then among the warnings), whether an
 agent-browser connection's browser can run in a network of its own (`browser_network`,
 `docs/vault.md`, "The browser's network"), and a sentence
-for each gap, which `flottille doctor` adds to its warnings. On a machine that confines nothing yet
-(macOS), its ABI is 0, each of the others false, and the sentences say what is refused for it
-(`docs/vault.md`, "Where nothing is confined").
+for each gap, which `flottille doctor` adds to its warnings. On macOS, whose sandbox is another, its
+ABI is 0 and each of the others false; the sentences say what that sandbox leaves open and what is
+refused still or, when it failed its check at the daemon's start, why everything is
+(`docs/vault.md`, "The sandbox of macOS").
 
 ### `daemon.stop`
 
@@ -3677,7 +3678,9 @@ there is none. `new_session` is what the user chose for new sessions to start on
 the provider's to propose, or `null` when none is chosen. `new_session_mode` is the mode a session
 the user starts is in (`provider.set_new_session_mode`): `"ask"`, `"auto"` or `"full"`, `"auto"`
 when the user chose none. `new_session_title_rule` is how the user wants sessions titled
-(`provider.set_new_session_title_rule`, else all machines' value), `null` when neither says one. `not-found` when the project
+(`provider.set_new_session_title_rule`, else all machines' value), `null` when neither says one. `environments_open` is `true`, and there only then, on
+a machine whose confined commands can read the environment of the user's other programs (macOS,
+`docs/vault.md`, "The sandbox of macOS"): the window says it under Ask and Auto. `not-found` when the project
 does not exist; `invalid-config` when `providers.toml` cannot be read (the sentence names the key
 at fault).
 
