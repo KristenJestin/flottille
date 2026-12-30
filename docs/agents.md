@@ -1549,7 +1549,10 @@ account it runs on, never which one.
   compaction. The account asked is kept meanwhile (`agent.show` names it), and the one it leaves can
   be removed while it is at rest.
 - **Never to an account that cannot run now** (not there, not signed in): the agent stays on the one
-  it has. Nothing says a sign-in, so it is looked at again before each turn, and at each sweep for an
+  it has. The first account is held to what a session of its program is held to: no sign-in file is
+  no reason to refuse it (OpenCode needs none, Claude on macOS keeps its own in the Keychain), as
+  nothing refuses a session that starts on it; an added account's file is the only thing that says
+  it is signed in. Nothing says a sign-in, so it is looked at again before each turn, and at each sweep for an
   agent that waits.
 - **What waited goes on there, once**: the wait for the old account's limit is over, whatever was
   chosen for its reset. The last turn, when that limit refused it (with those refused before it in a
