@@ -22,9 +22,9 @@ const KEPT: &[(&str, &str)] = &[
     // The column of blocks of a `Section`, whose own gap (the kit's) is its parent's: the id is the
     // helper's argument, not a string, so the scan names it `""`.
     ("commands.rs", ""),
-    ("session.rs", "slash-builtin-label"),
-    ("session.rs", "slash-project-label"),
-    ("session.rs", "slash-note"),
+    ("session/reply/slash.rs", "slash-builtin-label"),
+    ("session/reply/slash.rs", "slash-project-label"),
+    ("session/reply/slash.rs", "slash-note"),
 ];
 
 #[derive(Default)]

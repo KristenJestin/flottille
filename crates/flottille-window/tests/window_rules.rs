@@ -1406,13 +1406,13 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
         "a block that folds, not a form",
     ),
     (
-        "session.rs",
+        "session/runs.rs",
         "sync_watches",
         "self.close_command(cx);",
         "the output of a run that is gone, not a form",
     ),
     (
-        "session.rs",
+        "session/removal.rs",
         "follow_removal",
         "removal.open = false;",
         "the workspace it asks to remove is gone",
@@ -1519,13 +1519,13 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
     ),
     ("run_params.rs", "run", "self.close(cx);", CLICKED),
     (
-        "session.rs",
+        "session/removal.rs",
         "confirm_removal",
         "removal.open = false;",
         CLICKED,
     ),
     (
-        "session.rs",
+        "session/removal.rs",
         "removal_dialog",
         "removal.open = false;",
         CLICKED,

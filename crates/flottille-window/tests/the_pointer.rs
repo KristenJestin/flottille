@@ -32,17 +32,17 @@ const NOT_CONTROLS: &[(&str, &str, &str)] = &[
         "the live page of a browser: a release is the page's, whose own cursor is not known here",
     ),
     (
-        "src/session.rs",
+        "src/session/markdown.rs",
         ".on_mouse_down(MouseButton::Left, move |_, window, cx| { crate::text_scope::press(scope, window, cx)",
         "begins a text selection on a message: the text view over it sets the I-beam",
     ),
     (
-        "src/session.rs",
+        "src/session/quoting.rs",
         ".on_mouse_down(MouseButton::Left, move |event, window, cx| { begun",
         "notes where a selection of the conversation begins, for Quote: the text views under it set the I-beam",
     ),
     (
-        "src/session.rs",
+        "src/session/quoting.rs",
         ".on_mouse_up(MouseButton::Left, move |event, window, cx| { released",
         "notes where a selection of the conversation ends, for Quote: the text views under it set the I-beam",
     ),
@@ -391,7 +391,8 @@ fn the_copy_button_of_a_code_block_shows_the_pointer() {
     }
     assert!(copies >= 3, "the copy buttons were found: {copies}");
     let session =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session.rs")).unwrap();
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session/markdown.rs"))
+            .unwrap();
     assert!(
         session.contains("format!(\"copy-code-{at}\")"),
         "the code block's copy button is still named copy-code-<at>"
