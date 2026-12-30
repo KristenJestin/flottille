@@ -30,6 +30,7 @@ fn user() -> User {
         "claude",
         json!({"models": ["fake-small", "fake-large"], "efforts": ["low", "high"]}),
     );
+    user.provider_script("opencode", json!({"models": ["open-small", "open-large"]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -947,4 +948,136 @@ fn the_mode_is_the_kits_rows_of_a_choice(cx: &mut TestAppContext) {
     click(&shell, cx, "new-bot-mode-ask");
     assert_eq!(selected(cx, "new-bot-mode-ask"), Some(true));
     assert_eq!(selected(cx, "new-bot-mode-auto"), Some(false));
+}
+
+/// New sessions set to `provider`.
+fn new_sessions_on(user: &User, provider: &str) {
+    user.call("provider.set_new_session", json!({"provider": provider}))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_settings_offer_every_provider_and_show_the_bots_own_while_new_sessions_are_on_another(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    new_sessions_on(&user, "claude");
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    new_sessions_on(&user, "opencode");
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    let pickers = ["bot", "sessions", "helpers"].map(|of| format!("bot-settings-{of}-model-model"));
+    for picker in &pickers {
+        until(&shell, cx, "its own provider's model", |cx| {
+            label(cx, picker).as_deref() == Some("Claude · fake-small · recommended")
+        });
+    }
+    for picker in &pickers {
+        click(&shell, cx, picker);
+        for model in [
+            "claude-fake-small",
+            "claude-fake-large",
+            "opencode-open-large",
+        ] {
+            let option = format!("{picker}-{model}");
+            until(&shell, cx, &option, |cx| shown(cx, &option));
+        }
+        click(&shell, cx, &format!("{picker}-opencode-open-large"));
+        assert_eq!(label(cx, picker).as_deref(), Some("OpenCode · open-large"));
+    }
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "its providers kept", |_| {
+        let bot = user.call("bot.show", json!({"bot": id})).unwrap();
+        let models = &bot["bot"]["models"];
+        ["bot", "sessions", "helpers"]
+            .iter()
+            .all(|of| models[*of] == "open-large" && models[format!("{of}_provider")] == "opencode")
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_bot_is_made_on_the_provider_chosen_with_its_model(cx: &mut TestAppContext) {
+    let user = user();
+    new_sessions_on(&user, "claude");
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    until(&shell, cx, "the models known", |cx| {
+        label(cx, "new-bot-bot-model-model").is_some_and(|said| said.contains("fake-small"))
+    });
+    click(&shell, cx, "new-bot-bot-model-model");
+    until(&shell, cx, "OpenCode's models", |cx| {
+        shown(cx, "new-bot-bot-model-model-opencode-open-large")
+    });
+    click(&shell, cx, "new-bot-bot-model-model-opencode-open-large");
+    // Its sessions, left alone, follow it.
+    assert_eq!(
+        label(cx, "new-bot-sessions-model-model").as_deref(),
+        Some("OpenCode · open-small · recommended")
+    );
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    let models = created(&user)["models"].clone();
+    assert_eq!(models["bot_provider"], "opencode", "{models:#}");
+    assert_eq!(models["bot"], "open-large", "{models:#}");
+    assert_eq!(models["sessions_provider"], Value::Null, "{models:#}");
+}
+
+#[gpui_kit::test]
+fn what_a_change_of_model_does_is_said_under_the_choice_while_it_differs(cx: &mut TestAppContext) {
+    let user = user();
+    new_sessions_on(&user, "claude");
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    let picker = "bot-settings-bot-model-model";
+    until(&shell, cx, "the models known", |cx| {
+        label(cx, picker).is_some_and(|said| said.contains("fake-small"))
+    });
+    let line = "bot-settings-change";
+    let block = "bot-settings-change-block";
+    assert!(!shown(cx, line), "nothing changes");
+
+    // It unfolds, and folds away, a part of its height at a time.
+    let height = |cx: &mut VisualTestContext| {
+        bounds(cx, block).map_or(0., |block| f32::from(block.size.height))
+    };
+    let choose = |cx: &mut VisualTestContext, model: &str| {
+        click(&shell, cx, picker);
+        let option = format!("{picker}-{model}");
+        until(&shell, cx, &option, |cx| shown(cx, &option));
+        cx.update(|window, cx| window.click(ElementId::Name(option.into()), cx));
+        let mut heights = Vec::new();
+        for _ in 0..60 {
+            step(&shell, cx);
+            heights.push(height(cx));
+        }
+        heights
+    };
+    let opened = choose(cx, "claude-fake-large");
+    let full = *opened.last().unwrap();
+    assert!(full > 1., "{opened:?}");
+    assert!(
+        opened.iter().any(|h| *h > 0.5 && *h < full - 0.5),
+        "it unfolds: {opened:?}"
+    );
+    assert_eq!(
+        label(cx, line).as_deref(),
+        Some("Taken with its next turn. Its conversation goes on.")
+    );
+    choose(cx, "opencode-open-small");
+    assert_eq!(
+        label(cx, line).as_deref(),
+        Some(
+            "It moves to OpenCode with its next turn: same memory and tasks, starting from a \
+             summary of the conversation."
+        )
+    );
+    let closed = choose(cx, "claude-fake-small");
+    assert!(!shown(cx, line), "what it runs on: {closed:?}");
+    assert!(
+        closed
+            .windows(2)
+            .any(|pair| pair[1] > 0.5 && pair[1] < pair[0]),
+        "it folds away: {closed:?}"
+    );
 }
