@@ -536,7 +536,7 @@ pub struct Daemon {
     /// The windows of the usage limits of each provider's account (the provider and
     /// `accounts::counted`), as the last session on it said them, and when (`providers::limited`): the
     /// store's `provider_accounts`, read once at the start and kept with each said since.
-    pub provider_limits: Lock<HashMap<(&'static str, String), (Value, u64)>>,
+    pub provider_limits: Lock<crate::providers::AccountLimits>,
     /// The connections of all machines as last given to agents
     /// (`extensions::shared_connections_changed`).
     pub shared_connections: std::sync::Mutex<std::collections::BTreeSet<String>>,

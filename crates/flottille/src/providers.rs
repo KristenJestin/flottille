@@ -1186,6 +1186,10 @@ pub fn learn(
     }
 }
 
+/// The windows of the usage limits of each account, by its provider and its name, and when they were
+/// said.
+pub type AccountLimits = HashMap<(&'static str, String), (Value, u64)>;
+
 /// The windows of the usage limits of the provider's `account` (none for `[]`), as a session on it
 /// said them, kept and announced when they changed.
 pub fn limited(
@@ -1222,9 +1226,7 @@ fn keep_limits(daemon: &Daemon, provider: &str, account: &str, said: Option<(&Va
 /// The limits of every account the store keeps, read at the daemon's start. A window whose reset
 /// nobody said has reset once its length has passed (a week when it has none): it would be told for
 /// ever otherwise.
-pub fn limits_kept(
-    store: &flottille_core::store::Store,
-) -> HashMap<(&'static str, String), (Value, u64)> {
+pub fn limits_kept(store: &flottille_core::store::Store) -> AccountLimits {
     const WEEK: u64 = 7 * 24 * 60;
     let now = now_ms();
     let kept = store.account_limits().unwrap_or_else(|error| {
