@@ -148,14 +148,12 @@ fn carries(pid: u32, run: &str) -> bool {
     started_with(pid, MARKER, run.as_bytes())
 }
 
-/// [`carries`], or nobody can say: macOS tells no environment of a program of its own (`sleep`,
-/// `perl`). Only of a process whose session was read off the living lineage of the run a moment
-/// before, which is the proof then.
-fn carries_or_untold(pid: u32, run: &str) -> bool {
-    carries(pid, run)
-        || (cfg!(target_os = "macos")
-            && flottille_system::processes::environment(pid)
-                .is_some_and(|told| !told.contains(&b'=')))
+/// Whether nobody can say what `pid` started with: macOS tells no environment of a program of its
+/// own (`sleep`, `perl`).
+fn untold(pid: u32) -> bool {
+    cfg!(target_os = "macos")
+        && flottille_system::processes::environment(pid)
+            .is_some_and(|told| told.first().is_none_or(|first| *first == 0))
 }
 
 /// Whether the environment `pid` started with sets `name` to `value`.
@@ -172,25 +170,57 @@ fn started_with(pid: u32, name: &str, value: &[u8]) -> bool {
 /// The sessions a run about to be stopped started besides its own: what `end_left` ends.
 pub struct Started {
     sessions: HashSet<u32>,
+    /// Those of them that are the run's for certain: a process seen in it as the run's is there
+    /// still. A process nobody can tell the environment of is ended in these alone: the number of
+    /// another session may be a stranger's by now.
+    certain: HashSet<u32>,
     /// When the run's first process started: nothing older is its.
     at: u64,
 }
 
 impl Started {
     /// These, and the sessions of the run's commands that ended before the one stopped (`before`,
-    /// by the pid that led each), whose first started at `at`: what those left open.
-    pub fn and(started: Option<Self>, before: HashSet<u32>, at: u64) -> Option<Self> {
+    /// by the pid that led each, with what it left there: [`left_by`]), whose first started at
+    /// `at`: what those left open.
+    pub fn and(started: Option<Self>, before: Before, at: u64) -> Option<Self> {
         if before.is_empty() {
             return started;
         }
         let mut all = started.unwrap_or(Self {
             sessions: HashSet::new(),
+            certain: HashSet::new(),
             at,
         });
-        all.sessions.extend(before);
+        for (leader, left) in before {
+            all.sessions.insert(leader);
+            let stays = |(pid, at): &(u32, u64)| {
+                stat(*pid).is_some_and(|now| now.started == *at && now.session == leader)
+            };
+            if left.iter().any(stays) {
+                all.certain.insert(leader);
+            }
+        }
         all.at = all.at.min(at);
         Some(all)
     }
+}
+
+/// The sessions of a run's commands that ended, by the pid that led each, and the processes each
+/// left in it, with when they started.
+pub type Before = HashMap<u32, Vec<(u32, u64)>>;
+
+/// What the command that led the session `leader` left in it, asked as it ended, before its number
+/// may be another's. Only macOS needs it, where a process may not say whose it is ([`untold`]).
+pub fn left_by(leader: u32) -> Vec<(u32, u64)> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    processes()
+        .into_iter()
+        .filter_map(|pid| Some((pid, stat(pid)?)))
+        .filter(|(_, process)| process.session == leader && !process.ended)
+        .map(|(pid, process)| (pid, process.started))
+        .collect()
 }
 
 /// How long reading `/proc` for a stopped run may take: a process stuck in the kernel may hold a
@@ -211,7 +241,11 @@ pub async fn started_by(leader: u32, confined: bool) -> Option<Started> {
         };
         // Its own is ended whole (`end_session`).
         sessions.remove(&leader);
-        (!sessions.is_empty()).then_some(Started { sessions, at })
+        (!sessions.is_empty()).then(|| Started {
+            certain: sessions.clone(),
+            sessions,
+            at,
+        })
     });
     tokio::time::timeout(READING, reading).await.ok()?.ok()?
 }
@@ -238,7 +272,8 @@ fn descendants(leader: u32) -> Vec<(u32, Process)> {
 
 /// Ends what is left in the sessions the stopped run `run` started (`started_by`), off the async
 /// workers: `SIGTERM`, then `SIGKILL` after `grace`. Only what carries the run's marker too, whose
-/// id is drawn at random and is no other run's of any daemon.
+/// id is drawn at random and is no other run's of any daemon, or what cannot say it, in a session
+/// that is the run's for certain.
 pub async fn end_left(started: Started, run: String, grace: Duration) {
     let ending = crate::timings::spawn_blocking(move || end_left_now(&started, &run, grace));
     let _ = tokio::time::timeout(grace + READING, ending).await;
@@ -246,6 +281,9 @@ pub async fn end_left(started: Started, run: String, grace: Duration) {
 
 /// `end_left`, on the calling thread, each process through a pidfd, as `end_session_where`.
 fn end_left_now(started: &Started, run: &str, grace: Duration) {
+    let ours = |pid: u32, session: u32| {
+        carries(pid, run) || (started.certain.contains(&session) && untold(pid))
+    };
     let left = || -> Vec<(u32, u64)> {
         processes()
             .into_iter()
@@ -254,7 +292,7 @@ fn end_left_now(started: &Started, run: &str, grace: Duration) {
                 started.sessions.contains(&process.session)
                     && process.started >= started.at
                     && !process.ended
-                    && carries_or_untold(*pid, run)
+                    && ours(*pid, process.session)
             })
             .map(|(pid, process)| (pid, process.started))
             .collect()
@@ -264,7 +302,7 @@ fn end_left_now(started: &Started, run: &str, grace: Duration) {
             return;
         };
         // Read again now that the descriptor holds it: still the process that was chosen.
-        if start_time(pid) == Some(at) && carries_or_untold(pid, run) {
+        if stat(pid).is_some_and(|now| now.started == at && ours(pid, now.session)) {
             held.signal(signal);
         }
     };
@@ -745,6 +783,43 @@ mod tests {
                 unsafe { libc::kill(self.0 as libc::pid_t, libc::SIGKILL) };
             }
         }
+    }
+
+    /// A process in a session of its own, given `env` and nothing else.
+    #[cfg(target_os = "macos")]
+    fn alone(env: &[(&str, &str)]) -> Witness {
+        use std::os::unix::process::CommandExt as _;
+        let mut command = std::process::Command::new("/bin/sleep");
+        command.arg("300").env_clear().envs(env.iter().copied());
+        // SAFETY: setsid is async-signal-safe, which is all a pre_exec closure may call.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+        Witness(command.spawn().unwrap())
+    }
+
+    /// #2754: the number of a command that ended is given again, to who leads a session that says
+    /// nothing of itself, as a shell of the user's Terminal does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_session_that_took_the_number_of_a_command_that_ended_is_no_run_s_to_end() {
+        let stranger = alone(&[]);
+        let pid = stranger.0.id();
+        assert!(untold(pid));
+        // What the command left ended since, or is another process now.
+        for left in [vec![], vec![(pid, 1)], vec![(u32::MAX, 1)]] {
+            let started = Started::and(None, Before::from([(pid, left)]), 1).unwrap();
+            end_left_now(&started, "r1", Duration::from_millis(50));
+        }
+        assert!(still_there(pid));
+
+        // Left by the command, and there still: its own.
+        let started = Started::and(None, Before::from([(pid, left_by(pid))]), 1).unwrap();
+        end_left_now(&started, "r1", Duration::from_millis(50));
+        assert!(gone(pid));
     }
 
     #[test]

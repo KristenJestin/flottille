@@ -12,8 +12,10 @@ the user's own) and `sysctl` (its words and its environment, but for the system'
 has no pidfd: a process is held by its pid and its start, read again right before each signal, and
 macOS gives a pid again only once it went through all the others. When a run is stopped, what one of
 its living children started in a session of its own is known by the run's marker, or, for one of the
-system's own programs, whose environment macOS tells nobody, by that session alone, read off the
-run's lineage just before.
+system's own programs, whose environment macOS tells nobody, by that session alone: read off the
+run's lineage just before or, for what an earlier command of the run left open, while a process seen
+there as that command ended is still in it. The number of a session may otherwise be a stranger's by
+now, a shell of the user's Terminal among them, and nothing is ended.
 
 ## Waited for by knowing, not by guessing
 
