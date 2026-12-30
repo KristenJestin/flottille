@@ -1,6 +1,7 @@
 //! The workspace of a session removed: what is lost, asked, then done; its menu.
 
 use crate::glyphs;
+use crate::sentences::say;
 
 use gpui_design_system::{Button, Icon, Menu, Toast, palette, presence, space};
 use gpui_kit::{App, Context, ElementId, ParentElement, SharedString, Styled, div, px};
@@ -250,23 +251,26 @@ pub fn workspace_menu(id: &str, actions: WorkspaceActions, cx: &mut Context<Menu
     .entry(
         "open-in-editor",
         "Open in editor",
-        Some(Icon::OpenInEditor),
+        Some(Icon::Text),
         move |_, cx| open_in_editor(cx),
     );
     if let Some(link) = link_ticket {
-        let (label, glyph) = match ticket_linked {
-            true => ("Change the ticket…", Icon::Change),
-            false => ("Link a ticket…", glyphs::TICKET),
+        let label = match ticket_linked {
+            true => "Change the ticket…",
+            false => "Link a ticket…",
         };
-        menu = menu.entry("workspace-link-ticket", label, Some(glyph), move |_, cx| {
-            link(cx)
-        });
+        menu = menu.entry(
+            "workspace-link-ticket",
+            label,
+            Some(glyphs::TICKET),
+            move |_, cx| link(cx),
+        );
     }
     if let Some(unlink) = unlink_ticket.filter(|_| ticket_linked) {
         menu = menu.entry(
             "workspace-unlink-ticket",
-            "Unlink the ticket",
-            Some(Icon::Unlink),
+            say!("workspace.leave_ticket"),
+            None,
             move |_, cx| unlink(cx),
         );
     }

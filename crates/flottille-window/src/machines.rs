@@ -1610,7 +1610,7 @@ pub fn picker_of(
     on_toggle: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     on_choose: impl Fn(Option<String>, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> gpui_kit::AnyElement {
-    use gpui_design_system::{Dropdown, Icon, MenuItem};
+    use gpui_design_system::{Dropdown, MenuItem};
     use gpui_kit::{IntoElement as _, div};
     let current = choices.get(chosen).or(choices.first());
     let Some(current) = current else {
@@ -1621,7 +1621,7 @@ pub fn picker_of(
     let first = all.map(|all| {
         let on_choose = all.on_choose;
         MenuItem::new(format!("{entries}-all"), "All machines")
-            .leading(Icon::Lucide("network"))
+            .leading(crate::glyphs::MACHINES)
             .detail(ALL_MACHINES_DETAIL)
             .selected(all.chosen)
             .checked(all.chosen)
@@ -1648,7 +1648,7 @@ pub fn picker_of(
         }
     });
     let dropdown = match on_all {
-        true => Dropdown::new(id, "All machines").leading(Icon::Lucide("network")),
+        true => Dropdown::new(id, "All machines").leading(crate::glyphs::MACHINES),
         false => Dropdown::new(id, current.title.clone())
             .leading(crate::glyphs::device(&current.icon))
             .tint(shade(&current.colour)),

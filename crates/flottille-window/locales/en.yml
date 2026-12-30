@@ -9,6 +9,7 @@ common:
   is_on: "On"
   open_folder: "Open folder"
   more: "More"
+  change: "Change…"
 
 days:
   mon: "Mon"
@@ -49,6 +50,25 @@ coming:
     title: "Remove this date?"
     of_a_bot: "%{bot} no longer comes back to “%{what}” on %{at}. It is told at its next turn."
     of_an_agent: "The agent no longer comes back to “%{what}” on %{at}. It is told at its next turn."
+
+connections:
+  copy_to: "Copy to a machine…"
+
+done:
+  from_to: "from %{from} to %{to}"
+
+picture:
+  smaller: "Smaller"
+  larger: "Larger"
+
+runs:
+  open: "Open"
+
+tree:
+  kept_open: "Kept open"
+
+workspace:
+  leave_ticket: "Leave the ticket"
 
 models:
   not_ready: "%{title} · not ready: %{why}"

@@ -1007,7 +1007,7 @@ impl ConnectionRequest {
                             .find(|(name, _)| name == action)
                             .map_or("judged", |(_, had)| had.as_str());
                         let said = format!(
-                            "{action}: {} → {}",
+                            "{action}: from {} to {}",
                             setting_said(had),
                             setting_said(setting)
                         );

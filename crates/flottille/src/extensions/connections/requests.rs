@@ -794,7 +794,7 @@ fn words(daemon: &Daemon, proposal: &Proposal) -> Vec<String> {
             for (key, label, value) in fields(after) {
                 match old.iter().find(|(k, _, _)| *k == key) {
                     Some((_, _, was)) if *was != value => {
-                        says.push(format!("{label}: {was} → {value}"));
+                        says.push(format!("{label}: from {was} to {value}"));
                     }
                     Some(_) => says.push(format!("{label}: {value}")),
                     None => says.push(format!("{label}: {value} (new)")),
@@ -802,7 +802,7 @@ fn words(daemon: &Daemon, proposal: &Proposal) -> Vec<String> {
             }
             for (key, label, was) in &old {
                 if !fields(after).iter().any(|(k, _, _)| k == key) {
-                    says.push(format!("{label}: {was} → removed"));
+                    says.push(format!("{label}: {was}, removed"));
                 }
             }
         }

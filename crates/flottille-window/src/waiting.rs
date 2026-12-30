@@ -1444,7 +1444,7 @@ fn files_block(key: &RequestKey, needs: &Needs, run: &Run, p: Palette) -> impl I
         files => format!("{files} files"),
     };
     let head = format!(
-        "From {} → to {} · {} · {count}",
+        "From {} to {} · {} · {count}",
         needs.from, needs.to, needs.project
     );
     let consent = format!(

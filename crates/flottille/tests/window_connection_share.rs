@@ -286,7 +286,7 @@ fn share_and_sign_in_a_connection_of_another_machine(cx: &mut TestAppContext) {
     click("connection-more-notes", cx);
     assert_eq!(
         label(cx, "share-connection-notes-label").as_deref(),
-        Some("Share with…")
+        Some("Copy to a machine…")
     );
     click("share-connection-notes", cx);
     until(&shell, cx, "the machines are listed", |cx| {

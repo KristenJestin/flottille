@@ -338,14 +338,6 @@ pub fn shadow(afloat: Afloat, p: &Palette) -> Vec<BoxShadow> {
     tokens().soft_shadow(afloat, p).into_iter().collect()
 }
 
-/// The fill and the ink of the logo's tile. The logo stays neutral: the orange says something.
-pub fn logo(p: &Palette) -> (Hsla, Hsla) {
-    match p.acc_ink {
-        Some(ink) => (ink, p.bg),
-        None => (p.acc, p.on_acc),
-    }
-}
-
 /// Starts the kit in Flottille's look.
 pub(crate) fn init(identity: Identity, cx: &mut App) {
     add_fonts(FONTS.map(Cow::Borrowed), cx);

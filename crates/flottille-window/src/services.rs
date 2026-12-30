@@ -751,7 +751,7 @@ impl ServicesPage {
                     tunnel.said(),
                 )
                 .mono()
-                .leading(icon(Icon::Service).size(px(14.)).text_color(p.faint))
+                .leading(icon(glyphs::MACHINES).size(px(14.)).text_color(p.faint))
                 .line(format!("Run {}, port {}", tunnel.run, tunnel.port))
                 .trailing(
                     Button::quiet(
@@ -1222,7 +1222,7 @@ impl ServicesPage {
             let said = info.needed_running_said();
             let value = self.needed_value(info, &p, window, cx);
             lines.push(
-                LabelledLine::new(id("needed"), Icon::Repository, "Needed by", said)
+                LabelledLine::new(id("needed"), Icon::Folder, "Needed by", said)
                     .child(value)
                     .into_any_element(),
             );
@@ -1233,7 +1233,7 @@ impl ServicesPage {
             let run = info.run.clone();
             LabelledLine::new(
                 id("address"),
-                Icon::OpenInEditor,
+                glyphs::GLOBE,
                 "Address",
                 SharedString::from(url.clone()),
             )
@@ -1561,7 +1561,7 @@ impl Render for ServicesPage {
                             empty,
                             EmptyLine::new(
                                 "no-services",
-                                Icon::Service,
+                                glyphs::SERVICE,
                                 "No service yet: add the programs your projects lean on (a \
                                  database, a cache, an API), so that their tasks start them when \
                                  they need them.",

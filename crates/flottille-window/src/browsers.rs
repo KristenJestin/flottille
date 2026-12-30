@@ -1126,23 +1126,8 @@ impl BrowserList {
                         list.update(cx, |list, cx| list.view(&key_open, cx)).ok();
                     }),
                 move |d, hover, press| {
-                    // The expand glyph fades in with the hover, as the border does.
                     d.border_color(mix(p.line, p.mute, hover))
                         .opacity(1.0 - 0.15 * press)
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(6.))
-                                .right(px(6.))
-                                .size(px(22.))
-                                .rounded(radius::SMALL)
-                                .bg(p.bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(hover)
-                                .child(icon(Icon::Expand).size(px(13.)).text_color(p.text)),
-                        )
                 },
             )
         };
@@ -1305,7 +1290,7 @@ impl BrowserList {
             .items_center()
             .gap(space::XS)
             .min_w_0()
-            .child(icon(crate::glyphs::LOCK).size(px(12.)).text_color(p.faint))
+            .child(icon(crate::glyphs::GLOBE).size(px(12.)).text_color(p.faint))
             .child(changing(
                 "browser-view-url-fade",
                 card.url.clone(),

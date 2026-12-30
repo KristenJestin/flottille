@@ -406,7 +406,7 @@ from one to the other. It does so for a reason, never to talk.
 - **What a mode cannot hold is in its role**: it gives nothing outside the writer's scope, and does
   nothing for it that the user refused it: it asks the user.
 - **The user sees it all**: each message is an event of both conversations (`bot.talked`,
-  `docs/events.md`), and the exchange is one line of each, `Ada → Grace · 3 messages`, who started it
+  `docs/events.md`), and the exchange is one line of each, `Ada to Grace · 3 messages`, who started it
   first, how many wait for a machine that is off said last (`· 2 waiting`), whether **Show its work** is on or not. A click unfolds the whole of it, each message after
   its writer's name; the line grows where it is as messages come. No notification for it: a bot tells the user
   (`tell`) when something needs them. The phone shows the same line, from the same code.
@@ -1643,7 +1643,7 @@ what waits for it waits there; it comes back by itself with its machine.
   watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
   leaves, its proof or its reason; it updates in place; until the task is read, its state and its
   count are skeletons. The card's changed lines cross-fade. While its task is open its header says
-  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks and the task's group unfold and
+  `in the rail` and a click on the card shows the task there: the rail opens, Tasks and the task's group unfold and
   scroll to the task, which unfolds and rings its line. A task done or dropped is no longer in
   the rail: a click on its card opens its last session.
 - **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:

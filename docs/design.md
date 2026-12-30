@@ -576,7 +576,7 @@ waiting for an answer, a subscription or a timer pending anywhere in its tree.
 **A pinned session is never ended**, whatever its dates (#1957): the user pins a root to keep it
 open, "Stays open: never closed for inactivity" in its menus (the sidebar row's and the page's
 "Session actions", the phone's session page's, #1977), or `agent.pin` (`flottille agent pin`,
-`docs/protocol.md`). A small pin follows its title on its row, the phone's too, and its Agents panel says it once. The pin is the root's own, kept across
+`docs/protocol.md`). "Kept open" follows its title on its row, the phone's too, and its Agents panel says it once. The pin is the root's own, kept across
 restarts, and only the user sets it; a child is refused, it ends with its root. A pinned session
 still ends by the user's "End session", as any session.
 
@@ -1454,8 +1454,8 @@ sentence is whole in the file of its language, never in the code of a screen
 (`reference/gpui.md`, "The sentences"). What an agent reads, the command line and the logs stay in
 English. Screens of the milestone "The window":
 
-- a top bar with the **update's button**, a search field, Services and Settings. The button (an arrow up in a
-  circle, an icon button of the kit) is left of Search and **there only while there is something to
+- a top bar with the **update's button**, a search field, Services and Settings. The button (an arrow up, an
+  icon button of the kit) is left of Search and **there only while there is something to
   say**: a build to download, downloading, ready to restart, waiting for no agent to run, a check
   that failed, or what is new and unread. Up to date with nothing unread there is no button at all
   (the version stays in Settings, General, Version). A dot of 8 px on its corner says the state:
@@ -2347,7 +2347,7 @@ English. Screens of the milestone "The window":
   nothing under the bar), its workspace (labelled lines: each repository with its changes, branch, commits ahead,
   files not committed and setup steps played, its pull request, its ticket; one sentence for the
   repositories with no forge; its actions in a "⋯" menu, the same as its place's on the project page, with
-  Open in editor and, for a session in a workspace (one in the project's folder is offered Open in editor only), Link a ticket… (Change the ticket… once one is linked), Unlink the ticket (only while one is linked) and Remove workspace…, which
+  Open in editor and, for a session in a workspace (one in the project's folder is offered Open in editor only), Link a ticket… (Change the ticket… once one is linked), Leave the ticket (only while one is linked) and Remove workspace…, which
   asks as the project page does, the dialog refusing it, with the sessions named, while sessions not ended work there; while it runs the section says it is
   being removed, and once removed it folds away, the page staying) and facts, its runs, then, pinned at the very bottom and
   folding away when nothing waits, "Waiting for you", the one place of the page that says the user
@@ -2458,7 +2458,7 @@ English. Screens of the milestone "The window":
   stops the command if it runs and starts the same line again in the same place; the drawer, and
   the modal if it is open, keep the old command drawn, Stop and Restart faded, until the new run's
   row and output arrive and replace it in place; a refusal is one toast) and Stop while it runs; who started it is cut to two lines there; its
-  **Expand** button opens the same command in a large modal over the window (the rest darkened; a
+  **Open** button opens the same command in a large modal over the window (the rest darkened; a
   click outside, `Escape` or its close button close it and leave the drawer as it was): the
   header with Restart and Stop, the facts on one or two lines, and the output taking all the
   height left, following its end; `Escape` closes the drawer,

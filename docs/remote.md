@@ -2712,7 +2712,7 @@ core reads what each notice is about and the app draws it.
   waits for it.
 - **Built (#833)**: `connection.share {name, machine, entries}` (`protocol.md`), `flottille
   connection share <name> --machine <m> [--entry <e>]…`, and Settings, Connections, a row's
-  **Share with…**. It is a signed user request on the machine that holds the connection, as
+  **Copy to a machine…**. It is a signed user request on the machine that holds the connection, as
   `vault.share` is: that daemon refuses a command, an `http://` URL and an `https://` URL of this
   machine (`localhost` or a name under `.localhost`, with or without their final dot, a loopback
   address, `0.0.0.0` or `[::]`, a loopback written as an IPv6 mapping such as
@@ -3571,7 +3571,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   no mark of where it came from (its entries carry `shared from`), and a connection of the same
   name there is refused, never replaced, even one shared earlier from the same machine: the user
   removes it there and shares again.
-- **Share with…** of a connection leaves its vault entries behind unless the user turns on **Share
+- **Copy to a machine…** of a connection leaves its vault entries behind unless the user turns on **Share
   its vault entries too**: secrets leave the machine only on a gesture of their own.
 - The window has no switcher of machines yet: the **Sign in on <machine>** of another machine's
   connection is offered for a connection this window shared (its toast, its row's menu), and the
@@ -4067,10 +4067,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   ZXing over CameraX, not Google's ML Kit: no proprietary library in a public repository's app.
   A pull request's APK is debug-signed (the release key is never given to the run of a pull
   request, which runs the branch's own scripts); only a push, which runs merged code, signs with
-  it. The launcher icon is the brand's (#1242): an adaptive icon (the mark of `assets/brand/mark.svg`
-  as a vector drawable over the icon's dark ground `#141414`, the same drawable as the themed icon's
-  layer), with PNG mipmaps for the legacy shape made by `apps/android/icons.sh` from
-  `assets/brand/icon.svg`; the notifications' small icon is the mark in one colour. The app's
+  it. The launcher icon is the brand's (#1242): an adaptive icon (the boat on the sea of
+  `assets/brand/android-foreground.svg` as a vector drawable over the orange `#ff7d4a`, the boat alone
+  as the themed icon's layer), with PNG mipmaps for the legacy shape made by `apps/android/icons.sh` from
+  `assets/brand/icon.svg`; the notifications' small icon is the boat in one colour. The app's
   `minSdk` is 31, so the legacy PNGs and the `-v26` folder are never read: the issue asked for them
   and they are kept, a few kilobytes, until a decision to drop them.
 

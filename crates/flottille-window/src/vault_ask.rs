@@ -160,7 +160,7 @@ fn change_said(change: &VaultChange) -> (&'static str, String) {
     };
     (
         label,
-        format!("{} → {}", side(&change.before), side(&change.after)),
+        format!("from {} to {}", side(&change.before), side(&change.after)),
     )
 }
 

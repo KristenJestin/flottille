@@ -1,7 +1,8 @@
 //! The top bar: the mark, search, the settings, the restart an update waits for.
 
 use crate::a11y::Told as _;
-use crate::design::{self, Scale as _, radius};
+use crate::design::{Scale as _, radius};
+use crate::glyphs;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -11,9 +12,8 @@ use gpui_design_system::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Bounds, Context, Entity, InteractiveElement, IntoElement, LineCap, LineJoin, ParentElement,
-    PathBuilder, PathStyle, Pixels, Render, SharedString, StatefulInteractiveElement,
-    StrokeOptions, Styled, TestSupportExt as _, WeakEntity, Window, canvas, div, point, px,
+    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt as _, WeakEntity, Window, div, px, svg,
 };
 
 use super::{RECONNECTING, Selection, Shell};
@@ -143,7 +143,6 @@ impl Render for TopBar {
             )
             .badge(Badge::count(waiting)),
         };
-        let (tile, ink) = design::logo(&p);
         div()
             .flex_none()
             .h(px(40.))
@@ -166,15 +165,13 @@ impl Render for TopBar {
                     .items_center()
                     .gap(space::SM)
                     .px(space::SM)
+                    // The boat, bare, in the ink of the text.
                     .child(
-                        div()
+                        svg()
+                            .path(glyphs::BOAT)
                             .size(px(20.))
-                            .rounded(radius::SMALL)
-                            .bg(tile)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(logo(ink).size(px(12.))),
+                            .flex_none()
+                            .text_color(p.text),
                     )
                     .child(div().mono_code().medium().child("FLOTTILLE")),
             )
@@ -232,7 +229,7 @@ impl Render for TopBar {
                 },
             ))
             .child(
-                Button::icon("services", Icon::Service, "Services").on_click(
+                Button::icon("services", glyphs::SERVICE, "Services").on_click(
                     move |_, window, cx| {
                         services_shell
                             .update(cx, |shell, cx| shell.open(Selection::Services, window, cx))
@@ -250,62 +247,6 @@ impl Render for TopBar {
                 ),
             )
     }
-}
-
-/// The Flottille mark, drawn as `assets/brand/mark.svg` draws it: its geometry, in that file's
-/// 64-unit box. The sails are filled triangles with a round-joined outline; the hull is one
-/// curved stroke with round ends.
-const MARK_SAILS: [[(f32, f32); 3]; 2] = [
-    [(19., 8.), (19., 38.), (37., 38.)],
-    [(44., 19.), (44., 38.), (57., 38.)],
-];
-const MARK_SAIL_OUTLINE: f32 = 4.;
-const MARK_HULL: [(f32, f32); 4] = [(7., 46.), (20., 53.5), (44., 53.5), (57., 46.)];
-const MARK_HULL_STROKE: f32 = 6.4;
-
-/// The Flottille mark in the box it is given: two filled sails over one curved hull.
-fn logo(color: gpui_kit::Hsla) -> gpui_kit::Canvas<()> {
-    canvas(
-        |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window, _| {
-            let unit = f32::from(bounds.size.width) / 64.0;
-            let at = |(x, y): (f32, f32)| {
-                point(
-                    bounds.origin.x + px(x * unit),
-                    bounds.origin.y + px(y * unit),
-                )
-            };
-            let stroke = |width: f32| {
-                PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
-                    line_width: width * unit,
-                    line_join: LineJoin::Round,
-                    line_cap: LineCap::Round,
-                    ..Default::default()
-                }))
-            };
-            for sail in MARK_SAILS {
-                let mut fill = PathBuilder::fill();
-                let mut outline = stroke(MARK_SAIL_OUTLINE);
-                for builder in [&mut fill, &mut outline] {
-                    builder.move_to(at(sail[0]));
-                    builder.line_to(at(sail[1]));
-                    builder.line_to(at(sail[2]));
-                    builder.close();
-                }
-                for builder in [fill, outline] {
-                    if let Ok(path) = builder.build() {
-                        window.paint_path(path, color);
-                    }
-                }
-            }
-            let mut hull = stroke(MARK_HULL_STROKE);
-            hull.move_to(at(MARK_HULL[0]));
-            hull.cubic_bezier_to(at(MARK_HULL[3]), at(MARK_HULL[1]), at(MARK_HULL[2]));
-            if let Ok(path) = hull.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
 }
 
 /// The rows of a project's live sessions as the tree draws them, in their order: a session an
@@ -339,50 +280,4 @@ pub(super) fn described(
         }
     }
     rows.to_vec()
-}
-
-#[cfg(test)]
-mod mark {
-    use super::*;
-
-    /// The numbers of the first attribute `name="…"` of each element that has one.
-    fn attributes(svg: &str, name: &str) -> Vec<String> {
-        let key = format!(" {name}=\"");
-        svg.match_indices(&key)
-            .map(|(at, _)| {
-                let rest = &svg[at + key.len()..];
-                rest[..rest.find('"').unwrap()].to_owned()
-            })
-            .collect()
-    }
-
-    fn numbers(path: &str) -> Vec<f32> {
-        path.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-            .filter(|n| !n.is_empty())
-            .map(|n| n.parse().unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn the_corner_mark_is_the_brand_mark() {
-        let svg = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/brand/mark.svg"
-        ))
-        .unwrap();
-        let paths = attributes(&svg, "d");
-        assert_eq!(paths.len(), 3, "two sails and a hull: {paths:?}");
-        let flat = |points: &[(f32, f32)]| -> Vec<f32> {
-            points.iter().flat_map(|&(x, y)| [x, y]).collect()
-        };
-        assert_eq!(numbers(&paths[0]), flat(&MARK_SAILS[0]));
-        assert_eq!(numbers(&paths[1]), flat(&MARK_SAILS[1]));
-        assert_eq!(numbers(&paths[2]), flat(&MARK_HULL));
-        // Sails are filled and outlined; the hull is a stroke alone.
-        assert_eq!(attributes(&svg, "fill"), ["#ececec", "#ececec", "none"]);
-        let widths = attributes(&svg, "stroke-width");
-        let outline = MARK_SAIL_OUTLINE.to_string();
-        assert_eq!(widths[..2], [outline.clone(), outline]);
-        assert_eq!(widths[2], MARK_HULL_STROKE.to_string());
-    }
 }

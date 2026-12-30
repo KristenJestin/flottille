@@ -75,9 +75,13 @@ impl Talk {
 
     /// The line it is folded to, how many of its messages wait for a machine said last.
     pub fn line(&self) -> String {
-        let line = &self.line.1;
+        // A daemon writes it with an arrow, which is no word of ours.
+        let line = match self.line.1.split_once(" → ") {
+            Some((from, to)) => format!("{from} to {to}"),
+            None => self.line.1.clone(),
+        };
         match self.said.iter().filter(|message| message.waits).count() {
-            0 => line.clone(),
+            0 => line,
             waiting => format!("{line} · {waiting} waiting"),
         }
     }
@@ -115,7 +119,7 @@ mod tests {
         ] {
             talk.add(&json!({"n": n, "from": from, "text": text, "line": line}));
         }
-        assert_eq!(talk.line(), "Ada → Grace · 2 messages");
+        assert_eq!(talk.line(), "Ada to Grace · 2 messages");
         assert_eq!(talk.whole(), "Ada: Is it merged?\n\nGrace: Yes.");
     }
 
@@ -128,11 +132,11 @@ mod tests {
                 "line": format!("Ada → Grace · {n} messages"), "waits": true}),
             );
         }
-        assert_eq!(talk.line(), "Ada → Grace · 2 messages · 2 waiting");
+        assert_eq!(talk.line(), "Ada to Grace · 2 messages · 2 waiting");
         talk.settle(&json!({"message": "m1", "taken": true}));
-        assert_eq!(talk.line(), "Ada → Grace · 2 messages · 1 waiting");
+        assert_eq!(talk.line(), "Ada to Grace · 2 messages · 1 waiting");
         talk.settle(&json!({"message": "m2", "taken": false}));
-        assert_eq!(talk.line(), "Ada → Grace · 2 messages");
+        assert_eq!(talk.line(), "Ada to Grace · 2 messages");
         assert_eq!(talk.whole(), "Ada: Up?\n\nAda (not received): Up?");
     }
 }

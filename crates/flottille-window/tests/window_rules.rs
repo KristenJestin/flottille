@@ -547,19 +547,24 @@ fn every_markdown_of_the_window_is_drawn_in_the_palette() {
     );
 }
 
-// ── A state mark is an icon, never a text character ────────────────────────────────────────────
+// ── A sign is an icon or a mark, never a text character ─────────────────────────────────────────
 
-/// The lines that draw a state mark with a character (`✓ ✗ ● ■ ×`, or `–` alone in a string),
-/// which looks like ASCII next to the stroked icons: a mark is an `Icon` of `gpui-design-system`.
+/// What a font draws that looks like a sign: arrows, crosses, ticks, chevrons, dots.
+const SIGNS: &str = "✓✔✗✕✖×●■→←↑↓↗↘⟶➜›‹▸▾▴▶◀▼▲⌄⌃";
+
+/// The lines that draw a sign with a character ([`SIGNS`], or `–` alone in a string), which looks
+/// like ASCII next to the icons: a sign is an `Icon`, a state its mark. A line that takes apart what
+/// a daemon said draws nothing.
 fn text_marks(source: &str) -> Vec<(usize, String)> {
     code(source)
-        .filter(|(_, line)| line.chars().any(|c| "✓✗●■×".contains(c)) || line.contains("\"–\""))
+        .filter(|(_, line)| !line.contains("split_once("))
+        .filter(|(_, line)| line.chars().any(|c| SIGNS.contains(c)) || line.contains("\"–\""))
         .map(|(at, line)| (at, line.to_owned()))
         .collect()
 }
 
 #[test]
-fn a_state_mark_drawn_with_a_character_is_found() {
+fn a_sign_drawn_with_a_character_is_found() {
     for sample in [
         "Ending::Exited(0) => (\"✓\", p.ok),",
         "let mark = if ready { \"✓\" } else { \"✗\" };",
@@ -567,11 +572,14 @@ fn a_state_mark_drawn_with_a_character_is_found() {
         "Ending::Stopped => (\"■\", p.faint),",
         "Ending::Interrupted => (\"–\", p.faint),",
         ".child(\"×\")",
+        "format!(\"{from} → {to}\")",
+        ".child(\"in the rail ›\")",
     ] {
         assert_eq!(text_marks(sample).len(), 1, "{sample}");
     }
     assert!(text_marks("// a comment about ✓ and ✗").is_empty());
     assert!(text_marks(".child(icon(Icon::Check))").is_empty());
+    assert!(text_marks("said.split_once(\" → \")").is_empty());
 }
 
 #[test]
@@ -579,9 +587,62 @@ fn every_state_mark_of_the_window_is_an_icon() {
     let found = offenders(text_marks);
     assert!(
         found.is_empty(),
-        "a state mark is an `Icon` drawn with `icon(..)`, not a text character:\n{}",
+        "a sign is an `Icon` drawn with `icon(..)`, a state its mark, never a text character:\n{}",
         found.join("\n")
     );
+}
+
+/// The words the window and the phone share, and the phone's own: each line with a sign in it.
+/// Their tests, and what an agent reads (`memory_given.rs` takes its digest apart, `words.rs` the
+/// `‹+3 more›` of a held call), are left out.
+#[test]
+fn a_character_in_the_place_of_an_icon_is_refused_in_the_words_of_the_window_and_the_phone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sentences = fs::read_to_string(root.join("crates/flottille-window/locales/en.yml"));
+    let mut found: Vec<String> = sentences
+        .unwrap()
+        .lines()
+        .filter(|line| line.chars().any(|c| SIGNS.contains(c)))
+        .map(|line| format!("en.yml: {line}"))
+        .collect();
+    let mut shared = Vec::new();
+    for folder in [
+        "crates/flottille-protocol/src",
+        "crates/flottille-mobile/src",
+    ] {
+        sources(&root.join(folder), &mut shared);
+    }
+    for folder in ["app", "core"] {
+        kotlin(
+            &root.join("apps/android").join(folder).join("src/main"),
+            &mut shared,
+        );
+    }
+    assert!(shared.iter().any(|path| path.ends_with("ui/Icons.kt")));
+    for path in shared {
+        let source = fs::read_to_string(&path).unwrap();
+        let said = source.split("#[cfg(test)]").next().unwrap();
+        let read = path.ends_with("flottille-protocol/src/words.rs");
+        let marks = text_marks(said).into_iter();
+        let marks = marks.filter(|(_, line)| !(read && line.contains("strip_")));
+        found.extend(marks.map(|(at, line)| format!("{}:{at}: {line}", path.display())));
+    }
+    assert!(
+        found.is_empty(),
+        "a sign is an icon of the closed list, never a character:\n{}",
+        found.join("\n")
+    );
+}
+
+fn kotlin(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            kotlin(&path, found);
+        } else if path.extension().is_some_and(|ext| ext == "kt") {
+            found.push(path);
+        }
+    }
 }
 
 // ── Words: the window never says "extension" ───────────────────────────────────────────────────

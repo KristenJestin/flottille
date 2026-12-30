@@ -85,17 +85,18 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Badge, Button, Drawer, Icon, Side, changing, enter, fade, icon, palette, presence, presence_of,
-    space, tipped_when_cut,
+    pressable, space, tipped_when_cut,
 };
 use gpui_kit::base::TextSelection;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::actions::Command;
@@ -859,6 +860,56 @@ impl SessionPage {
     }
 }
 
+impl SessionPage {
+    /// The title in the header: a click on it renames the session.
+    fn header_title(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        // Another machine's session is known in the window by its row.
+        let id = match &self.machine {
+            Some(machine) => crate::model::elsewhere_id(machine, &self.opened.id),
+            None => self.opened.id.clone(),
+        };
+        let shell = self.shell.clone();
+        let title = SharedString::from(self.opened.header.clone());
+        // The row's words, which fade in over the ones before: another session's, a rename, a new
+        // ticket.
+        let fading = gpui_design_system::changed(&"session-title".into(), &title, window, cx);
+        let words = tipped_when_cut(
+            div()
+                .id("session-title")
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_heading()
+                .opacity(fading)
+                .reads(title.clone())
+                .child(title.clone()),
+            title,
+            window,
+            cx,
+        );
+        pressable(
+            div()
+                .id("session-rename")
+                .min_w_0()
+                .cursor_pointer()
+                .aria_label("Rename the session")
+                .child(words)
+                .presses(move |_, window, cx| {
+                    shell
+                        .update(cx, |shell, cx| shell.rename_of(&id, window, cx))
+                        .ok();
+                }),
+            move |title, hover, press| title.text_color(mix(p.text, p.mute, hover.max(press))),
+        )
+    }
+}
+
 impl Render for SessionPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
@@ -930,43 +981,7 @@ impl Render for SessionPage {
             .gap(space::MD)
             .border_b_1()
             .border_color(p.line)
-            .child(tipped_when_cut(
-                div()
-                    .id("session-title")
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_heading()
-                    // The row's words, which fade in over the ones before: another session's,
-                    // a rename, a new ticket.
-                    .opacity(gpui_design_system::changed(
-                        &"session-title".into(),
-                        &SharedString::from(self.opened.header.clone()),
-                        window,
-                        cx,
-                    ))
-                    .reads(SharedString::from(self.opened.header.clone()))
-                    .child(SharedString::from(self.opened.header.clone())),
-                SharedString::from(self.opened.header.clone()),
-                window,
-                cx,
-            ))
-            .child({
-                // Another machine's session is known in the window by its row.
-                let id = match &self.machine {
-                    Some(machine) => crate::model::elsewhere_id(machine, &self.opened.id),
-                    None => self.opened.id.clone(),
-                };
-                let shell = self.shell.clone();
-                Button::icon("session-rename", Icon::Edit, "Rename the session").on_click(
-                    move |_, window, cx| {
-                        shell
-                            .update(cx, |shell, cx| shell.rename_of(&id, window, cx))
-                            .ok();
-                    },
-                )
-            })
+            .child(self.header_title(window, cx))
             .children(machine.map(|machine| {
                 enter(
                     "session-machine-enter",
