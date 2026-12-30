@@ -288,7 +288,11 @@ fn apply(
                 .map_err(invalid)?;
             // A kind back to the default is heard as it now rings.
             heard = heard.or_else(|| {
-                let sound = own.unwrap_or_else(|| settings.chosen.choice().to_owned());
+                // A sound of before is the default, and is heard as such.
+                let sound = match settings.chosen.own().get(kind.as_str()) {
+                    Some(sound) => (*sound).to_owned(),
+                    None => settings.chosen.choice().to_owned(),
+                };
                 Some((sound, kind))
             });
         }

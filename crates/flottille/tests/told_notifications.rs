@@ -419,7 +419,7 @@ fn a_bot_that_tells_and_asks_in_one_turn_is_heard_once() {
         "{:?}",
         desk.server.notified()
     );
-    assert_eq!(played(&desk), ["zen-receive"]);
+    assert_eq!(played(&desk), ["message"]);
 }
 
 #[test]
@@ -436,7 +436,7 @@ fn a_bot_that_asks_and_tells_in_one_turn_is_heard_once_by_its_question() {
         "{:?}",
         desk.server.notified()
     );
-    assert_eq!(played(&desk), ["zen-mention"]);
+    assert_eq!(played(&desk), ["question"]);
 }
 
 #[test]
@@ -448,7 +448,7 @@ fn a_bot_that_tells_in_one_turn_and_asks_in_the_next_is_heard_twice() {
     say(&desk, "finish the export", 1);
     say(&desk, "just ask", 1);
 
-    assert_eq!(played(&desk), ["zen-receive", "zen-mention"]);
+    assert_eq!(played(&desk), ["message", "question"]);
 }
 
 #[test]
@@ -474,7 +474,7 @@ fn a_bot_that_asks_more_than_a_minute_after_it_told_is_heard_twice() {
     desk.server.wait_for(2);
     std::thread::sleep(Duration::from_millis(500));
 
-    assert_eq!(played(&desk), ["zen-receive", "zen-mention"]);
+    assert_eq!(played(&desk), ["message", "question"]);
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn two_messages_of_a_bot_in_one_turn_are_each_heard() {
 
     say(&desk, "tell twice", 2);
 
-    assert_eq!(played(&desk), ["zen-receive", "zen-receive"]);
+    assert_eq!(played(&desk), ["message", "message"]);
 }
 
 #[test]
@@ -503,7 +503,7 @@ fn when_the_sound_of_a_bots_messages_is_off_its_question_is_heard() {
     say(&desk, "tell then ask", 2);
 
     // A bot's message sounds as a report does: its sound is off, so the question is the one heard.
-    assert_eq!(played(&desk), ["zen-mention"]);
+    assert_eq!(played(&desk), ["question"]);
 }
 
 #[test]
@@ -530,5 +530,5 @@ fn a_request_for_approval_in_the_turn_of_a_message_is_heard() {
     desk.server.wait_for(2);
     std::thread::sleep(Duration::from_millis(500));
 
-    assert_eq!(played(&desk), ["zen-receive", "zen-mention"]);
+    assert_eq!(played(&desk), ["message", "double-tap"]);
 }

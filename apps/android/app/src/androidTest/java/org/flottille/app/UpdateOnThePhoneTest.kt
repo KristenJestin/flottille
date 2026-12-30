@@ -155,7 +155,7 @@ class UpdateOnThePhoneTest {
         assumeTrue("ci.sh runs it, around an update", stage != null)
         val phone = application.phone
         val session = SessionKey("server", "a1")
-        val sound = NotifySound.of("zen-mention")!!
+        val sound = NotifySound.of("double-tap")!!
         val later = SessionKey("server", "a2")
         val code = application.packageManager.getPackageInfo(application.packageName, 0).longVersionCode
         if (stage == "itself") {

@@ -201,13 +201,13 @@ private fun Devices(view: PhoneView) {
     }
 }
 
-/** A sound's name where its group is said already, or does not matter: `Mention`, of `Zen mention`. */
+/** A sound's name, capitalised: `Double tap`. */
 private val NotifySound.alone: String get() = label.removePrefix("$group ").replaceFirstChar { it.uppercase() }
 
 /**
  * The sound of what the agents tell, on this phone alone: the one tapped is kept and heard once.
- * The families first, then every sound alone, by group: a group unfolds with a tap, and the one that
- * holds the sound chosen is unfolded as the page opens.
+ * The phone's own and none first, then every sound, by group: a group unfolds with a tap, and the one
+ * that holds the sound chosen is unfolded as the page opens.
  */
 @Composable
 private fun SoundsPage(chosen: NotifySound, onBack: () -> Unit, onChoose: (NotifySound) -> Unit) {
@@ -219,7 +219,7 @@ private fun SoundsPage(chosen: NotifySound, onBack: () -> Unit, onChoose: (Notif
             verticalArrangement = Arrangement.spacedBy(Space.Xl),
         ) {
             Group {
-                (listOf(NotifySound.Phone) + NotifySound.families + NotifySound.None).forEachIndexed { at, sound ->
+                (listOf(NotifySound.Phone, NotifySound.None)).forEachIndexed { at, sound ->
                     SoundRow(sound, sound == chosen, onChoose, first = at == 0)
                 }
             }
@@ -239,6 +239,14 @@ private fun SoundsPage(chosen: NotifySound, onBack: () -> Unit, onChoose: (Notif
                     Shown(unfolded) { Column { singles.forEach { SoundRow(it, it == chosen, onChoose, inset = Space.Lg) } } }
                 }
             }
+            Label(
+                "Nine of the sounds are WoodenBeaver's, by Mads Rosendahl, changed, under CC BY-SA 3.0 " +
+                    "(creativecommons.org/licenses/by-sa/3.0); the others are CC0. Who made each is in " +
+                    "assets/sounds/README.md of Flottille's sources.",
+                Modifier.padding(horizontal = Space.Lg).testTag("sounds-credits"),
+                Type.Label,
+                LocalPalette.current.mute,
+            )
         }
     }
 }

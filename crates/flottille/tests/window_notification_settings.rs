@@ -274,7 +274,7 @@ fn pick(select: &str, words: &str, sound: &str, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn the_sound_select_offers_the_families_then_each_sound_by_group_and_none(cx: &mut TestAppContext) {
+fn the_sound_select_offers_the_default_then_each_sound_by_group_and_none(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_tab(&shell, cx);
@@ -283,15 +283,14 @@ fn the_sound_select_offers_the_families_then_each_sound_by_group_and_none(cx: &m
         label("notify-sound-choice-field-label", cx).as_deref(),
         Some("Default sound")
     );
-    assert_eq!(label("notify-sound-choice", cx).as_deref(), Some("Zen"));
+    assert_eq!(
+        label("notify-sound-choice", cx).as_deref(),
+        Some("A sound for each kind")
+    );
     click("notify-sound-choice", cx);
     let singles = SOUNDS.iter().map(|(name, _)| *name);
     let mut last = px(0.);
-    for sound in ["zen", "minimal", "cinematic"]
-        .into_iter()
-        .chain(singles)
-        .chain(["none"])
-    {
+    for sound in ["default"].into_iter().chain(singles).chain(["none"]) {
         let id = format!("notify-sound-choice-{sound}");
         assert!(has(id.clone(), cx), "{sound}");
         let top = rect(id, cx).top();
@@ -304,16 +303,28 @@ fn the_sound_select_offers_the_families_then_each_sound_by_group_and_none(cx: &m
     assert_eq!(
         groups,
         [
-            "A sound for each kind",
-            "Zen",
-            "Minimal",
-            "Cinematic",
-            "Kenney",
+            "For a message",
+            "For a question",
+            "For good news",
+            "For trouble",
             "Other"
         ]
     );
     // This desktop has no notification server: its own sound is not offered.
     assert!(!has("notify-sound-choice-desktop", cx));
+}
+
+#[gpui_kit::test]
+fn the_sound_section_says_whose_sounds_they_are_and_under_which_licence(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+
+    let credits = label("notify-sound-credits", cx).unwrap_or_default();
+
+    for said in ["WoodenBeaver", "Mads Rosendahl", "CC BY-SA 3.0", "CC0"] {
+        assert!(credits.contains(said), "{said}: {credits}");
+    }
 }
 
 #[gpui_kit::test]
@@ -323,45 +334,53 @@ fn typing_in_a_list_of_sounds_filters_it(cx: &mut TestAppContext) {
     open_tab(&shell, cx);
 
     click("notify-sound-choice", cx);
-    types("minimal", cx);
-    assert!(has("notify-sound-choice-minimal", cx), "the family");
-    assert!(has("notify-sound-choice-minimal-error", cx), "its sounds");
-    for sound in ["zen", "zen-error", "kenney-drop-002", "none"] {
+    types("trouble", cx);
+    for sound in ["error", "warning", "battery-low", "going-down", "celesta"] {
+        assert!(has(format!("notify-sound-choice-{sound}"), cx), "{sound}");
+    }
+    for sound in ["default", "message", "bell", "none"] {
         assert!(!has(format!("notify-sound-choice-{sound}"), cx), "{sound}");
     }
     types(" error", cx);
-    assert!(has("notify-sound-choice-minimal-error", cx));
-    assert!(!has("notify-sound-choice-minimal-info", cx));
+    assert!(has("notify-sound-choice-error", cx));
+    assert!(!has("notify-sound-choice-warning", cx));
 
-    // A kind's own list is the same, but for the families: a kind has one sound.
+    // A kind's own list is the same, but for the default of each kind: a kind has one sound.
     cx.update(|window, cx| window.press("escape", cx));
     cx.update(|window, cx| window.press("escape", cx));
     settle(cx);
     click("notify-own-request", cx);
     assert!(has("notify-own-request-default", cx));
-    assert!(!has("notify-own-request-zen", cx));
-    types("kenney", cx);
-    assert!(has("notify-own-request-kenney-pep-sound-1", cx));
+    assert!(has("notify-own-request-message", cx));
+    types("trouble", cx);
+    assert!(has("notify-own-request-celesta", cx));
     assert!(!has("notify-own-request-default", cx));
 }
 
 #[gpui_kit::test]
-fn choosing_a_family_plays_its_notification_once_and_stores_it(cx: &mut TestAppContext) {
+fn choosing_the_default_plays_it_once_and_stores_it(cx: &mut TestAppContext) {
     let user = user();
     let played = desktop::with_fake_audio(&user);
+    user.call(
+        "notifications.set_settings",
+        json!({"sound": {"choice": "celesta"}}),
+    )
+    .unwrap();
     let (shell, cx) = window(&user, cx);
     open_tab(&shell, cx);
+    until(&shell, cx, "the tab shows it", |cx| {
+        label("notify-sound-choice", cx).as_deref() == Some("Celesta")
+    });
 
-    click("notify-sound-choice", cx);
-    click("notify-sound-choice-cinematic", cx);
+    pick("notify-sound-choice", "each kind", "default", cx);
 
-    until(&shell, cx, "the daemon keeps the family", |_| {
-        settings_of(&user)["sound"]["choice"] == "cinematic"
+    until(&shell, cx, "the daemon keeps the default", |_| {
+        settings_of(&user)["sound"]["choice"] == "default"
     });
     eventually("it plays", || !desktop::played(&played).is_empty());
-    assert_eq!(desktop::played(&played), ["cinematic-notification"]);
+    assert_eq!(desktop::played(&played), ["message"]);
     until(&shell, cx, "the tab shows it", |cx| {
-        label("notify-sound-choice", cx).as_deref() == Some("Cinematic")
+        label("notify-sound-choice", cx).as_deref() == Some("A sound for each kind")
     });
 }
 
@@ -378,18 +397,17 @@ fn choosing_a_sound_plays_it_once_at_the_set_volume_and_stores_it(cx: &mut TestA
     });
     assert!(desktop::played(&played).is_empty());
 
-    pick("notify-sound-choice", "drop", "kenney-drop-002", cx);
+    pick("notify-sound-choice", "celesta", "celesta", cx);
 
     until(&shell, cx, "the daemon keeps the sound", |_| {
-        settings_of(&user)["sound"]["choice"] == "kenney-drop-002"
+        settings_of(&user)["sound"]["choice"] == "celesta"
     });
     eventually("it plays", || !desktop::played(&played).is_empty());
-    assert_eq!(desktop::played(&played), ["kenney-drop-002 0.5"]);
+    assert_eq!(desktop::played(&played), ["celesta 0.5"]);
     let view = page.read_with(cx, |p, _| p.notifications().clone());
     until(&shell, cx, "the tab shows it", |cx| {
         view.read_with(cx, |view, _| {
-            view.shown()
-                .is_some_and(|shown| shown.choice == "kenney-drop-002")
+            view.shown().is_some_and(|shown| shown.choice == "celesta")
         })
     });
 }
@@ -411,22 +429,15 @@ fn a_kind_given_its_own_sound_in_the_tab_rings_with_it(cx: &mut TestAppContext) 
         );
     }
 
-    pick(
-        "notify-own-request",
-        "question 2",
-        "kenney-question-002",
-        cx,
-    );
+    pick("notify-own-request", "dutdut", "dutdut", cx);
     until(&shell, cx, "the daemon keeps it", |_| {
-        settings_of(&user)["sound"]["own"]["request"] == "kenney-question-002"
+        settings_of(&user)["sound"]["own"]["request"] == "dutdut"
     });
-    eventually("its preview", || {
-        desktop::played(&played) == ["kenney-question-002"]
-    });
+    eventually("its preview", || desktop::played(&played) == ["dutdut"]);
 
     mcp.call("fs_read", json!({"path": ".env"}));
     eventually("the request rings with it", || {
-        desktop::played(&played) == ["kenney-question-002", "kenney-question-002"]
+        desktop::played(&played) == ["dutdut", "dutdut"]
     });
 }
 
@@ -496,7 +507,7 @@ fn with_the_desktop_s_own_sound_the_volume_folds_into_a_line(cx: &mut TestAppCon
     // A kind with a sound of Flottille's still has a volume to choose.
     user.call(
         "notifications.set_settings",
-        json!({"sound": {"own": {"request": "zen-info"}}}),
+        json!({"sound": {"own": {"request": "warning"}}}),
     )
     .unwrap();
     until(&shell, cx, "the volume is back", |cx| {
@@ -783,4 +794,51 @@ fn settings_turns_do_not_disturb_on_for_an_hour_and_off_and_the_ring_follows_at_
     eventually("the next one rings", || {
         !desktop::played(&played).is_empty()
     });
+}
+
+#[gpui_kit::test]
+fn a_sound_of_before_in_the_settings_is_shown_as_the_default(cx: &mut TestAppContext) {
+    let user = user();
+    let folder = user.path("config/flottille");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("notification-sounds.toml"),
+        "choice = \"minimal\"\n\n[own]\nrequest = \"zen-info\"\n",
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+
+    assert_eq!(
+        label("notify-sound-choice", cx).as_deref(),
+        Some("A sound for each kind")
+    );
+    assert_eq!(
+        label("notify-own-request", cx).as_deref(),
+        Some("Same as the default")
+    );
+}
+
+#[test]
+fn what_another_machine_of_before_says_is_shown_as_the_default() {
+    use flottille_window::notification_settings::Shown;
+    // The answer of a Flottille that still had the families: its names are not this one's.
+    let before = json!({
+        "kinds": {"request": "ring"},
+        "sound": {"on": true, "volume": 60, "choice": "cinematic",
+                  "own": {"request": "kenney-drop-002", "report": "none", "told": "bell"},
+                  "kinds": {}, "desktop": false},
+    });
+
+    let shown = Shown::of(&before);
+
+    assert_eq!(shown.choice, "default");
+    // What it does not know is not an own sound; what it knows is.
+    assert_eq!(
+        shown.sound_own,
+        [("told".to_owned(), "bell".to_owned())]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(shown.volume, 60);
 }
