@@ -1467,7 +1467,7 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
         "self.editing = None;",
         "a new routine, as the form opens",
     ),
-    ("bots.rs", "save", "self.close(cx);", CLICKED),
+    ("bots/settings.rs", "save", "self.close(cx);", CLICKED),
     (
         "browsers.rs",
         "set",
