@@ -38,6 +38,8 @@ fn login(user: &User) {
 
 fn opencode(user: &User, version: &str) {
     user.opencode_of_version(&user.path("bin/opencode"), version);
+    // Its start check makes a repository, as Flottille needs Git anyway.
+    std::os::unix::fs::symlink(common::program("git"), user.path("bin/git")).unwrap();
 }
 
 /// Claude's entry of the report.
