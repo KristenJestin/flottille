@@ -307,7 +307,7 @@ fn a_face_an_icon_and_a_picture_are_36_px_in_a_row_that_keeps_its_height(cx: &mu
     for id in &ids {
         let row = place(cx, flottille_window::bots::bot_row_id(id));
         let avatar = place(cx, flottille_window::bots::bot_row_avatar_id(id));
-        assert_eq!(row.3, 40., "the row keeps its height");
+        assert_eq!(row.3, 43., "the row keeps its height");
         assert_eq!((avatar.2, avatar.3), (36., 36.));
         let inset = [
             avatar.0 - row.0,

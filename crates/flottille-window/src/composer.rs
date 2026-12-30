@@ -23,6 +23,7 @@ use crate::attachments::{Attachments, STILL_SCALING};
 use crate::design::{Scale as _, radius};
 use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::mode::ModeSwitch;
+use crate::not_ready::{not_ready, opens_providers};
 use crate::providers::{Provider, Providers};
 use crate::settings::Reveal;
 
@@ -1319,6 +1320,12 @@ impl Render for Composer {
         .child(div().overflow_hidden().child(body))
         .child(self.render_pickers(window, cx).into_any_element())
         .children(self.render_not_ready(cx))
+        // While none is ready, the line above says it.
+        .when(self.providers.why_none().is_empty(), |d| {
+            let open = opens_providers(self.shell.clone());
+            let lines = not_ready("composer", &self.providers, open, cx);
+            d.child(lines.px(space::MD))
+        })
         .child(presence_of(
             "composer-provider-warning-line",
             self.provider_warning().map(SharedString::from),

@@ -486,6 +486,7 @@ mod tests {
                     top: said(&wears.top),
                     mark: said(&wears.mark),
                     temper: said(&wears.temper),
+                    ..FaceStyle::default()
                 },
             };
             let mut view = crate::view::View::default();

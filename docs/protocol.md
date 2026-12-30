@@ -4139,7 +4139,9 @@ result:
   as a face following the bot's state (`docs/bots.md`, "Its face"). `eyes`, `top`, `mark` and
   `temper` are names of `flottille bot looks` (`docs/bots.md`, "Its look"): one that is not is
   `invalid-params`, with those that exist, unless the bot has it already; one left out of `bot.set`
-  keeps what the bot has, or had when its look is no face now (`mouth` left out is none). In `bot.set`
+  keeps what the bot has, or had when its look is no face now (`mouth` left out is none). So are the
+  new pieces, which nothing draws yet and `bot looks` does not list: `hair`, `hair_colour`, `beard`,
+  `glasses`, `brows`, `lashes`, `spacing` and `outfit`, each there once it was chosen. In `bot.set`
   a face without its `head` or its `colour` says a part of one: all it leaves out is kept, `mouth` too (`null` beside both keeps it);
   `invalid-params` for a bot that has no face. A client shows nothing for a name it does not
   know. Carried between machines as the others are.
@@ -4148,7 +4150,7 @@ result:
 - `appearance`: the look as another program draws it, its kind first and nothing left to a
   default: `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`mouth` `true` or
   `false`; `round` eyes and `none` for a face that says nothing of the rest, and `temper` `null`: it is
-  drawn with none, `calm` being what a look that is chosen gets),
+  drawn with none, `calm` being what a look that is chosen gets), with each new piece the face has,
   `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
   Given for every bot listed, another machine's too, on or off; `null` for a look a newer machine
@@ -4207,7 +4209,7 @@ conversation never shows it (`docs/bots.md`, "Its compaction"). `runs_on`: `{"pr
 "effort"}`, what it runs on now, which what its `models` say may not be until its next turn; the model and the
 effort `null` until a session said them. `accounts_by_provider`: what `accounts` says, for each provider by its
 name. `worn`: the
-`eyes`, `top`, `mark` and `temper` its face wears, or takes again when its look is no face now; `null`
+`eyes`, `top`, `mark` and `temper` its face wears, and its new pieces, or takes again when its look is no face now; `null`
 when it never had any. A daemon that says no `worn` takes no part of a face (`look`).
 
 #### `bot.notebook`

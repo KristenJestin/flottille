@@ -29,6 +29,11 @@
 //! stops it, in its `config.toml` it is ignored and named in a `configWarning`, the
 //! first three by name.
 //!
+//! `features`, when given, is what `codex features list` prints: `[{"name", "enabled", "forced",
+//! "asks"}]`, each as the `[features]` of its `config.toml` leave it, but one that is `forced`. Without
+//! it this Codex has no such command. Each time it is asked is a line of `features.jsonl`:
+//! `{"codex_home", "signed_in"}`.
+//!
 //! `refresh` is the login a `codex debug models` is given by the login server, after `catalogue_ms`
 //! too: written then in its `auth.json`, through the link when it is one. One ended before never
 //! writes it, and the server has voided the one there.
@@ -159,6 +164,43 @@ fn debug_models(script: &Value, args: &[String], record: &Record) -> Option<i32>
         None => println!("{}", catalogue(script)),
     }
     Some(0)
+}
+
+/// `codex features list`.
+fn features_list(dir: &std::path::Path, script: &Value, args: &[String]) -> Option<i32> {
+    if args != ["features", "list"] {
+        return None;
+    }
+    if !script["features"].is_array() {
+        eprintln!("error: unrecognized subcommand 'features'");
+        return Some(2);
+    }
+    let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap_or_default());
+    Record(dir.join("features.jsonl")).write(json!({"codex_home": home,
+        "signed_in": home.join("auth.json").exists()}));
+    for feature in features(script, &configuration()) {
+        let name = feature["name"].as_str().unwrap();
+        println!("{name:<40} under development  {}", feature["enabled"]);
+    }
+    Some(0)
+}
+
+/// The script's `features`, on or off as `settings` leave them.
+fn features(script: &Value, settings: &toml::Table) -> Vec<Value> {
+    let given = script["features"].as_array().into_iter().flatten();
+    given
+        .map(|feature| {
+            let mut feature = feature.clone();
+            let set = settings
+                .get("features")
+                .and_then(|table| table.get(feature["name"].as_str().unwrap()))
+                .and_then(toml::Value::as_bool);
+            if let Some(on) = set.filter(|_| feature["forced"] != true) {
+                feature["enabled"] = on.into();
+            }
+            feature
+        })
+        .collect()
 }
 
 /// The `config.toml` of its `CODEX_HOME`.
@@ -329,6 +371,9 @@ fn main() {
         script.as_object_mut().unwrap().extend(own);
     }
     if let Some(code) = debug_models(&script, &args, &record) {
+        std::process::exit(code);
+    }
+    if let Some(code) = features_list(&dir, &script, &args) {
         std::process::exit(code);
     }
     let settings = configuration();

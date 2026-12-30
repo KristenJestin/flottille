@@ -123,6 +123,14 @@ fn worn_by(look: &Look) -> Result<Option<String>> {
     })
 }
 
+/// The new pieces of the face of `look` (`pieces`), kept apart from what a former build writes.
+fn pieces_of(look: &Look) -> Result<Option<String>> {
+    let pieces = look.style().new_pieces();
+    Ok((pieces != FaceStyle::default())
+        .then(|| serde_json::to_string(&pieces))
+        .transpose()?)
+}
+
 impl Store {
     /// Keeps a new bot, its picture with it when its look is one; a bot marked default unmarks
     /// the one that was.
@@ -133,8 +141,9 @@ impl Store {
         }
         transaction.execute(
             &format!(
-                "INSERT INTO bots ({BOT}, picture, worn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+                "INSERT INTO bots ({BOT}, picture, worn, pieces) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, \
+                 ?26)"
             ),
             params![
                 bot.id,
@@ -162,6 +171,7 @@ impl Store {
                 bot.models.helpers_provider,
                 picture,
                 worn_by(&bot.look)?,
+                pieces_of(&bot.look)?,
             ],
         )?;
         transaction.commit()?;
@@ -185,6 +195,7 @@ impl Store {
              stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
              helper_effort = ?16, show_work = ?17, ceiling = ?18, \
              apart = ?19, account = ?21, session_provider = ?22, helper_provider = ?23, \
+             pieces = COALESCE(?24, pieces), \
              worn = CASE ?20 WHEN '{}' THEN COALESCE(worn, '{}') ELSE COALESCE(?20, worn) END \
              WHERE id = ?1",
             params![
@@ -211,6 +222,7 @@ impl Store {
                 bot.account.as_deref().unwrap_or_default(),
                 bot.models.sessions_provider,
                 bot.models.helpers_provider,
+                pieces_of(&bot.look)?,
             ],
         )?;
         if let Some(picture) = picture {
@@ -296,14 +308,26 @@ impl Store {
     /// What the bot's face wears, or wore before it was given another look (`docs/bots.md`, "Its
     /// look"): `None` for a bot of before, whose face was never chosen nor given.
     pub fn bot_worn(&self, id: &str) -> Result<Option<FaceStyle>> {
-        let worn = self
+        let kept = self
             .connection
-            .query_row("SELECT worn FROM bots WHERE id = ?1", params![id], |row| {
-                row.get::<_, Option<String>>(0)
-            })
-            .optional()?
-            .flatten();
-        Ok(worn.map(|worn| serde_json::from_str(&worn).unwrap_or_default()))
+            .query_row(
+                "SELECT worn, pieces FROM bots WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((Some(worn), pieces)) = kept else {
+            return Ok(None);
+        };
+        let read = |kept: &str| serde_json::from_str::<FaceStyle>(kept).unwrap_or_default();
+        // A former build that ran meanwhile dropped the new pieces from what it wrote.
+        let pieces = pieces.as_deref().map(read).unwrap_or_default();
+        Ok(Some(read(&worn).over(&pieces)))
     }
 
     /// The bot's picture, when it has one.

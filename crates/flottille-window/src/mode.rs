@@ -240,7 +240,7 @@ impl Render for ModeSwitch {
                 d.child(
                     div()
                         .flex_none()
-                        .w(px(28. * warn))
+                        .w(design::BUTTON * warn)
                         .opacity(warn)
                         .overflow_hidden()
                         .child(

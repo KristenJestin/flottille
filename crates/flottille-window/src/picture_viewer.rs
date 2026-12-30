@@ -30,9 +30,9 @@ use gpui_kit::{
 
 /// What the dialog's header, its margin and its body's padding take of the window's height, which
 /// the picture must leave: a little more than they do, so that it never touches the dialog's edge.
-const AROUND_HEIGHT: f32 = 72. + 16. + 24.;
+const AROUND_HEIGHT: f32 = 80. + 16. + 24.;
 /// The same in width: the body's padding on each side.
-const AROUND_WIDTH: f32 = 48.;
+const AROUND_WIDTH: f32 = crate::design::DIALOG_AROUND;
 /// The zoom steps above fit, as parts of the picture's own size; the last is the most.
 const STEPS: [f32; 3] = [1., 2., 4.];
 /// How far an arrow key pans a zoomed picture, in points.

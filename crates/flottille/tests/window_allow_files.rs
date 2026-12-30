@@ -638,6 +638,7 @@ fn a_card_asked_again_while_it_folds_away_stays_with_its_steps_to_do(cx: &mut Te
     let page = page_of(&shell, cx).expect("the session's page");
     let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
     let cards = waiting.read_with(cx, |waiting, _| waiting.cards().to_vec());
+    scroll_cards_down(&shell, number, cx);
     cx.update(|window, cx| window.click(id(format!("allow-{number}")), cx));
     let deadline = Instant::now() + WAIT;
     while !pending(&server).is_empty() {
@@ -898,6 +899,7 @@ fn no_secret_is_in_an_event_a_log_or_the_window(cx: &mut TestAppContext) {
     the_card_lists_its_files(&shell, number, cx);
 
     // Every label the window drew while it made, shared and allowed.
+    scroll_cards_down(&shell, number, cx);
     cx.update(|window, cx| window.click(id(format!("allow-{number}")), cx));
     let mut said = Vec::new();
     let deadline = Instant::now() + WAIT;

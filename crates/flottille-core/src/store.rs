@@ -2297,6 +2297,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "bot_pieces",
+        r#"
+    -- The new pieces of a bot's face (#2694, `docs/bots.md`, "Its look"), as `worn` has them: JSON,
+    -- kept apart as a former build writes `look` and `worn` without them. NULL while it has none.
+    ALTER TABLE bots ADD COLUMN pieces TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

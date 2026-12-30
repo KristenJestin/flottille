@@ -169,6 +169,8 @@ impl LookChoice {
                 mouth,
                 style,
             } => {
+                // A head it does not draw is the one drawn in its place, and is kept: what did not
+                // change is not sent.
                 let face = Self {
                     kind: LookKind::Face,
                     mouth: *mouth,
@@ -176,11 +178,11 @@ impl LookChoice {
                     face: flottille_core::bot::FACE_HEADS
                         .iter()
                         .position(|known| known == head)
-                        .map_or(0, |at| at + 1),
+                        .map_or(1, |at| at + 1),
                     shown_face: flottille_core::bot::FACE_HEADS
                         .iter()
                         .position(|known| known == head)
-                        .map_or(0, |at| at + 1),
+                        .map_or(1, |at| at + 1),
                     colour: COLOURS
                         .iter()
                         .position(|(key, _, _)| key == colour)

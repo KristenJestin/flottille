@@ -378,7 +378,9 @@ the wrong code first).
     option is `As in Settings`; a model Flottille picked is the one chosen, marked `picked` until
     its notice is seen. A choice that is not a model (the compaction's `The
     session's own agent`) comes before the models. "No model" is never an entry: a feature is
-    turned off by its switch. Under it, one line of cost
+    turned off by its switch. A program that is enabled and cannot start has no entry, and is said
+    under the choice (`src/not_ready.rs`): `Codex · not ready: <why>`, with the way to its row in
+    Settings, folding away once it is ready. Nothing is chosen in its place. Under it, one line of cost
     ("Each decision is a turn of this model, on your own quota."). Several choices in a row are
     one card with a line each and the compact select on the right, the default and the cost said
     once under the card, never stacked full-width selects.

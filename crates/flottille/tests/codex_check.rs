@@ -969,3 +969,118 @@ fn a_check_that_failed_is_made_again_when_the_user_asks() {
     assert_eq!(code, "refused");
     assert!(message.contains("claude"), "{message}");
 }
+
+/// The switches of the features in the `config.toml` a session's Codex was started with.
+fn features_given(user: &User) -> toml_edit::Table {
+    let file = user.path("data/flottille/agents/codex/codex/config.toml");
+    let settings = std::fs::read_to_string(file).unwrap();
+    let settings: toml_edit::DocumentMut = settings.parse().unwrap();
+    settings["features"].as_table().unwrap().clone()
+}
+
+/// A feature a release brings, on, which asks for an address of its own.
+fn gates_of_tomorrow() -> Value {
+    json!({"name": "gates_of_tomorrow", "enabled": true, "asks": ["/backend-api/wham/gates"]})
+}
+
+#[test]
+fn a_new_feature_that_asks_for_an_unknown_address_is_turned_off_and_codex_is_ready() {
+    let user = user_with_codex();
+    user.codex_script(json!({"features": [gates_of_tomorrow()]}));
+
+    let (codex, _) = doctor(&user);
+
+    assert_eq!(codex["ready"], true, "{codex}");
+    assert_eq!(codex["check"]["refused_addresses"], json!([]));
+    assert_eq!(codex["check"]["unknown_features"], json!([]));
+    // A session's is started as the one that was checked, and nothing asks for the list again.
+    session_started(&user);
+    assert_eq!(
+        features_given(&user)["gates_of_tomorrow"].as_bool(),
+        Some(false)
+    );
+    let asked = records(&user, "codex/features.jsonl");
+    assert_eq!(asked.len(), checks(&user), "{asked:?}");
+    assert!(
+        asked.iter().all(|one| one["signed_in"] == false),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_codex_that_ignores_the_switch_is_refused_and_the_address_is_named() {
+    let user = user_with_codex();
+    let mut forced = gates_of_tomorrow();
+    forced["forced"] = true.into();
+    user.codex_script(json!({"features": [forced]}));
+
+    let (codex, _) = doctor(&user);
+
+    let said = why(&codex);
+    assert!(
+        said.contains("Codex asks for `chatgpt.com/backend-api/wham/gates`, which"),
+        "{said}"
+    );
+    assert_eq!(
+        codex["check"]["unknown_features"],
+        json!(["gates_of_tomorrow"])
+    );
+}
+
+#[test]
+fn the_features_flottille_knows_keep_the_state_it_gives_them() {
+    let user = user_with_codex();
+    // One it leaves on, one it turns off that stays on, one off, and one whose name is no plain key.
+    user.codex_script(json!({"features": [
+        {"name": "unified_exec", "enabled": true},
+        {"name": "skip_host_skill_discovery", "enabled": false},
+        {"name": "hooks", "enabled": true, "forced": true},
+        {"name": "a_feature_off", "enabled": false},
+        {"name": "one.of_a_table", "enabled": true},
+        gates_of_tomorrow(),
+    ]}));
+    assert_eq!(doctor(&user).0["ready"], true);
+
+    session_started(&user);
+
+    let given = features_given(&user);
+    assert_eq!(given["skip_host_skill_discovery"].as_bool(), Some(true));
+    assert_eq!(given["hooks"].as_bool(), Some(false));
+    assert_eq!(given["gates_of_tomorrow"].as_bool(), Some(false));
+    for untouched in ["unified_exec", "a_feature_off", "one"] {
+        assert!(!given.contains_key(untouched), "{untouched}: {given}");
+    }
+}
+
+#[test]
+fn a_codex_with_no_list_of_features_is_started_as_before() {
+    let user = user_with_codex();
+    assert_eq!(doctor(&user).0["ready"], true);
+
+    session_started(&user);
+
+    let given = features_given(&user);
+    assert!(!given.contains_key("a_new_feature"), "{given}");
+    assert_eq!(given["shell_tool"].as_bool(), Some(false));
+}
+
+#[test]
+fn a_feature_a_later_version_turns_on_is_turned_off_at_the_next_check() {
+    let user = user_with_codex();
+    let mut gates = gates_of_tomorrow();
+    gates["enabled"] = false.into();
+    user.codex_script(json!({"features": [gates]}));
+    assert_eq!(doctor(&user).0["ready"], true);
+
+    user.codex_of_version("0.200.0");
+    user.codex_script(json!({"features": [gates_of_tomorrow()]}));
+
+    let codex = doctor(&user).0;
+    assert_eq!(codex["ready"], true, "{codex}");
+    assert_eq!(checks(&user), 2);
+    session_started(&user);
+    assert_eq!(
+        features_given(&user)["gates_of_tomorrow"].as_bool(),
+        Some(false)
+    );
+}

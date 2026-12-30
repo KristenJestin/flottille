@@ -870,3 +870,24 @@ fn a_part_not_kept_is_said_with_the_settings_closed(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[gpui_kit::test]
+fn a_form_that_changes_a_face_keeps_the_pieces_the_window_does_not_draw(cx: &mut TestAppContext) {
+    let user = user();
+    let mut look = chosen_face();
+    look["head"] = "tall-pill".into();
+    look["eyes"] = "half".into();
+    look["hair"] = "curls".into();
+    look["outfit"] = "apron".into();
+    let id = made(&user, "Grace", json!({"face": look}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    // Drawn as the head the window has in its place, as in its row.
+    assert_eq!(selected(cx, "bot-settings-face-head-squircle"), Some(true));
+    choose(&shell, cx, "bot-settings", "top-wizard");
+    click(&shell, cx, "bot-settings-save");
+    look["top"] = "wizard".into();
+    until(&shell, cx, "the hat changed alone", |_| {
+        face(&created(&user)) == look
+    });
+}

@@ -504,9 +504,11 @@ impl MainArea {
     ) -> Option<Modal> {
         let viewport = window.viewport_size();
         // As wide as its content's column, the modal's own padding around it (#1689). In a narrow
-        // window it takes what the kit leaves it (the window less 48), less its padding (48) and
+        // window it takes what the kit leaves it (the window less 48), less its padding and
         // its 1 px line on either side: wider, it would overflow its own edge.
-        let width = (viewport.width - px(98.)).min(space::COLUMN).max(px(240.));
+        let width = (viewport.width - px(48. + crate::design::DIALOG_AROUND))
+            .min(space::COLUMN)
+            .max(px(240.));
         let height = (viewport.height - px(200.)).max(px(240.));
         let shell = self.shell.clone();
         // Deferred: Escape reaches it from the window's root, inside the shell's own update. A

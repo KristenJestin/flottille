@@ -53,7 +53,7 @@ pub fn unsigned_home(paths: &Paths) -> PathBuf {
 pub fn make_unsigned_home(paths: &Paths) -> Result<PathBuf, String> {
     let home = unsigned_home(paths);
     ensure_private_dir(&home).map_err(|e| e.to_string())?;
-    codex::replace(&home.join("config.toml"), &codex::configuration(None))?;
+    codex::replace(&home.join("config.toml"), &codex::configuration(None, &[]))?;
     Ok(home)
 }
 
@@ -269,7 +269,7 @@ fn ask(
     ensure_private_dir(&home).map_err(|e| e.to_string())?;
     // Without a login, Codex gives the catalogue it ships.
     let _ = codex::link_login(&home.join("auth.json"), &folders.home().join("auth.json"));
-    codex::replace(&home.join("config.toml"), &codex::configuration(None))?;
+    codex::replace(&home.join("config.toml"), &codex::configuration(None, &[]))?;
     let mut command = Command::new(program);
     codex::withhold(&mut command);
     command

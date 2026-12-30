@@ -951,7 +951,7 @@ fn the_choice_that_has_the_focus_is_whole_in_sight(cx: &mut TestAppContext) {
         "question-0-other",
         "note-0-add",
     ];
-    for (height, scale) in [(480., 1.), (508., 1.25), (536., 1.5)] {
+    for (height, scale) in [(516., 1.), (544., 1.25), (572., 1.5)] {
         t.resize(height, scale);
         let scroll = t.bounds("question-0-area-scroll");
         let hidden = t.bounds("note-0-add").bottom() > scroll.bottom();

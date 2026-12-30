@@ -45,7 +45,7 @@ const NARROW: f32 = 520.;
 /// puts around its body.
 const DIALOG: f32 = 640.;
 const MARGIN: f32 = 48.;
-const AROUND: f32 = 50.;
+const AROUND: f32 = design::DIALOG_AROUND;
 /// How long a colour being picked has not moved once it rests.
 pub(crate) const RESTED: Duration = Duration::from_millis(80);
 /// The side of a padlock, and of its drawing.

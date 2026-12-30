@@ -225,7 +225,7 @@ fn a_bot_s_messages_have_no_line_of_its_work_between_them(cx: &mut TestAppContex
         cx.update(|window, _| window.find(id).bounds())
     };
     let gap = f32::from(said(cx, second).top() - said(cx, first).bottom());
-    assert!((gap - 25.).abs() < 1., "{gap}");
+    assert!((gap - 29.).abs() < 1., "{gap}");
     // Nor under the last one, whose bot was woken since.
     for at in second + 1..blocks(&page, cx).len() {
         assert!(!present(cx, format!("row-{at}-text")), "row {at}");

@@ -2148,8 +2148,8 @@ fn run_a_task_is_an_icon_button_at_the_end_of_the_runs_heading(cx: &mut TestAppC
     let title = bounds_of(cx, "rail-runs-heading").expect("the heading row is drawn");
     assert_eq!(
         (f32::from(button.size.width), f32::from(button.size.height)),
-        (28., 28.),
-        "an icon button is a 28 px square, not a select that fills the row"
+        (32., 32.),
+        "an icon button is a 32 px square, not a select that fills the row"
     );
     assert!(
         // Within the heading's padding, as every heading of the rail has it (#1690).

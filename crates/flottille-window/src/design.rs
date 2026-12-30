@@ -73,6 +73,11 @@ pub const FIELD: Pixels = px(36.);
 /// The height of a button, and the side of one that is only an icon.
 pub const BUTTON: Pixels = px(32.);
 
+/// The space on each side of what a dialog holds.
+const DIALOG_SIDE: Pixels = px(28.);
+/// What a dialog puts around its body in width, both sides together, its edges of 1 px included.
+pub const DIALOG_AROUND: f32 = 2. * 28. + 2.;
+
 /// The height of a switch.
 const SWITCH: Pixels = px(22.);
 /// Where the label of a switch starts, for what is said under it: past its track, which the kit
@@ -322,7 +327,7 @@ fn tokens() -> Tokens {
         })
         .dialogs(Dialogs {
             title: Some(TextStep::Title),
-            side: Some(px(28.)),
+            side: Some(DIALOG_SIDE),
             width: Some(px(560.)),
             foot_line: true,
         })

@@ -319,10 +319,10 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
         .with_dark(p.bg.l < 0.5)
 }
 
-/// What the corner of a code block keeps free on the right: the Copy button, 28 px, and its margin.
-const CODE_ACTIONS_ROOM: Pixels = px(44.);
-/// What Run takes beside Copy: its 28 px and the gap between them.
-const RUN_ROOM: Pixels = px(36.);
+/// What the corner of a code block keeps free on the right: the Copy button, 32 px, and its margin.
+const CODE_ACTIONS_ROOM: Pixels = px(48.);
+/// What Run takes beside Copy: its 32 px and the gap between them.
+const RUN_ROOM: Pixels = px(40.);
 
 /// A code block's text: its right edge is the room of its buttons, which sit in the corner over it.
 fn code_block_style(room: Pixels) -> gpui_kit::StyleRefinement {

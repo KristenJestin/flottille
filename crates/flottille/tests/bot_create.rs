@@ -499,3 +499,33 @@ fn a_bot_create_with_a_model_its_provider_does_not_offer_is_refused() {
     }
     assert!(named(&user, "Nova").is_none());
 }
+
+#[test]
+fn a_bot_creates_a_bot_with_the_new_pieces_of_a_face() {
+    let user = user();
+    let (_, mcp) = bot(&user, "full", json!("all"));
+    let look = json!({"face": {"head": "tall-pill", "colour": "teal", "eyes": "calm",
+        "top": "cap", "mark": "none", "temper": "gloomy", "hair": "curls", "hair_colour": "red",
+        "beard": "none", "glasses": "square", "brows": "none", "lashes": "lashes",
+        "spacing": "wide", "outfit": "apron"}});
+    passed(&mcp.call("bot_create", nova(json!({"look": look}))));
+    assert_eq!(named(&user, "Nova").unwrap()["look"], look);
+
+    let refused = json!({"name": "Iris", "instructions": "Docs.",
+        "look": {"face": {"head": "egg", "colour": "teal", "outfit": "cape"}}});
+    let answer = mcp.call("bot_create", refused);
+    assert!(
+        answer.error && answer.text.contains("apron"),
+        "{}",
+        answer.text
+    );
+
+    // They are not drawn yet: it is not told of them.
+    let tools = mcp.tools();
+    let tool = tools.iter().find(|tool| tool["name"] == "bot_create");
+    let said = tool.expect("bot_create listed").to_string();
+    assert!(
+        !said.contains("tall-pill") && !said.contains("outfit"),
+        "{said}"
+    );
+}

@@ -176,11 +176,7 @@ fn lined_up(cx: &mut VisualTestContext, dialog: &str, tabs: &str, page: &str, fi
         panel.right() - tabs.right(),
         "the padding on either side",
     );
-    same(
-        title.left() - panel.left(),
-        gpui_design_system::space::XL,
-        "the inner padding",
-    );
+    same(title.left() - panel.left(), px(28.), "the inner padding");
 }
 
 #[gpui_kit::test]

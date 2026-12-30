@@ -1311,3 +1311,222 @@ fn a_part_of_a_face_is_set_alone() {
     );
     assert!(refused.is_err(), "no face to change a part of");
 }
+
+/// What a face has beside what the faces of before have, a piece of each family.
+fn new_pieces() -> Value {
+    json!({"hair": "fringe", "hair_colour": "blond", "beard": "stubble", "glasses": "round",
+        "brows": "brows", "lashes": "lashes", "spacing": "close", "outfit": "jersey"})
+}
+
+/// `look`, a face, with `pieces` too.
+fn with(mut look: Value, pieces: &Value) -> Value {
+    let face = look["face"].as_object_mut().unwrap();
+    face.extend(pieces.as_object().unwrap().clone());
+    look
+}
+
+#[test]
+fn each_new_piece_is_set_by_the_command_line() {
+    let user = user();
+    ran(&user, &["bot", "create", "Ada", "--look", "face:dome:teal"]);
+    let mut look = face("dome", "round", "none", "none", "calm");
+    for (family, name) in new_pieces().as_object().unwrap() {
+        let flag = format!("--{}", family.replace('_', "-"));
+        let set = ran(&user, &["bot", "set", "Ada", &flag, name.as_str().unwrap()]);
+        look["face"][family.as_str()] = name.clone();
+        assert_eq!(set["bot"]["look"], look, "{flag}");
+        // Another is refused with those that exist, in the making of a bot too.
+        for args in [
+            &["bot", "set", "Ada", &flag, "nope"][..],
+            &[
+                "bot",
+                "create",
+                "Bo",
+                "--look",
+                "face:egg:red",
+                &flag,
+                "nope",
+            ][..],
+        ] {
+            let why = refused(&user, args);
+            assert!(why.contains(name.as_str().unwrap()), "{args:?}: {why}");
+        }
+    }
+    assert_eq!(
+        look,
+        with(face("dome", "round", "none", "none", "calm"), &new_pieces())
+    );
+    // A new name of a family of before.
+    for (flag, family, name) in [
+        ("--eyes", "eyes", "calm"),
+        ("--eyes", "eyes", "half"),
+        ("--top", "top", "cap"),
+        ("--top", "top", "oilskin-hood"),
+        ("--temper", "temper", "gloomy"),
+    ] {
+        let set = ran(&user, &["bot", "set", "Ada", flag, name]);
+        look["face"][family] = name.into();
+        assert_eq!(set["bot"]["look"], look, "{name}");
+    }
+    let set = ran(
+        &user,
+        &["bot", "set", "Ada", "--look", "face:tall-pill:teal"],
+    );
+    look["face"]["head"] = "tall-pill".into();
+    assert_eq!(set["bot"]["look"], look, "another head keeps the rest");
+
+    // What is taken off is written as such, alone; the store keeps it all.
+    let set = ran(&user, &["bot", "set", "Ada", "--glasses", "none"]);
+    look["face"]["glasses"] = "none".into();
+    assert_eq!(set["bot"]["look"], look);
+    assert_eq!(set["bot"]["appearance"]["glasses"], "none");
+    assert_eq!(set["bot"]["appearance"]["hair"], "fringe");
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert_eq!(listed(&user)[0]["look"], look);
+}
+
+#[test]
+fn a_client_of_before_that_saves_a_face_loses_none_of_the_new_pieces() {
+    let user = user();
+    let look = with(
+        face("dome", "iris", "wizard", "freckles", "shy"),
+        &new_pieces(),
+    );
+    user.call("bot.create", json!({"name": "Ada", "look": look}))
+        .unwrap();
+    for (said, kept) in [
+        // The window of 0.8: what changed alone, then a whole face.
+        (
+            json!({"face": {"top": "cook"}}),
+            face("dome", "iris", "cook", "freckles", "shy"),
+        ),
+        (
+            face("egg", "tall", "none", "none", "calm"),
+            face("egg", "tall", "none", "none", "calm"),
+        ),
+        // The one of 0.7.3.
+        (
+            json!({"face": {"head": "tv", "colour": "teal"}}),
+            face("tv", "tall", "none", "none", "calm"),
+        ),
+    ] {
+        let set = user
+            .call("bot.set", json!({"bot": "Ada", "look": said}))
+            .unwrap();
+        assert_eq!(set["bot"]["look"], with(kept, &new_pieces()), "{said}");
+    }
+}
+
+#[test]
+fn a_former_build_that_ran_meanwhile_takes_off_none_of_the_new_pieces() {
+    let user = user();
+    let look = with(
+        face("dome", "iris", "wizard", "freckles", "shy"),
+        &new_pieces(),
+    );
+    user.call("bot.create", json!({"name": "Ada", "look": look}))
+        .unwrap();
+    // What the former build wrote as the bot was given another hat: the names it knows.
+    for (worn, known) in [
+        (true, face("dome", "iris", "cook", "freckles", "shy")),
+        // And one of before any of them.
+        (false, json!({"face": {"head": "dome", "colour": "teal"}})),
+    ] {
+        assert!(user.run(&["daemon", "stop"]).status.success());
+        let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+        db.execute("UPDATE bots SET look = ?1", [known.to_string()])
+            .unwrap();
+        if worn {
+            let mut wears = known["face"].clone();
+            wears.as_object_mut().unwrap().remove("head");
+            wears.as_object_mut().unwrap().remove("colour");
+            db.execute("UPDATE bots SET worn = ?1", [wears.to_string()])
+                .unwrap();
+        }
+        drop(db);
+        let back = with(
+            face("dome", "iris", "cook", "freckles", "shy"),
+            &new_pieces(),
+        );
+        assert_eq!(listed(&user)[0]["look"], back);
+    }
+}
+
+#[test]
+fn a_new_piece_of_a_later_version_is_kept_and_draws_nothing() {
+    use flottille_window::face::{Still, Style, Temper};
+    let user = user();
+    let id = bot(&user, "Ada");
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let later = with(
+        face("dome", "round", "none", "none", "calm"),
+        &json!({"hair": "wings", "outfit": "cape"}),
+    );
+    {
+        let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+        let mut ada = store.bot(&id).unwrap().unwrap();
+        ada.look = serde_json::from_value(later.clone()).unwrap();
+        store.update_bot(&ada, None).unwrap();
+    }
+    assert_eq!(listed(&user)[0]["look"], later);
+    let still = user.run(&["bot", "face", "Ada"]);
+    let calm = Style {
+        temper: Some(Temper::Calm),
+        ..Style::default()
+    };
+    let plain = Still::named_dressed("dome", "teal", "awake", 128, false, calm).unwrap();
+    assert_eq!(String::from_utf8(still.stdout).unwrap(), plain.svg());
+    // Said again beside another change, it is no one's mistake; set on another bot, it is.
+    let again = with(
+        json!({"face": {"beard": "short"}}),
+        &json!({"hair": "wings"}),
+    );
+    let set = user
+        .call("bot.set", json!({"bot": "Ada", "look": again}))
+        .unwrap();
+    assert_eq!(
+        set["bot"]["look"],
+        with(later.clone(), &json!({"beard": "short"}))
+    );
+    user.call("bot.create", json!({"name": "Bo", "look": later}))
+        .unwrap_err();
+}
+
+#[test]
+fn a_new_piece_is_offered_nowhere_and_draws_nothing_yet() {
+    let user = user();
+    ran(
+        &user,
+        &["bot", "create", "Ada", "--look", "face:squircle:teal"],
+    );
+    let drawn = |user: &User| {
+        let still = user.run(&["bot", "face", "Ada"]);
+        assert!(still.status.success());
+        String::from_utf8(still.stdout).unwrap()
+    };
+    let plain = drawn(&user);
+    let pieces = with(
+        json!({"face": {"head": "tall-pill", "eyes": "calm", "top": "cap"}}),
+        &new_pieces(),
+    );
+    user.call("bot.set", json!({"bot": "Ada", "look": pieces}))
+        .unwrap();
+    assert_eq!(drawn(&user), plain, "today's face");
+
+    let looks = ran(&user, &["bot", "looks"]);
+    for (family, name) in pieces["face"].as_object().unwrap() {
+        let offered = looks[family].as_array().cloned().unwrap_or_default();
+        assert!(!offered.contains(name), "{family}: {name}");
+    }
+    let why = refused(&user, &["bot", "set", "Ada", "--top", "halo"]);
+    assert!(
+        why.contains("wizard") && !why.contains("oilskin-hood"),
+        "{why}"
+    );
+    let help = user.run(&["bot", "set", "--help"]);
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(
+        help.contains("--mark") && !help.contains("--hair"),
+        "{help}"
+    );
+}

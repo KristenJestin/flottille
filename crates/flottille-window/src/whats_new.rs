@@ -177,8 +177,8 @@ impl Notes {
 /// The id of its modal in the window's host of dialogs.
 pub const DIALOG: &str = "whats-new-dialog";
 
-/// What the modal puts around its body: 24 px of padding and 1 px of border on each side.
-const AROUND: f32 = 50.;
+/// What the modal puts around its body.
+const AROUND: f32 = crate::design::DIALOG_AROUND;
 /// The body's width: the dialog's 640 px (the kit's wide one) less what the modal puts around it.
 const BODY: f32 = 640. - AROUND;
 /// The modal's margin to the window, on both sides together.

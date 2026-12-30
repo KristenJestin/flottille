@@ -146,6 +146,12 @@ impl SettingsPage {
                         .ok();
                 }
             });
+        let unready = crate::not_ready::not_ready(
+            "judge",
+            &self.providers,
+            crate::not_ready::opens_providers(self.shell.clone()),
+            cx,
+        );
         let card = div()
             .id("judge")
             .p(space::LG)
@@ -164,7 +170,7 @@ impl SettingsPage {
             .child(presence(
                 "judge-model-block",
                 on,
-                div().pt(space::MD).child(model),
+                div().pt(space::MD).child(model).child(unready),
             ))
             .test_support();
         // Its models are the providers': the card crossfades in from a skeleton once they are known.

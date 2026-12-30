@@ -764,7 +764,7 @@ fn edge(cx: &mut VisualTestContext, id: &str) -> Option<gpui_kit::Hsla> {
                 (quad.bounds.origin.x.0 - bounds.origin.x.0).abs() < 1.0
                     && (quad.bounds.origin.y.0 - bounds.origin.y.0).abs() < 1.0
                     && (quad.bounds.size.width.0 - bounds.size.width.0).abs() < 1.0
-                    && quad.border_color.a > 0.0
+                    && quad.border_widths.top.0 > 0.0
             })
             .map(|quad| quad.border_color)
     })

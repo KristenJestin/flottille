@@ -1698,7 +1698,10 @@ the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `e
 `:mouth` ends it, `face:dome:teal:mouth` (`docs/bots.md`, "Its face"). Another head or colour is
 refused with the list. `--eyes`, `--top` (what is on its head, a hat or something of its own),
 `--mark` and `--temper` say what else a face has (`docs/bots.md`, "Its look"), each by a name of
-`flottille bot looks`, refused with the list for another; `none` for no top or no mark.
+`flottille bot looks`, refused with the list for another; `none` for no top or no mark. The pieces of
+the faces to come are taken and kept too (`--hair`, `--hair-colour`, `--beard`, `--glasses`,
+`--brows`, `--lashes`, `--spacing`, `--outfit`), but nothing draws them yet: the help and `bot looks`
+leave them out.
 `--surprise` draws a whole face, unlike your other bots', in which the hat its role suggests may
 come: what `--look` and the other flags give is kept. Its role starts empty, its scope all projects,
 its mode the one new sessions start in: `bot set` changes them. `--provider` is the provider it runs

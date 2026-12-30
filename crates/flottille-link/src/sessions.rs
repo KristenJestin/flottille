@@ -444,8 +444,8 @@ pub struct LookList {
 pub struct LightLook {
     /// The bot's id, one of the sender's list of bots.
     pub bot: String,
-    /// `{"eyes", "top", "mark", "temper"}`, as a string of JSON: a key or a name of a later
-    /// version is kept, and draws nothing.
+    /// `{"eyes", "top", "mark", "temper"}` and the new pieces it has, as a string of JSON: a key or a
+    /// name of a later version is kept, and draws nothing.
     pub wears: String,
 }
 

@@ -966,11 +966,10 @@ pub fn give_own_faces(daemon: &Daemon) {
     let given = daemon.write(|store| {
         let mut given = Vec::new();
         for mut bot in store.bots()? {
-            if bot.look.style() != FaceStyle::default() {
-                continue;
-            }
+            let style = bot.look.style();
             let look = match store.bot_worn(&bot.id)? {
-                Some(worn) => bot.look.clone().with_style(worn),
+                Some(worn) => bot.look.clone().with_style(style.over(&worn)),
+                None if style != FaceStyle::default() => continue,
                 None => match crate::looks::of_its_own(&bot) {
                     Some(look) => look,
                     None => continue,

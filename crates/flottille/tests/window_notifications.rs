@@ -365,7 +365,7 @@ fn the_gauge_s_percentage_is_on_its_line(cx: &mut TestAppContext) {
         Some("41% of the context used")
     );
     assert!(
-        gauge.size.height < px(16.),
+        gauge.size.height < px(20.),
         "the share and its bar on one line: {gauge:?}"
     );
     assert!(gauge.size.width > px(40.), "side by side: {gauge:?}");
