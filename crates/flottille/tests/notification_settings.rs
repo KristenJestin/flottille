@@ -655,6 +655,25 @@ fn none_rings_silently() {
 }
 
 #[test]
+fn each_of_the_24_sounds_can_be_chosen_and_is_the_one_that_plays() {
+    let user = User::with_fake_agent();
+    let played = desktop::with_fake_audio(&user);
+    let names: Vec<&str> = flottille_core::notification_settings::SOUNDS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(names.len(), 24);
+
+    for (at, name) in names.iter().enumerate() {
+        let said = set(&user, json!({"sound": {"choice": name, "preview": true}}));
+        assert_eq!(said["sound"]["choice"], *name, "{said}");
+        eventually(name, || desktop::played(&played).len() == at + 1);
+    }
+
+    assert_eq!(desktop::played(&played), names);
+}
+
+#[test]
 fn a_sound_chosen_with_a_preview_plays_once_at_the_set_volume() {
     let user = User::with_fake_agent();
     let played = desktop::with_fake_audio(&user);
