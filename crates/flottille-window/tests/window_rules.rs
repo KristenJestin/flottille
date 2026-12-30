@@ -37,6 +37,15 @@ fn window() -> Vec<(PathBuf, String)> {
         .collect()
 }
 
+/// A line without what says who sees the item it opens: `pub`, `pub(crate)`, `pub(super)`,
+/// `pub(in …)`. The scans that name a function find it in a module of a page as in one file.
+fn without_visibility(line: &str) -> &str {
+    match line.strip_prefix("pub(") {
+        Some(rest) => rest.split_once(") ").map_or(line, |(_, item)| item),
+        None => line.strip_prefix("pub ").unwrap_or(line),
+    }
+}
+
 /// The lines of code, numbered from 1, comments left out.
 fn code(source: &str) -> impl Iterator<Item = (usize, &str)> {
     source
@@ -703,9 +712,7 @@ fn model_selects(source: &str) -> Vec<(usize, String)> {
             let mut block = Vec::new();
             for (_, line) in lines[..=*at].iter().rev() {
                 block.push(*line);
-                if line.starts_with("fn ")
-                    || line.starts_with("pub fn ")
-                    || line.starts_with("pub(crate) fn ")
+                if without_visibility(line).starts_with("fn ")
                     || line.contains("=> {")
                     || line.contains("= |")
                 {
@@ -1287,10 +1294,7 @@ fn closed_by_hand(source: &str) -> Vec<(usize, String)> {
         if line.is_empty() || line.starts_with("//") {
             continue;
         }
-        let bare = line
-            .trim_start_matches("pub(crate) ")
-            .trim_start_matches("pub ");
-        if let Some(rest) = bare.strip_prefix("fn ") {
+        if let Some(rest) = without_visibility(line).strip_prefix("fn ") {
             name = rest.split(['(', '<']).next().unwrap_or_default().to_owned();
             on_close = None;
         }
@@ -1316,6 +1320,7 @@ fn a_form_closed_by_hand_is_found() {
         "pub fn written(&mut self, refused: Option<String>, cx: &mut Context<Self>)",
         "pub fn saved(&mut self, asked: u64, cx: &mut Context<Self>)",
         "fn answered(&mut self, kept: bool)",
+        "pub(super) fn answered(&mut self, kept: bool)",
     ] {
         for close in [
             "form = Form::Closed;",
@@ -1329,6 +1334,10 @@ fn a_form_closed_by_hand_is_found() {
         ] {
             let found = closed_by_hand(&sample(signature, close));
             assert_eq!(found.len(), 1, "{signature}: {close}");
+            assert!(
+                !found[0].1.starts_with(':'),
+                "its function is named: {found:?}"
+            );
         }
     }
     // Closed by the user, or by the opening the answer names.
@@ -1397,18 +1406,23 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
         "a block that folds, not a form",
     ),
     (
-        "session.rs",
+        "session/runs.rs",
         "sync_watches",
         "self.close_command(cx);",
         "the output of a run that is gone, not a form",
     ),
     (
-        "session.rs",
+        "session/removal.rs",
         "follow_removal",
         "removal.open = false;",
         "the workspace it asks to remove is gone",
     ),
-    ("shell.rs", "logo", "builder.close();", "a drawing's path"),
+    (
+        "shell/top_bar.rs",
+        "logo",
+        "builder.close();",
+        "a drawing's path",
+    ),
     (
         "whats_new.rs",
         "open",
@@ -1458,7 +1472,7 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
         "self.editing = None;",
         "a new routine, as the form opens",
     ),
-    ("bots.rs", "save", "self.close(cx);", CLICKED),
+    ("bots/settings.rs", "save", "self.close(cx);", CLICKED),
     (
         "browsers.rs",
         "set",
@@ -1505,19 +1519,19 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
     ),
     ("run_params.rs", "run", "self.close(cx);", CLICKED),
     (
-        "session.rs",
+        "session/removal.rs",
         "confirm_removal",
         "removal.open = false;",
         CLICKED,
     ),
     (
-        "session.rs",
+        "session/removal.rs",
         "removal_dialog",
         "removal.open = false;",
         CLICKED,
     ),
     (
-        "shell.rs",
+        "shell/navigation.rs",
         "go",
         "self.close_modal(window, cx);",
         "the user goes to another page",

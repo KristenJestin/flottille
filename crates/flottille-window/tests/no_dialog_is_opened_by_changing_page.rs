@@ -38,12 +38,16 @@ fn changing_page_to_open_a_dialog(source: &str) -> Vec<(usize, String)> {
     };
     for (at, line) in source.lines().enumerate() {
         let code = line.trim_start();
-        let starts = code.starts_with("pub fn ") || code.starts_with("fn ");
+        // Whoever sees it: `pub`, `pub(crate)`, `pub(super)`, `pub(in …)`.
+        let bare = match code.strip_prefix("pub(") {
+            Some(rest) => rest.split_once(") ").map_or(code, |(_, item)| item),
+            None => code.strip_prefix("pub ").unwrap_or(code),
+        };
+        let starts = bare.starts_with("fn ");
         // Only the methods and functions of the first two levels start a body.
         if starts && line.len() - code.len() <= 4 {
             finish(current.take());
-            let name = code
-                .trim_start_matches("pub ")
+            let name = bare
                 .trim_start_matches("fn ")
                 .split(['(', '<'])
                 .next()
@@ -75,10 +79,14 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
 #[test]
 fn a_function_that_changes_page_and_opens_its_dialog_is_found() {
     let source = "impl Shell {\n    pub fn add_entry(&mut self) {\n        self.open_settings_at(Reveal::Vault, window, cx);\n        vault.update(cx, |v, cx| v.add_prefilled(p, window, cx));\n    }\n}";
-    assert_eq!(
-        changing_page_to_open_a_dialog(source),
-        vec![(2, "add_entry".to_owned())]
-    );
+    // Whoever sees it: a method a module of a page opens to the others is read as any other.
+    for opened in ["pub fn", "pub(super) fn", "fn"] {
+        assert_eq!(
+            changing_page_to_open_a_dialog(&source.replace("pub fn", opened)),
+            vec![(2, "add_entry".to_owned())],
+            "{opened}"
+        );
+    }
 }
 
 #[test]
