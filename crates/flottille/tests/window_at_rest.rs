@@ -283,7 +283,7 @@ fn the_window_draws_no_frame_at_rest_with_a_list_of_200_sessions_scrolled(cx: &m
         window.find(rows).bounds().center()
     });
     for _ in 0..10 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: at,
             delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-300.))),
             ..Default::default()

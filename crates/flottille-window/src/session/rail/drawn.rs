@@ -1081,7 +1081,7 @@ impl Render for SessionRail {
                 sections.push(BotSection {
                     name: crate::bots::sessions::SECTION,
                     heading: crate::bots::sessions::HEADING,
-                    title: say!("bot.sessions"),
+                    title: say!("bot_page.sessions"),
                     count: list.read(cx).rows().len(),
                     area: crate::bots::sessions::AREA,
                     scroll: &self.sessions_scroll,

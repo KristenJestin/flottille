@@ -59,6 +59,31 @@ impl Shape {
     }
 }
 
+/// `drawn` in the [`BOX`], as an SVG file: in black, for a client that gives it its colour.
+fn file(drawn: &str) -> String {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {BOX} {BOX}">{drawn}</svg>"#)
+}
+
+/// The shape as an SVG file, cut by the picture's round corners.
+pub fn shape_file(shape: Shape) -> String {
+    let path = shape.path();
+    file(&format!(
+        r##"<clipPath id="c"><rect width="{BOX}" height="{BOX}" rx="{CORNER}"/></clipPath><path clip-path="url(#c)" d="{path}" fill="#000"/>"##
+    ))
+}
+
+/// The thin edge of a picture as an SVG file, so that a client shows it on any ground.
+pub fn edge_file() -> String {
+    let (at, side) = (EDGE / 2., BOX - EDGE);
+    file(&format!(
+        r##"<rect x="{at}" y="{at}" width="{side}" height="{side}" rx="{}" fill="none" stroke="#000" stroke-width="{EDGE}"/>"##,
+        CORNER - at
+    ))
+}
+
+/// How thick that edge is, in the [`BOX`].
+const EDGE: f32 = 0.8;
+
 /// The colours a shape takes, as `0xrrggbb`.
 pub const HUES: [u32; 8] = [
     RED, YELLOW, GREEN, 0x2fa79b, BLUE, 0x8e63e6, 0xd95fa8, 0x7d8894,

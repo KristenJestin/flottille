@@ -44,7 +44,7 @@ list:
     one: "The list · %{count} needs you"
     other: "The list · %{count} need you"
 
-bot:
+bot_page:
   sessions: "Sessions"
 
 coming:

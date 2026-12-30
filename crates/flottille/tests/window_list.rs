@@ -313,7 +313,7 @@ fn five_bots_and_twenty_five_sessions_at_900_px_high(cx: &mut TestAppContext) {
 
     // The last one is reached.
     for _ in 0..12 {
-        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        cx.simulate_event(gpui_kit::ScrollEvent {
             position: block.center(),
             delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-200.))),
             ..Default::default()
@@ -415,7 +415,11 @@ fn a_bot_s_session_with_no_task_is_found_in_its_page_and_no_line_of_the_list(
     until(&shell, cx, "the bot's", |cx| {
         of_bot(&shell, &ada, cx) == (vec![theirs.clone()], vec![over.clone()])
     });
-    assert_eq!(own(&shell, cx), [mine.clone()], "the user's alone");
+    assert_eq!(
+        own(&shell, cx),
+        std::slice::from_ref(&mine),
+        "the user's alone"
+    );
     assert!(!present(cx, ended_id()), "nothing of the user's ended");
     assert!(!present(cx, session_id(&theirs)));
 

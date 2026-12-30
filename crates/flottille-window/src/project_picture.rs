@@ -23,22 +23,13 @@ fn path(name: &str) -> String {
 /// its edge.
 pub(crate) fn asset(path: &str) -> Option<Cow<'static, [u8]>> {
     let name = path.strip_prefix(FOLDER)?.strip_suffix(".svg")?;
-    let drawn = match name {
-        EDGE => format!(
-            r##"<rect x=".4" y=".4" width="23.2" height="23.2" rx="{}" fill="none" stroke="#000" stroke-width=".8"/>"##,
-            CORNER - 0.4
-        ),
+    let file = match name {
+        EDGE => project_pictures::edge_file(),
         name => {
             let shape = Shape::ALL.into_iter().find(|shape| shape.name() == name)?;
-            format!(
-                r##"<clipPath id="c"><rect width="{BOX}" height="{BOX}" rx="{CORNER}"/></clipPath><path clip-path="url(#c)" d="{}" fill="#000"/>"##,
-                shape.path()
-            )
+            project_pictures::shape_file(shape)
         }
     };
-    let file = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {BOX} {BOX}">{drawn}</svg>"#
-    );
     Some(Cow::Owned(file.into_bytes()))
 }
 

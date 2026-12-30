@@ -829,7 +829,7 @@ fn a_folded_section_stays_folded_after_reopening(
     });
     cx.update(|window, cx| window.click(heading_fold_id(SESSIONS_HEADING), cx));
     settle(cx);
-    assert_eq!(open(&shell, cx), (false, true));
+    assert_eq!(unfolded(&shell, cx), (false, true));
     eventually("the daemon keeps the fold", || {
         sidebar(&user)["sessions_open"] == false
     });
@@ -843,11 +843,11 @@ fn a_folded_section_stays_folded_after_reopening(
     until(&shell, cx, "the project's row", |cx| {
         cx.update(|window, _| window.try_find(project_id("app")).is_some())
     });
-    assert_eq!(open(&shell, cx), (false, true), "as it was left");
+    assert_eq!(unfolded(&shell, cx), (false, true), "as it was left");
 }
 
 /// Whether the sessions are unfolded, and the projects.
-fn open(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (bool, bool) {
+fn unfolded(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (bool, bool) {
     shell.read_with(cx, |s, cx| s.sidebar().read(cx).sections_open())
 }
 
@@ -973,8 +973,12 @@ fn a_second_window_opening_keeps_the_folds(
     until(&second_shell, second_cx, "the second window's rows", |cx| {
         cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
     });
-    assert_eq!(open(&second_shell, second_cx), (true, false));
-    assert_eq!(open(&shell, cx), (true, false), "the first window's too");
+    assert_eq!(unfolded(&second_shell, second_cx), (true, false));
+    assert_eq!(
+        unfolded(&shell, cx),
+        (true, false),
+        "the first window's too"
+    );
 }
 
 #[gpui_kit::test]
