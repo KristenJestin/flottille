@@ -15314,12 +15314,21 @@ mod tests {
     }
 
     /// A store as a build of the core alone leaves it at `version`, with an event.
+    ///
+    /// Made in one transaction, as `migrate` makes it, and without waiting for the disk: each
+    /// statement of each migration in a transaction of its own made the test of every version grow
+    /// with the square of the number of migrations, 237 s on a Windows runner at 93 (#2771).
     fn a_core_store(path: &Path, version: usize) {
-        let old = Connection::open(path).unwrap();
+        let mut old = Connection::open(path).unwrap();
+        old.pragma_update(None, "synchronous", "OFF").unwrap();
+        let transaction = old.transaction().unwrap();
         for migration in &MIGRATIONS[..version] {
-            old.execute_batch(migration).unwrap();
+            transaction.execute_batch(migration).unwrap();
         }
-        old.pragma_update(None, "user_version", version).unwrap();
+        transaction
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        transaction.commit().unwrap();
         append_event(&old, "test.one", json!({})).unwrap();
     }
 
