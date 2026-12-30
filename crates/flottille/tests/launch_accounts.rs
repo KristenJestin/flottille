@@ -570,9 +570,9 @@ fn an_account_signed_in_beside_a_default_one_signed_out_is_launched_here() {
     let text = done(&mcp.call("project", json!({"action": "machines"}))).to_owned();
     let line = "accounts of codex: First account (the default one, signed out), team (signed in)";
     assert!(text.contains(line), "{text}");
-    let left_out = || {
+    let left_out = |mcp: &Mcp| {
         launched(
-            &mcp,
+            mcp,
             asked("led", "never", false, json!({"provider": "codex"})),
         )
     };
@@ -580,13 +580,18 @@ fn an_account_signed_in_beside_a_default_one_signed_out_is_launched_here() {
         "Codex account First account is not signed in",
         "Signed in: team",
     ];
-    nothing_started(&pc, &server, &left_out(), &why);
-    // The same of a default one the user added.
+    nothing_started(&pc, &server, &left_out(&mcp), &why);
+    // The same of a default one the user added, for a session started since.
     account(&pc.user, "codex", "spare");
     activate(&pc.user, "codex", "spare");
     sign_out(&pc.user, "codex", "spare");
     let why = ["Codex account spare is signed out", "Signed in: team"];
-    nothing_started(&pc, &server, &left_out(), &why);
+    let (_root, mcp) = pc.root("full");
+    let answer = left_out(&mcp);
+    for why in why {
+        assert!(refused(&answer).contains(why), "{why}: {}", answer.text);
+    }
+    assert_eq!(pc.agents().len(), 2);
 
     let args = json!({"provider": "codex", "account": "team"});
     done(&launched(&mcp, asked("led", "there", false, args)));

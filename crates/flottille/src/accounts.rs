@@ -533,11 +533,14 @@ pub fn to_name(daemon: &Daemon) -> Vec<OfferedAccount> {
         if on.is_empty() {
             on.push(settings.active_account(provider.name));
         }
-        let ready = |account: &&str| {
-            let look = providers::Version::Known;
-            providers::Check::on(provider, &daemon.paths, &settings, look, account).ready()
-        };
-        if on.iter().any(ready) {
+        let look = providers::Version::Known;
+        let checks = on.into_iter().map(|account| {
+            let check = providers::Check::on(provider, &daemon.paths, &settings, look, account);
+            (check.ready(), check.found.is_some())
+        });
+        let checks: Vec<(bool, bool)> = checks.collect();
+        // One whose start check was not made yet does not stand for one it refused.
+        if checks.contains(&(true, true)) || checks.iter().all(|(ready, _)| *ready) {
             accounts.extend(of.into_iter().map(|(_, account)| account));
         }
     }
