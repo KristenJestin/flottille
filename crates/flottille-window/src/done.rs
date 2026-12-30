@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, perform_later, problem_line};
+use crate::design::Scale as _;
 use crate::model::ago;
 use crate::shell::now_ms;
 
@@ -824,7 +825,7 @@ impl DoneTab {
                 div()
                     .id("done-person-label")
                     .reads("Person")
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_color(p.mute)
                     .child("Person")
                     .test_support(),
@@ -951,7 +952,7 @@ impl DoneTab {
                 div()
                     .id(ElementId::Name(format!("done-line-{id}-detail").into()))
                     .reads(detail.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(palette(cx).mute)
                     .child(detail)
                     .test_support(),
@@ -1112,7 +1113,7 @@ impl Render for DoneTab {
                 div()
                     .id("done-age")
                     .reads(said.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(said)
                     .test_support()
@@ -1141,7 +1142,7 @@ impl Render for DoneTab {
                 div()
                     .id("done-totals")
                     .reads(said.clone())
-                    .text_size(px(14.))
+                    .text_interface()
                     .text_color(p.text)
                     .child(said)
                     .test_support()
@@ -1159,7 +1160,7 @@ impl Render for DoneTab {
                     .flex()
                     .flex_col()
                     .gap(space::XS)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .children(
                         said.lines()

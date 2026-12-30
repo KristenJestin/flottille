@@ -32,6 +32,7 @@ use super::forms::{EntryForm, MoveForm};
 use super::{Entry, Kind, Owner, counted, entries_of, field_label, kinds_of};
 use crate::a11y::Told as _;
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced};
+use crate::design::Scale as _;
 use crate::opening::{For, OPENING, said_opening};
 use crate::providers::next_read;
 use crate::shell::Selection;
@@ -976,7 +977,7 @@ impl MemoryTab {
                     div()
                         .id(id)
                         .reads(label)
-                        .text_size(px(13.))
+                        .text_interface()
                         .text_color(p.mute)
                         .child(label)
                         .test_support(),
@@ -1013,7 +1014,7 @@ impl MemoryTab {
                             div()
                                 .id("memory-session-filter")
                                 .reads(said.clone())
-                                .text_size(px(13.))
+                                .text_interface()
                                 .child(said)
                                 .test_support(),
                         )
@@ -1158,8 +1159,7 @@ impl MemoryTab {
                     .w_full()
                     .min_w_0()
                     .reads(said.clone())
-                    .text_size(px(13.))
-                    .line_height(px(20.))
+                    .text_interface()
                     .whitespace_normal()
                     .child(said)
                     .test_support(),
@@ -1176,7 +1176,7 @@ impl MemoryTab {
                         div()
                             .w(px(112.))
                             .flex_none()
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.faint)
                             .child(SharedString::from(field_label(name))),
                     )
@@ -1186,8 +1186,7 @@ impl MemoryTab {
                             .reads(said.clone())
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(20.))
+                            .text_interface()
                             .child(said)
                             .test_support(),
                     ),
@@ -1276,7 +1275,7 @@ impl MemoryTab {
                     .id(part("noted"))
                     .reads(said.clone())
                     .pt(space::SM)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(said)
                     .test_support(),
@@ -1299,7 +1298,7 @@ impl MemoryTab {
                             .id(part(&format!("revision-{at}")))
                             .reads(said.clone())
                             .py(space::XS)
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .child(said)
                             .test_support(),
@@ -1548,7 +1547,7 @@ impl MemoryTab {
                             div()
                                 .id("memory-bot-notes-waiting")
                                 .reads(said.clone())
-                                .text_size(px(13.))
+                                .text_interface()
                                 .child(said)
                                 .test_support()
                                 .into_any_element()
@@ -1562,7 +1561,7 @@ impl MemoryTab {
                                 div()
                                     .id("memory-bot-notes-why")
                                     .reads(said.clone())
-                                    .text_size(px(12.5))
+                                    .text_detail()
                                     .text_color(p.mute)
                                     .child(said)
                                     .test_support()
@@ -1576,7 +1575,7 @@ impl MemoryTab {
                             .id("memory-bot-file-now-said")
                             .pt(space::XS)
                             .reads(FILE_NOW_ALL)
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .child(FILE_NOW_ALL)
                             .test_support(),

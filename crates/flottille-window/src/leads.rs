@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use crate::model::Session;
 use crate::session::{
     FIRST_LINE, Launch, Lines, RAIL_ROW, SessionPage, mark_column, second_line_column, tied,
@@ -325,7 +326,7 @@ impl LedRows {
                     .flex_1()
                     .min_w_0()
                     .medium()
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_ellipsis()
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -343,7 +344,7 @@ impl LedRows {
                 let words = tipped_when_cut(
                     div()
                         .id(ElementId::Name(format!("rail-led-words-{key}").into()))
-                        .mono(11.)
+                        .mono_small()
                         .text_color(state.colors(&p).0)
                         .text_ellipsis()
                         .overflow_hidden()
@@ -372,7 +373,7 @@ impl LedRows {
                 .gap(space::SM)
                 .pl(space::SM)
                 .pr(space::XS)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .cursor_pointer()
                 .child(
                     div()

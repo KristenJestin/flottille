@@ -140,7 +140,7 @@ impl SessionPage {
                         &self.removal_scroll,
                         px(320.),
                     )
-                    .fading(p.card)
+                    .fading(p.bg)
                     .child(crate::waiting::losses_block(
                         ElementId::Name("request-removal-lines".into()),
                         &groups,

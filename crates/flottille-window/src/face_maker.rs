@@ -15,10 +15,11 @@ use std::hash::{BuildHasher as _, Hasher as _};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_design_system::TextStep;
 use gpui_design_system::color::{hex, mix};
 use gpui_design_system::motion::{HOVER, Motion, PANEL};
 use gpui_design_system::{
-    Button, Field, Swatches, changing, fade, palette, presence, selectable, space,
+    Button, Field, Swatches, Type as _, changing, fade, palette, presence, selectable, space,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -31,6 +32,7 @@ use gpui_kit::{
 pub use flottille_face::{Family, NOTHING_LEFT, kept_said};
 
 use crate::a11y::Told as _;
+use crate::design::{self, Scale as _, radius};
 use crate::face::{Expression, Face, Locked, Look, Picture, Surprise, Top};
 
 /// The side of an option, that of its face, and that of an option in a narrow window.
@@ -43,14 +45,14 @@ const NARROW: f32 = 520.;
 /// puts around its body.
 const DIALOG: f32 = 640.;
 const MARGIN: f32 = 48.;
-const AROUND: f32 = 50.;
+const AROUND: f32 = design::DIALOG_AROUND;
 /// How long a colour being picked has not moved once it rests.
 pub(crate) const RESTED: Duration = Duration::from_millis(80);
 /// The side of a padlock, and of its drawing.
 const LOCK: f32 = 28.;
 const LOCK_GLYPH: f32 = 16.;
 /// The line of a field's label, as the kit draws it.
-const LINE: f32 = 18.;
+const LINE: f32 = design::line_of(TextStep::Detail);
 /// How far the shackle of an open one is lifted.
 const LIFTED: f32 = 2.4;
 
@@ -448,7 +450,7 @@ impl FamilyView {
             .relative()
             .flex_none()
             .size(px(LOCK))
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .border_1()
             .border_color(mix(Hsla::transparent_black(), p.line2, shut))
             .bg(mix(Hsla::transparent_black(), p.sel, shut))
@@ -503,7 +505,7 @@ impl FamilyView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(10.))
+            .rounded(radius::CARD)
             .border_2()
             .child(face);
         if !on {
@@ -532,7 +534,7 @@ impl FamilyView {
             div()
                 .absolute()
                 .inset(px(-3.))
-                .rounded(px(13.))
+                .rounded(radius::CARD + px(3.))
                 .border(px(1.5))
                 .border_color(p.text.opacity(lit))
         });
@@ -552,12 +554,11 @@ impl FamilyView {
                             .id(id)
                             .noted("Suggested")
                             .px(space::XS)
-                            .rounded(px(8.))
+                            .rounded(radius::CONTROL)
                             .bg(p.acc)
                             .text_color(p.on_acc)
-                            .text_size(px(10.))
-                            .line_height(px(15.))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_small()
+                            .semibold()
                             .whitespace_nowrap()
                             .flex_none()
                             .child("Suggested")
@@ -649,7 +650,7 @@ impl Render for FamilyView {
             div()
                 .id(said_id)
                 .noted(said.clone())
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(said)
                 .test_support()
@@ -687,7 +688,7 @@ impl Render for FamilyView {
                 .flex()
                 .items_center()
                 .gap(space::XS)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child("Custom")
                 .child(
@@ -718,14 +719,8 @@ impl Render for FamilyView {
             .left_0()
             .flex()
             .gap(space::SM)
-            .text_size(px(12.5))
-            .line_height(px(LINE))
-            .child(
-                div()
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .opacity(0.)
-                    .child(family.title()),
-            )
+            .text_detail()
+            .child(div().medium().opacity(0.).child(family.title()))
             .child(said);
         // The kit's field brings the grid in sight as the Tab key comes to it.
         div()
@@ -736,8 +731,7 @@ impl Render for FamilyView {
                     div()
                         .flex()
                         .items_center()
-                        .text_size(px(12.5))
-                        .line_height(px(LINE))
+                        .text_detail()
                         .child("\u{200b}")
                         .child(padlock),
                 ),
@@ -759,8 +753,7 @@ pub(crate) fn surprise(
         div()
             .id(id)
             .reads(text.clone())
-            .text_size(px(12.5))
-            .line_height(px(18.))
+            .text_detail()
             .text_color(ink)
             .child(text)
             .test_support()
@@ -790,7 +783,7 @@ pub(crate) fn surprise(
                 line(
                     format!("{scope}-face-nothing-left").into(),
                     NOTHING_LEFT.into(),
-                    p.wait,
+                    p.wait_ink(),
                 ),
             )
             .space(space::XS),

@@ -7,6 +7,7 @@
 //! choosing it does. The look is `gpui_design_system::Modal::search` over `ListRow`s.
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use gpui_design_system::fuzzy::{self, Match};
 use gpui_design_system::motion::MODAL;
 use gpui_design_system::{
-    EmptyLine, Field, Icon, Item, ListRow, Listing, MarkSize, Type, icon, meta, palette, presence,
+    EmptyLine, Field, Icon, Item, ListRow, Listing, MarkSize, icon, meta, palette, presence,
     section_label, space,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -1129,7 +1130,7 @@ impl Render for Switcher {
                 .py(space::SM)
                 .border_t_1()
                 .border_color(p.line)
-                .mono(11.)
+                .mono_small()
                 .text_color(p.faint)
                 .child("↑↓ move · Enter choose · Esc close"),
         )

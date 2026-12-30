@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::commands::{perform_later, problem_line};
+use crate::design::Scale as _;
 use crate::extensions::Then as Asked;
 use crate::project_settings::field_frame;
 use crate::sentences::{say, say_count};
@@ -130,7 +131,7 @@ pub fn row(
         .flex()
         .flex_wrap()
         .gap_x(space::MD)
-        .text_size(px(12.5))
+        .text_detail()
         .text_color(p.mute)
         .child(said("count", count_said(finding.count)))
         .child(said(

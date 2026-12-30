@@ -37,8 +37,8 @@ use std::rc::Rc;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
-    Button, Chip, Field, Icon, PageHeader, Tabs, Toast, Type, changing, enter, fade, follow_theme,
-    icon, palette, presence, selectable, space, toast,
+    Button, Chip, Field, Icon, PageHeader, Tabs, Toast, changing, enter, fade, follow_theme, icon,
+    palette, presence, selectable, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -51,6 +51,7 @@ use gpui_kit::{
 use crate::a11y::Told as _;
 use crate::actions::{Command, Details, RepositoryStatus};
 use crate::composer::Composer;
+use crate::design::{self, Scale as _, radius};
 use crate::items::{Kind, ProjectItems};
 use crate::model::{Place, Preparation};
 use crate::opening::{For, Opened, forget_edit};
@@ -1057,15 +1058,15 @@ pub(crate) fn input_frame(
     let p = palette(cx);
     div()
         .id(id.into())
-        .h(px(34.))
+        .h(design::FIELD)
         .px(space::MD)
-        .rounded(px(8.))
+        .rounded(radius::CONTROL)
         .bg(p.field)
         .border_1()
         .border_color(p.field_line)
         .flex()
         .items_center()
-        .mono(12.5)
+        .mono_code()
         .child(Input::new(field))
         .test_support()
 }
@@ -1513,7 +1514,7 @@ impl NewWorkspace {
         Some(
             div()
                 .id("new-workspace-ticket-preview")
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(color)
                 .child(SharedString::from(text))
                 .test_support(),
@@ -1543,14 +1544,14 @@ impl Render for NewWorkspace {
                         .id(ElementId::Name(format!("new-workspace-take-{path}").into()))
                         .flex_none()
                         .w(px(140.))
-                        .h(px(34.))
+                        .h(design::FIELD)
                         .px(space::SM)
-                        .rounded(px(8.))
+                        .rounded(radius::CONTROL)
                         .border_1()
                         .flex()
                         .items_center()
                         .gap(space::SM)
-                        .mono(12.)
+                        .mono_code()
                         .when(several, |chip| chip.cursor_pointer())
                         // By shape as well as colour: a tick when it is taken.
                         .child(icon(if taken { Icon::Check } else { Icon::Plus }).size(px(12.)))
@@ -1574,7 +1575,7 @@ impl Render for NewWorkspace {
                         });
                     let chip = selectable(chip, taken, move |d, hover, taken| {
                         d.bg(mix(p.hover.opacity(hover), p.card2, taken))
-                            .border_color(mix(p.field_line, p.focus_line, taken))
+                            .border_color(mix(p.line2, p.focus_line, taken))
                             .text_color(mix(p.faint, p.text, taken))
                     });
                     // The chip's width and ink follow whether it names anything.

@@ -1247,17 +1247,17 @@ fn the_composer_grows_line_by_line_up_to_a_limit_then_scrolls(cx: &mut TestAppCo
     let composer = composer_of(&shell, "atlas", cx);
     let lines = |n: usize| vec!["a line of the task"; n].join("\n");
 
-    // Padding 12 above and below; a line is 21 px; three lines at least, eight at most.
+    // Padding 12 above and below; a line is 23 px; three lines at least, eight at most.
     let heights: Vec<f32> = [1, 2, 3, 4, 8, 9, 40]
         .map(|n| field_height(&composer, &lines(n), cx))
         .into();
     assert_eq!(
         heights,
-        [87., 87., 87., 108., 192., 192., 192.],
+        [93., 93., 93., 116., 208., 208., 208.],
         "one, two, three, four, eight, nine and forty lines"
     );
     let back = field_height(&composer, &lines(3), cx);
-    assert_eq!(back, 87., "it shrinks with the text");
+    assert_eq!(back, 93., "it shrinks with the text");
 
     // Typed, as a user does: a line at a time, with no gap left under the last one.
     field_height(&composer, "", cx);
@@ -1268,7 +1268,7 @@ fn the_composer_grows_line_by_line_up_to_a_limit_then_scrolls(cx: &mut TestAppCo
         cx.simulate_input(line);
         typed.push(field_height(&composer, &field_of(&composer, cx), cx));
     }
-    assert_eq!(typed, [87., 87., 108.], "two, three and four typed lines");
+    assert_eq!(typed, [93., 93., 116.], "two, three and four typed lines");
 }
 
 #[gpui_kit::test]
@@ -1280,8 +1280,8 @@ fn the_project_pages_empty_composer_is_three_lines_high_and_the_replys_input_is_
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     open_project(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
-    // Padding 12 above and below, three lines of 21 px.
-    assert_eq!(field_height(&composer, "", cx), 87., "no text");
+    // Padding 12 above and below, three lines of 23 px.
+    assert_eq!(field_height(&composer, "", cx), 93., "no text");
 
     // The session's reply input keeps the height it had.
     let lead = start(&user, "atlas", None, "Release notes for 2.4");
@@ -2537,7 +2537,7 @@ fn the_mode_is_a_compact_select_with_a_warning_icon_when_auto_has_no_judge(
         let warning = window.find("reply-mode-warning");
         assert_eq!(warning.label(), Some(flottille_window::mode::NO_JUDGE));
         assert!(
-            warning.bounds().size.width <= px(30.),
+            warning.bounds().size.width <= px(32.),
             "an icon, not a sentence"
         );
         let control = window.find("reply-mode").bounds();
@@ -6296,7 +6296,7 @@ fn a_markdown_table_is_drawn_with_the_palette_on_the_dark_theme(cx: &mut TestApp
     assert!(
         quads
             .iter()
-            .all(|bg| bg.a < 1.0 || bg.l < 0.9 || *bg == p.acc),
+            .all(|bg| bg.a < 1.0 || bg.l < 0.9 || *bg == p.acc_ink()),
         "nothing light is under the cells on a dark theme"
     );
 }
@@ -6438,12 +6438,12 @@ fn drawn_report(
     (palette, quads)
 }
 
-/// The inline code's chips in the report are on the quiet surface of the palette: none of the
+/// The inline code's chips in the report are on a veil of the palette's text: none of the
 /// kit's own (white) surface is left.
 fn assert_report_in_palette(p: &gpui_design_system::Palette, quads: &[gpui_kit::Hsla]) {
     assert!(
-        quads.contains(&p.card2),
-        "the code chips are the quiet surface: {quads:?}"
+        quads.contains(&p.text.opacity(0.08)),
+        "the code chips are a veil of the text: {quads:?}"
     );
     assert!(
         quads.iter().all(|bg| *bg == p.card2 || bg.a < 1.0),
@@ -6456,7 +6456,7 @@ fn the_report_card_is_drawn_with_the_palette_on_the_dark_theme(cx: &mut TestAppC
     let (p, quads) = drawn_report(None, cx);
     assert_report_in_palette(&p, &quads);
     assert!(
-        quads.iter().all(|bg| bg.l < 0.9),
+        quads.iter().all(|bg| bg.a < 1.0 || bg.l < 0.9),
         "no light chip on a dark theme: {quads:?}"
     );
 }
@@ -11550,6 +11550,7 @@ fn the_rules_editor_says_when_rules_edited_by_hand_were_cut(cx: &mut TestAppCont
         cut.contains("8004 characters") && cut.contains("8000"),
         "{cut}"
     );
+    scroll_settings_to(&shell, cx, "rules-cut-");
     cx.update(|window, _| assert!(window.find("rules-cut-").visible()));
     // The editor holds what agents get; saving it makes the file fit.
     assert!(editor.read_with(cx, |e, cx| e.savable(cx)));

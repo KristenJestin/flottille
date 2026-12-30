@@ -12,6 +12,7 @@ use gpui_kit::{
 use super::SettingsPage;
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::design::{Scale as _, radius};
 use crate::providers::NewSession;
 use crate::sentences::say;
 
@@ -189,7 +190,7 @@ impl SettingsPage {
                     .id("new-sessions-fallback")
                     .reads(said.clone())
                     .pt(space::SM)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(said)
                     .test_support()
@@ -222,24 +223,26 @@ impl SettingsPage {
             .flex()
             .items_center()
             .justify_between()
+            // In a narrow window the choice goes under its words, never squeezing them.
+            .flex_wrap()
             .gap(space::LG)
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(160.))
                     .flex()
                     .flex_col()
                     .gap(space::XS)
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_interface()
                             .child(say!("settings.new_sessions.mode")),
                     )
                     .child(
                         div()
                             .id("new-sessions-mode-hint")
                             .reads(say!("settings.new_sessions.mode_hint"))
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .child(say!("settings.new_sessions.mode_hint"))
                             .test_support(),
@@ -254,8 +257,8 @@ impl SettingsPage {
                 div()
                     .id("new-sessions-full-note")
                     .reads(said.clone())
-                    .text_size(px(12.5))
-                    .text_color(p.wait)
+                    .text_detail()
+                    .text_color(p.wait_ink())
                     .child(said)
                     .test_support()
                     .into_any_element()
@@ -267,10 +270,10 @@ impl SettingsPage {
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(choice)
             .child(notice)
             .child(

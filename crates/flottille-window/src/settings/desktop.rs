@@ -6,11 +6,12 @@ use gpui_design_system::{Section, Segmented, Toast, palette, presence, presence_
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, div, px,
+    TestSupportExt as _, div,
 };
 
 use super::SettingsPage;
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use crate::sentences::say;
 
 /// Why Omarchy cannot be chosen here, in the window's words: the kit's when its theme cannot be
@@ -41,11 +42,11 @@ impl SettingsPage {
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
-            .text_size(px(13.))
+            .border_color(p.card)
+            .text_interface()
             .child(div().child(say!("settings.notifications.hint")))
             .child(
                 presence_of(
@@ -57,7 +58,7 @@ impl SettingsPage {
                             .reads(say!("settings.notifications.none_here"))
                             .flex()
                             .flex_col()
-                            .text_size(px(12.5))
+                            .text_detail()
                             .child(
                                 div()
                                     .text_color(p.text)
@@ -138,8 +139,8 @@ impl SettingsPage {
                         .flex()
                         .flex_col()
                         .gap(space::XS)
-                        .child(div().text_size(px(13.)).child(label))
-                        .child(div().text_size(px(12.5)).text_color(p.mute).child(hint)),
+                        .child(div().text_interface().child(label))
+                        .child(div().text_detail().text_color(p.mute).child(hint)),
                 )
                 .child(control)
         };
@@ -208,10 +209,10 @@ impl SettingsPage {
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(row(
                 say!("settings.appearance.colours"),
                 say!("settings.appearance.colours_hint"),
@@ -225,7 +226,7 @@ impl SettingsPage {
                         div()
                             .id("appearance-omarchy-why")
                             .reads(why.clone())
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.faint)
                             .child(why)
                             .test_support()
@@ -244,7 +245,7 @@ impl SettingsPage {
                         div()
                             .id("appearance-unread")
                             .reads(line.clone())
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.faint)
                             .child(line)
                             .test_support()

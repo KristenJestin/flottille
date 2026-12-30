@@ -1,10 +1,10 @@
 //! The time a thought takes, counted while it lasts.
 
-use gpui_design_system::Type;
 use gpui_kit::{Context, IntoElement, ParentElement, Render, SharedString, Window, div};
 
 use super::words::seconds;
 use crate::clock;
+use crate::design::Scale as _;
 use crate::shell::now_ms;
 
 /// What an agent writes, as the timings name what asked for a frame of the clock.
@@ -60,6 +60,6 @@ impl Render for ThinkingTimer {
                 cx,
             );
         }
-        div().mono(12.).child(SharedString::from(self.time()))
+        div().mono_code().child(SharedString::from(self.time()))
     }
 }

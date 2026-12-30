@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_design_system::{
     Button, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, RadioChoices,
-    Section, Toast, Type, follow_theme, growing, hoverable, icon, palette, presence, space, toast,
+    Section, Toast, follow_theme, growing, hoverable, icon, palette, presence, space, toast,
 };
 use gpui_kit::base::input::{Enter, Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -29,6 +29,7 @@ use crate::claude::{Found, found_block};
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, perform_later, problem_line, section_blocks, stack,
 };
+use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread, said_opening};
 
 /// How many entries of a folder the picker lists.
@@ -715,10 +716,10 @@ impl SkillsSection {
             .max_h(px(150.))
             .overflow_y_scroll()
             .p(space::XS)
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .bg(p.field)
             .border_1()
-            .border_color(p.line2)
+            .border_color(p.field_line)
             .flex()
             .flex_col()
             .child(
@@ -726,7 +727,7 @@ impl SkillsSection {
                     .id("skill-location")
                     .px(space::SM)
                     .py(space::XS)
-                    .mono(11.)
+                    .mono_small()
                     .text_color(p.faint)
                     .child(SharedString::from(format!("{} /", location.join(" / "))))
                     .test_support(),
@@ -737,10 +738,10 @@ impl SkillsSection {
                         .id("skill-up")
                         .h(px(28.))
                         .px(space::SM)
-                        .rounded(px(6.))
+                        .rounded(radius::SMALL)
                         .flex()
                         .items_center()
-                        .mono(12.5)
+                        .mono_code()
                         .text_color(p.mute)
                         .child("..")
                         .cursor_pointer()
@@ -758,11 +759,11 @@ impl SkillsSection {
                     ))
                     .h(px(28.))
                     .px(space::SM)
-                    .rounded(px(6.))
+                    .rounded(radius::SMALL)
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .mono(12.5)
+                    .mono_code()
                     .child(
                         icon(if entry.folder {
                             Icon::Folder
@@ -820,11 +821,11 @@ impl SkillsSection {
             .min_h(px(110.))
             .px(space::MD)
             .py(space::SM)
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .bg(p.field)
             .border_1()
-            .border_color(p.line2)
-            .text_size(px(12.5))
+            .border_color(p.field_line)
+            .text_detail()
             .child(fields.text.clone())
             .test_support();
         let name = match &self.editing {
@@ -833,7 +834,7 @@ impl SkillsSection {
                 .h(px(32.))
                 .flex()
                 .items_center()
-                .mono(12.5)
+                .mono_code()
                 .text_color(p.mute)
                 .child(SharedString::from(name.clone()))
                 .test_support()

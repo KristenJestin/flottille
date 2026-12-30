@@ -1,9 +1,10 @@
 //! An agent's Markdown: its pieces, its style, its code blocks with their buttons.
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use std::sync::Arc;
 
-use gpui_design_system::{Button, Icon, Palette, Toast, Type, palette, space, text_region, toast};
+use gpui_design_system::{Button, Icon, Palette, Toast, palette, space, text_region, toast};
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::base::{ElementExt as _, TextSelectionScopeId};
 use gpui_kit::{
@@ -214,14 +215,14 @@ impl Render for MarkdownPiece {
                     piece.update(cx, |piece, cx| piece.check_run(cx)).ok();
                 });
             }
-            highlighter = run.dimmed(highlighter, (ink, p.card2), window, cx);
+            highlighter = run.dimmed(highlighter, (ink, p.card), window, cx);
             corner = Some(run.corner(offset, arriving, cx.weak_entity()));
             foot = Some((run.foot(offset, &p, window, cx), run.seen()));
         }
         if self.chips {
             style = style.with_inline_code(gpui_kit::HighlightStyle {
-                color: Some(p.acc),
-                background_color: Some(p.acc.opacity(0.14)),
+                color: Some(p.acc_ink()),
+                background_color: Some(p.acc_ink().opacity(0.14)),
                 font_weight: Some(gpui_kit::FontWeight::MEDIUM),
                 ..Default::default()
             });
@@ -302,13 +303,14 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
     TextViewStyle::default()
         .with_foreground(ink)
         .with_muted_foreground(p.mute)
-        .with_link(p.acc)
+        .with_link(p.acc_ink())
         .with_selection(p.sel)
         .with_code_background(p.card2)
-        .with_code_block(code_block_style(CODE_ACTIONS_ROOM))
+        .with_code_block(code_block_style(CODE_ACTIONS_ROOM).bg(p.card))
         .with_inline_code(gpui_kit::HighlightStyle {
             color: Some(p.text),
-            background_color: Some(p.card2),
+            // On the page and on a bubble, whose fill is the code's otherwise.
+            background_color: Some(p.text.opacity(0.08)),
             ..Default::default()
         })
         .with_table(gpui_kit::StyleRefinement::default().bg(p.card))
@@ -317,16 +319,16 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
         .with_dark(p.bg.l < 0.5)
 }
 
-/// What the corner of a code block keeps free on the right: the Copy button, 28 px, and its margin.
-const CODE_ACTIONS_ROOM: Pixels = px(44.);
-/// What Run takes beside Copy: its 28 px and the gap between them.
-const RUN_ROOM: Pixels = px(36.);
+/// What the corner of a code block keeps free on the right: the Copy button, 32 px, and its margin.
+const CODE_ACTIONS_ROOM: Pixels = px(48.);
+/// What Run takes beside Copy: its 32 px and the gap between them.
+const RUN_ROOM: Pixels = px(40.);
 
 /// A code block's text: its right edge is the room of its buttons, which sit in the corner over it.
 fn code_block_style(room: Pixels) -> gpui_kit::StyleRefinement {
     gpui_kit::StyleRefinement::default()
-        .mono(12.)
-        .rounded(px(8.))
+        .mono_code()
+        .rounded(radius::CARD)
         .pr(room)
 }
 
@@ -348,7 +350,7 @@ fn code_actions(
         .children(block.lang().filter(|lang| !lang.is_empty()).map(|lang| {
             div()
                 .id(ElementId::Name(format!("code-language-{at}").into()))
-                .text_size(px(11.))
+                .text_small()
                 .text_color(p.faint)
                 .reads(lang.clone())
                 .child(lang)

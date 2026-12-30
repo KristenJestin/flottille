@@ -1985,8 +1985,17 @@ fn an_unfolded_group_is_one_list_item_per_row(cx: &mut TestAppContext) {
 
     // Back up to its line, out of view below its rows.
     let lead = page.read_with(cx, |page, _| page.id().to_owned());
-    for _ in 0..60 {
-        if has(line.clone(), cx) {
+    // The list draws a little more than what is in view: its line is there once it is in it.
+    let in_view = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            let list = window.find(format!("conversation-{lead}")).bounds();
+            window
+                .try_find(line.clone())
+                .is_some_and(|found| list.contains(&found.bounds().center()))
+        })
+    };
+    for _ in 0..100 {
+        if in_view(cx) {
             break;
         }
         wheel_up(&lead, cx);
@@ -2724,7 +2733,7 @@ fn a_long_steps_summary_is_cut_inside_the_conversation(cx: &mut TestAppContext) 
         said.right() <= row.right(),
         "the summary {said:?} runs out of its line {row:?}"
     );
-    assert!(row.size.height < px(28.), "one line: {row:?}");
+    assert!(row.size.height < px(30.), "one line: {row:?}");
 
     // The whole command shows on hover, and goes when the pointer leaves.
     let running = format!("{id}-running");
@@ -3544,7 +3553,7 @@ fn scroll_until_asked(
     asked: usize,
     cx: &mut VisualTestContext,
 ) {
-    for _ in 0..100 {
+    for _ in 0..200 {
         if pages(page, cx) > asked {
             return;
         }

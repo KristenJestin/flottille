@@ -33,6 +33,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::perform_later;
+use crate::design::Scale as _;
 use crate::glyphs;
 use crate::model::Snapshot;
 use crate::shell::Selection;
@@ -596,7 +597,7 @@ impl ProgressPage {
                         div()
                             .id(part("meta"))
                             .reads(SharedString::from(meta.clone()))
-                            .text_size(px(12.))
+                            .text_detail()
                             .text_color(p.faint)
                             .child(SharedString::from(meta))
                             .test_support(),
@@ -614,7 +615,7 @@ impl ProgressPage {
                     .flex_none()
                     .w(space::XL * 6.)
                     .reads(SharedString::from(milestone.counts_said()))
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(p.mute)
                     .whitespace_normal()
                     .child(SharedString::from(milestone.counts_said()))
@@ -700,7 +701,7 @@ impl ProgressPage {
                     div()
                         .px(space::SM)
                         .py(space::XS)
-                        .text_size(px(12.))
+                        .text_detail()
                         .text_color(p.faint)
                         .child(said)
                         .into_any_element()
@@ -737,7 +738,7 @@ impl ProgressPage {
             .flex_none()
             .w(space::XXL + space::LG)
             .aria_label(SharedString::from(key.clone()))
-            .mono(11.5)
+            .mono_small()
             .when(opens, |d| d.cursor_pointer())
             .presses(move |_, _, cx| {
                 cx.stop_propagation();
@@ -878,7 +879,7 @@ impl ProgressPage {
             .flex()
             .flex_wrap()
             .gap(space::MD)
-            .text_size(px(12.))
+            .text_detail()
             .text_color(p.faint)
             .children(parts.into_iter().map(|(key, said, colour)| {
                 div()
@@ -887,7 +888,7 @@ impl ProgressPage {
                     .flex()
                     .items_center()
                     .gap(space::XS)
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(colour))
+                    .child(div().size(px(8.)).rounded_full().bg(colour))
                     .child(said)
                     .test_support()
             }))
@@ -952,7 +953,7 @@ fn bar(id: &str, milestone: &Milestone, window: &mut Window, cx: &mut App) -> An
         .id(SharedString::from(format!("{id}-bar")))
         .w_full()
         .h(BAR)
-        .rounded(BAR / 2.)
+        .rounded_full()
         .bg(p.card2)
         .overflow_hidden()
         .flex();
@@ -1076,7 +1077,7 @@ impl Render for ProgressPage {
                     div()
                         .id("progress-problem")
                         .reads(why.clone())
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.fail)
                         .child(why)
                         .test_support()

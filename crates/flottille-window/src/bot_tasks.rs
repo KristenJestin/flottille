@@ -22,6 +22,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius, step};
 use crate::model::{Blocked, ago};
 use crate::shell::Shell;
 use crate::state::{AgentState, Pill, StateIcon, Status};
@@ -287,10 +288,10 @@ fn session_facts(session: &TaskSession) -> String {
 
 fn state_colour(state: &str, p: &Palette) -> gpui_kit::Hsla {
     match state {
-        "waiting_for_you" => p.wait,
+        "waiting_for_you" => p.wait_ink(),
         "done" => p.ok,
         "dropped" => p.faint,
-        "in_progress" => p.acc,
+        "in_progress" => p.run,
         _ => p.mute,
     }
 }
@@ -510,7 +511,7 @@ fn rail_session_row(
         .min_w_0()
         .px(space::SM)
         .py(space::XS)
-        .rounded(px(7.))
+        .rounded(radius::CONTROL)
         .cursor_pointer()
         .aria_label(label)
         .child(
@@ -523,7 +524,7 @@ fn rail_session_row(
                     div()
                         .id(part("title"))
                         .min_w_0()
-                        .text_size(px(13.))
+                        .text_interface()
                         .noted(title.clone())
                         .child(changing(part("title-fade"), title, |title| {
                             div().child(title).into_any_element()
@@ -542,7 +543,7 @@ fn rail_session_row(
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .mono(11.5)
+                        .mono_small()
                         .text_color(p.faint)
                         .noted(facts);
                     let mut first = true;
@@ -614,11 +615,17 @@ fn rail_session_row(
                 }),
         )
         // Its mark fades in and out in a box of its own: none at rest, as the prototype's.
-        .child(div().flex_none().w(px(MARK_BOX)).mt(px(3.)).child(presence(
-            part("mark-shown"),
-            working,
-            div().id(part("mark")).child(mark).test_support(),
-        )))
+        .child(
+            div()
+                .flex_none()
+                .w(px(MARK_BOX))
+                .mt(step::HAIR)
+                .child(presence(
+                    part("mark-shown"),
+                    working,
+                    div().id(part("mark")).child(mark).test_support(),
+                )),
+        )
         .presses(move |_, window, cx| {
             shell
                 .update(cx, |shell, cx| {
@@ -837,7 +844,7 @@ fn waits_line(
                 .gap(space::XS)
                 .child(
                     icon(crate::glyphs::PERSON)
-                        .mt(px(3.))
+                        .mt(step::HAIR)
                         .size(px(13.))
                         .flex_none()
                         .text_color(p.away),
@@ -876,7 +883,7 @@ fn waits_words(id: ElementId, said: &str, p: Palette) -> gpui_kit::Stateful<gpui
         .flex()
         .flex_wrap()
         .gap_x(space::XS)
-        .text_size(px(11.5))
+        .text_small()
         .text_color(p.away)
         .child(names)
         .child(why)
@@ -932,7 +939,7 @@ fn card_session_row(
         .border_t_1()
         .border_color(p.line)
         .cursor_pointer()
-        .text_size(px(13.))
+        .text_interface()
         .aria_label(label)
         .child(
             div()
@@ -953,7 +960,7 @@ fn card_session_row(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_color(p.text)
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .medium()
                 .child(SharedString::from(session.title.clone())),
         )
         .child(
@@ -964,7 +971,7 @@ fn card_session_row(
                         .id(runs_id)
                         .flex_none()
                         .whitespace_nowrap()
-                        .mono(12.)
+                        .mono_code()
                         .text_color(p.faint)
                         .noted(runs.clone())
                         .child(runs)
@@ -979,7 +986,7 @@ fn card_session_row(
                 .flex()
                 .items_center()
                 .gap(space::SM)
-                .mono(11.5)
+                .mono_small()
                 .text_color(p.faint)
                 .child(changing(
                     child("link-fade"),
@@ -1310,10 +1317,10 @@ pub(crate) fn rail_tag(
         .id(id)
         .flex_none()
         .px(space::XS)
-        .rounded(gpui_design_system::theme::radius::PILL)
+        .rounded(radius::SMALL)
         .bg(tint)
         .text_color(ink)
-        .mono(10.)
+        .mono_small()
         .medium()
         .whitespace_nowrap()
         .noted(state.clone())
@@ -1444,7 +1451,7 @@ pub fn dropped_why(
         .flex_wrap()
         .items_center()
         .gap_x(space::XS)
-        .text_size(px(13.))
+        .text_interface()
         .text_color(p.mute)
         .reads(SharedString::from(said))
         .when(!reason.is_empty(), |d| {
@@ -1586,11 +1593,11 @@ impl Render for TaskList {
                         .gap(space::SM)
                         .px(space::SM)
                         .py(space::XS)
-                        .rounded(px(7.))
-                        .text_size(px(12.5))
+                        .rounded(radius::CONTROL)
+                        .text_detail()
                         .child(
                             icon(crate::glyphs::SHOW)
-                                .mt(px(2.))
+                                .mt(step::HAIR)
                                 .size(px(13.))
                                 .flex_none()
                                 .text_color(p.faint),
@@ -1704,7 +1711,7 @@ impl Render for TaskList {
                 div()
                     .id(task_state_id(id))
                     .flex_none()
-                    .mono(12.)
+                    .mono_code()
                     .text_color(p.fail)
                     .noted(said.clone())
                     .child(said)
@@ -1714,7 +1721,7 @@ impl Render for TaskList {
                 div()
                     .id(task_refs_id(id))
                     .flex()
-                    .mono(12.)
+                    .mono_code()
                     .flex_wrap()
                     .items_center()
                     .gap(space::XS)
@@ -1762,7 +1769,7 @@ impl Render for TaskList {
                             .into_any_element(),
                     };
                     div()
-                        .mt(px(2.))
+                        .mt(step::HAIR)
                         .size(px(MARK_BOX))
                         .flex_none()
                         .flex()
@@ -1778,7 +1785,7 @@ impl Render for TaskList {
                 changing(task_title_fade_id(id), title, move |title| {
                     div()
                         .id(task_title_id(id))
-                        .text_size(px(13.5))
+                        .text_interface()
                         .noted(title.clone())
                         .child(title)
                         .test_support()
@@ -1792,8 +1799,8 @@ impl Render for TaskList {
                     div()
                         .id(task_changed_id(id))
                         .flex_none()
-                        .mt(px(2.))
-                        .mono(11.)
+                        .mt(step::HAIR)
+                        .mono_small()
                         .text_color(p.faint)
                         .whitespace_nowrap()
                         .noted(said.clone())
@@ -1812,7 +1819,7 @@ impl Render for TaskList {
                 .min_w_0()
                 .px(space::SM)
                 .py(space::XS)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .cursor_pointer()
                 .child(mark)
                 .child(
@@ -1827,7 +1834,7 @@ impl Render for TaskList {
                 .child(div().flex_none().child(changed))
                 .child(
                     icon(Icon::Chevron)
-                        .mt(px(3.))
+                        .mt(step::HAIR)
                         .size(px(11.))
                         .flex_none()
                         .text_color(p.faint)
@@ -1856,11 +1863,11 @@ impl Render for TaskList {
                         .gap(space::SM)
                         .px(space::SM)
                         .py(space::XS)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.mute)
                         .child(
                             icon(Icon::Check)
-                                .mt(px(2.))
+                                .mt(step::HAIR)
                                 .size(px(13.))
                                 .flex_none()
                                 .text_color(p.faint),
@@ -1882,7 +1889,7 @@ impl Render for TaskList {
                     div()
                         .px(space::SM)
                         .py(space::XS)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.faint)
                         .child(words::TASK_NO_SESSION),
                 ))
@@ -1909,9 +1916,9 @@ impl Render for TaskList {
                 .child(measure)
                 .flex()
                 .flex_col()
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .border_2()
-                .border_color(p.acc.opacity(0.67 * ring))
+                .border_color(p.ring_ink().opacity(ring))
                 .child(line)
                 .child(presence(
                     ElementId::Name(format!("bot-task-{id}-sessions").into()),
@@ -1939,7 +1946,7 @@ impl Render for TaskList {
                     .id(no_task_id())
                     .px(space::SM)
                     .py(space::XS)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.faint)
                     .child(words::NO_OPEN_TASK)
                     .test_support(),
@@ -2041,7 +2048,7 @@ pub fn card(
                     format!("task-card-{id}-reason-said").into(),
                 ))
                 .pt(space::XS)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .reads(said.clone())
                 .child(said)
@@ -2061,7 +2068,7 @@ pub fn card(
                 .flex()
                 .items_start()
                 .gap(space::XS)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
         },
     );
@@ -2102,7 +2109,7 @@ pub fn card(
                     div()
                         .id(card_handoff_id(id))
                         .pt(space::XS)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.mute)
                         .reads(said.clone())
                         .child(said)
@@ -2127,7 +2134,7 @@ pub fn card(
                 .pl(space::SM)
                 .border_l_2()
                 .border_color(p.line)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .reads(text.clone())
                 .child(text)
@@ -2153,7 +2160,7 @@ pub fn card(
         .flex_col()
         .px(space::LG)
         .py(space::MD)
-        .rounded(px(10.))
+        .rounded(radius::CARD)
         .border_1()
         .bg(p.card)
         .cursor_pointer()
@@ -2179,8 +2186,8 @@ pub fn card(
                         .id(card_title_id(id))
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(13.5))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_interface()
+                        .semibold()
                         .child(changing(
                             card_title_fade_id(id),
                             SharedString::from(task.title.clone()),
@@ -2217,7 +2224,7 @@ pub fn card(
                                             .id(card_state_id(id))
                                             .flex_none()
                                             .whitespace_nowrap()
-                                            .text_size(px(12.))
+                                            .text_detail()
                                             .text_color(colour)
                                             .reads(state.clone())
                                             .child(state)
@@ -2244,7 +2251,7 @@ pub fn card(
                                     .flex()
                                     .items_center()
                                     .gap(space::XS)
-                                    .mono(11.5)
+                                    .mono_small()
                                     .whitespace_nowrap()
                                     .text_color(p.faint)
                                     .reads(said.clone())
@@ -2289,7 +2296,7 @@ pub fn card(
                             move |counted| {
                                 div()
                                     .id(card_sessions_id(id))
-                                    .text_size(px(12.))
+                                    .text_detail()
                                     .text_color(p.faint)
                                     .reads(counted.clone())
                                     .child(counted)
@@ -2304,7 +2311,7 @@ pub fn card(
                         .id(card_launched_by_id(id))
                         .flex_none()
                         .whitespace_nowrap()
-                        .mono(11.5)
+                        .mono_small()
                         .text_color(p.faint)
                         .reads(said.clone())
                         .child(said)
@@ -2329,7 +2336,7 @@ fn held_row(id: u64, held: &Held, shell: WeakEntity<Shell>, p: Palette) -> AnyEl
             .flex()
             .items_center()
             .gap(space::XS)
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.mute)
     };
     match held {

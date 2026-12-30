@@ -247,7 +247,7 @@ fn a_row_says_the_ticket_its_session_is_about_on_its_second_line(cx: &mut TestAp
         )
     });
     assert!(key.top() >= title.bottom() - px(1.), "{key:?} {title:?}");
-    assert!(key.size.height <= px(16.), "it fits its line: {key:?}");
+    assert!(key.size.height <= px(18.), "it fits its line: {key:?}");
     assert_eq!(row_height(cx, &id), height);
 }
 
@@ -372,8 +372,8 @@ fn a_renamed_session_keeps_its_title_and_shows_the_key_beside_it(cx: &mut TestAp
     );
     let beside = cx.update(|window, _| window.find(session_key_beside_id(&id)).bounds());
     assert!(
-        beside.size.height <= px(16.),
-        "it fits its 16 px line: {beside:?}"
+        beside.size.height <= px(18.),
+        "it fits its 18 px line: {beside:?}"
     );
     assert_eq!(row_height(cx, &id), height, "the row keeps its height");
 }

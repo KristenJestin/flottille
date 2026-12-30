@@ -5,11 +5,12 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, div, px,
+    TestSupportExt as _, div,
 };
 
 use super::{SettingsPage, grouped};
 use crate::actions::Command;
+use crate::design::radius;
 use crate::sentences::say;
 
 /// The limits the Tool results select offers, in characters; Off comes after them. The daemon
@@ -204,10 +205,10 @@ impl SettingsPage {
         let unchanged_card = div()
             .id("tool-results-unchanged")
             .p(space::LG)
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(unchanged)
             .test_support();
         let filters = Switch::new(
@@ -221,10 +222,10 @@ impl SettingsPage {
         let filters_card = div()
             .id("tool-results-filters")
             .p(space::LG)
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(filters)
             .test_support();
         let outline = Switch::new(
@@ -238,10 +239,10 @@ impl SettingsPage {
         let outline_card = div()
             .id("tool-results-outline")
             .p(space::LG)
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(outline)
             .test_support();
         self.scoped(

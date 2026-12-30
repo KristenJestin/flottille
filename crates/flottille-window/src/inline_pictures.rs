@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use gpui_design_system::color::mix;
-use gpui_design_system::{Icon, Skeleton, Type as _, awaiting, icon, palette, pressable, space};
+use gpui_design_system::{Icon, Skeleton, awaiting, icon, palette, pressable, space};
 use gpui_kit::base::markdown_ast as mdast;
 use gpui_kit::base::{MarkdownNode, MarkdownParseContext};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -26,6 +26,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::conversation::{PictureFile, ShownLink, ShownPicture};
+use crate::design::{Scale as _, radius};
 use crate::picture_viewer::PictureViewer;
 
 /// The name of the Markdown node of a picture drawn as a frame.
@@ -257,11 +258,11 @@ impl Pictures {
                     .gap(space::SM)
                     .px(space::MD)
                     .py(space::SM)
-                    .rounded(px(6.))
+                    .rounded(radius::SMALL)
                     .border_1()
                     .border_dashed()
                     .border_color(p.line2)
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(p.faint)
                     .reads(SharedString::from(said.clone()))
                     .child(icon(Icon::File).size(px(14.)).flex_none())
@@ -281,7 +282,7 @@ impl Pictures {
                         .id(id("frame"))
                         .w(px(size.0))
                         .h(px(size.1))
-                        .rounded(px(8.))
+                        .rounded(radius::CONTROL)
                         .border_1()
                         .overflow_hidden()
                         .cursor_pointer()
@@ -298,7 +299,7 @@ impl Pictures {
                             }
                         }),
                     move |d, hover, press| {
-                        d.border_color(mix(p.line, p.acc, hover))
+                        d.border_color(mix(p.line, p.focus_line, hover))
                             .opacity(1.0 - 0.2 * press)
                     },
                 );
@@ -318,7 +319,7 @@ impl Pictures {
                         d.child(
                             div()
                                 .id(id("caption"))
-                                .text_size(px(13.))
+                                .text_interface()
                                 .text_color(p.text)
                                 .child(SharedString::from(figure.alt.clone()))
                                 .test_support(),
@@ -327,7 +328,7 @@ impl Pictures {
                     .child(
                         div()
                             .id(id("line"))
-                            .mono(12.)
+                            .mono_code()
                             .text_color(p.faint)
                             .truncate()
                             .noted(SharedString::from(line.clone()))

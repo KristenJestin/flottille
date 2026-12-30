@@ -2768,6 +2768,7 @@ dependencies = [
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
  "tree-sitter-yaml",
+ "ttf-parser",
  "zeroize",
 ]
 
@@ -3388,9 +3389,10 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-beta.83#0edac7f69726b9df9d2d3308e27ae99b269d506a"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-beta.94#c6d246f3ed72088578a909fd8b94944a3fe827fa"
 dependencies = [
  "gpui-kit",
+ "markdown",
  "qrcodegen",
  "toml 1.1.8+spec-1.1.0",
  "unicode-normalization",

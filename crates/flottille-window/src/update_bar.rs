@@ -23,12 +23,10 @@ use gpui_kit::{
     div, px,
 };
 
+use crate::design;
 use crate::glyphs;
 use crate::version::{Mark, News, VersionSection};
 use crate::whats_new::WhatsNew;
-
-/// The button's width: an icon button of the kit.
-const BUTTON: f32 = 28.;
 
 /// What the panel does to close itself: it does when the user goes somewhere from it.
 pub type Close = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -192,7 +190,7 @@ impl Render for UpdateBar {
                     .id("update-slot")
                     .flex_none()
                     .when(t < 1.0, |d| {
-                        d.w(px(BUTTON * t)).overflow_hidden().opacity(t)
+                        d.w(design::BUTTON * t).overflow_hidden().opacity(t)
                     })
                     .child(self.popover.clone())
                     .test_support(),

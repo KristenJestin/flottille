@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::design::palette as own;
 use flottille_window::link::Connect;
 use flottille_window::look::Memory;
 use flottille_window::tree::project_id;
-use gpui_design_system::Palette;
 use gpui_design_system::color::hex;
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::theme::palette;
+use gpui_design_system::theme::{Shade, palette};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -168,9 +168,9 @@ fn the_first_frame_is_drawn_in_the_chosen_theme(cx: &mut TestAppContext) {
     let (_shell, cx) = window(&user, &gate, cx);
 
     // The daemon has not answered: this is the first frame.
-    assert_eq!(cx.update(|_, cx| palette(cx)), Palette::light());
+    assert_eq!(cx.update(|_, cx| palette(cx)), own(Shade::Light));
     frame(cx);
-    assert_eq!(cx.update(|_, cx| palette(cx)), Palette::light());
+    assert_eq!(cx.update(|_, cx| palette(cx)), own(Shade::Light));
 }
 
 #[gpui_kit::test]
@@ -209,7 +209,7 @@ fn no_theme_switch_happens_at_startup_when_the_choice_did_not_change(cx: &mut Te
         frame(cx);
         assert_eq!(
             cx.update(|_, cx| palette(cx)),
-            Palette::light(),
+            own(Shade::Light),
             "the palette never moved"
         );
         answered |= shell.read_with(cx, |shell, cx| shell.main().read(cx).read());
@@ -221,7 +221,7 @@ fn no_theme_switch_happens_at_startup_when_the_choice_did_not_change(cx: &mut Te
     assert!(answered, "the daemon answered");
     for _ in 0..30 {
         frame(cx);
-        assert_eq!(cx.update(|_, cx| palette(cx)), Palette::light());
+        assert_eq!(cx.update(|_, cx| palette(cx)), own(Shade::Light));
     }
 }
 

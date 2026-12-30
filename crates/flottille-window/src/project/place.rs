@@ -10,17 +10,19 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use crate::steps::{StepRow, StepTone};
 
 use flottille_core::leads::child_sessions;
 use flottille_core::workspace::StepState;
+use gpui_design_system::TextStep;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Button, Chip, Disclosure, Field, FlatRow, Icon, Item, Listing, Menu, Modal, Placement,
-    Skeleton, Toast, Type, awaiting, caption, enter, fade, hoverable, icon, palette, presence,
+    Skeleton, Toast, awaiting, caption, enter, fade, hoverable, icon, palette, presence,
     presence_of, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -794,11 +796,11 @@ impl PlaceBlock {
                                 .overflow_y_scroll()
                                 .py(space::SM)
                                 .px(space::MD)
-                                .rounded(px(8.))
+                                .rounded(radius::CONTROL)
                                 .bg(field)
                                 .border_1()
                                 .border_color(fail_line)
-                                .mono(11.5)
+                                .mono_small()
                                 .text_color(mute)
                                 .child(output)
                                 .test_support(),
@@ -956,7 +958,7 @@ impl PlaceBlock {
                         )
                         .h(px(24.))
                         .px(space::SM)
-                        .rounded(px(6.))
+                        .rounded(radius::SMALL)
                         .border_1()
                         .border_color(p.line)
                         .text_color(p.mute)
@@ -1025,7 +1027,7 @@ impl PlaceBlock {
                         .flex_none()
                         .flex()
                         .gap(space::XS)
-                        .mono(11.5)
+                        .mono_small()
                         .child(div().text_color(p.ok).child(format!("{at_least}+{added}")))
                         .child(div().text_color(p.fail).child(format!("−{removed}")))
                         .test_support(),
@@ -1042,7 +1044,7 @@ impl PlaceBlock {
                         .id(ElementId::Name(format!("place-no-session-{name}").into()))
                         .reads("no session")
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_detail()
                         .text_color(p.faint)
                         .child("no session")
                         .test_support(),
@@ -1053,14 +1055,14 @@ impl PlaceBlock {
         match &self.data.preparation {
             Preparation::Preparing { .. } => chips.push(
                 div()
-                    .mono(11.5)
+                    .mono_small()
                     .text_color(p.faint)
                     .child("preparing")
                     .into_any_element(),
             ),
             Preparation::Failed { .. } => chips.push(
                 div()
-                    .mono(11.5)
+                    .mono_small()
                     .text_color(p.fail)
                     .child("failed")
                     .into_any_element(),
@@ -1120,7 +1122,7 @@ impl PlaceBlock {
                 .flex()
                 .flex_wrap()
                 .gap_x(space::SM)
-                .text_size(px(12.))
+                .text_detail()
                 .text_color(p.faint)
                 .children(values.into_iter().enumerate().map(|(i, (label, value))| {
                     div()
@@ -1181,7 +1183,7 @@ impl PlaceBlock {
                             cx.stop_propagation();
                             page.update(cx, |page, cx| page.scroll_to(&place, cx)).ok();
                         });
-                    hoverable(link, move |d, t| d.text_color(mix(p.acc, p.text, t)))
+                    hoverable(link, move |d, t| d.text_color(mix(p.acc_ink(), p.text, t)))
                 }))
                 .test_support()
         });
@@ -1215,7 +1217,7 @@ impl PlaceBlock {
                             })
                             .ok();
                     }),
-                move |d, t| d.text_color(mix(p.acc, p.text, t)),
+                move |d, t| d.text_color(mix(p.acc_ink(), p.text, t)),
             )
         });
         let question = session.question.clone().map(SharedString::from);
@@ -1224,7 +1226,7 @@ impl PlaceBlock {
             .pl(space::XL + space::LG)
             .flex()
             .flex_col()
-            .text_size(px(12.))
+            .text_detail()
             .text_color(p.faint)
             .children(leads)
             .children(led)
@@ -1358,7 +1360,7 @@ impl PlaceBlock {
                     address_link(
                         ElementId::Name(format!("place-run-link-{}", row.run).into()),
                         url,
-                        11.5,
+                        TextStep::Small,
                         move |url, cx| crate::tunnels::open_address(Some(&run), url, cx),
                         window,
                         cx,
@@ -1400,7 +1402,7 @@ impl PlaceBlock {
                     .child(
                         div()
                             .flex_none()
-                            .mono(12.)
+                            .mono_code()
                             .text_color(p.text)
                             .child(SharedString::from(task)),
                     )
@@ -1408,7 +1410,7 @@ impl PlaceBlock {
                     .child(
                         div()
                             .flex_none()
-                            .mono(11.)
+                            .mono_small()
                             .text_color(p.faint)
                             .child(seconds(row.elapsed_ms(now))),
                     )
@@ -1483,7 +1485,7 @@ impl Render for PlaceBlock {
             .reads(SharedString::from(name.clone()))
             .h(px(36.))
             .px(space::SM)
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .flex()
             .items_center()
             .gap(space::SM)
@@ -1503,8 +1505,7 @@ impl Render for PlaceBlock {
             .child(
                 div()
                     .flex_none()
-                    .medium()
-                    .text_size(px(14.))
+                    .text_heading()
                     .text_color(p.text)
                     .child(SharedString::from(name.clone())),
             )
@@ -1589,7 +1590,7 @@ impl Render for PlaceBlock {
         div()
             .id(super::place::block_id(&name))
             .relative()
-            .rounded(px(10.))
+            .rounded(radius::CARD)
             .border_1()
             .border_color(mix(p.line.opacity(0.), p.focus_line, highlight))
             .bg(p.hover.opacity(highlight * 0.5))

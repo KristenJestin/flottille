@@ -10,8 +10,8 @@
 //! dialog of the window's host, never on the page (#1145).
 
 use gpui_design_system::{
-    Button, Field, Modal, Section, Skeleton, Toast, Type as _, awaiting, changing, follow_theme,
-    palette, presence, presence_of, space, toast,
+    Button, Field, Modal, Section, Skeleton, Toast, awaiting, changing, follow_theme, palette,
+    presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -24,6 +24,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
+use crate::design::{self, Scale as _, radius};
 use crate::modals::Modals;
 use crate::opening::{For, Opened};
 
@@ -292,7 +293,7 @@ impl TravelledFolder {
                 div()
                     .id("travelled-folder-problem")
                     .reads(problem.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(problem)
                     .test_support()
@@ -327,7 +328,7 @@ impl Render for TravelledFolder {
             div()
                 .id("travelled-folder-value")
                 .reads(folder.clone())
-                .mono(12.5)
+                .mono_code()
                 .text_color(p.text)
                 .overflow_hidden()
                 .text_ellipsis()
@@ -338,9 +339,9 @@ impl Render for TravelledFolder {
         });
         let frame = div()
             .id(id("box"))
-            .h(px(32.))
+            .h(design::FIELD)
             .px(space::MD)
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .border_1()
             .border_color(p.line2)
             .flex()
@@ -386,7 +387,7 @@ impl Render for TravelledFolder {
                 div()
                     .id(error_id())
                     .reads(error.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(error)
                     .test_support()
@@ -407,7 +408,7 @@ impl Render for TravelledFolder {
                 div()
                     .id(made_id())
                     .reads(line.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(line)
                     .test_support()
@@ -424,7 +425,7 @@ impl Render for TravelledFolder {
                 div()
                     .id("travelled-folder-unknown")
                     .reads(problem.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(problem)
                     .test_support()

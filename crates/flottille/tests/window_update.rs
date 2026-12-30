@@ -1179,25 +1179,35 @@ fn new_since(shell: &Entity<Shell>, since: Option<&str>, seen: bool, cx: &mut Vi
     cx.run_until_parked();
 }
 
+fn near(found: Option<gpui_kit::Hsla>, wanted: gpui_kit::Hsla) -> bool {
+    let close = |a: f32, b: f32| (a - b).abs() < 0.001;
+    found.is_some_and(|found| {
+        let (a, b) = (found.to_rgb(), wanted.to_rgb());
+        close(a.r, b.r) && close(a.g, b.g) && close(a.b, b.b) && close(a.a, b.a)
+    })
+}
+
 /// The kind of dot on the top bar's button, read from its colours: none when it has none.
 fn dot(cx: &mut VisualTestContext) -> Option<&'static str> {
     if !visible(cx, "update-dot") {
         return None;
     }
     let p = cx.update(|_, cx| palette(cx));
+    // A colour that faded to another is it but for a rounding.
+    let is = |a: gpui_kit::Hsla, b: gpui_kit::Hsla| near(Some(a), b);
     let (fill, ring) = (
         seen::colour("update-dot-fill").unwrap(),
         seen::colour("update-dot-ring").unwrap(),
     );
-    Some(if fill == p.run {
+    Some(if is(fill, p.run) {
         "run"
-    } else if fill == p.ok {
+    } else if is(fill, p.ok) {
         "ok"
-    } else if fill == p.wait {
+    } else if is(fill, p.wait) {
         "needs"
-    } else if fill == p.text {
+    } else if is(fill, p.text) {
         "ink"
-    } else if fill.a == 0.0 && ring == p.text {
+    } else if fill.a == 0.0 && is(ring, p.text) {
         "hollow"
     } else {
         panic!("a dot of no kind: {fill:?} {ring:?}")
@@ -1289,14 +1299,14 @@ fn the_top_bar_s_dot_cross_fades_between_states(cx: &mut TestAppContext) {
     let coming = seen::seen("update-dot").unwrap();
     assert!(0.0 < coming && coming < 1.0, "the dot fades in: {coming}");
     advance(cx, PANEL * 2);
-    assert_eq!(seen::colour("update-dot-fill"), Some(p.run));
+    assert!(near(seen::colour("update-dot-fill"), p.run));
 
     say(&shell, build_says(json!({"staged": LATEST})), cx);
     advance(cx, PANEL / 2);
     let mid = seen::colour("update-dot-fill").unwrap();
     assert!(mid != p.run && mid != p.ok, "between the two: {mid:?}");
     advance(cx, PANEL * 2);
-    assert_eq!(seen::colour("update-dot-fill"), Some(p.ok));
+    assert!(near(seen::colour("update-dot-fill"), p.ok));
     assert_eq!(pending(cx), 0, "at rest again");
 }
 
@@ -1311,11 +1321,11 @@ fn the_button_unfolds_when_something_comes_and_folds_away_when_nothing_is_left(
     say(&shell, build_says(json!({"latest": LATEST})), cx);
     advance(cx, PANEL / 3);
     let part = width(cx, "update-slot").expect("the slot is drawn");
-    assert!(0.0 < part && part < 28., "it unfolds: {part}");
+    assert!(0.0 < part && part < 32., "it unfolds: {part}");
     advance(cx, PANEL * 2);
-    assert_eq!(width(cx, "update-slot"), Some(28.));
+    assert_eq!(width(cx, "update-slot"), Some(32.));
     assert!(
-        left(cx, "update-slot") + 28. <= left(cx, "top-search"),
+        left(cx, "update-slot") + 32. <= left(cx, "top-search"),
         "the button is left of Search"
     );
     assert_eq!(
@@ -1327,7 +1337,7 @@ fn the_button_unfolds_when_something_comes_and_folds_away_when_nothing_is_left(
     say(&shell, build_says(json!({})), cx);
     advance(cx, PANEL / 3);
     let part = width(cx, "update-slot").expect("still drawn while it folds");
-    assert!(0.0 < part && part < 28., "it folds away: {part}");
+    assert!(0.0 < part && part < 32., "it folds away: {part}");
     advance(cx, PANEL * 2);
     assert!(!visible(cx, "update"));
     assert_eq!(pending(cx), 0);
@@ -1670,7 +1680,7 @@ fn a_recheck_after_a_failed_check_keeps_the_button(cx: &mut TestAppContext) {
     );
     advance(cx, PANEL * 2);
     assert!(visible(cx, "update"), "the button stays while it checks");
-    assert_eq!(width(cx, "update-slot"), Some(28.), "and does not fold");
+    assert_eq!(width(cx, "update-slot"), Some(32.), "and does not fold");
     assert_eq!(dot(cx), Some("needs"));
     click(cx, "update");
     assert_eq!(
@@ -1683,7 +1693,7 @@ fn a_recheck_after_a_failed_check_keeps_the_button(cx: &mut TestAppContext) {
     say(&shell, build_says(json!({"failed": "offline"})), cx);
     advance(cx, PANEL * 2);
     assert_eq!(dot(cx), Some("needs"));
-    assert_eq!(width(cx, "update-slot"), Some(28.));
+    assert_eq!(width(cx, "update-slot"), Some(32.));
 }
 
 #[gpui_kit::test]

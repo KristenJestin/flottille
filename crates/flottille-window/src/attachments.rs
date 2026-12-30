@@ -42,6 +42,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::actions::{AttachedFile, Pasted, Picture};
+use crate::design::{Scale as _, radius};
 use crate::picture_viewer::PictureViewer;
 use crate::{glyphs, tokens};
 
@@ -96,8 +97,7 @@ fn slot(shown: f32, tile: impl IntoElement) -> Div {
 /// A line under a thumbnail, cut to its width.
 fn caption(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(11.))
-        .line_height(px(14.))
+        .text_small()
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
@@ -1453,18 +1453,18 @@ impl Attachments {
                     .relative()
                     .flex_none()
                     .size(px(56.))
-                    .rounded(px(8.))
+                    .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(p.line2)
                     .child(match image {
                         Some(image) => gpui_kit::img(image)
                             .size_full()
-                            .rounded(px(7.))
+                            .rounded(radius::CONTROL)
                             .object_fit(gpui_kit::ObjectFit::Cover)
                             .into_any_element(),
                         None => div()
                             .size_full()
-                            .rounded(px(7.))
+                            .rounded(radius::CONTROL)
                             .bg(p.card2)
                             .flex()
                             .flex_col()
@@ -1472,13 +1472,7 @@ impl Attachments {
                             .justify_center()
                             .pb(space::SM)
                             .child(icon(glyphs::FILE).size(px(16.)).text_color(p.mute))
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .line_height(px(12.))
-                                    .text_color(p.text)
-                                    .child(type_of(&name)),
-                            )
+                            .child(div().text_small().text_color(p.text).child(type_of(&name)))
                             .into_any_element(),
                     })
                     .children(badge)

@@ -21,6 +21,7 @@ use super::BOT_ICONS;
 use super::avatar::{colour_hex, face_shade, hex_of, on_colour};
 use crate::a11y::Told as _;
 use crate::commands::{spaced, stack};
+use crate::design::{Scale as _, radius};
 use crate::face::{
     Expression, Eyes, Face, FaceSize, Head, Locked, Look, Mark, PALETTE, Style, Temper, Top,
     hat_of, look_of,
@@ -592,8 +593,8 @@ pub(super) fn section(
             div()
                 .id(SharedString::from(format!("{id}-title")))
                 .reads(title)
-                .text_size(px(13.5))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_interface()
+                .semibold()
                 .text_color(p.text)
                 .title_text()
                 .child(title)
@@ -604,7 +605,7 @@ pub(super) fn section(
                 .id(SharedString::from(format!("{id}-sentence")))
                 .reads(sentence)
                 .mt(space::XS)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(sentence)
                 .test_support(),
@@ -713,7 +714,7 @@ fn icon_tiles<T: Looks>(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .border_1()
                 // The glyph carries its own ink: the chosen one's whole, the others' muted.
                 .child(
@@ -847,7 +848,7 @@ pub(super) fn look_row<T: Looks>(
             said,
             move |line| {
                 div()
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(faint)
                     .child(line)
                     .into_any_element()

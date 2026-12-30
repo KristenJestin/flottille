@@ -6,6 +6,7 @@
 //! comes, folds away when it goes (a filter, a round), and moves to its place.
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::HashMap;
@@ -1112,7 +1113,7 @@ impl ProjectItems {
             .flex()
             .flex_wrap()
             .gap_x(space::MD)
-            .text_size(px(12.))
+            .text_detail()
             .children(facts.into_iter().map(|(label, value)| {
                 div()
                     .flex()
@@ -1123,7 +1124,7 @@ impl ProjectItems {
                     .child(
                         div()
                             .text_color(p.mute)
-                            .when(label.is_empty(), |d| d.mono(11.5))
+                            .when(label.is_empty(), |d| d.mono_small())
                             .child(SharedString::from(value)),
                     )
             }))
@@ -1192,7 +1193,7 @@ impl ProjectItems {
                     div()
                         .id(id)
                         .reads(label)
-                        .text_size(px(13.))
+                        .text_interface()
                         .text_color(p.mute)
                         .child(label)
                         .test_support(),
@@ -1412,7 +1413,7 @@ impl ProjectItems {
             div()
                 .id("item-detail-description")
                 .reads(said)
-                .text_size(px(13.))
+                .text_interface()
                 .text_color(p.faint)
                 .child(said)
                 .test_support()
@@ -1422,7 +1423,7 @@ impl ProjectItems {
             Some(Description::Text(text, drawn)) => div()
                 .id("item-detail-description")
                 .reads(SharedString::from(text.clone()))
-                .text_size(px(13.))
+                .text_interface()
                 .child(drawn.view("item-detail-description-text"))
                 .test_support()
                 .into_any_element(),
@@ -1465,7 +1466,7 @@ impl ProjectItems {
                 Block::new().child(
                     div()
                         .p(space::MD)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.faint)
                         .child(format!("{older} older are not kept.")),
                 ),
@@ -1503,8 +1504,8 @@ impl ProjectItems {
                         .flex_col()
                         .gap(space::XS)
                         .p(space::MD)
-                        .text_size(px(13.))
-                        .child(div().flex().gap(space::SM).text_size(px(12.)).children(who))
+                        .text_interface()
+                        .child(div().flex().gap(space::SM).text_detail().children(who))
                         .child(said.text.view(format!("item-detail-said-{at}-text")))
                         .test_support(),
                 ),
@@ -1520,7 +1521,7 @@ impl ProjectItems {
             .flex()
             .items_center()
             .gap(space::SM)
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.mute)
             .child(icon(Icon::Warning).size(px(14.)).text_color(p.faint))
             .child(left)
@@ -1534,7 +1535,7 @@ impl ProjectItems {
             div()
                 .id("item-detail-refused")
                 .reads(why.clone())
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.fail)
                 .child(why)
                 .test_support()
@@ -1742,7 +1743,7 @@ impl Render for ProjectItems {
             div()
                 .id("project-items-count")
                 .reads(count.clone())
-                .text_size(px(13.))
+                .text_interface()
                 .text_color(p.mute)
                 .child(count)
                 .test_support()
@@ -1789,7 +1790,7 @@ impl Render for ProjectItems {
                                 div()
                                     .id("project-items-undated")
                                     .reads(said.clone())
-                                    .text_size(px(12.5))
+                                    .text_detail()
                                     .text_color(p.mute)
                                     .child(said)
                                     .test_support()
@@ -1809,7 +1810,7 @@ impl Render for ProjectItems {
                         .flex()
                         .items_start()
                         .gap(space::SM)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.fail)
                         .child(icon(Icon::Warning).size(px(14.)).text_color(p.fail))
                         .child(div().flex_1().min_w_0().child(problem))

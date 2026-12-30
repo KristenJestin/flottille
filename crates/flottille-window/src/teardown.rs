@@ -7,9 +7,10 @@
 //! new-workspace dialog and the card of an agent's creation draw its steps with the same boxes,
 //! [`Part::Setup`] saying which.
 
+use crate::design::Scale as _;
 use std::rc::Rc;
 
-use gpui_design_system::{CheckState, Checkbox, Type as _, enter, palette, space};
+use gpui_design_system::{CheckState, Checkbox, enter, palette, space};
 use gpui_kit::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled,
     TestSupportExt as _, Window, div,
@@ -180,7 +181,7 @@ pub fn boxes_of(
         .gap(space::SM)
         .child(
             div()
-                .text_size(gpui_kit::px(12.))
+                .text_detail()
                 .text_color(p.faint)
                 .child(part.heading()),
         )
@@ -211,7 +212,7 @@ pub fn boxes_of(
                         div()
                             .id(ElementId::Name(format!("{id}-line").into()))
                             .pl(gpui_kit::px(24.))
-                            .mono(11.5)
+                            .mono_small()
                             .text_color(p.faint)
                             .child(step.line.clone())
                             .test_support(),

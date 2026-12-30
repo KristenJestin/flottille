@@ -11,6 +11,7 @@ use gpui_kit::{
 
 use super::SettingsPage;
 use crate::actions::Command;
+use crate::design::radius;
 use crate::providers::Providers;
 use crate::rules::RulesEditor;
 use crate::sentences::say;
@@ -156,10 +157,10 @@ impl SettingsPage {
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(switch)
             .child(div().pt(space::SM).child(crate::extensions::usage_line(
                 "judge-usage",

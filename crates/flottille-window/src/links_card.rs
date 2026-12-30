@@ -24,6 +24,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::conversation::ShownLink;
+use crate::design::{Scale as _, radius};
 
 /// Where a card finds its row.
 pub type Of<T> = fn(&mut T) -> &mut LinksCard;
@@ -225,7 +226,7 @@ impl LinksCard {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_interface()
                             .medium()
                             .truncate()
                             .child(SharedString::from(link.name().to_owned())),
@@ -238,7 +239,7 @@ impl LinksCard {
                         };
                         d.child(
                             div()
-                                .mono(12.)
+                                .mono_code()
                                 .text_color(p.faint)
                                 .truncate()
                                 .child(SharedString::from(whence)),
@@ -276,7 +277,7 @@ impl LinksCard {
                             .flex_none()
                             .w(px(THUMB.0))
                             .h(px(THUMB.1))
-                            .rounded(px(6.))
+                            .rounded(radius::SMALL)
                             .border_1()
                             .overflow_hidden()
                             .cursor_pointer()
@@ -290,7 +291,7 @@ impl LinksCard {
                             })
                             .presses(move |_, window, cx| opens(&target, window, cx)),
                         move |d, hover, press| {
-                            d.border_color(mix(p.line2, p.acc, hover))
+                            d.border_color(mix(p.line2, p.focus_line, hover))
                                 .opacity(1.0 - 0.2 * press)
                         },
                     );
@@ -361,7 +362,7 @@ impl LinksCard {
             .px(space::LG)
             .pt(space::MD)
             .pb(space::XS)
-            .mono(12.)
+            .mono_code()
             .text_color(p.faint)
             .reads(SharedString::from(format!("{count} links")))
             .child(SharedString::from(format!("{count} links")))

@@ -28,6 +28,7 @@ use gpui_kit::{
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::ask_dock::AskDock;
+use crate::design::{Scale as _, radius};
 use crate::session::{NOT_SENT_LINE, Pending, RETRY, Reply, SENDING};
 use crate::session_link::Queued;
 use crate::shell::Shell;
@@ -453,7 +454,7 @@ impl Render for QueuedMessages {
                                             format!("queued-{key}-quote-{n}-answer").into(),
                                         ))
                                         .pt(space::XS)
-                                        .text_size(px(13.5))
+                                        .text_interface()
                                         .text_color(p.mute)
                                         .child(quote.answer.clone())
                                         .test_support(),
@@ -490,7 +491,7 @@ impl Render for QueuedMessages {
                                 .id(ElementId::Name(format!("queued-{key}-image-{n}").into()))
                                 .flex_none()
                                 .size(px(40.))
-                                .rounded(px(6.))
+                                .rounded(radius::SMALL)
                                 .border_1()
                                 .border_color(p.line2)
                                 .bg(p.card)
@@ -499,7 +500,7 @@ impl Render for QueuedMessages {
                                 Some(picture) => thumb.child(
                                     gpui_kit::img(picture)
                                         .size_full()
-                                        .rounded(px(6.))
+                                        .rounded(radius::SMALL)
                                         .object_fit(gpui_kit::ObjectFit::Cover),
                                 ),
                                 None => thumb,
@@ -542,7 +543,7 @@ impl Render for QueuedMessages {
                         .items_center()
                         .justify_end()
                         .gap(space::XS)
-                        .text_size(px(11.5))
+                        .text_small()
                         .text_color(ink)
                         .reads(said.clone())
                         .child(icon(glyph).size(px(11.)).flex_none().text_color(ink))
@@ -635,10 +636,10 @@ impl Render for QueuedMessages {
                         .gap(space::XS)
                         .border_1()
                         .border_color(p.line2)
-                        .rounded_tl(px(14.))
-                        .rounded_tr(px(14.))
-                        .rounded_bl(px(14.))
-                        .rounded_br(px(4.))
+                        .rounded_tl(radius::BUBBLE)
+                        .rounded_tr(radius::BUBBLE)
+                        .rounded_bl(radius::BUBBLE)
+                        .rounded_br(radius::TAIL)
                         .px(space::MD)
                         .py(space::SM)
                         .reads(SharedString::from(said_whole))
@@ -650,7 +651,7 @@ impl Render for QueuedMessages {
                                     .id(ElementId::Name(format!("queued-{key}-text").into()))
                                     .max_h(px(60.))
                                     .overflow_hidden()
-                                    .text_size(px(13.5))
+                                    .text_interface()
                                     .text_color(p.mute)
                                     .child(shown)
                                     .test_support(),

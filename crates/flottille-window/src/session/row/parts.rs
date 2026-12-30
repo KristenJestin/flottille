@@ -1,11 +1,12 @@
 //! The parts of a row's drawing: See its work, a request's card, a step's line, a picture.
 
 use crate::a11y::Told as _;
+use crate::design::{self, Scale as _, radius};
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
-    Button, Card, Icon, Palette, Toast, Type, changing, fade, hoverable, palette, presence, space,
+    Button, Card, Icon, Palette, Toast, changing, fade, hoverable, palette, presence, space,
     tipped_when_cut, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -199,7 +200,7 @@ pub(super) fn said(
             let line = div()
                 .id(meta)
                 .flex_none()
-                .h(px(28.))
+                .h(design::BUTTON)
                 .mt(space::XS)
                 .flex()
                 .items_center()
@@ -211,7 +212,7 @@ pub(super) fn said(
                         let said = SharedString::from(said_at(ms));
                         div()
                             .id(time)
-                            .mono(11.)
+                            .mono_small()
                             .text_color(p.faint)
                             .reads(said.clone())
                             .child(said)
@@ -287,7 +288,6 @@ impl Row {
         };
         let page = self.page.clone();
         let tones = crate::waiting::held_tones(p);
-        let ink = tones.ink;
         let line = div()
             .id(ElementId::Name(format!("approval-line-{number}").into()))
             .h(px(34.))
@@ -295,12 +295,12 @@ impl Row {
             .items_center()
             .gap(space::SM)
             .px(space::MD)
-            .rounded(px(9.))
+            .rounded(radius::CONTROL)
             .border_1()
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_interface()
             .aria_label(SharedString::from(said.clone()))
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(ink))
+            .child(div().flex_none().size(px(8.)).rounded_full().bg(p.wait))
             .child(tipped_when_cut(
                 div()
                     .id(ElementId::Name(
@@ -319,7 +319,7 @@ impl Row {
             .child(
                 div()
                     .flex_none()
-                    .mono(11.)
+                    .mono_small()
                     .text_color(p.faint)
                     .child("in the rail →"),
             )
@@ -336,7 +336,7 @@ impl Row {
         let outcome = div()
             .id(ElementId::Name(format!("approval-record-{number}").into()))
             .reads(SharedString::from(record.clone().unwrap_or_default()))
-            .mono(12.)
+            .mono_code()
             .text_color(crate::waiting::record_ink(card.decision.as_deref(), p))
             .child(SharedString::from(record.clone().unwrap_or_default()))
             .test_support();
@@ -400,7 +400,7 @@ impl Row {
                     .child(
                         div()
                             .id(id("asked-note"))
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.faint)
                             .reads(crate::question_card::ASKED_NOTE)
                             .child(crate::question_card::ASKED_NOTE)
@@ -457,10 +457,10 @@ impl Row {
             .items_center()
             .gap(space::SM)
             .px(space::MD)
-            .rounded(px(9.))
+            .rounded(radius::CONTROL)
             .border_1()
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_interface()
             .aria_label(said)
             .child(div().flex_none().size(px(8.)).rounded_full().bg(p.wait))
             .child(div().flex_none().child(SharedString::from(asked)))

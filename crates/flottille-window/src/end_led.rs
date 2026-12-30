@@ -4,9 +4,10 @@
 //! (`agent.ending`) once the dialog is open, and unfolds in it when it comes.
 
 use gpui_design_system::{LabelledLine, caption, enter, palette, presence, space};
-use gpui_kit::{App, ElementId, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{App, ElementId, IntoElement, ParentElement, SharedString, Styled, div};
 use serde_json::Value;
 
+use crate::design::Scale as _;
 use crate::glyphs;
 use crate::project_removal::WorkspaceLoss;
 
@@ -96,7 +97,7 @@ pub fn block(prefix: &str, led: &[LedEnd], cx: &App) -> impl IntoElement {
                 )))
                 .children(session.unsaved.clone().map(|unsaved| {
                     div()
-                        .text_size(px(12.))
+                        .text_detail()
                         .text_color(p.fail)
                         .child(SharedString::from(unsaved))
                 }));

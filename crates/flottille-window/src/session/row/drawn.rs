@@ -1,6 +1,7 @@
 //! A row drawn, by its block: a message, a thought, steps, code, a change, a report.
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius, step};
 use crate::glyphs;
 use crate::state::{AgentState, Pill, StateIcon};
 use std::f32::consts::FRAC_PI_2;
@@ -70,8 +71,8 @@ impl Render for Row {
                         .id(id)
                         .absolute()
                         .inset_0()
-                        .rounded(px(10.))
-                        .bg(p.acc.opacity(0.14 * lit))
+                        .rounded(radius::CARD)
+                        .bg(p.acc_ink().opacity(0.14 * lit))
                         .test_support(),
                 )
             })
@@ -221,15 +222,16 @@ impl Row {
                     .child(
                         div()
                             .id(id("bubble"))
+                            .text_reading()
                             .max_w(px(540.))
                             .flex()
                             .flex_col()
                             .gap(space::SM)
                             .bg(p.card2)
-                            .rounded_tl(px(14.))
-                            .rounded_tr(px(14.))
-                            .rounded_bl(px(14.))
-                            .rounded_br(px(4.))
+                            .rounded_tl(radius::BUBBLE)
+                            .rounded_tr(radius::BUBBLE)
+                            .rounded_bl(radius::BUBBLE)
+                            .rounded_br(radius::TAIL)
                             .p(space::SM)
                             .noted(SharedString::from(text.clone()))
                             .when_some(self.label(), |d, from| {
@@ -239,7 +241,7 @@ impl Row {
                                         .flex()
                                         .justify_end()
                                         .px(space::SM)
-                                        .mono(11.5)
+                                        .mono_small()
                                         .text_color(p.faint)
                                         // "started by <title>" is one line, cut: never wrapped.
                                         .child(
@@ -360,7 +362,7 @@ impl Row {
                     .items_center()
                     .min_w_0()
                     .gap(space::SM)
-                    .mono(11.5)
+                    .mono_small()
                     .text_color(p.faint)
                     .noted(said_by)
                     .child(
@@ -380,6 +382,7 @@ impl Row {
                     .test_support();
                 let bubble = div()
                     .id(id("relayed-card"))
+                    .text_reading()
                     // One width for the whole fold: the card is as wide as the conversation lets
                     // it be, folded, unfolding and open.
                     .when(!*sent, |d| d.w_full())
@@ -388,10 +391,10 @@ impl Row {
                     .flex_col()
                     .border_1()
                     .border_color(p.line2)
-                    .rounded_tl(px(14.))
-                    .rounded_tr(px(14.))
-                    .rounded_br(px(14.))
-                    .rounded_bl(px(4.))
+                    .rounded_tl(radius::BUBBLE)
+                    .rounded_tr(radius::BUBBLE)
+                    .rounded_br(radius::BUBBLE)
+                    .rounded_bl(radius::TAIL)
                     .px(space::LG)
                     .py(space::MD)
                     .test_support();
@@ -466,7 +469,7 @@ impl Row {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
-                                        .text_size(px(13.5))
+                                        .text_interface()
                                         .text_color(p.mute)
                                         .noted(first.clone())
                                         .child(first)
@@ -524,7 +527,7 @@ impl Row {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_color(p.faint)
                     .child(label)
                     .children(timed.then_some(timer));
@@ -567,12 +570,12 @@ impl Row {
                             .id(id("thought-text"))
                             // Folded, it is copied for nobody.
                             .when(self.open, |d| d.reads(text.clone()))
-                            .mt(px(8.))
-                            .ml(px(6.))
+                            .mt(space::SM)
+                            .ml(step::TIGHT)
                             .pl(space::LG)
                             .border_l_1()
                             .border_color(p.line)
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.mute)
                             .child(markdown_view(
                                 id("thought-region"),
@@ -596,7 +599,7 @@ impl Row {
                         .flex()
                         .items_center()
                         .gap(space::SM)
-                        .text_size(px(13.))
+                        .text_interface()
                         .text_color(p.faint)
                         .reads(said)
                         .child(label)
@@ -617,25 +620,26 @@ impl Row {
                 let reply = div()
                     .id(id("text"))
                     .max_w(px(680.))
+                    .text_reading()
                     .when_some(author, |d, (me, letter)| {
                         d.child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(space::SM)
-                                .mb(px(5.))
-                                .mono(11.5)
+                                .mb(step::TIGHT)
+                                .mono_small()
                                 .text_color(p.faint)
                                 .child(
                                     div()
                                         .size(px(20.))
-                                        .rounded(px(6.))
+                                        .rounded(radius::SMALL)
                                         .bg(p.text)
                                         .text_color(p.bg)
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .mono(10.)
+                                        .mono_small()
                                         .semibold()
                                         .child(letter),
                                 )
@@ -699,7 +703,7 @@ impl Row {
                                             .flex()
                                             .items_center()
                                             .gap(space::SM)
-                                            .mono(12.5)
+                                            .mono_code()
                                             .child(SharedString::from(call.name.clone()))
                                             .children(call.allowed_by.as_ref().map(|by| {
                                                 let said =
@@ -709,7 +713,7 @@ impl Row {
                                                         format!("step-{}-{at}-allowed", self.at)
                                                             .into(),
                                                     ))
-                                                    .text_size(px(11.5))
+                                                    .text_small()
                                                     .text_color(p.faint)
                                                     .reads(said.clone())
                                                     .child(said)
@@ -718,7 +722,7 @@ impl Row {
                                             .when(call.state == CallState::Interrupted, |d| {
                                                 d.child(
                                                     div()
-                                                        .mono(10.)
+                                                        .mono_small()
                                                         .medium()
                                                         .text_color(p.faint)
                                                         .child("INTERRUPTED"),
@@ -745,7 +749,7 @@ impl Row {
                                                         format!("step-{}-{at}-args", self.at)
                                                             .into(),
                                                     ))
-                                                    .mono(11.5)
+                                                    .mono_small()
                                                     .text_color(p.faint)
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
@@ -819,7 +823,7 @@ impl Row {
                                             move |why| {
                                                 div()
                                                     .id(id)
-                                                    .mono(11.5)
+                                                    .mono_small()
                                                     .text_color(ink)
                                                     .reads(why.clone())
                                                     .child(why)
@@ -880,7 +884,7 @@ impl Row {
                                     path,
                                 )
                             }))
-                            .child(div().flex_none().mono(11.).text_color(p.faint).child(
+                            .child(div().flex_none().mono_small().text_color(p.faint).child(
                                 SharedString::from(call.duration_ms().map_or("…".into(), seconds)),
                             ))
                             .test_support()
@@ -917,7 +921,7 @@ impl Row {
                         .gap(space::SM)
                         .py(space::XS)
                         .cursor_pointer()
-                        .mono(12.)
+                        .mono_code()
                         .child(chevron(1.))
                         .aria_label(line.clone())
                         .aria_expanded(false)
@@ -1225,7 +1229,7 @@ impl Row {
                                     .reads(SharedString::from(branches.clone()))
                                     .px(space::LG)
                                     .pb(space::SM)
-                                    .text_size(px(12.))
+                                    .text_detail()
                                     .text_color(p.mute)
                                     .child(SharedString::from(branches))
                                     .test_support()
@@ -1272,7 +1276,7 @@ impl Row {
                             .min_w_0()
                             .flex()
                             .gap(space::SM)
-                            .mono(12.)
+                            .mono_code()
                             .text_color(p.faint)
                             .reads(SharedString::from(text.clone()))
                             .child(div().flex_none().child(SharedString::from(kind.clone())))
@@ -1310,7 +1314,7 @@ impl Row {
                     .id(id("notice"))
                     .flex()
                     .gap(space::SM)
-                    .mono(12.)
+                    .mono_code()
                     .text_color(if failed { p.fail } else { p.faint })
                     .reads(SharedString::from(text.clone()))
                     // `Created by Ada` says its kind in its own words.
@@ -1352,7 +1356,7 @@ impl Row {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .mono(12.)
+                            .mono_code()
                             .text_color(p.faint)
                             .reads(line.clone())
                             .child(
@@ -1426,7 +1430,7 @@ impl Row {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .mono(12.)
+                    .mono_code()
                     .when(foldable, |d| d.cursor_pointer())
                     // What woke a bot leads with the mark that turns as it opens, its words its own.
                     .when(woke, |d| {
@@ -1504,11 +1508,11 @@ impl Row {
                                             d.child(crate::memory_given::drawn(given, p))
                                         }
                                         // And the whole of it grows while it is open.
-                                        (None, true) => d.mono(12.).whitespace_normal().child(
+                                        (None, true) => d.mono_code().whitespace_normal().child(
                                             growing(id("notice-whole"), div().child(detail)),
                                         ),
                                         (None, false) => {
-                                            d.mono(12.).whitespace_normal().child(detail)
+                                            d.mono_code().whitespace_normal().child(detail)
                                         }
                                     })
                                     .test_support(),
@@ -1521,7 +1525,7 @@ impl Row {
                                         .flex()
                                         .items_center()
                                         .gap(space::XS)
-                                        .text_size(px(13.))
+                                        .text_interface()
                                         .cursor_pointer()
                                         .aria_label(OPEN_ITS_MEMORY)
                                         .child(OPEN_ITS_MEMORY)
@@ -1608,7 +1612,7 @@ impl Row {
                                     // Folded, it is copied for nobody.
                                     .when(self.open, |d| d.reads(diff_text(lines)))
                                     .py(space::SM)
-                                    .mono(12.)
+                                    .mono_code()
                                     .children(lines.iter().enumerate().map(|(at, line)| {
                                         let (text, bg, ink) = match line {
                                             DiffLine::Removed(text) => {
@@ -1684,7 +1688,7 @@ impl Row {
                     .pb(space::SM)
                     .flex()
                     .justify_end()
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(p.faint)
                     .reads(MESSAGE_WAITS)
                     .child(MESSAGE_WAITS)
@@ -1745,7 +1749,7 @@ impl Row {
                     .items_start()
                     .gap(space::SM)
                     .py(space::XS)
-                    .text_size(px(13.))
+                    .text_interface()
                     .cursor_pointer()
                     .child(
                         div().flex_none().pt(space::XS).child(
@@ -1774,7 +1778,7 @@ impl Row {
                                 div()
                                     .min_w_0()
                                     .flex_1()
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .medium()
                                     .text_color(p.text)
                                     .child(short)
                                     .into_any_element()

@@ -628,7 +628,8 @@ fn the_conversation_keeps_its_height_over_a_card_that_grows(cx: &mut TestAppCont
     let mut t = asked(cx);
     let id = t.page.read_with(t.cx, |page, _| page.id().to_owned());
     for scale in SCALES {
-        for height in heights().filter(|h| *h > 620.) {
+        // Under this height the questions keep one option in sight, at the cost of the conversation.
+        for height in heights().filter(|h| *h > 640.) {
             t.resize(height, scale);
             let conversation = t.find(format!("conversation-{id}")).unwrap();
             assert!(

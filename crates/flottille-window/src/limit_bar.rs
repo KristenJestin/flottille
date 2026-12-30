@@ -39,6 +39,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::actions::{Actions, Command, Goes};
+use crate::design::{Scale as _, radius};
 use crate::glyphs::GAUGE;
 use crate::settings::Reveal;
 use crate::shell::{Shell, now_ms};
@@ -434,7 +435,7 @@ impl LimitBar {
                 .items_center()
                 .gap(space::SM)
                 .py(space::XS)
-                .text_size(px(12.5))
+                .text_detail()
                 .reads(format!("{}: {}, {when}", thing.who, thing.said))
                 .child(
                     div()
@@ -471,9 +472,9 @@ impl LimitBar {
             .w_full()
             .px(space::MD)
             .py(space::XS)
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .bg(p.card)
             .children(rows)
             .test_support()
@@ -573,8 +574,8 @@ impl LimitBar {
             .flex()
             .items_center()
             .gap(space::SM)
-            .text_size(px(13.))
-            .rounded_t(px(10.))
+            .text_interface()
+            .rounded_t(radius::CARD)
             .border_1()
             .border_b_0()
             .border_color(mix(mix(p.line, tone, 0.32), p.line2, quiet))
@@ -630,7 +631,7 @@ impl Render for LimitBar {
                             .flex()
                             .items_center()
                             .gap(space::XS)
-                            .text_size(px(12.5))
+                            .text_detail()
                             .child(said)
                             .child(
                                 icon(Icon::Chevron)

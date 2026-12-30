@@ -302,7 +302,7 @@ fn the_reply_grows_with_its_lines_up_to_ten_then_scrolls_and_shrinks_back(cx: &m
     let (_shell, reply, cx) = open_session(&user, &lead, cx);
     let lines = |n: usize| vec!["a line of the answer"; n].join("\n");
 
-    // Padding 12 and a border of 1 above and below, a line is 21 px, and the empty field is as high
+    // Padding 12 above and below, a line is 23 px, and the empty field is as high
     // as it was.
     let empty = reply_height(&reply, "", cx);
     assert_eq!(empty, 60., "an empty reply keeps the height it had");
@@ -311,10 +311,10 @@ fn the_reply_grows_with_its_lines_up_to_ten_then_scrolls_and_shrinks_back(cx: &m
         .into();
     assert_eq!(
         heights,
-        [60., 68., 89., 110., 236., 236., 236.],
+        [60., 70., 93., 116., 254., 254., 254.],
         "one, two, three, four, ten, eleven and forty lines"
     );
-    assert_eq!(reply_height(&reply, &lines(2), cx), 68., "it shrinks back");
+    assert_eq!(reply_height(&reply, &lines(2), cx), 70., "it shrinks back");
 
     // Typed, as a user does, then sent: the field is empty again and as low as it was.
     reply_height(&reply, "", cx);
@@ -326,7 +326,7 @@ fn the_reply_grows_with_its_lines_up_to_ten_then_scrolls_and_shrinks_back(cx: &m
     }
     frames(cx);
     let typed = cx.update(|window, _| f32::from(window.find("reply-field").bounds().size.height));
-    assert_eq!(typed, 110., "four typed lines");
+    assert_eq!(typed, 116., "four typed lines");
     reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
     eventually("the reply is taken", || {
         user.received_requests("session/prompt").len() >= 2

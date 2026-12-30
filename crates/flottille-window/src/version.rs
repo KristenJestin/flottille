@@ -35,11 +35,12 @@ use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::design::{Scale as _, radius};
 use crate::shell::Shell;
 use crate::update_bar::Close;
 
 /// The What's new row's dot, its gap and Dismiss, an icon button: how wide they unfold.
-const MARK_WIDTH: f32 = 8. + 8. + 28.; // the dot, `space::SM`, the kit's icon button
+const MARK_WIDTH: f32 = 8. + 8. + 32.; // the dot, `space::SM`, the kit's icon button
 
 /// What the section says once a build is staged.
 pub const READY: &str = "Ready: applied at the next start";
@@ -610,7 +611,7 @@ impl VersionSection {
                 div()
                     .id(("version-restart-session", n))
                     .reads(SharedString::from(title.clone()))
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_color(p.text)
                     .child(SharedString::from(title.clone()))
                     .test_support()
@@ -669,7 +670,7 @@ impl VersionSection {
             .id(id)
             .flex()
             .gap(space::MD)
-            .text_size(px(13.))
+            .text_interface()
             .child(div().w(px(96.)).flex_none().text_color(p.mute).child(label))
             .child(div().min_w_0().text_color(p.text).child(value))
             .test_support()
@@ -738,7 +739,7 @@ impl VersionSection {
                 div()
                     .id("version-channel-next-line")
                     .reads(NEXT_IS)
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(NEXT_IS)
                     .test_support(),
@@ -780,7 +781,7 @@ impl VersionSection {
                             .id("version-download-amount")
                             .reads(amount.clone())
                             .flex_none()
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .child(amount)
                             .test_support(),
@@ -881,10 +882,10 @@ impl Render for VersionSection {
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(Self::line("version-this", "This build", this_build, cx))
             .child(div().pt(space::SM).child(Self::line(
                 "version-channel-line",
@@ -924,8 +925,9 @@ impl Render for VersionSection {
                                     this.update(cx, |this, cx| this.open_whats_new(window, cx))
                                         .ok();
                                 });
-                            let link =
-                                hoverable(link, move |d, t| d.text_color(mix(p.mute, p.acc, t)));
+                            let link = hoverable(link, move |d, t| {
+                                d.text_color(mix(p.mute, p.acc_ink(), t))
+                            });
                             Self::line_in(
                                 p,
                                 "version-whats-new",
@@ -942,7 +944,7 @@ impl Render for VersionSection {
                     div()
                         .id("version-message")
                         .reads(why.clone())
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.fail)
                         .child(why)
                         .test_support()
@@ -1050,7 +1052,7 @@ impl VersionSection {
                         div()
                             .id("update-build")
                             .reads(build.clone())
-                            .mono(11.)
+                            .mono_small()
                             .text_color(p.mute)
                             .child(build)
                             .test_support(),
@@ -1120,7 +1122,7 @@ impl VersionSection {
                     div()
                         .id("update-message")
                         .reads(why.clone())
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.fail)
                         .child(why)
                         .test_support()
@@ -1252,7 +1254,7 @@ impl VersionSection {
                             .reads(amount.clone())
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.5))
+                            .text_detail()
                             .text_color(p.mute)
                             .child(amount)
                             .test_support(),

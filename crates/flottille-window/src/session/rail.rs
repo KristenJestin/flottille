@@ -6,6 +6,7 @@ pub(super) mod tie;
 pub(super) mod workspace;
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
 
@@ -267,7 +268,7 @@ fn review_findings(pilot: &str, facts: &serde_json::Value, p: Palette) -> Vec<An
                         div()
                             .flex()
                             .gap(space::SM)
-                            .text_size(px(11.))
+                            .text_small()
                             .text_color(p.faint)
                             .child(head)
                             .child(changing(
@@ -278,7 +279,7 @@ fn review_findings(pilot: &str, facts: &serde_json::Value, p: Palette) -> Vec<An
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_detail()
                             .text_color(p.text)
                             .text_ellipsis()
                             .overflow_hidden()

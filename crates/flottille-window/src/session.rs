@@ -79,6 +79,7 @@ pub use words::{
 };
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::state::{AgentState, Status};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -86,8 +87,8 @@ use std::sync::Arc;
 
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Badge, Button, Drawer, Icon, Side, Type, changing, enter, fade, icon, palette, presence,
-    presence_of, space, tipped_when_cut,
+    Badge, Button, Drawer, Icon, Side, changing, enter, fade, icon, palette, presence, presence_of,
+    space, tipped_when_cut,
 };
 use gpui_kit::base::TextSelection;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -936,8 +937,7 @@ impl Render for SessionPage {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(14.))
-                    .semibold()
+                    .text_heading()
                     // The row's words, which fade in over the ones before: another session's,
                     // a rename, a new ticket.
                     .opacity(gpui_design_system::changed(
@@ -989,11 +989,11 @@ impl Render for SessionPage {
                         ))
                         .child(
                             div()
-                                .mono(12.)
+                                .mono_code()
                                 .text_color(p.mute)
                                 .child(SharedString::from(machine.title)),
                         )
-                        .child(div().mono(12.).child("/"))
+                        .child(div().mono_code().child("/"))
                         .test_support(),
                 )
             }))
@@ -1016,7 +1016,7 @@ impl Render for SessionPage {
                     )
                     .child(
                         div()
-                            .mono(12.)
+                            .mono_code()
                             .child(SharedString::from(place_name(&place).to_owned())),
                     )
                     .test_support(),
@@ -1027,7 +1027,7 @@ impl Render for SessionPage {
             .children(self.end_error.clone().map(|error| {
                 div()
                     .id("session-end-error")
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(error)
                     .test_support()
@@ -1121,7 +1121,7 @@ impl Render for SessionPage {
                                 .id("session-older-tools")
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.5))
+                                .text_detail()
                                 .text_color(p.faint)
                                 .reads(said.clone())
                                 .child(said)
@@ -1147,7 +1147,7 @@ impl Render for SessionPage {
                     div()
                         .id("session-led-note")
                         .pb(space::SM)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.faint)
                         .reads(said.clone())
                         .child(said)
@@ -1171,7 +1171,7 @@ impl Render for SessionPage {
                         .items_center()
                         .gap(space::SM)
                         .pb(space::SM)
-                        .mono(12.)
+                        .mono_code()
                         .text_color(p.faint)
                         .reads(said.clone())
                         .child(crate::bots::off_mark(p.faint))
@@ -1188,7 +1188,7 @@ impl Render for SessionPage {
                     div()
                         .id("session-reload-after-turn")
                         .pb(space::SM)
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.faint)
                         .reads(said.clone())
                         .child(said)

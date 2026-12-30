@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui_design_system::TextStep;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{fade, palette, presence, space};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -263,7 +264,7 @@ fn row_gap() -> Pixels {
 }
 
 /// How high the time over a message a bot told is.
-const TIME_LINE: f32 = 17.;
+const TIME_LINE: f32 = crate::design::line_of(TextStep::Code);
 
 /// The conversation's column, which its items are centred in.
 fn column(window: &Window) -> Div {

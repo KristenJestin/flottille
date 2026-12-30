@@ -2,6 +2,7 @@
 //! judge or a compaction with no model.
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 
 use gpui_design_system::{Button, Card, enter, palette, presence, space};
 use gpui_kit::{
@@ -478,7 +479,7 @@ impl Shell {
                 div()
                     .id(part("-text"))
                     .reads(SharedString::from(text.clone()))
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(SharedString::from(text))
                     .test_support(),

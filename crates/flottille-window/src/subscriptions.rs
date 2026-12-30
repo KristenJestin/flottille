@@ -22,6 +22,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::project::repository_label;
 use crate::session::{RAIL_LINE, RAIL_LIST_MAX, SessionPage, said_at};
 use crate::shell::now_ms;
@@ -263,7 +264,7 @@ impl SubscriptionList {
                 .child(
                     div()
                         .id(id("paused"))
-                        .text_size(px(11.5))
+                        .text_small()
                         .text_color(p.faint)
                         .reads(PAUSED)
                         .child(PAUSED)
@@ -289,7 +290,7 @@ impl SubscriptionList {
                         div()
                             .id(line_id)
                             .pt(space::XS)
-                            .text_size(px(11.5))
+                            .text_small()
                             .text_color(p.faint)
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -314,7 +315,7 @@ impl SubscriptionList {
             .id(id("pull"))
             .flex_1()
             .min_w_0()
-            .text_size(px(13.))
+            .text_interface()
             .medium()
             .overflow_hidden()
             .whitespace_nowrap()
@@ -425,7 +426,7 @@ impl Render for SubscriptionList {
                         .id("rail-subscriptions-error")
                         .px(space::SM)
                         .py(space::XS)
-                        .text_size(px(11.5))
+                        .text_small()
                         .text_color(p.fail)
                         .reads(error.clone())
                         .child(error)

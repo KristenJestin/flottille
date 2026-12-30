@@ -24,7 +24,11 @@ if readelf -S "$work/$name/flottille" 2>/dev/null | grep -q '\.debug_line'; then
   objcopy --compress-debug-sections=zlib "$work/$name/flottille"
 fi
 install -m 0644 "$root/LICENSE" "$work/$name/LICENSE"
-install -m 0644 "$root/assets/brand/fonts/OFL.txt" "$work/$name/LICENSE-fonts.txt"
+# The window's own faces, then the kit's Geist, which it still carries.
+window_fonts=$root/crates/flottille-window/assets/fonts
+cat "$window_fonts/Figtree-OFL.txt" "$window_fonts/DMMono-OFL.txt" "$root/assets/brand/fonts/OFL.txt" \
+  >"$work/$name/LICENSE-fonts.txt"
+chmod 0644 "$work/$name/LICENSE-fonts.txt"
 (cd "$root/packaging/linux" && find flottille.desktop icons -type f | sort) | while read -r file; do
   case "$file" in
     flottille.desktop) target="share/applications/$file" ;;

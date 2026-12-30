@@ -28,6 +28,7 @@ use crate::actions::{AccountWrite, Command};
 use crate::commands::{
     ShellOf, boxed, boxed_short, line_field, menu_of, perform_later, problem_line, spaced, stack,
 };
+use crate::design::Scale as _;
 use crate::modals::Modals;
 use crate::opening::{For, Opened};
 use crate::providers::Providers;
@@ -525,7 +526,11 @@ impl AccountsSection {
         .leading(
             icon(crate::glyphs::PERSON)
                 .size(px(15.))
-                .text_color(if account.signed_in { p.ok } else { p.wait }),
+                .text_color(if account.signed_in {
+                    p.ok
+                } else {
+                    p.wait_ink()
+                }),
         )
         .tag(SharedString::from(account.place()))
         .line(account.said(&program.sign_in));
@@ -608,8 +613,8 @@ impl AccountsSection {
                 div()
                     .id(ElementId::Name(key_id.into()))
                     .reads(said.clone())
-                    .text_size(px(12.5))
-                    .text_color(p.wait)
+                    .text_detail()
+                    .text_color(p.wait_ink())
                     .child(said)
                     .test_support()
                     .into_any_element()
@@ -750,7 +755,7 @@ fn limits(id: &str, windows: &str, p: gpui_design_system::Palette) -> AnyElement
         let words =
             flottille_core::provider::limits_said(&json!([window]), crate::shell::now_ms())?;
         let id = format!("{id}-{at}");
-        let ink = if used >= 100 { p.wait } else { p.mute };
+        let ink = if used >= 100 { p.wait_ink() } else { p.mute };
         let named = ElementId::Name(id.clone().into());
         // Its numbers move while it stays: they fade.
         let words = changing(
@@ -760,7 +765,7 @@ fn limits(id: &str, windows: &str, p: gpui_design_system::Palette) -> AnyElement
                 div()
                     .id(named)
                     .reads(words.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(ink)
                     .child(words)
                     .test_support()

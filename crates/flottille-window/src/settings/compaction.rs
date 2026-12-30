@@ -16,6 +16,7 @@ use super::{Part, SettingsPage, grouped};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::spaced;
+use crate::design::{Scale as _, radius};
 use crate::providers::Providers;
 use crate::rules::RulesEditor;
 use crate::sentences::{say, say_count};
@@ -290,10 +291,10 @@ impl SettingsPage {
             .p(space::LG)
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(radius::CARD)
             .bg(p.card)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.card)
             .child(switch)
             .child(div().pt(space::SM).child(crate::extensions::usage_line(
                 "compaction-usage",
@@ -439,7 +440,7 @@ impl SettingsPage {
                 .items_center()
                 .gap(space::XS)
                 .cursor_pointer()
-                .text_size(px(12.5))
+                .text_detail()
                 .child(icon(Icon::Chevron).size(px(12.)).with_transformation(
                     Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * turned)),
                 ))
@@ -621,7 +622,7 @@ impl SettingsPage {
                     .child(
                         div()
                             .id("compaction-lifetimes")
-                            .text_size(px(12.))
+                            .text_detail()
                             .text_color(p.faint)
                             .reads(SharedString::from(lifetimes.clone()))
                             .child(lifetimes)

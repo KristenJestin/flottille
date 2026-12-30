@@ -20,8 +20,8 @@ use flottille_core::user_line::{self, Block, Step};
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, PANEL};
 use gpui_design_system::{
-    Button, Icon, Palette, ScrollArea, Toast, Type as _, changing, fade, hoverable, icon, presence,
-    space, toast,
+    Button, Icon, Palette, ScrollArea, Toast, changing, fade, hoverable, icon, presence, space,
+    toast,
 };
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -35,6 +35,7 @@ use gpui_kit::{
 use crate::a11y::Told as _;
 use crate::clock;
 use crate::conversation::Ending;
+use crate::design::{Scale as _, radius};
 use crate::highlight::Highlighter;
 use crate::run_line::{LineRead, NotStarted, is_shell};
 use crate::runs::{CommandRow, ink, mark_of};
@@ -875,7 +876,7 @@ impl RunBlock {
             .py(space::SM)
             .border_t_1()
             .border_color(p.line)
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(muted)
             .child(mark)
             .child(
@@ -912,9 +913,9 @@ impl RunBlock {
                     div()
                         .absolute()
                         .inset(px(2.))
-                        .rounded(px(5.))
+                        .rounded(radius::SMALL)
                         .border_1()
-                        .border_color(p.focus_line.opacity(ring)),
+                        .border_color(p.ring_ink().opacity(ring)),
                 )
             });
         let line = match unfolds {
@@ -1001,7 +1002,7 @@ fn output_line(id: ElementId, text: &str, base: Hsla, p: &Palette) -> AnyElement
     div()
         .id(id)
         .flex_none()
-        .mono(11.5)
+        .mono_small()
         .text_color(base)
         .reads(plain)
         .child(StyledText::new(shown).with_highlights(styles))
@@ -1015,10 +1016,10 @@ pub(crate) fn ground(depth: usize, p: &Palette, window: &Window) -> gpui_kit::Di
     div()
         .relative()
         .ml(indent(depth, body))
-        .rounded(px(8.))
-        .bg(p.card2)
+        .rounded(radius::CARD)
+        .bg(p.card)
         .border_1()
-        .border_color(mix(p.card2, p.line, 1.))
+        .border_color(p.card)
 }
 
 /// How far in the text of a list `depth` deep is drawn: the text view's own indentation.

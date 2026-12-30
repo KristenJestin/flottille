@@ -12,8 +12,8 @@
 //! {part}`), drawn bare, the field and its buttons, under the check's line.
 
 use gpui_design_system::{
-    Button, Icon, Section, Switch, Toast, follow_theme, hoverable, icon, palette, presence,
-    presence_of, space, toast, turning,
+    Button, Icon, Section, Switch, Toast, Type as _, follow_theme, hoverable, icon, palette,
+    presence, presence_of, space, toast, turning,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
@@ -26,6 +26,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, spaced, stack};
+use crate::design::{Scale as _, radius};
 use crate::settings::Reveal;
 
 /// What a project's editor says when its text starts with the global one.
@@ -643,7 +644,7 @@ impl Render for RulesEditor {
                     move |line| {
                         div()
                             .id(reach)
-                            .text_size(px(12.))
+                            .text_detail()
                             .text_color(p.faint)
                             .child(line)
                             .test_support()
@@ -679,12 +680,11 @@ impl Render for RulesEditor {
             .min_h(px(150.))
             .px(space::MD)
             .py(space::MD)
-            .rounded(px(10.))
+            .rounded(radius::CARD)
             .bg(p.field)
             .border_1()
-            .border_color(p.line2)
-            .text_size(px(13.))
-            .line_height(px(20.))
+            .border_color(p.field_line)
+            .text_interface()
             .child(field)
             .test_support();
         let line = move |id: ElementId| {
@@ -692,7 +692,7 @@ impl Render for RulesEditor {
                 div()
                     .id(id.clone())
                     .reads(said.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(said)
                     .test_support()
@@ -788,7 +788,7 @@ impl Render for RulesEditor {
                     .items_center()
                     .gap(space::XS)
                     .cursor_pointer()
-                    .text_size(px(12.5))
+                    .text_detail()
                     .child(icon(Icon::Chevron).size(px(12.)).with_transformation(
                         Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * turned)),
                     ))
@@ -807,12 +807,11 @@ impl Render for RulesEditor {
                         .id(id("global-text"))
                         .px(space::MD)
                         .py(space::SM)
-                        .rounded(px(10.))
+                        .rounded(radius::CARD)
                         .bg(p.field)
                         .border_1()
-                        .border_color(p.line)
-                        .text_size(px(12.5))
-                        .line_height(px(19.))
+                        .border_color(p.field_line)
+                        .text_detail()
                         .text_color(p.mute)
                         .child(global.unwrap_or_default())
                         .test_support(),
@@ -848,7 +847,7 @@ impl Render for RulesEditor {
                 div()
                     .id(id.clone())
                     .reads(said.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(said)
                     .test_support()
@@ -948,15 +947,15 @@ impl RulesEditor {
                 div()
                     .id(id("added-label"))
                     .reads(label.clone())
-                    .text_size(px(13.))
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .text_interface()
+                    .medium()
                     .child(label)
                     .test_support(),
             )
             .child(spaced(
                 space::XS,
                 div()
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child("Copied from the memory, after the rules above, whatever they are."),
             ))
@@ -966,12 +965,11 @@ impl RulesEditor {
                     .id(id("added-text"))
                     .px(space::MD)
                     .py(space::SM)
-                    .rounded(px(10.))
+                    .rounded(radius::CARD)
                     .bg(p.field)
                     .border_1()
-                    .border_color(p.line2)
-                    .text_size(px(13.))
-                    .line_height(px(20.))
+                    .border_color(p.field_line)
+                    .text_interface()
                     .child(field)
                     .test_support(),
             ))

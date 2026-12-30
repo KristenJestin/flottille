@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later};
+use crate::design::{Scale as _, radius};
 use crate::sentences::say;
 
 /// The column of the kinds' switches and of the sounds under them.
@@ -380,10 +381,10 @@ fn card(name: &str, cx: &App) -> impl ParentElement + IntoElement {
         .flex()
         .flex_col()
         .gap(space::MD)
-        .rounded(px(12.))
+        .rounded(radius::CARD)
         .bg(p.card)
         .border_1()
-        .border_color(p.line)
+        .border_color(p.card)
         .test_support()
 }
 
@@ -408,7 +409,7 @@ fn waiting(
                 div()
                     .id(id(format!("{section}-problem")))
                     .reads(why.clone())
-                    .text_size(px(12.))
+                    .text_detail()
                     .text_color(p.fail)
                     .child(why)
                     .test_support()
@@ -514,8 +515,7 @@ fn hint_line(name: &str, line: &'static str, cx: &App) -> impl IntoElement + use
     div()
         .id(id(name))
         .reads(line)
-        .text_size(px(12.))
-        .line_height(px(17.))
+        .text_detail()
         .text_color(palette(cx).faint)
         .child(line)
         .test_support()
@@ -843,8 +843,8 @@ pub fn dnd_section(
                     .id(id("dnd-line"))
                     .reads(line.clone())
                     // Under the switch's label: past its track and the gap, on the scale.
-                    .pl(space::XL + space::LG)
-                    .text_size(px(12.))
+                    .pl(crate::design::UNDER_SWITCH)
+                    .text_detail()
                     .text_color(p.mute)
                     .child(line)
                     .test_support()

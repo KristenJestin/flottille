@@ -1,6 +1,7 @@
 //! The top bar: the mark, search, the settings, the restart an update waits for.
 
 use crate::a11y::Told as _;
+use crate::design::{self, Scale as _, radius};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -142,6 +143,7 @@ impl Render for TopBar {
             )
             .badge(Badge::count(waiting)),
         };
+        let (tile, ink) = design::logo(&p);
         div()
             .flex_none()
             .h(px(40.))
@@ -167,14 +169,14 @@ impl Render for TopBar {
                     .child(
                         div()
                             .size(px(20.))
-                            .rounded(px(5.))
-                            .bg(p.acc)
+                            .rounded(radius::SMALL)
+                            .bg(tile)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(logo(p.on_acc).size(px(12.))),
+                            .child(logo(ink).size(px(12.))),
                     )
-                    .child(div().mono(12.).medium().child("FLOTTILLE")),
+                    .child(div().mono_code().medium().child("FLOTTILLE")),
             )
             .child(div().flex_1())
             // It fades in and out, and fades again when what it says changes.
@@ -194,7 +196,7 @@ impl Render for TopBar {
                         div()
                             .id("offline")
                             .reads(said.clone())
-                            .mono(11.)
+                            .mono_small()
                             .text_color(p.faint)
                             .child(said)
                             .test_support()
@@ -210,15 +212,15 @@ impl Render for TopBar {
                     .aria_label("Search")
                     .h(px(26.))
                     .px(space::MD)
-                    .rounded(px(7.))
+                    .rounded(radius::CONTROL)
                     .flex()
                     .items_center()
                     .gap(space::SM)
                     .cursor_pointer()
-                    .text_size(px(12.5))
+                    .text_detail()
                     .child(icon(Icon::Search).size(px(13.)))
                     .child("Search")
-                    .child(div().mono(11.).child("Ctrl K"))
+                    .child(div().mono_small().child("Ctrl K"))
                     .presses(move |_, window, cx| {
                         search_shell
                             .update(cx, |shell, cx| shell.toggle_switcher(window, cx))

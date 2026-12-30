@@ -1390,8 +1390,8 @@ fn the_search_filters_by_key_and_title(cx: &mut TestAppContext) {
 }
 
 /// How far below the title the description of an item that shows no fact starts, as the detail
-/// drew it before blocks held their own space (`origin/dev`, #884).
-const DESCRIPTION_BELOW_TITLE: f32 = 60.;
+/// draws it with no block above it (#884).
+const DESCRIPTION_BELOW_TITLE: f32 = 61.;
 
 #[gpui_kit::test]
 fn a_detail_that_shows_no_fact_keeps_its_description_where_it_was(cx: &mut TestAppContext) {

@@ -3,6 +3,7 @@
 mod send;
 mod slash;
 
+use crate::design::{Scale as _, radius};
 use crate::glyphs;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -464,20 +465,14 @@ impl Reply {
         self.message_now(cx).0
     }
 
-    /// The field, its text and its chips, its edge lit while it has the caret.
-    fn render_field(&self, focus: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
+    /// The field, its text and its chips.
+    fn render_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("reply-field")
-            .rounded(px(11.))
-            .bg(p.field)
-            .border_1()
-            .border_color(mix(p.field_line, p.focus_line, focus))
             .min_h(px(60.))
             .px(space::LG)
             .py(space::MD)
-            .text_size(px(14.))
-            .line_height(px(21.))
+            .text_reading()
             .cursor_text()
             .child(self.tokens.clone())
             .on_click(cx.listener(|this, _, window, cx| {
@@ -857,15 +852,14 @@ impl Render for Reply {
                     }
                 }))
                 .p(space::SM)
-                .rounded(px(16.))
+                .rounded(radius::DIALOG)
                 .bg(p.shell)
                 .border_1()
-                .border_color(p.line)
-                .shadow_lg()
+                .border_color(mix(p.line, p.focus_line, focus))
                 .ui_text()
                 .text_color(p.text)
                 .child(strip)
-                .child(self.render_field(focus, cx))
+                .child(self.render_field(cx))
                 .child(
                     div()
                         .flex()

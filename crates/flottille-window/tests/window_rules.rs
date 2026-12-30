@@ -407,7 +407,113 @@ fn every_gap_and_padding_of_the_window_is_a_step_of_the_scale() {
     let found = offenders_in(screens, spacing_literals);
     assert!(
         found.is_empty(),
-        "a gap or a padding is a step of `gpui_design_system::space` (4, 8, 12, 16, 24, 32, 48):\n{}",
+        "a gap or a padding is a step of `gpui_design_system::space` (4, 8, 12, 16, 24, 32, 48) or of \
+         `design::step` (2, 6, 10, 14):\n{}",
+        found.join("\n")
+    );
+}
+
+// ── The look: its values are in one place ──────────────────────────────────────────────────────
+
+/// The sizes, radii, weights and colours written by hand: each has a name in `src/design.rs`. A
+/// size worked out from another (`px(size * 6. / 22.)`) is no size written by hand.
+fn values_by_hand(source: &str) -> Vec<(usize, String)> {
+    const SIZES: [&str; 5] = [
+        ".text_size(",
+        ".line_height(",
+        ".mono(",
+        ".text_in(",
+        ".text_lines(",
+    ];
+    const COLOURS: [&str; 5] = ["hex(", "rgb(", "rgba(", "hsla(", "hsl("];
+    const OTHERS: [&str; 5] = [
+        "FontWeight(",
+        ".font_weight(FontWeight::MEDIUM",
+        ".font_weight(FontWeight::SEMIBOLD",
+        ".shadow_",
+        "theme::radius",
+    ];
+    // What follows a call starts with a figure, the pixels' own call left out.
+    let figure = |rest: &str| {
+        let rest = rest.trim_start_matches("gpui_kit::");
+        let (rest, whole) = match rest.strip_prefix("px(") {
+            Some(rest) => (
+                rest,
+                rest.find(')').is_none_or(|end| !rest[..end].contains('*')),
+            ),
+            None => (rest, true),
+        };
+        whole && rest.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let given = |line: &str, call: &str| {
+        line.match_indices(call).any(|(at, _)| {
+            // `rgba(` is not read again in the name of another function.
+            let own = !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            own && figure(&line[at + call.len()..])
+        })
+    };
+    let rounded = |line: &str| {
+        line.match_indices(".rounded").any(|(at, call)| {
+            let rest = &line[at + call.len()..];
+            rest.find('(').is_some_and(|open| figure(&rest[open + 1..]))
+        })
+    };
+    code(source)
+        .filter(|(_, line)| {
+            SIZES.iter().chain(&COLOURS).any(|call| given(line, call))
+                || OTHERS.iter().any(|call| line.contains(call))
+                || rounded(line)
+        })
+        .map(|(at, line)| (at, line.to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_size_or_a_colour_written_by_hand_is_found() {
+    let sample = ".text_size(px(12.5))\n.line_height(gpui_kit::px(17.))\n.mono(11.)\n\
+                  .rounded(px(8.))\n.rounded_tl(px(14.))\n.text_color(hex(0x5a5755))\n\
+                  .bg(rgba(0x00000080))\n.font_weight(FontWeight::MEDIUM)\n.shadow_lg()\n\
+                  .text_detail()\n.mono_small()\n.rounded(radius::CARD)\n.rounded_full()\n\
+                  .rounded(px(size * 6. / 22.))\n.text_size(px(12. * scale))\n\
+                  .text_color(p.mute)\nhex(look.colour)\n.w(px(10.))";
+    assert_eq!(
+        values_by_hand(sample)
+            .into_iter()
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    );
+}
+
+#[test]
+fn a_new_size_or_colour_written_by_hand_is_refused() {
+    // `design.rs` holds the values; a padlock is a drawing of its own, and a test's colours are
+    // its sample.
+    const ELSEWHERE: [(&str, usize); 3] = [
+        ("src/design.rs", usize::MAX),
+        ("src/face_maker.rs", 1),
+        ("src/session/tests.rs", 5),
+    ];
+    let found = window()
+        .into_iter()
+        .flat_map(|(file, text)| {
+            let found = values_by_hand(&text);
+            let most = ELSEWHERE
+                .iter()
+                .find(|(own, _)| file.ends_with(own))
+                .map_or(0, |(_, most)| *most);
+            let file = file.display().to_string().replace('\\', "/");
+            let over = found.len() > most;
+            found
+                .into_iter()
+                .filter(move |_| over)
+                .map(move |(at, line)| format!("{file}:{at}: {line}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        found.is_empty(),
+        "a size, a radius, a weight and a colour are taken by their name in `src/design.rs` \
+         (`.text_detail()`, `radius::CARD`, `p.mute`):\n{}",
         found.join("\n")
     );
 }

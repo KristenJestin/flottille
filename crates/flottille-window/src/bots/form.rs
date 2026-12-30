@@ -7,7 +7,7 @@ use gpui_design_system::{
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, Subscription, TestSupportExt as _, WeakEntity, div, px,
+    Styled, Subscription, TestSupportExt as _, WeakEntity, div,
 };
 use serde_json::{Value, json};
 
@@ -15,6 +15,7 @@ use super::look::Looks;
 use super::{ALL_PROJECTS, GATE_STAYS_YOURS, Then};
 use crate::a11y::Told as _;
 use crate::commands::{ShellOf, boxed};
+use crate::design::Scale as _;
 use crate::model::Bot;
 use crate::shell::Shell;
 
@@ -45,8 +46,7 @@ pub(super) fn role_field(scope: &str, role: Entity<TextareaState>, cx: &App) -> 
             div()
                 .id(SharedString::from(format!("{scope}-role-field-hint")))
                 .reads(GATE_STAYS_YOURS)
-                .text_size(px(12.))
-                .line_height(px(17.))
+                .text_detail()
                 .text_color(p.faint)
                 .child(GATE_STAYS_YOURS)
                 .test_support(),

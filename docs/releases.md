@@ -379,7 +379,8 @@ The two jobs:
   computes the version, builds with `cargo build --release --locked -p flottille` and makes:
   - **The archive**: `flottille-<version>-x86_64-linux.tar.gz` (`tools/package.sh`), one folder
     `flottille-<version>/` holding `flottille` (the window included), `LICENSE` and
-    `LICENSE-fonts.txt` (the SIL Open Font License of the Geist fonts the window carries), and
+    `LICENSE-fonts.txt` (the SIL Open Font License of Figtree, DM Mono and Geist, the fonts the
+    window carries), and
     `share/`: the desktop entry and the icon (`packaging/linux/`, see "The launcher entry"), and its
     SHA-256 sum beside it, `<archive>.sha256`, as `sha256sum --check` reads it. The same files
     give the same archive: no owner, no time of the build.

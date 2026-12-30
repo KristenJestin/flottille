@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::a11y::Told as _;
 use crate::actions::ClaudeKind;
+use crate::design::Scale as _;
 
 /// A file of `.claude` as the daemon found it.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,7 +150,7 @@ pub fn found_block(
                     div()
                         .id(id("found-problem"))
                         .reads(SharedString::from(why.clone()))
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.fail)
                         .child(SharedString::from(why.clone()))
                         .test_support(),
@@ -181,7 +182,7 @@ pub fn found_block(
         .min_h(px(30.))
         .child(
             div()
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.mute)
                 .child(SharedString::from(format!(
                     "Found in the project's .claude/{folder}, not imported yet"

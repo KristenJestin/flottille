@@ -2,6 +2,7 @@
 //! ([`SessionPage`]).
 
 use crate::a11y::Told as _;
+use crate::design::Scale as _;
 use crate::state::Status;
 use gpui_design_system::{Modal, Type, palette, presence_of, space};
 use gpui_kit::{
@@ -503,9 +504,11 @@ impl MainArea {
     ) -> Option<Modal> {
         let viewport = window.viewport_size();
         // As wide as its content's column, the modal's own padding around it (#1689). In a narrow
-        // window it takes what the kit leaves it (the window less 48), less its padding (48) and
+        // window it takes what the kit leaves it (the window less 48), less its padding and
         // its 1 px line on either side: wider, it would overflow its own edge.
-        let width = (viewport.width - px(98.)).min(space::COLUMN).max(px(240.));
+        let width = (viewport.width - px(48. + crate::design::DIALOG_AROUND))
+            .min(space::COLUMN)
+            .max(px(240.));
         let height = (viewport.height - px(200.)).max(px(240.));
         let shell = self.shell.clone();
         // Deferred: Escape reaches it from the window's root, inside the shell's own update. A
@@ -652,7 +655,7 @@ fn silent_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoEle
                 .bg(p.wait_bg)
                 .border_b_1()
                 .border_color(p.wait_line)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.text)
                 .child(line)
                 .test_support()
@@ -678,7 +681,7 @@ fn build_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoElem
                 .bg(p.wait_bg)
                 .border_b_1()
                 .border_color(p.wait_line)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.text)
                 .child(line)
                 .test_support()
@@ -703,7 +706,7 @@ fn held_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoEleme
                 .bg(p.wait_bg)
                 .border_b_1()
                 .border_color(p.wait_line)
-                .text_size(px(12.5))
+                .text_detail()
                 .text_color(p.text)
                 .child(line)
                 .test_support()

@@ -3,10 +3,11 @@
 use gpui_design_system::{palette, space};
 use gpui_kit::{
     Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div,
 };
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius};
 
 /// A bot's notebook, read only, from its page's "⋯" (`docs/bots.md`, "Its notebook"): the text
 /// the bot keeps for itself, as its machine gave it, scrolled in the kit's modal. The user reads it
@@ -82,11 +83,11 @@ impl Render for BotNotebook {
                 .overflow_y_scroll()
                 .py(space::SM)
                 .px(space::MD)
-                .rounded(px(8.))
+                .rounded(radius::CONTROL)
                 .bg(p.field)
                 .border_1()
-                .border_color(p.line)
-                .text_size(px(13.))
+                .border_color(p.field_line)
+                .text_interface()
                 .text_color(p.text)
                 .whitespace_normal()
                 .reads(text.clone())

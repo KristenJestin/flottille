@@ -3,12 +3,13 @@
 use gpui_design_system::{Section, palette, presence_of, space};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, TestSupportExt as _, Window, div, px,
+    Styled, TestSupportExt as _, Window, div,
 };
 
 use super::{MACHINE_ONLY, SettingsPage, part_of};
 use crate::a11y::Told as _;
 use crate::all_settings::Scope;
+use crate::design::Scale as _;
 use crate::sentences::say;
 
 /// Whether Settings shows All machines (`docs/remote.md`, "Settings for all machines"): the values
@@ -186,7 +187,7 @@ impl SettingsPage {
                     div()
                         .id("settings-own")
                         .reads(said.clone())
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.mute)
                         .child(said)
                         .test_support(),

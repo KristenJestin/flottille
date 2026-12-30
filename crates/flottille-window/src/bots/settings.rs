@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gpui_design_system::{
-    Button, Field, ListCard, ListRow, Listing, Select, SelectOption, Switch, Type as _, changing,
-    icon, palette, presence, presence_of, space,
+    Button, Field, ListCard, ListRow, Listing, Select, SelectOption, Switch, changing, icon,
+    palette, presence, presence_of, space,
 };
 use gpui_kit::base::input::{Input, InputState, TextareaState};
 use gpui_kit::{
@@ -22,6 +22,7 @@ use super::look::{LookChoice, Looks, faces_of, look_row, section, sections};
 use super::{ROLE_PLACEHOLDER, Then};
 use crate::a11y::Told as _;
 use crate::commands::{boxed, line_field, problem_line};
+use crate::design::Scale as _;
 use crate::face::Look;
 use crate::face_maker::Maker;
 use crate::machines::shade;
@@ -368,7 +369,7 @@ impl BotSettings {
             div()
                 .id("bot-settings-account-used")
                 .reads(said.clone())
-                .text_size(px(12.))
+                .text_detail()
                 .text_color(ink)
                 .child(said)
                 .test_support()
@@ -731,7 +732,7 @@ fn routines_field(this: &mut BotSettings, cx: &mut Context<BotSettings>) -> AnyE
         let meta = div()
             .id(ElementId::Name(format!("{row_id}-meta").into()))
             .reads(SharedString::from(last.clone()))
-            .mono(11.)
+            .mono_small()
             .text_color(p.faint)
             .whitespace_nowrap()
             .overflow_hidden()
@@ -759,7 +760,7 @@ fn routines_field(this: &mut BotSettings, cx: &mut Context<BotSettings>) -> AnyE
     }
     let none = div()
         .id("bot-settings-routines-none")
-        .text_size(px(12.5))
+        .text_detail()
         .text_color(p.mute)
         .reads(NO_ROUTINES)
         .child(NO_ROUTINES)
@@ -921,16 +922,11 @@ impl Render for BotSettings {
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_interface()
                             .text_color(p.text)
                             .child(shown.title.clone()),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(p.mute)
-                            .child(shown.detail()),
-                    )
+                    .child(div().text_detail().text_color(p.mute).child(shown.detail()))
                     .test_support(),
             )
             .into_any_element();
@@ -958,7 +954,7 @@ impl Render for BotSettings {
                     div()
                         .id("bot-settings-change")
                         .reads(said.clone())
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(ink)
                         .child(said)
                         .test_support()

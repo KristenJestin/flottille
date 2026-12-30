@@ -9,13 +9,14 @@ use std::rc::Rc;
 use gpui_design_system::{Card, Disclosure, SetHere, Switch, Toast, enter, palette, space, toast};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, Window, div, px,
+    TestSupportExt as _, Window, div,
 };
 use serde_json::{Value, json};
 
 use super::{Listed, OnLine, Registry, Setting};
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::design::Scale as _;
 use crate::session::state_of;
 use crate::session_link::TreeAgent;
 use crate::state::AgentState;
@@ -420,7 +421,7 @@ pub fn checks(
         div()
             .id(SharedString::from(format!("{id}-{key}")))
             .reads(said)
-            .text_size(px(12.))
+            .text_detail()
             .text_color(p.faint)
             .child(said)
             .test_support()

@@ -20,13 +20,14 @@ use gpui_design_system::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, StyledText, Task, TestSupportExt as _, div, px,
+    Styled, StyledText, Task, TestSupportExt as _, div,
 };
 use serde_json::{Map, Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::perform_later;
+use crate::design::{Scale as _, radius};
 use crate::rules::RulesEditor;
 
 /// One of its settings, as the daemon lists it.
@@ -906,7 +907,7 @@ fn fields<'a>(
                 .flex()
                 .flex_col()
                 .gap(space::MD)
-                .rounded(px(12.))
+                .rounded(radius::CARD)
                 .border_1()
                 .border_color(p.line)
                 .children(lines)
@@ -978,7 +979,7 @@ pub fn usage_line(id: impl Into<SharedString>, usage: &str, cx: &App) -> impl In
     div()
         .id(id.into())
         .reads(SharedString::from(plain.clone()))
-        .text_size(px(12.5))
+        .text_detail()
         .text_color(p.mute)
         .child(StyledText::new(plain).with_highlights(bold.into_iter().map(|at| (at, strong))))
         .test_support()
@@ -1001,10 +1002,10 @@ fn card(
         .p(space::LG)
         .flex()
         .flex_col()
-        .rounded(px(12.))
+        .rounded(radius::CARD)
         .bg(p.card)
         .border_1()
-        .border_color(p.line)
+        .border_color(p.card)
         .child(switch)
         .children(usage.map(|usage| div().pt(space::SM).child(usage)))
         .child(presence_of(
@@ -1020,7 +1021,7 @@ fn card(
                             div()
                                 .id(SharedString::from(id))
                                 .reads(error.clone())
-                                .text_size(px(12.5))
+                                .text_detail()
                                 .text_color(p.fail)
                                 .child(error)
                                 .test_support(),
@@ -1175,7 +1176,7 @@ fn projects_line(registry: &Entity<Registry>, name: &str, on: bool, cx: &App) ->
             .flex()
             .flex_wrap()
             .gap(space::MD)
-            .text_size(px(12.5))
+            .text_detail()
             .text_color(p.mute)
             .children(links)
             .test_support(),

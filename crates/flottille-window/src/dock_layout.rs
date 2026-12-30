@@ -26,8 +26,9 @@ use crate::ask_dock::AskDock;
 
 /// What the conversation keeps while an ask waits: past it, the questions of the card scroll.
 pub const CONVERSATION: Pixels = px(160.);
-/// The least height the questions keep when the conversation has no more to give: about one option.
-const LEAST: Pixels = px(72.);
+/// The least height the questions keep when the conversation has no more to give: one option (60)
+/// with what stays in sight around it.
+const LEAST: Pixels = px(94.);
 /// What stays in sight around what has the focus, as tall as the fade of the scroll's edge.
 const AROUND: Pixels = px(16.);
 

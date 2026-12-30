@@ -17,8 +17,8 @@ use std::collections::HashMap;
 
 use gpui_design_system::{
     Button, Card, Chosen, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, ModelChoice,
-    RadioChoices, Section, Skeleton, Switch, Toast, Type as _, awaiting, changing, enter, palette,
-    presence, presence_of, space, toast,
+    RadioChoices, Section, Skeleton, Switch, Toast, awaiting, changing, enter, palette, presence,
+    presence_of, space, toast,
 };
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
@@ -31,6 +31,7 @@ use super::{Kind, counted, kinds_of};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, menu_of, perform_later, spaced, stack};
+use crate::design::Scale as _;
 use crate::modals::Modals;
 use crate::opening::{For, OPENING, Opened, Unread, said_opening};
 use crate::providers::{Providers, next_read};
@@ -1041,7 +1042,7 @@ impl MemorySettings {
                 div()
                     .w(px(200.))
                     .flex_none()
-                    .text_size(px(13.))
+                    .text_interface()
                     .text_color(p.mute)
                     .child(label),
             )
@@ -1051,7 +1052,7 @@ impl MemorySettings {
                     .reads(said.clone())
                     .flex_1()
                     .min_w_0()
-                    .mono(12.5)
+                    .mono_code()
                     .child(said)
                     .test_support()
                     .into_any_element()
@@ -1228,7 +1229,7 @@ impl MemorySettings {
                             div()
                                 .id("memory-notes-waiting")
                                 .reads(said.clone())
-                                .text_size(px(13.))
+                                .text_interface()
                                 .child(said)
                                 .test_support()
                                 .into_any_element()
@@ -1242,7 +1243,7 @@ impl MemorySettings {
                                 div()
                                     .id("memory-notes-why")
                                     .reads(said.clone())
-                                    .text_size(px(12.5))
+                                    .text_detail()
                                     .text_color(p.mute)
                                     .child(said)
                                     .test_support()
@@ -1272,7 +1273,7 @@ impl MemorySettings {
                     picked,
                     div()
                         .id("memory-writer-picked")
-                        .text_size(px(12.5))
+                        .text_detail()
                         .text_color(p.mute)
                         .child(
                             "Flottille picked the smallest model of the first provider ready. \
@@ -1434,7 +1435,7 @@ impl MemorySettings {
                 div()
                     .id("memory-left")
                     .reads(said.clone())
-                    .text_size(px(12.5))
+                    .text_detail()
                     .text_color(p.mute)
                     .child(said)
                     .test_support()

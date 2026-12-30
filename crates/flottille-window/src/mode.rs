@@ -10,10 +10,11 @@ use gpui_design_system::{Button, Icon, Select, SelectOption, Tone, enter, fade, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    TestSupportExt as _, WeakEntity, Window, div,
 };
 
 use crate::actions::Command;
+use crate::design::{self, Scale as _};
 use crate::sentences::say;
 use crate::settings::Reveal;
 use crate::shell::Shell;
@@ -245,11 +246,11 @@ impl Render for ModeSwitch {
         let shell = self.shell.clone();
         div()
             .id(id("-bar"))
-            .h(px(28.))
+            .h(design::BUTTON)
             .px(space::SM)
             .flex()
             .items_center()
-            .text_size(px(12.5))
+            .text_detail()
             // A compact select sits at the start of its flex line: a column centres it in the bar.
             .child(
                 div()
@@ -263,7 +264,7 @@ impl Render for ModeSwitch {
                 d.child(
                     div()
                         .flex_none()
-                        .w(px(28. * warn))
+                        .w(design::BUTTON * warn)
                         .opacity(warn)
                         .overflow_hidden()
                         .child(
@@ -286,7 +287,7 @@ impl Render for ModeSwitch {
                     0,
                     div()
                         .id(id("-said"))
-                        .ml(px(8.))
+                        .ml(space::SM)
                         .text_color(p.fail)
                         .child(SharedString::from(said))
                         .test_support(),

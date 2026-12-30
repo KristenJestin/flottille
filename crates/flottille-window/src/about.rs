@@ -31,6 +31,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed_short, line_field, perform_later, spaced, stack};
+use crate::design::{self, Scale as _, radius};
 use crate::modals::Modals;
 use crate::opening::{For, Opened};
 use crate::shared_mark::SharedMark;
@@ -581,12 +582,11 @@ impl AboutEditor {
                 .min_h(px(120.))
                 .px(space::MD)
                 .py(space::MD)
-                .rounded(px(10.))
+                .rounded(radius::CARD)
                 .bg(p.field)
                 .border_1()
-                .border_color(p.line2)
-                .text_size(px(13.))
-                .line_height(px(20.))
+                .border_color(p.field_line)
+                .text_interface()
                 .child(fields.notes.clone())
                 .test_support(),
         )
@@ -626,8 +626,7 @@ impl AboutEditor {
                 div()
                     .id(ElementId::Name(format!("about-{key}-value").into()))
                     .reads(said.clone())
-                    .text_size(px(13.))
-                    .line_height(px(20.))
+                    .text_interface()
                     .text_color(ink)
                     .line_clamp(4)
                     .text_ellipsis()
@@ -638,10 +637,10 @@ impl AboutEditor {
         );
         div()
             .id(ElementId::Name(format!("about-{key}-box").into()))
-            .min_h(px(32.))
+            .min_h(design::FIELD)
             .px(space::MD)
             .py(space::XS)
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .border_1()
             .border_color(edge)
             .flex()
@@ -721,7 +720,7 @@ impl Render for AboutEditor {
                             move |cut| {
                                 div()
                                     .id("about-cut")
-                                    .text_size(px(12.5))
+                                    .text_detail()
                                     .text_color(p.fail)
                                     .child(cut)
                                     .test_support()

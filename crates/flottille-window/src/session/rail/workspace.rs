@@ -1,12 +1,13 @@
 //! The workspace in the panel: its lines, its skeleton, its pull requests, its menu.
 
 use crate::a11y::Told as _;
+use crate::design::{Scale as _, line_of, radius, size_of};
 
+use gpui_design_system::TextStep;
 use gpui_design_system::color::mix;
-use gpui_design_system::typography::BODY;
 use gpui_design_system::{
-    Disclosure, Icon, Menu, Palette, Skeleton, Type, changing, hoverable, icon, palette,
-    presence_of, space,
+    Disclosure, Icon, Menu, Palette, Skeleton, changing, hoverable, icon, palette, presence_of,
+    space,
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Role,
@@ -20,9 +21,6 @@ use crate::session::SessionPage;
 use crate::session::removal::{WorkspaceAction, WorkspaceActions, workspace_menu};
 use crate::session_link::PullRequest;
 use crate::shell::Shell;
-
-/// The size of every value in the Workspace section's facts (From, Ticket, Pull request).
-pub(super) const FACT_SIZE: f32 = 12.;
 
 /// The width of the icon column of the Workspace section's lines.
 pub(super) const FACT_ICON: f32 = 14.;
@@ -46,19 +44,16 @@ pub(super) fn skeleton_line(id: String, value: f32) -> impl IntoElement {
         .child(
             Skeleton::new(part("label"))
                 .w(px(72.))
-                .h(px(FACT_LABEL_SIZE)),
+                .h(px(size_of(TextStep::Detail))),
         )
         .child(div().flex_1())
-        .child(Skeleton::new(part("value")).w(px(value)).h(px(FACT_SIZE)))
+        .child(
+            Skeleton::new(part("value"))
+                .w(px(value))
+                .h(px(size_of(TextStep::Code))),
+        )
         .test_support()
 }
-
-/// The size of a fact's label.
-pub(super) const FACT_LABEL_SIZE: f32 = 12.5;
-
-/// The size of a repository's name in the Workspace section, and of its status under it.
-pub(super) const REPOSITORY_SIZE: f32 = 13.;
-pub(super) const STATUS_SIZE: f32 = 11.5;
 
 /// The Workspace section before the daemon first answered, shaped as what replaces it: the
 /// ticket's line when the session is about one, then each repository's, its name over its status,
@@ -89,21 +84,21 @@ pub(super) fn workspace_skeleton(
                 .py(space::XS)
                 .child(
                     div()
-                        .h(px(BODY * 1.5))
+                        .h(px(line_of(TextStep::Interface)))
                         .flex()
                         .items_center()
                         .gap(space::SM)
                         .child(bar(id("icon"), FACT_ICON, FACT_ICON))
-                        .child(bar(id("name"), 96., REPOSITORY_SIZE)),
+                        .child(bar(id("name"), 96., size_of(TextStep::Interface))),
                 )
                 .child(
                     div()
                         .mt(space::XS)
                         .pl(space::XL)
-                        .h(px((STATUS_SIZE * 1.4).round()))
+                        .h(px(line_of(TextStep::Small)))
                         .flex()
                         .items_center()
-                        .child(bar(id("status"), 140., STATUS_SIZE)),
+                        .child(bar(id("status"), 140., size_of(TextStep::Small))),
                 )
                 .test_support()
         }))
@@ -171,11 +166,11 @@ pub(in crate::session) fn memory_step(
                         .reads(said.clone())
                         .px(space::MD)
                         .py(space::SM)
-                        .rounded(px(8.))
+                        .rounded(radius::CONTROL)
                         .bg(p.field)
                         .border_1()
-                        .border_color(p.line)
-                        .mono(11.5)
+                        .border_color(p.field_line)
+                        .mono_small()
                         .text_color(p.mute)
                         .whitespace_normal()
                         .child(said)
@@ -200,7 +195,7 @@ fn memory_outcome_line(
     let line = div()
         .id(id)
         .reads(said.clone())
-        .mono(11.5)
+        .mono_small()
         .text_color(p.faint)
         .child(said);
     match (entry, shell) {
@@ -243,7 +238,7 @@ pub(super) fn fact_line(
         .flex()
         .items_center()
         .gap(space::SM)
-        .text_size(px(FACT_LABEL_SIZE))
+        .text_detail()
         .child(slot)
         .child(
             div()
@@ -326,7 +321,7 @@ pub(crate) fn pull_row(id: ElementId, pull: &PullRequest, cx: &App) -> Stateful<
         .items_center()
         .gap(space::SM)
         .cursor_pointer()
-        .mono(FACT_SIZE)
+        .mono_code()
         .reads(SharedString::from(format!("{}, {said}", pull.label())))
         .child(SharedString::from(pull.label()))
         .children(mark.map(|mark| icon(mark).size(px(12.)).text_color(color)))
