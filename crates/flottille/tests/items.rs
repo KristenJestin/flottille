@@ -1029,6 +1029,32 @@ fn a_list_cut_at_its_cap_says_so_and_an_old_item_seen_later_is_not_opened() {
     assert_eq!(opened[0]["data"]["key"], "1002");
 }
 
+/// The next round lists what changed alone, and is not cut: what was past the cap is missing still.
+#[test]
+fn the_count_of_a_list_that_was_cut_stays_at_least() {
+    let user = user();
+    project(&user, "git@github.com:acme/api.git");
+    let open = |user: &User| {
+        let answer = user.call("items.followed", json!({"project": "app"}));
+        answer.unwrap()["open"].clone()
+    };
+    assert_eq!(open(&user), json!({"pull": null, "ticket": null}));
+    let mut pulls = history(1001);
+    pulls["feature-900"] = pull(900, "Add the export", "OPEN", OLD);
+    user.gh_script(json!({"pulls": {"acme/api": pulls}}));
+    declare(&user, github(), Value::Null);
+    refresh(&user);
+    let cut = json!({"pull": {"count": 1, "at_least": true}, "ticket": null});
+    assert_eq!(open(&user), cut);
+
+    pulls["feature-901"] = pull(901, "Old, edited", "MERGED", NEW);
+    user.gh_script(json!({"pulls": {"acme/api": pulls}}));
+    let answer = refresh(&user);
+
+    assert!(answer["sources"][0]["note"].is_null(), "{answer}");
+    assert_eq!(open(&user), cut);
+}
+
 #[test]
 fn a_project_removed_during_a_round_keeps_none_of_its_items() {
     let user = user();

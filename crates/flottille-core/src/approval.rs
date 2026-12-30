@@ -433,6 +433,10 @@ pub struct Delivery {
     /// The asks it answers, as its writer said them.
     #[serde(default)]
     pub seen: Seen,
+    /// The things it tells, for what Flottille tells an agent by itself of a source outside the
+    /// conversation; none for any other, and for one stored before they were kept.
+    #[serde(default)]
+    pub came: Vec<crate::came::Came>,
 }
 
 /// The asks of an agent a message to it answers (#2219): kept with the message as it is written,

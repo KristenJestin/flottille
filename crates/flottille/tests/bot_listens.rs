@@ -210,6 +210,41 @@ fn an_event_of_another_program_wakes_the_bot_that_follows_it() {
     assert!(shown["last"][0]["held"].is_null(), "{shown}");
 }
 
+/// Two bots follow it: each is told, and each telling names both (#2762).
+#[test]
+fn what_a_program_announced_is_in_the_past_of_each_bot_it_was_told_to() {
+    let user = user();
+    let Some(bus) = Bus::start(&user) else { return };
+    let (ada, his) = bot(&user, "Ada");
+    let (grace, hers) = bot(&user, "Grace");
+    listening(&user, &bus, &his, practice());
+    listening(&user, &bus, &hers, practice());
+
+    announce(&bus, "app.timer", "Finished", json!({"score": 51}));
+
+    let past = |bot: &str| -> Vec<Value> {
+        let answer = user.call("bot.past", json!({"bot": bot})).unwrap();
+        answer["past"].as_array().unwrap().clone()
+    };
+    eventually("both told", || {
+        past(&ada).len() == 1 && past(&grace).len() == 1
+    });
+    for told in [&past(&ada)[0], &past(&grace)[0]] {
+        let thing = &told["things"][0];
+        assert_eq!(
+            thing["source"],
+            json!({"kind": "program", "name": "app.timer", "what": "Finished"}),
+            "{told:#}"
+        );
+        assert_eq!(thing["line"], r#"Finished: {"score":51}"#, "{told:#}");
+        assert_eq!(
+            thing["told_to"],
+            json!([{"agent": ada, "name": "Ada"}, {"agent": grace, "name": "Grace"}]),
+            "{told:#}"
+        );
+    }
+}
+
 #[test]
 fn the_subscription_outlives_a_new_conversation_and_a_restart() {
     let user = user();

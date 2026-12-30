@@ -495,15 +495,19 @@ pub fn queue(
     id: Option<String>,
     body: &str,
 ) -> Option<String> {
-    store(
-        daemon,
-        agent,
-        kind,
-        id,
-        &Message::plain(body),
-        approval::BETWEEN_TURNS,
-        Vec::new(),
-    )
+    queue_message(daemon, agent, kind, id, &Message::plain(body))
+}
+
+/// `queue`, for a message that says what it tells.
+pub fn queue_message(
+    daemon: &Daemon,
+    agent: &str,
+    kind: &str,
+    id: Option<String>,
+    message: &Message,
+) -> Option<String> {
+    let between = approval::BETWEEN_TURNS;
+    store(daemon, agent, kind, id, message, between, Vec::new())
 }
 
 fn store(
@@ -553,6 +557,11 @@ pub(crate) fn delivery_of(
             })
             .collect(),
         seen: message.seen.clone(),
+        came: message
+            .came
+            .iter()
+            .map(|came| came.kept(|text| secrets::mask(text, &env)))
+            .collect(),
         urgency: urgency.to_owned(),
         state: "queued".into(),
         created_at: 0,
@@ -1242,6 +1251,7 @@ mod tests {
             commands: Vec::new(),
             quotes: Vec::new(),
             seen: Default::default(),
+            came: Vec::new(),
         }
     }
 

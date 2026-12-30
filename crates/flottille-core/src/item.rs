@@ -75,6 +75,8 @@ pub struct Cursor {
     pub first_at: Option<u64>,
     /// What the last round could not read: a list cut at its cap, whose items are the user's.
     pub note: Option<String>,
+    /// A list of it was cut at its cap, in any round: there may be more than what is stored.
+    pub cut: bool,
 }
 
 /// What Flottille posted for an agent on a forge or a tracker, kept when the post succeeded: the

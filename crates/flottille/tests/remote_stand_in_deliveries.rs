@@ -456,6 +456,7 @@ fn stood_in(id: &str, agent: &str, kind: &str, body: &str) -> MachineMessage {
         body: body.into(),
         urgency: "urgent".into(),
         ended: false,
+        came: Vec::new(),
     }))
 }
 

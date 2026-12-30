@@ -47,6 +47,8 @@ mod remote_bot_coming;
 mod remote_bot_launches;
 #[path = "../remote_bot_listens.rs"]
 mod remote_bot_listens;
+#[path = "../remote_bot_past.rs"]
+mod remote_bot_past;
 #[path = "../remote_bot_project.rs"]
 mod remote_bot_project;
 #[path = "../remote_bot_reads.rs"]

@@ -6,7 +6,7 @@
 //! every five otherwise (`daemon.toml`), a source that fails waits twice as long each time, and
 //! nothing is read of a project that declares nothing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -141,6 +141,8 @@ impl Fetched {
 /// (a cap), and whether its items have details to read one by one.
 pub struct Listing {
     pub items: Vec<Fetched>,
+    /// It stopped at its cap: what is past it was not listed.
+    pub cut: bool,
     pub note: Option<String>,
     pub details: bool,
     /// What the developer log says of the read, a line each (`docs/developer.md`): Jira's
@@ -1160,12 +1162,13 @@ async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source, 
     match outcome {
         // The project went meanwhile: nothing of it is written back.
         Ok(None) => return,
-        Ok(Some(note)) => {
+        Ok(Some((note, cut))) => {
             cursor.first_at = cursor.first_at.or(Some(started));
             cursor.cursor = Some(started);
             cursor.failures = 0;
             cursor.problem = None;
             cursor.note = note;
+            cursor.cut |= cut;
         }
         // What waits for GitHub's limit is no failure of the source's: it is read later, and the
         // user is told once for all of them.
@@ -1207,8 +1210,8 @@ async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source, 
 
 /// Lists what changed since the cursor, reads in full what needs it, and stores it as it goes,
 /// so that a round that fails keeps what it read; then the checks of the open pull requests
-/// whose CI still runs. The note of what could not be read; none when the project went
-/// meanwhile.
+/// whose CI still runs. The note of what could not be read, and whether the list was cut; none when
+/// the project went meanwhile.
 async fn read_round(
     daemon: &Arc<Daemon>,
     project: &Project,
@@ -1216,7 +1219,7 @@ async fn read_round(
     cursor: &Cursor,
     stored: &[Item],
     (started, now): (u64, bool),
-) -> Result<Option<Option<String>>, String> {
+) -> Result<Option<(Option<String>, bool)>, String> {
     let reader = Reader::open(project, source, now).await?;
     let since = cursor.cursor.map(|at| at.saturating_sub(OVERLAP_MS));
     let first = cursor.cursor.is_none();
@@ -1257,6 +1260,7 @@ async fn read_round(
             let mut listing = match covered {
                 true => Listing {
                     items: Vec::new(),
+                    cut: false,
                     note: cursor.note.clone(),
                     details: true,
                     log: Vec::new(),
@@ -1510,7 +1514,7 @@ async fn read_round(
         let mut marks = daemon.items.marks.lock().unwrap();
         marks.insert(swept_key, mark);
     }
-    Ok(Some(listing.note))
+    Ok(Some((listing.note, listing.cut)))
 }
 
 /// The checks as one mark: `failing` when one fails, else `pending` when one runs, else `stopped`
@@ -1779,7 +1783,7 @@ struct Shown {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Refreshed {
+struct OfProject {
     project: String,
 }
 
@@ -1797,7 +1801,57 @@ fn sources_json(daemon: &Daemon, project: &str) -> Result<Value, Failure> {
         .collect())
 }
 
-/// `items.list`, `items.show` and `items.refresh`.
+/// What is open of `kind` in the project, from what its rounds stored: `null` while no source of it
+/// was read whole, `at_least` when some of it may be missing.
+fn open_of(daemon: &Daemon, project: &str, kind: &str) -> Result<Value, Failure> {
+    let mut cursors = daemon.read(|store| store.cursors(project))?;
+    cursors.retain(|cursor| cursor.kind == kind);
+    if cursors.iter().all(|cursor| cursor.cursor.is_none()) {
+        return Ok(Value::Null);
+    }
+    let partly = |cursor: &Cursor| cursor.cut || cursor.cursor.is_none();
+    let count = daemon.read(|store| store.open_items(project, kind))?;
+    Ok(json!({"count": count, "at_least": cursors.iter().any(partly)}))
+}
+
+/// The pull requests and the tickets of the project a bot follows, the last that moved first, each
+/// once with the bots that follow it.
+fn followed(daemon: &Daemon, project: &str) -> Result<Vec<Value>, Failure> {
+    let mut by: BTreeMap<(&str, String, String), BTreeSet<String>> = BTreeMap::new();
+    for follow in crate::subscriptions::all(daemon) {
+        let target = &follow.target;
+        let (kind, key) = match follow.source.as_str() {
+            "forge" => ("pull", target["number"].to_string()),
+            crate::subscriptions::TICKETS => (
+                "ticket",
+                target["key"].as_str().unwrap_or_default().to_owned(),
+            ),
+            _ => continue,
+        };
+        if target["project"] != project || !crate::bots::acts_as_bot(daemon, &follow.agent) {
+            continue;
+        }
+        let repository = target["repository"].as_str().unwrap_or_default().to_owned();
+        by.entry((kind, repository, key))
+            .or_default()
+            .insert(follow.agent);
+    }
+    let mut rows = Vec::new();
+    for ((kind, repository, key), by) in by {
+        // One subscribed to before any round read it has no more to say yet.
+        let item = daemon.read(|store| store.item(project, kind, &repository, &key))?;
+        let item = item.as_ref();
+        let updated_at = item.and_then(|item| item.updated_at.clone());
+        rows.push(json!({"kind": kind, "repository": repository, "key": key,
+            "title": item.map(|item| &item.title), "state": item.map(|item| &item.state),
+            "url": item.and_then(|item| item.url.as_ref()), "updated_at": updated_at, "by": by}));
+    }
+    // Kept in RFC 3339 UTC, whatever its source writes: the newest sorts last.
+    rows.sort_by(|a, b| b["updated_at"].as_str().cmp(&a["updated_at"].as_str()));
+    Ok(rows)
+}
+
+/// `items.list`, `items.show`, `items.followed` and `items.refresh`.
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Value, Failure> {
     match method {
         "items.list" => {
@@ -1883,8 +1937,16 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 ))),
             }
         }
+        "items.followed" => {
+            let asked: OfProject = serde_json::from_value(params)?;
+            projects::load_project(&daemon, &asked.project)?;
+            Ok(json!({"project": asked.project,
+                "open": {"pull": open_of(&daemon, &asked.project, "pull")?,
+                    "ticket": open_of(&daemon, &asked.project, "ticket")?},
+                "followed": followed(&daemon, &asked.project)?}))
+        }
         "items.refresh" => {
-            let asked: Refreshed = serde_json::from_value(params)?;
+            let asked: OfProject = serde_json::from_value(params)?;
             let project = projects::load_project(&daemon, &asked.project)?;
             let lock = lock_of(&daemon, &project.name);
             let mut held = lock.lock().await;

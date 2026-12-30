@@ -216,7 +216,7 @@ fn events_of(named: &str, events: &[&(&'static str, Value)]) -> (Vec<Event>, Opt
 pub fn offer(
     daemon: &Arc<Daemon>,
     subscription: &Subscription,
-    _items: &[Item],
+    items: &[Item],
     events: &[(&'static str, Value)],
 ) -> bool {
     let target = &subscription.target;
@@ -232,9 +232,16 @@ pub fn offer(
     if mine.is_empty() {
         return false;
     }
+    let item = items.iter().find(|item| {
+        item.kind == "ticket"
+            && target["project"] == item.project.as_str()
+            && target["repository"] == item.repository.as_str()
+            && target["key"] == item.key.as_str()
+    });
     let named = target_named(target);
     let (found, ends) = events_of(&named, &mine);
-    subscriptions::offer(daemon, subscription, &named, &found, ends.as_ref(), false)
+    let named = (named.as_str(), item.map_or(0, |item| item.seen_at));
+    subscriptions::offer(daemon, subscription, named, &found, ends.as_ref(), false)
 }
 
 /// `tickets subscribe`: the agent is woken at each of the events it names of a ticket (the one

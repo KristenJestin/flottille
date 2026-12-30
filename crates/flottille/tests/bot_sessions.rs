@@ -1851,6 +1851,7 @@ fn a_session_the_bot_wrote_to_before_it_was_told_who_the_bot_is_is_told_once_now
             commands: Vec::new(),
             quotes: Vec::new(),
             seen: Default::default(),
+            came: Vec::new(),
         })
         .unwrap();
 

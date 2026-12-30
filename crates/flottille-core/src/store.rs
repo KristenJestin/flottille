@@ -20,6 +20,7 @@ use crate::approval::{
     Decision, Delivery, Exception, Forward, Judgement, Kind, Leave, Request, RequestState, Scope,
     Seen,
 };
+use crate::came::Came;
 use crate::finding::{self, Finding};
 use crate::item::{Check, Cursor, Filter, Item, Post};
 use crate::notification::{self, New as NewNotification, Notification};
@@ -69,6 +70,7 @@ use bots::NOT_A_BOT;
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod memory_corrections;
+pub mod past;
 mod routines;
 mod served;
 pub use bots::WatchElsewhere;
@@ -2313,6 +2315,27 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE task_watches ADD COLUMN waits TEXT;
 "#,
     ),
+    (
+        "deliveries_came",
+        r#"
+    -- What came to an agent and what came of it (#2762, `docs/bots.md`, "What came to it"). `came`:
+    -- the things the delivery tells, each with its source and a short line, as JSON, NULL for one of
+    -- before and for any that tells none. `turn`: the number of the `agent.prompted` of the turn it
+    -- went into last, whose events say how it ended.
+    ALTER TABLE deliveries ADD COLUMN came TEXT;
+    ALTER TABLE deliveries ADD COLUMN turn INTEGER;
+    CREATE INDEX deliveries_told ON deliveries (created_at)
+        WHERE kind IN ('subscription', 'announced', 'routine-ran');
+    -- A list of the source was cut at its cap once: what was past it was never read, and `note` is
+    -- the last round's alone. A source of before that holds as many as a cap is taken for one.
+    ALTER TABLE fetch_cursors ADD COLUMN cut INTEGER NOT NULL DEFAULT 0;
+    UPDATE fetch_cursors SET cut = 1 WHERE (
+        SELECT count(*) FROM items WHERE items.project = fetch_cursors.project
+            AND items.kind = fetch_cursors.kind
+            AND (items.kind = 'ticket' OR items.repository = fetch_cursors.target)
+    ) >= CASE source WHEN 'jira' THEN 10000 ELSE 1000 END;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2398,7 +2421,7 @@ pub struct KeptDraft {
 }
 
 const DELIVERY_COLUMNS: &str = "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands, quotes, \
-    seen";
+    seen, came";
 
 /// The kind and the time of the last delivery a launch on another machine sent here.
 pub type Heard = (String, u64);
@@ -5097,12 +5120,12 @@ impl Store {
         Ok(event)
     }
 
-    /// Gives the delivery `id` another body while the agent has not taken it; whether it still
-    /// waited.
-    pub fn rewrite_queued(&self, id: &str, body: &str) -> Result<bool> {
+    /// Gives the delivery `id` another body, and what it tells, while the agent has not taken it;
+    /// whether it still waited.
+    pub fn rewrite_queued(&self, id: &str, body: &str, came: &[Came]) -> Result<bool> {
         Ok(self.connection.execute(
-            "UPDATE deliveries SET body = ?2 WHERE id = ?1 AND state = 'queued'",
-            params![id, body],
+            "UPDATE deliveries SET body = ?2, came = ?3 WHERE id = ?1 AND state = 'queued'",
+            params![id, body, came_text(came)?],
         )? > 0)
     }
 
@@ -7667,7 +7690,7 @@ impl Store {
     pub fn cursors(&self, project: &str) -> Result<Vec<Cursor>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT project, kind, target, source, cursor, round_at, failures, problem, \
-             first_at, note FROM fetch_cursors WHERE project = ?1 ORDER BY kind, target",
+             first_at, note, cut FROM fetch_cursors WHERE project = ?1 ORDER BY kind, target",
         )?;
         let rows = statement.query_map(params![project], |row| {
             Ok(Cursor {
@@ -7681,6 +7704,7 @@ impl Store {
                 problem: row.get(7)?,
                 first_at: row.get(8)?,
                 note: row.get(9)?,
+                cut: row.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -7689,8 +7713,8 @@ impl Store {
     pub fn set_cursor(&self, cursor: &Cursor) -> Result<()> {
         self.connection.execute(
             "INSERT OR REPLACE INTO fetch_cursors (project, kind, target, source, cursor, \
-             round_at, failures, problem, first_at, note) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             round_at, failures, problem, first_at, note, cut) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 cursor.project,
                 cursor.kind,
@@ -7701,7 +7725,8 @@ impl Store {
                 cursor.failures,
                 cursor.problem,
                 cursor.first_at,
-                cursor.note
+                cursor.note,
+                cursor.cut
             ],
         )?;
         Ok(())
@@ -9435,6 +9460,28 @@ fn append_agent_event(
             params![agent, event.at],
         )?;
     }
+    // The turn each delivery went into: the one its prompt starts, or the one that runs when a
+    // call's answer brought it.
+    if name == "agent.prompted" {
+        connection
+            .prepare_cached(
+                "UPDATE deliveries SET turn = ?2 WHERE agent = ?1 \
+                 AND id IN (SELECT value FROM json_each(?3))",
+            )?
+            .execute(params![
+                agent,
+                event.seq,
+                event.data["deliveries"].to_string()
+            ])?;
+    } else if name == "delivery.sent" && event.data["how"] != "prompt" {
+        connection
+            .prepare_cached(
+                "UPDATE deliveries SET turn = (SELECT max(seq) FROM agent_events \
+                 WHERE agent = ?1 AND name = 'agent.prompted') WHERE agent = ?1 \
+                 AND id IN (SELECT value FROM json_each(?2))",
+            )?
+            .execute(params![agent, event.data["deliveries"].to_string()])?;
+    }
     Ok(event)
 }
 
@@ -9737,6 +9784,20 @@ fn item_row(row: &rusqlite::Row) -> rusqlite::Result<Item> {
     })
 }
 
+/// The things a delivery told, from its column: none for one that has none.
+fn came_of(kept: Option<String>) -> Vec<Came> {
+    kept.and_then(|kept| serde_json::from_str(&kept).ok())
+        .unwrap_or_default()
+}
+
+/// The column of the things a delivery told, `NULL` for one that has none.
+fn came_text(came: &[Came]) -> Result<Option<String>> {
+    match came {
+        [] => Ok(None),
+        came => Ok(Some(serde_json::to_string(came)?)),
+    }
+}
+
 fn delivery_row(row: &rusqlite::Row) -> rusqlite::Result<Delivery> {
     Ok(Delivery {
         id: row.get(0)?,
@@ -9755,6 +9816,7 @@ fn delivery_row(row: &rusqlite::Row) -> rusqlite::Result<Delivery> {
             None => Seen::Before,
             Some(seen) => serde_json::from_str(&seen).map_or(Seen::Unknown, Seen::Asks),
         },
+        came: came_of(row.get(13)?),
     })
 }
 
@@ -9949,8 +10011,8 @@ fn supersede_like_in(
 fn deliver_in(connection: &Connection, delivery: &Delivery) -> Result<Option<Event>> {
     let stored = connection.execute(
         "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, urgency, state, created_at, \
-         images, typed, commands, quotes, seen) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, \
-         ?8, ?9, ?10, ?11 WHERE \
+         images, typed, commands, quotes, seen, came) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, \
+         ?7, ?8, ?9, ?10, ?11, ?12 WHERE \
          EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND state NOT IN ('ended', 'failed'))",
         params![
             delivery.id,
@@ -9967,7 +10029,8 @@ fn deliver_in(connection: &Connection, delivery: &Delivery) -> Result<Option<Eve
                 Seen::Before => None,
                 Seen::Unknown => Some("null".to_owned()),
                 Seen::Asks(asks) => Some(serde_json::to_string(asks)?),
-            }
+            },
+            came_text(&delivery.came)?
         ],
     )?;
     if stored == 0 {
@@ -13090,6 +13153,7 @@ mod tests {
             commands: Vec::new(),
             quotes: Vec::new(),
             seen: Seen::Unknown,
+            came: Vec::new(),
         }
     }
 
@@ -14982,6 +15046,7 @@ mod tests {
             problem: Some("gh is not signed in".into()),
             first_at: Some(4),
             note: Some("only the newest 1000 are read".into()),
+            cut: true,
         };
         store.set_cursor(&cursor).unwrap();
         assert_eq!(store.cursors("app").unwrap(), vec![cursor]);

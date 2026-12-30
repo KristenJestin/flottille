@@ -25,7 +25,7 @@ tracker.
 |---|---|
 | `items` | One row per pull request or ticket: `project`, `kind` (`pull`, `ticket`), `source` (`github`, `bitbucket`, `jira`), `repository` (the project's path of it; empty for Jira), `key` (its number, or its Jira key), `title`, `state`, `author`, `assignees`, `labels`, `url`, `updated_at` (when the forge says it last changed, kept in RFC 3339 UTC, `2026-11-01T10:00:00Z`, whatever form the source writes it in, so that the newest sorts first), `seen_at` (when Flottille last read it, in ms), `mine`, and `details` (JSON) |
 | `item_checks` | The checks of a pull request, in order: `name`, `state` (`passing`, `failing`, `pending`, `skipped`), `started_at`, `ended_at`, `link`, `outcome` (how a failing check ended, in the forge's own word lowercased: `failure`, `error`, `startup_failure`, `cancelled`, `stopped`, `timed_out`…; none otherwise). The CI moves without the pull request's `updated_at`, so it is kept beside it |
-| `fetch_cursors` | Per project and source (`kind`, `target`: a repository's path, or `tracker`): `cursor` (when the last complete round started), `round_at` (when the last round started), `failures` (in a row), `problem` (why the last one failed), `first_at` (when its first round started) and `note` (what the last round could not read: a list cut at its cap, `mine` unknown) |
+| `fetch_cursors` | Per project and source (`kind`, `target`: a repository's path, or `tracker`): `cursor` (when the last complete round started), `round_at` (when the last round started), `failures` (in a row), `problem` (why the last one failed), `first_at` (when its first round started), `note` (what the last round could not read: a list cut at its cap, `mine` unknown) and `cut` (a list of it was cut at its cap once: the next rounds list what changed alone, so what was past it stays unread) |
 
 - **`state`** is `open`, `draft`, `merged` or `closed` for a pull request, `open` or `closed` for
   an issue, and for a Jira work item `closed` once its status is in the done category
@@ -321,6 +321,8 @@ again on its own (#257):
   `discussion` (`items.show`'s), and the project's `sources`, each with its cursor and problem,
   and `mine_unknown`: why its last round could not tell the user's items, `null` when it could.
 - `items.show {project, kind, id, repository?}`: one stored item, its texts included.
+- `items.followed {project}`: how many are open, `at_least` when a list was `cut`, and those the bots
+  follow, the last that moved first.
 - `items.refresh {project}`: a round now; answers the sources as they stand after it.
 
 ## Not yet

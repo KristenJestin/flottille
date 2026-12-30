@@ -338,6 +338,7 @@ fn a_message_taken_but_not_yet_sent_is_delivered_once_after_a_restart() {
         commands: Vec::new(),
         quotes: Vec::new(),
         seen: Default::default(),
+        came: Vec::new(),
     };
     store.deliver(&message).unwrap();
     store

@@ -520,6 +520,7 @@ fn a_delivery_for_an_unrelated_agent_or_another_launch_is_refused() {
             body: format!("Your child agent {child} asks: {body}"),
             urgency: "urgent".into(),
             ended: false,
+            came: Vec::new(),
         }))
     };
 
@@ -566,6 +567,7 @@ fn a_delivery_of_any_kind_is_taken_as_one_of_this_machine_and_a_kind_is_a_word()
             body: body.into(),
             urgency: "between-turns".into(),
             ended: false,
+            came: Vec::new(),
         }))
     };
 
@@ -615,6 +617,7 @@ fn a_delivery_only_the_user_or_a_parent_here_makes_is_refused_from_another_machi
             body: body.into(),
             urgency: "between-turns".into(),
             ended: false,
+            came: Vec::new(),
         }))
     };
 
@@ -660,6 +663,7 @@ fn a_kind_only_this_daemon_makes_is_refused_from_another_machine() {
             body: body.into(),
             urgency: "between-turns".into(),
             ended: false,
+            came: Vec::new(),
         }))
     };
     // Written out, not read from the daemon: a kind that leaves its set is seen here.
@@ -747,6 +751,7 @@ fn a_reminder_of_what_is_unanswered_comes_only_for_a_call_made_there() {
             body: body.into(),
             urgency: "between-turns".into(),
             ended: false,
+            came: Vec::new(),
         }))
     };
 
@@ -795,6 +800,7 @@ fn the_user_s_answer_to_a_request_over_a_child_s_launch_is_refused() {
             body: format!("Session {child}: its call request #3, a call held, is answered."),
             urgency: "between-turns".into(),
             ended: false,
+            came: Vec::new(),
         }))],
     );
 
@@ -1135,6 +1141,7 @@ fn a_secret_cut_in_half_in_a_delivery_from_another_machine_is_masked() {
             body,
             urgency: "urgent".into(),
             ended: false,
+            came: Vec::new(),
         }))
     };
     let half = &PC_SECRET[..12];
@@ -1241,6 +1248,7 @@ fn a_report_for_a_removed_workspace_never_holds_the_deliveries_behind_it() {
             body: body.into(),
             urgency: "urgent".into(),
             ended: false,
+            came: Vec::new(),
         }))
     };
     let answers = sent_with(
@@ -1276,6 +1284,7 @@ fn an_answer_for_an_unknown_agent_is_dropped_not_kept() {
             body: "Approved.".into(),
             urgency: "urgent".into(),
             ended: false,
+            came: Vec::new(),
         }))],
     );
 
@@ -1478,6 +1487,7 @@ fn words_from_another_machine_come_once_the_folder_of_their_agent_answers() {
         body: format!("The export is signed with {secret}."),
         urgency: "between-turns".into(),
         ended: false,
+        came: Vec::new(),
     }));
 
     let answers = sent_with(&server.stand_in(), &pc, vec![deliver]);

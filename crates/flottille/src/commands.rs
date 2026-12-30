@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use flottille_core::came::Came;
 use flottille_core::claude_folder;
 use flottille_core::commands::{self, Command};
 use flottille_core::project::Project;
@@ -282,13 +283,21 @@ pub struct Message {
     pub quotes: Vec<flottille_core::quote::Quote>,
     /// The asks it answers, as its writer said them.
     pub seen: flottille_core::approval::Seen,
+    /// The things it tells, for what Flottille tells an agent by itself.
+    pub came: Vec<Came>,
 }
 
 impl Message {
     /// A message sent as it was written.
     pub fn plain(text: &str) -> Message {
+        Message::telling(text, Vec::new())
+    }
+
+    /// What Flottille tells an agent of the things `came` (`docs/bots.md`, "What came to it").
+    pub fn telling(text: &str, came: Vec<Came>) -> Message {
         Message {
             text: text.to_owned(),
+            came,
             ..Message::default()
         }
     }

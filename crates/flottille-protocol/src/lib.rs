@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod address;
 pub mod attached;
+pub mod came;
 mod catalogue;
 pub mod condition;
 pub mod hidden;

@@ -894,6 +894,7 @@ pub(super) async fn list_pulls(
         }
         return Ok(crate::items::Listing {
             items,
+            cut: more,
             note: more
                 .then(|| format!("only the {ALL} most recently changed pull requests are listed")),
             details: true,
@@ -905,7 +906,8 @@ pub(super) async fn list_pulls(
     let values = dc_values(context, &base, ALL, &[]).await?;
     let mut notes =
         vec!["mine is not known on Bitbucket Data Center: bkt says no user there".to_owned()];
-    if values.len() >= ALL {
+    let cut = values.len() >= ALL;
+    if cut {
         notes.push(format!("only {ALL} open pull requests are listed"));
     }
     let dc_item = |value: &Value| {
@@ -938,6 +940,7 @@ pub(super) async fn list_pulls(
     }
     Ok(crate::items::Listing {
         items,
+        cut,
         note: Some(notes.join("; ")),
         details: true,
         log: Vec::new(),

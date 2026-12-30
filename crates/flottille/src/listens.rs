@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use flottille_core::agent::new_id;
 use flottille_core::approval;
+use flottille_core::came::{Came, Source};
 use flottille_core::listen::{
     Asked, Condition, Counted, HOUR_MS, Held, Listen, Row, Said, Told, WAKES_AN_HOUR,
 };
@@ -41,6 +42,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::across::{self, Refused};
+use crate::commands::Message;
 use crate::daemon::Daemon;
 use crate::deliveries;
 use crate::link::Remote;
@@ -791,7 +793,11 @@ fn wake(daemon: &Arc<Daemon>, listen: &mut Listen, now: u64) -> Option<Held> {
     if let Some(id) = &listen.heard.delivery {
         let told = listen.heard.told.clone().joined(listen.heard.waits.clone());
         let body = secrets::mask(&body(&listen.asked, listen.id, &told), &env);
-        if write(daemon, |store| store.rewrite_queued(id, &body)).unwrap_or(false) {
+        let came: Vec<Came> = came(&listen.asked, &told)
+            .iter()
+            .map(|came| came.kept(|text| secrets::mask(text, &env)))
+            .collect();
+        if write(daemon, |store| store.rewrite_queued(id, &body, &came)).unwrap_or(false) {
             listen.heard.told = told;
             listen.heard.waits = Told::default();
             listen.heard.let_go();
@@ -804,7 +810,10 @@ fn wake(daemon: &Arc<Daemon>, listen: &mut Listen, now: u64) -> Option<Held> {
     let body = body(&listen.asked, listen.id, &listen.heard.waits);
     let id = format!("{KIND}-{}-{}", listen.id, new_id().unwrap_or_default());
     let urgency = approval::BETWEEN_TURNS;
-    let told = deliveries::deliver(daemon, &listen.bot, KIND, Some(id), &body, urgency);
+    let message = Message::telling(&body, came(&listen.asked, &listen.heard.waits));
+    let bot = &listen.bot;
+    let told =
+        deliveries::deliver_message(daemon, bot, KIND, Some(id), &message, urgency, Vec::new());
     if told.is_none() {
         return Some(Held::Offline);
     }
@@ -813,6 +822,24 @@ fn wake(daemon: &Arc<Daemon>, listen: &mut Listen, now: u64) -> Option<Held> {
     listen.heard.wakes.push(now);
     listen.heard.let_go();
     None
+}
+
+/// The things a wake tells: each announcement it holds.
+fn came(asked: &Asked, told: &Told) -> Vec<Came> {
+    let one = |said: &Said| Came {
+        source: Source {
+            kind: "program".into(),
+            project: String::new(),
+            name: asked.program.clone(),
+            what: said.name.clone(),
+        },
+        line: match said.data.is_empty() {
+            true => said.name.clone(),
+            false => format!("{}: {}", said.name, said.data),
+        },
+        at: said.at,
+    };
+    told.events.iter().map(one).collect()
 }
 
 /// What a wake says.
