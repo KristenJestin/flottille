@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The archive of a build (docs/releases.md): `flottille-<version>-x86_64-linux.tar.gz`, holding
-# the binary, Flottille's licence, the fonts' licence and the launcher's files (`share/`: the
+# the binary, Flottille's licence, those of the fonts and of the icons and the launcher's files (`share/`: the
 # desktop entry and the icon, from packaging/linux) in one folder, and its SHA-256 sum beside
 # it, as `sha256sum --check` reads it; beside them, the face's fixture of this version,
 # `face-fixture-<version>.txt` (docs/reference/face.md).
@@ -29,6 +29,9 @@ window_fonts=$root/crates/flottille-window/assets/fonts
 cat "$window_fonts/Figtree-OFL.txt" "$window_fonts/DMMono-OFL.txt" "$root/assets/brand/fonts/OFL.txt" \
   >"$work/$name/LICENSE-fonts.txt"
 chmod 0644 "$work/$name/LICENSE-fonts.txt"
+# The window's icons come from three sets, each under its licence.
+cat "$root"/crates/flottille-window/assets/icons/licences/*.txt >"$work/$name/LICENSE-icons.txt"
+chmod 0644 "$work/$name/LICENSE-icons.txt"
 (cd "$root/packaging/linux" && find flottille.desktop icons -type f | sort) | while read -r file; do
   case "$file" in
     flottille.desktop) target="share/applications/$file" ;;
