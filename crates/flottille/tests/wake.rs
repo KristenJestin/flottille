@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Answer, Mcp, server_of};
 use flottille_core::store::Store;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 fn user() -> User {
@@ -122,24 +124,440 @@ fn an_agent_asks_a_wake_in_20_minutes_and_is_woken_then_with_its_why() {
     assert!(self::listed(&user, &id).is_empty(), "it is over");
 }
 
+/// The daemon's clock.
+fn now(user: &User) -> u64 {
+    user.call("test.advance", json!({"ms": 0})).unwrap()["now"]
+        .as_u64()
+        .unwrap()
+}
+
+fn paris() -> TimeZone {
+    TimeZone::get("Europe/Paris").unwrap()
+}
+
+fn new_york() -> TimeZone {
+    TimeZone::get("America/New_York").unwrap()
+}
+
+/// A user whose machine is in Paris.
+fn in_paris() -> User {
+    user().with_env("TZ", "Europe/Paris")
+}
+
+/// `ms` as `wake` takes a time: the date and the hour of the clocks of `zone`.
+fn clock(ms: u64, zone: &TimeZone) -> String {
+    Timestamp::from_millisecond(ms as i64)
+        .unwrap()
+        .to_zoned(zone.clone())
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+/// Moves the clock to `at`.
+fn to(user: &User, at: u64) {
+    let ms = at.saturating_sub(now(user));
+    user.call("test.advance", json!({"ms": ms})).unwrap();
+}
+
+const HOUR: u64 = 3_600_000;
+const DAY: u64 = 24 * HOUR;
+
+/// The wakes the agent holds, by number: what they are for, and when they are due.
+fn held(user: &User, agent: &str) -> Vec<(u64, String, u64)> {
+    let mut held: Vec<(u64, String, u64)> = listed(user, agent)
+        .iter()
+        .map(|wake| {
+            (
+                wake["target"]["number"].as_u64().unwrap_or(0),
+                wake["target"]["why"].as_str().unwrap().to_owned(),
+                wake["expires_at"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    held.sort();
+    held
+}
+
 #[test]
-fn a_second_wake_replaces_the_first() {
+fn a_second_wake_is_added_and_the_answer_lists_those_set() {
     let user = user();
     let (id, mcp) = agent(&user);
 
     wake(&mcp, json!({"minutes": 10, "why": "first"}));
     let answer = wake(&mcp, json!({"minutes": 30, "why": "second"}));
-    assert!(answer.contains("replaces"), "{answer}");
+    assert!(answer.contains("replaces none"), "{answer}");
     assert!(answer.contains("first"), "{answer}");
-    assert_eq!(listed(&user, &id).len(), 1);
+    assert_eq!(listed(&user, &id).len(), 2);
+    // With nothing, it lists them.
+    let listed = wake(&mcp, json!({}));
+    assert!(
+        listed.contains("first") && listed.contains("second"),
+        "{listed}"
+    );
 
     minutes(&user, 11);
-    nothing_woke(&user);
+    eventually("the first wake", || woken(&user).len() == 1);
     minutes(&user, 20);
-    eventually("the second wake", || !woken(&user).is_empty());
+    eventually("the second wake", || woken(&user).len() == 2);
     let woken = woken(&user);
-    assert_eq!(woken.len(), 1, "{woken:?}");
-    assert!(woken[0].contains("second"), "{woken:?}");
+    assert!(woken[0].contains("first"), "{woken:?}");
+    assert!(woken[1].contains("second"), "{woken:?}");
+}
+
+#[test]
+fn two_dates_set_each_wakes_the_agent_at_its_hour_with_its_why() {
+    let user = in_paris();
+    let (id, mcp) = agent(&user);
+    let start = now(&user);
+    let (first, second) = (
+        clock(start + 9 * DAY, &paris()),
+        clock(start + 12 * DAY, &paris()),
+    );
+
+    let later = wake(&mcp, json!({"at": second, "why": "read notes/demo.md"}));
+    assert!(later.contains(&second), "{later}");
+    wake(&mcp, json!({"at": first, "why": "prepare the review"}));
+    assert_eq!(listed(&user, &id).len(), 2);
+
+    to(&user, start + 9 * DAY - 2 * 60_000);
+    nothing_woke(&user);
+    to(&user, start + 9 * DAY);
+    eventually("the first wake", || woken(&user).len() == 1);
+    assert!(woken(&user)[0].contains("prepare the review"));
+    assert!(woken(&user)[0].contains(&first));
+    to(&user, start + 12 * DAY - 2 * 60_000);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(woken(&user).len(), 1);
+    to(&user, start + 12 * DAY);
+    eventually("the second wake", || woken(&user).len() == 2);
+    let told = woken(&user);
+    assert!(told[1].contains("read notes/demo.md"), "{told:?}");
+    assert!(!told[1].contains("late"), "{told:?}");
+    assert!(listed(&user, &id).is_empty());
+}
+
+#[test]
+fn one_moved_one_dropped_the_others_stay() {
+    let user = in_paris();
+    let (id, mcp) = agent(&user);
+    let start = now(&user);
+    for (day, why) in [(2, "before"), (3, "the demo"), (4, "after"), (5, "later")] {
+        wake(
+            &mcp,
+            json!({"at": clock(start + day * DAY, &paris()), "why": why}),
+        );
+    }
+
+    let moved = wake(
+        &mcp,
+        json!({"number": 2, "at": clock(start + 6 * DAY, &paris())}),
+    );
+    assert!(moved.contains("the demo"), "{moved}");
+    let dropped = wake(&mcp, json!({"number": 3, "cancel": true}));
+    assert!(dropped.contains("after"), "{dropped}");
+    // The answer lists those still set.
+    assert!(
+        dropped.contains("before") && dropped.contains("the demo") && dropped.contains("later"),
+        "{dropped}"
+    );
+    // Its words alone.
+    wake(&mcp, json!({"number": 4, "why": "much later"}));
+
+    let left = held(&user, &id);
+    let said: Vec<(u64, &str)> = left.iter().map(|(n, why, _)| (*n, why.as_str())).collect();
+    assert_eq!(said, [(1, "before"), (2, "the demo"), (4, "much later")]);
+    assert!(left[1].2 > start + 5 * DAY && left[2].2 < left[1].2);
+
+    // Several are set: which one is dropped is said, and one that is not there is refused.
+    let which = refused(&mcp, json!({"cancel": true}));
+    assert!(
+        which.contains("number") && which.contains("the demo"),
+        "{which}"
+    );
+    let none = refused(&mcp, json!({"number": 9, "cancel": true}));
+    assert!(none.contains("no wake 9"), "{none}");
+    assert_eq!(listed(&user, &id).len(), 3);
+}
+
+/// Three wakes of the agent `id`, due 1, 2 and 3 days from now.
+fn three(user: &User, mcp: &Mcp) -> u64 {
+    let start = now(user);
+    for (day, why) in [(1, "call the plumber"), (2, "send the plan"), (3, "pay")] {
+        wake(
+            mcp,
+            json!({"at": clock(start + day * DAY, &paris()), "why": why}),
+        );
+    }
+    start
+}
+
+/// The one wake that holds the three.
+fn one_for_the_three(user: &User) {
+    eventually("the wake", || !woken(user).is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    let told = woken(user);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let places: Vec<usize> = ["call the plumber", "send the plan", "pay"]
+        .iter()
+        .map(|why| {
+            told[0]
+                .find(why)
+                .unwrap_or_else(|| panic!("{why}: {told:?}"))
+        })
+        .collect();
+    assert!(places.is_sorted(), "{told:?}");
+    assert!(told[0].contains("3 wakes"), "{told:?}");
+    assert_eq!(told[0].matches("ago").count(), 3, "{told:?}");
+}
+
+#[test]
+fn the_machine_off_at_the_hour_wakes_it_once_at_the_start_told_how_late() {
+    let user = in_paris();
+    let (id, mcp) = agent(&user);
+    three(&user, &mcp);
+    drop(mcp);
+
+    kill_daemon(&user);
+    // Four days passed while it was off.
+    {
+        let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+        for mut due in store.subscriptions().unwrap() {
+            let at = due.expires_at - 4 * DAY;
+            let wall = due.target["at"].as_str().unwrap().to_owned();
+            assert_eq!(wall, clock(due.expires_at, &paris()));
+            store.unsubscribe(&due.id).unwrap();
+            due.created_at -= 4 * DAY;
+            due.expires_at = at;
+            due.target["at"] = json!(clock(at, &paris()));
+            store.subscribe(&due).unwrap();
+        }
+    }
+    user.status();
+
+    one_for_the_three(&user);
+    assert!(listed(&user, &id).is_empty());
+}
+
+#[test]
+fn the_machine_asleep_at_the_hour_wakes_it_once_it_is_back_told_how_late() {
+    let user = in_paris();
+    let (id, mcp) = agent(&user);
+    let start = now(&user);
+    let at = clock(start + DAY, &paris());
+    wake(&mcp, json!({"at": at, "why": "call the plumber"}));
+
+    // A machine that sleeps runs nothing: its clock alone is ahead once it is back.
+    to(&user, start + DAY + 3 * HOUR);
+    eventually("the wake", || !woken(&user).is_empty());
+    let told = woken(&user);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(&at), "{told:?}");
+    assert!(
+        told[0].contains("3 h") && told[0].contains("late"),
+        "{told:?}"
+    );
+
+    let start = three(&user, &mcp);
+    to(&user, start + 4 * DAY);
+    eventually("the wake of the three", || woken(&user).len() == 2);
+    std::thread::sleep(Duration::from_millis(500));
+    let told = woken(&user);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(
+        told[1].contains("3 wakes") && told[1].contains("pay"),
+        "{told:?}"
+    );
+    assert!(listed(&user, &id).is_empty());
+}
+
+/// The next time the clocks of Paris go forward (`true`) or back.
+fn clocks_change(user: &User, forward: bool) -> u64 {
+    let zone = paris();
+    let after = Timestamp::from_millisecond((now(user) + 2 * HOUR) as i64).unwrap();
+    zone.following(after)
+        .find(|change| {
+            let summer = change.offset().seconds() == 7_200;
+            summer == forward
+        })
+        .unwrap()
+        .timestamp()
+        .as_millisecond() as u64
+}
+
+/// `02:30` of the day the clocks of Paris change at `at`: the hour that does not exist, or that
+/// comes twice.
+fn half_past_two(at: u64) -> String {
+    format!("{} 02:30", &clock(at, &paris())[..10])
+}
+
+#[test]
+fn an_hour_that_does_not_exist_is_as_much_later() {
+    let user = in_paris();
+    let (_, mcp) = agent(&user);
+    let change = clocks_change(&user, true);
+
+    let answer = wake(
+        &mcp,
+        json!({"at": half_past_two(change), "why": "the backup"}),
+    );
+    assert!(answer.contains("03:30"), "{answer}");
+    assert!(answer.contains("does not exist"), "{answer}");
+
+    to(&user, change + 28 * 60_000);
+    nothing_woke(&user);
+    to(&user, change + 30 * 60_000);
+    eventually("the wake", || woken(&user).len() == 1);
+}
+
+#[test]
+fn an_hour_that_comes_twice_is_the_first() {
+    let user = in_paris();
+    let (_, mcp) = agent(&user);
+    let change = clocks_change(&user, false);
+
+    let answer = wake(
+        &mcp,
+        json!({"at": half_past_two(change), "why": "the backup"}),
+    );
+    assert!(answer.contains("comes twice"), "{answer}");
+
+    to(&user, change - 32 * 60_000);
+    nothing_woke(&user);
+    to(&user, change - 30 * 60_000);
+    eventually("the wake", || woken(&user).len() == 1);
+    // Not again an hour later.
+    to(&user, change + 40 * 60_000);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(woken(&user).len(), 1);
+}
+
+#[test]
+fn a_machine_whose_time_zone_changed_wakes_it_at_the_hour_asked_on_its_clocks() {
+    let user = in_paris();
+    let (id, mcp) = agent(&user);
+    let start = now(&user);
+    let at = clock(start + 3 * DAY, &paris());
+    wake(&mcp, json!({"at": at, "why": "call the plumber"}));
+    wake(&mcp, json!({"minutes": 4 * 24 * 60, "why": "in four days"}));
+    let before = held(&user, &id);
+    drop(mcp);
+
+    kill_daemon(&user);
+    let user = user.with_env("TZ", "America/New_York");
+    user.status();
+    eventually("the hour of its clocks", || {
+        clock(held(&user, &id)[0].2, &new_york()) == at
+    });
+    let after = held(&user, &id);
+    assert!(after[0].2 > before[0].2, "{before:?} {after:?}");
+    // What was asked in minutes is no hour of a clock: it stays.
+    assert_eq!(after[1], before[1]);
+
+    to(&user, after[0].2 - 2 * 60_000);
+    nothing_woke(&user);
+    to(&user, after[0].2);
+    eventually("the wake", || woken(&user).len() == 1);
+    assert!(woken(&user)[0].contains("call the plumber"));
+}
+
+#[test]
+fn a_time_past_one_too_far_and_a_twenty_first_are_refused_with_the_reason() {
+    let user = in_paris();
+    let (id, mcp) = agent(&user);
+    let start = now(&user);
+
+    let past = refused(
+        &mcp,
+        json!({"at": clock(start - DAY, &paris()), "why": "late"}),
+    );
+    assert!(past.contains("past"), "{past}");
+    // It says what time it is.
+    assert!(
+        past.contains(&clock(start, &paris())[..13]) && past.contains("Europe/Paris"),
+        "{past}"
+    );
+    let far = refused(
+        &mcp,
+        json!({"at": clock(start + 370 * DAY, &paris()), "why": "far"}),
+    );
+    assert!(far.contains("a year ahead"), "{far}");
+    for at in ["2027-01-11", "monday 08:30", "2027-02-30 08:30"] {
+        let unread = refused(&mcp, json!({"at": at, "why": "unread"}));
+        assert!(unread.contains("2027-01-11 08:30"), "{at}: {unread}");
+    }
+    let both = refused(
+        &mcp,
+        json!({"at": clock(start + DAY, &paris()), "minutes": 5, "why": "both"}),
+    );
+    assert!(both.contains("not both"), "{both}");
+    assert!(listed(&user, &id).is_empty());
+
+    for number in 1..=20 {
+        wake(
+            &mcp,
+            json!({"at": clock(start + number * DAY, &paris()), "why": format!("day {number}")}),
+        );
+    }
+    let full = refused(
+        &mcp,
+        json!({"at": clock(start + 30 * DAY, &paris()), "why": "one more"}),
+    );
+    assert!(full.contains("20") && full.contains("day 7"), "{full}");
+    assert_eq!(listed(&user, &id).len(), 20);
+    // One moved is not one more.
+    wake(
+        &mcp,
+        json!({"number": 7, "at": clock(start + 30 * DAY, &paris())}),
+    );
+}
+
+#[test]
+fn the_single_wake_of_an_agent_of_before_is_kept_over_the_update() {
+    let user = user();
+    let (id, mcp) = agent(&user);
+    wake(&mcp, json!({"minutes": 60, "why": "the old one"}));
+
+    kill_daemon(&user);
+    // As the release before stored it: what it is for, and nothing else.
+    {
+        let mut store = Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+        let mut old = store.subscriptions().unwrap().remove(0);
+        store.unsubscribe(&old.id).unwrap();
+        old.target = json!({"why": "the old one"});
+        store.subscribe(&old).unwrap();
+    }
+    user.status();
+    eventually("the agent back", || state(&user, &id) == "idle");
+    assert_eq!(listed(&user, &id).len(), 1);
+
+    minutes(&user, 61);
+    eventually("the wake", || woken(&user).len() == 1);
+    assert!(woken(&user)[0].contains("the old one"));
+    drop(mcp);
+}
+
+#[test]
+fn a_wake_a_day_away_or_more_leaves_the_agent_at_rest() {
+    let user = in_paris();
+    let (id, mcp) = agent(&user);
+    let start = now(&user);
+    wake(
+        &mcp,
+        json!({"at": clock(start + 9 * DAY, &paris()), "why": "the demo"}),
+    );
+    let waits = |user: &User| -> Value {
+        user.call("agent.tree", json!({"agent": id})).unwrap()["agents"][0]["waiting_on"].clone()
+    };
+    assert!(waits(&user).is_null());
+    // The nearest one says when.
+    wake(&mcp, json!({"minutes": 60, "why": "second"}));
+    wake(&mcp, json!({"minutes": 20, "why": "first"}));
+    assert_eq!(waits(&user), "subscription");
+    let tree = user.call("agent.tree", json!({"agent": id})).unwrap();
+    assert_eq!(
+        tree["agents"][0]["doing"], "waiting for its wake in 20 min",
+        "{tree}"
+    );
 }
 
 #[test]
@@ -159,13 +577,13 @@ fn cancel_removes_the_wake_and_nothing_wakes_the_agent() {
 }
 
 #[test]
-fn minutes_out_of_1_to_6000_or_no_why_are_refused_before_anything() {
+fn minutes_past_a_year_or_no_why_are_refused_before_anything() {
     let user = user();
     let (id, mcp) = agent(&user);
 
-    for minutes in [0, 6001] {
+    for minutes in [0, 525_601] {
         let text = refused(&mcp, json!({"minutes": minutes, "why": "later"}));
-        assert!(text.contains("from 1 to 6000"), "{text}");
+        assert!(text.contains("from 1 to 525600"), "{text}");
     }
     for args in [
         json!({"minutes": 5}),
@@ -174,10 +592,10 @@ fn minutes_out_of_1_to_6000_or_no_why_are_refused_before_anything() {
     ] {
         refused(&mcp, args);
     }
-    let long = "x".repeat(300);
+    let long = "x".repeat(601);
     refused(&mcp, json!({"minutes": 5, "why": long}));
     assert!(listed(&user, &id).is_empty());
-    assert!(wake(&mcp, json!({"minutes": 6000, "why": "later"})).contains("in 6000 min"));
+    assert!(wake(&mcp, json!({"minutes": 6001, "why": "x".repeat(600)})).contains("in 6001 min"));
 }
 
 /// Kills the daemon as a crash would; the next call starts another.

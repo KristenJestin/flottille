@@ -196,6 +196,35 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
+    /// What is coming for a bot: the dates it keeps, which you set, change and remove, then its
+    /// routines
+    Coming {
+        /// Its name or its id
+        bot: String,
+        /// Set it a date: --at or --minutes, and --why
+        #[arg(long, requires = "why", conflicts_with_all = ["change", "remove"])]
+        add: bool,
+        /// Change one, by its number: its --at, its --minutes or its --why
+        #[arg(long, value_name = "N", conflicts_with = "remove")]
+        change: Option<u64>,
+        /// Remove one, by its number, once you confirmed it
+        #[arg(long, value_name = "N")]
+        remove: Option<u64>,
+        /// The date and the hour, on the clocks of its machine: "2027-01-11 08:30"
+        #[arg(long, conflicts_with_all = ["minutes", "remove"])]
+        at: Option<String>,
+        /// In so many minutes
+        #[arg(long, conflicts_with = "remove")]
+        minutes: Option<u64>,
+        /// What it will need then
+        #[arg(long, conflicts_with = "remove")]
+        why: Option<String>,
+        /// Remove without asking
+        #[arg(short, long, requires = "remove")]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// What the bots listen to of what your programs announce: each subscription, with its last
     /// events
     Listens {
@@ -573,6 +602,68 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             let listed = client()?.request("bot.tasks", json!({"bot": bot}))?;
             say(json, &listed, || tasks_text(&listed));
         }
+        BotAction::Coming {
+            bot,
+            add,
+            change,
+            remove,
+            at,
+            minutes,
+            why,
+            yes,
+            json,
+        } => {
+            let mut client = client()?;
+            let asked = given([
+                ("at", at.map(Value::from)),
+                ("minutes", minutes.map(Value::from)),
+                ("why", why.map(Value::from)),
+            ]);
+            let listed = client.request("bot.coming", json!({"bot": bot}))?;
+            let named = |number: u64| {
+                rows(&listed, "wakes")
+                    .iter()
+                    .find(|wake| wake["number"] == number)
+                    .ok_or_else(|| format!("{bot} has no wake {number}"))
+            };
+            let (method, mut params, done) = match (add, change, remove) {
+                (true, ..) => ("wake.add", json!({"agent": listed["bot"]}), "Set"),
+                (_, Some(number), _) => (
+                    "wake.change",
+                    json!({"wake": named(number)?["wake"]}),
+                    "Changed",
+                ),
+                (.., Some(number)) => {
+                    let wake = named(number)?;
+                    if !yes {
+                        crate::project_command::confirm(
+                            &format!("Remove {}?", wake_text(wake)),
+                            "not removed",
+                            "use --yes to remove it without asking",
+                        )?;
+                    }
+                    ("wake.remove", json!({"wake": wake["wake"]}), "Removed")
+                }
+                (false, None, None) if asked.is_empty() => {
+                    say(json, &listed, || coming_text(&listed));
+                    return Ok(());
+                }
+                _ => return Err("say what to do with it: --add, or --change <n>".into()),
+            };
+            for (key, value) in asked {
+                params[key] = value;
+            }
+            let answer = client.request(method, params)?;
+            say(json, &answer, || {
+                let wake = &answer["wake"];
+                let wake = json!({"number": wake["target"]["number"].as_u64().unwrap_or(1),
+                    "at": wake["expires_at"], "why": wake["target"]["why"]});
+                format!(
+                    "{done}: {}\n{bot} is told at its next turn.",
+                    wake_text(&wake)
+                )
+            });
+        }
         BotAction::Listens { bot, json } => {
             let mut client = client()?;
             let listed = client.request("bot.listens", json!({"bot": bot}))?;
@@ -824,6 +915,58 @@ fn tasks_text(listed: &Value) -> String {
     lines.sort_by_key(|(rank, _)| *rank);
     let lines: Vec<String> = lines.into_iter().map(|(_, line)| line).collect();
     lines.join("\n")
+}
+
+fn rows<'a>(answer: &'a Value, key: &str) -> &'a [Value] {
+    answer[key].as_array().map_or(&[][..], Vec::as_slice)
+}
+
+fn one_line(text: &Value) -> String {
+    let words = text.as_str().unwrap_or_default().split_whitespace();
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// Those of `fields` that were given.
+fn given<const N: usize>(fields: [(&str, Option<Value>); N]) -> Map<String, Value> {
+    let given = |(key, value): (&str, Option<Value>)| Some((key.to_owned(), value?));
+    fields.into_iter().filter_map(given).collect()
+}
+
+fn at_text(row: &Value) -> String {
+    let at = row["at"].as_u64().unwrap_or_default();
+    flottille_core::wake::said(at, &jiff::tz::TimeZone::system())
+}
+
+/// `1  Monday 2027-01-11 08:30  the demo: read notes/demo.md`.
+fn wake_text(wake: &Value) -> String {
+    format!(
+        "{}  {}  {}",
+        wake["number"],
+        at_text(wake),
+        one_line(&wake["why"])
+    )
+}
+
+/// What `bot.coming` answered, a line each: its dates, then what comes back, the next one first.
+fn coming_text(listed: &Value) -> String {
+    let mut lines: Vec<String> = rows(listed, "wakes").iter().map(wake_text).collect();
+    let routines = rows(listed, "routines");
+    if !routines.is_empty() {
+        lines.push("Comes back:".into());
+    }
+    lines.extend(routines.iter().map(|routine| {
+        let text = |key: &str| routine[key].as_str().unwrap_or_default();
+        let on = match routine["machine"].as_str() {
+            Some(machine) => format!(", on {machine}"),
+            None => String::new(),
+        };
+        let (name, schedule) = (one_line(&routine["name"]), text("schedule"));
+        format!("  {name}: {schedule}, next on {}{on}", at_text(routine))
+    }));
+    match lines.is_empty() {
+        true => "Nothing is coming. Give it a date, in words or with --add.".to_owned(),
+        false => lines.join("\n"),
+    }
 }
 
 /// The subscriptions `bot.listens` answered, each with its last events, under the name of its bot.

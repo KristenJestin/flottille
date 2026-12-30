@@ -31,12 +31,11 @@ type Answer = Result<Value, Failure>;
 /// ask, report and end), answers no request of the gate's (they stay the user's), titles
 /// no session and reports to nobody. It ends a session of its scope with `agent_stop`. Those that
 /// act on the agent's own project can only fail for a bot, which has none.
-const LEFT_OUT: [&str; 10] = [
+const LEFT_OUT: [&str; 9] = [
     "agent_status",
     "approval_answer",
     "session_title",
     "report",
-    "wake",
     "tasks",
     "setup",
     "skills",
@@ -226,6 +225,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             let asked: Named = serde_json::from_value(params)?;
             let bot = find(daemon, &asked.bot)?;
             crate::bot_tasks::listed(daemon, &bot.id)
+        }
+        "bot.coming" => {
+            let asked: Named = serde_json::from_value(params)?;
+            let bot = find(daemon, &asked.bot)?;
+            Ok(crate::coming::of(daemon, &bot.id))
         }
         "bot.listens" | "bot.listen_pause" | "bot.listen_resume" | "bot.listen_remove" => {
             crate::listens::call(daemon, method, params)

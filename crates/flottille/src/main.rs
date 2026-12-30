@@ -43,6 +43,7 @@ mod codex_bridge;
 mod codex_catalogue;
 mod codex_check;
 mod codex_program;
+mod coming;
 mod command_command;
 mod commands;
 mod commit_checks;

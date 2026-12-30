@@ -277,6 +277,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("bot.notebook", Read),
     // Read only: the tasks are the bot's own tracking, which the user sees and never manages.
     ("bot.tasks", Read),
+    // Its wakes and its routines' next runs.
+    ("bot.coming", Read),
     // What it listens to is the bot's to make and change; the user pauses and removes it.
     ("bot.listens", Read),
     ("bot.listen_pause", Drive),
@@ -291,6 +293,10 @@ pub const METHODS: &[(&str, Class)] = &[
     ("approval.deny", Drive),
     ("subscription.list", Read),
     ("subscription.cancel", Drive),
+    // The wakes of a session or of a bot, which the user sets, changes and removes as it does.
+    ("wake.add", Drive),
+    ("wake.change", Drive),
+    ("wake.remove", Drive),
     ("subscription.resume", Drive),
     ("leave.list", Read),
     ("leave.withdraw", Drive),

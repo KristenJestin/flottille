@@ -437,7 +437,6 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
         "approval_answer",
         "session_title",
         "report",
-        "wake",
         // They act on the agent's own project, which a bot has not (#2173).
         "tasks",
         "setup",

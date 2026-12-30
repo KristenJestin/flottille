@@ -14,11 +14,12 @@ use common::mcp::{Mcp, server_of};
 use serde_json::{Value, json};
 
 /// What the memory-first message starts with: the fake bot answers it with its checkpoint.
-const MEMORY_FIRST: &str = "Before Flottille compacts your conversation";
+pub(crate) const MEMORY_FIRST: &str = "Before Flottille compacts your conversation";
 
 /// The checkpoint the fake bot writes: one section of the six, the others left to Flottille, and
 /// one of before #2442, which holds what the bot wrote under it.
-const WRITTEN: &str = "## Goal\nShip the CSV export.\n\n## Next\nMerge the pull request #12.";
+pub(crate) const WRITTEN: &str =
+    "## Goal\nShip the CSV export.\n\n## Next\nMerge the pull request #12.";
 
 /// The fixed sections of a checkpoint, in order.
 const SECTIONS: [&str; 6] = [

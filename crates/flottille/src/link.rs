@@ -224,6 +224,9 @@ pub struct Remote {
     /// What this machine's bots listen to, while its member is a runner: sent as a message of its
     /// own, as the projects are.
     listens: tokio::sync::watch::Sender<Option<flottille_link::ListenList>>,
+    /// The next runs of the routines here that bots of other machines own, while its member is a
+    /// runner: a message of its own (`docs/bots.md`, "What is coming").
+    coming: tokio::sync::watch::Sender<Option<flottille_link::ComingList>>,
     /// Counts the member lists taken: a watch carried for a device looks again whether the
     /// device is still a member.
     pub(crate) lists: tokio::sync::watch::Sender<u64>,
@@ -507,6 +510,7 @@ impl Remote {
             cards: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
             listens: tokio::sync::watch::Sender::new(None),
+            coming: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
             tunnels: crate::tunnel::Tunnels::default(),
             halt: Arc::new(tokio::sync::watch::Sender::new(false)),
@@ -941,6 +945,16 @@ impl Remote {
                  them",
             )),
         ));
+        tokio::spawn(offer(
+            link.clone(),
+            self.coming.subscribe(),
+            MachineMessage::Coming,
+            Some((
+                name.to_owned(),
+                "the next runs of the routines its bots have here: they are not among what is \
+                 coming for them there",
+            )),
+        ));
         let (tell, in_front) = tokio::sync::watch::channel(None);
         tokio::spawn(crate::presence::follow(self.clone(), link.peer(), tell));
         tokio::spawn(offer(
@@ -1213,6 +1227,10 @@ impl Remote {
             let daemon = sessions.as_ref().and_then(|_| self.daemon());
             daemon.map(|daemon| crate::listens::listened_here(&daemon))
         });
+        let coming = sessions.as_ref().map(|sessions| {
+            let daemon = sessions.as_ref().and_then(|_| self.daemon());
+            daemon.map(|daemon| crate::coming::for_others(&daemon))
+        });
         self.offered.send_if_modified(|current| {
             let changed = *current != offers;
             *current = offers;
@@ -1248,6 +1266,17 @@ impl Remote {
             self.listens.send_if_modified(|current| {
                 let changed = *current != listens;
                 *current = listens;
+                changed
+            });
+        }
+        if let Some(coming) = coming {
+            self.coming.send_if_modified(|current| {
+                // None is said until there is one to say, which a machine of before refuses.
+                let nothing = coming.as_ref().is_none_or(|list| list.runs.is_empty());
+                let changed = *current != coming && !(current.is_none() && nothing);
+                if changed {
+                    *current = coming;
+                }
                 changed
             });
         }
@@ -2229,6 +2258,32 @@ pub(crate) fn listens_elsewhere(
         .collect()
 }
 
+/// The next runs of the routines the user's other machines hold for the bot `bot` of this one, each
+/// with the name of its machine.
+pub(crate) fn coming_elsewhere(
+    daemon: &Daemon,
+    bot: &str,
+) -> Vec<(String, flottille_link::ComingRun)> {
+    let Ok(remote) = remote_of(daemon) else {
+        return Vec::new();
+    };
+    let own = remote.own_key();
+    let peers = remote.peers().machines;
+    daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(machine, _, list, _)| {
+            let peer = peers.iter().find(|peer| hex_of(&peer.key) == machine)?;
+            let said: flottille_link::ComingList =
+                serde_json::from_value(list["coming"].clone()).ok()?;
+            Some((peer.name.clone(), said.runs))
+        })
+        .flat_map(|(name, runs)| runs.into_iter().map(move |run| (name.clone(), run)))
+        .filter(|(_, run)| run.bot == bot && run.machine == own)
+        .collect()
+}
+
 /// What this machine says of itself to those linked to it may have changed: it is looked at now.
 pub(crate) fn offer_again(daemon: &Daemon) {
     if let Ok(remote) = remote_of(daemon) {
@@ -2926,6 +2981,21 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::Coming(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_coming(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("what is coming could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!(
+                        "flottille daemon: the routines {name} runs for bots here were not kept: \
+                         {why}"
+                    );
+                }
+                received.answer(answer);
+            }
             Message::Machine(MachineMessage::Announced(announced)) => {
                 let (remote, announced, peer) =
                     (remote.clone(), (**announced).clone(), link.peer());
@@ -3265,6 +3335,45 @@ impl Remote {
             .write(|store| {
                 store
                     .keep_machine_part(&machine, &member.name, "routines", &routines, now())
+                    .map(|()| ((), None))
+            })
+            .map_err(|error| error.to_string())?;
+        self.kept_for(key);
+        (self.emit)("remote.sessions", json!({"name": member.name}));
+        Ok(json!({}))
+    }
+
+    /// The next runs of the routines the machine of key `key` holds for bots of others, said over
+    /// its link: kept beside its sessions under the same conditions as them (`took_sessions`).
+    fn took_coming(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::ComingList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner has routines",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let coming = serde_json::to_value(&list).map_err(|error| error.to_string())?;
+        daemon
+            .write(|store| {
+                store
+                    .keep_machine_part(&hex_of(key), &member.name, "coming", &coming, now())
                     .map(|()| ((), None))
             })
             .map_err(|error| error.to_string())?;

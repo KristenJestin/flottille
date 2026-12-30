@@ -72,6 +72,32 @@ pub struct LightRoutines {
     pub results: u64,
 }
 
+/// The next runs of the routines a runner holds for bots of other machines (#2752,
+/// `docs/bots.md`, "What is coming"): what lets a bot's machine say them beside what is coming for
+/// it there. A message of its own, for the reason of [`ProjectList`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComingList {
+    pub runs: Vec<ComingRun>,
+}
+
+/// The next run of a routine of the sender, whose owner is a bot of another machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComingRun {
+    /// The bot's id, on its machine.
+    pub bot: String,
+    /// The key of the bot's machine, as hex.
+    pub machine: String,
+    /// The routine's id on the sender, and its name.
+    pub routine: String,
+    pub name: String,
+    /// Its days and its hour, as the routine says them (`every day 07:00`).
+    pub schedule: String,
+    /// When it runs next, in milliseconds.
+    pub at: u64,
+}
+
 /// The receiver's sessions and bots whose page is in front in a focused window of the sender
 /// (#2128, `docs/remote.md`, "Machines are one"): the receiver counts them in sight as it counts
 /// those of its own windows. Of the receiver's alone: no machine is told what the user looks at on
@@ -315,6 +341,30 @@ impl RoutineList {
             }
         }
         Ok(())
+    }
+}
+
+impl ComingRun {
+    /// Whether it is one to say, and to keep.
+    pub fn fits(&self) -> bool {
+        an_id(&self.bot)
+            && an_id(&self.machine)
+            && an_id(&self.routine)
+            && !self.name.is_empty()
+            && showable(&self.name, TITLE_LIMIT)
+            && showable(&self.schedule, NAME_LIMIT)
+    }
+}
+
+impl ComingList {
+    /// Whether another machine's list is one to keep.
+    pub fn check(&self) -> Result<(), String> {
+        match self.runs.len() <= MOST_SESSIONS && self.runs.iter().all(ComingRun::fits) {
+            true => Ok(()),
+            false => Err(format!(
+                "a list names {MOST_SESSIONS} runs at most, each by ids and words a client may show"
+            )),
+        }
     }
 }
 
@@ -1086,6 +1136,31 @@ mod tests {
         let back: Message =
             serde_json::from_value(serde_json::to_value(&routines).unwrap()).unwrap();
         assert_eq!(back, routines);
+    }
+
+    #[test]
+    fn a_machine_of_before_refuses_what_is_coming_alone() {
+        use crate::link::{MachineMessage, Message};
+        let list = ComingList {
+            runs: vec![ComingRun {
+                bot: "3f9a1c2b7d04".to_owned(),
+                machine: "ab".repeat(32),
+                routine: "r1".to_owned(),
+                name: "Reviews".to_owned(),
+                schedule: "every day 07:00".to_owned(),
+                at: 1,
+            }],
+        };
+        assert_eq!(list.check(), Ok(()));
+        let coming = Message::Machine(MachineMessage::Coming(list.clone()));
+        let machine = serde_json::to_value(&coming).unwrap()["machine"].clone();
+        assert!(serde_json::from_value::<Before>(machine).is_err());
+        let back: Message = serde_json::from_value(serde_json::to_value(&coming).unwrap()).unwrap();
+        assert_eq!(back, coming);
+
+        let mut hidden = list;
+        hidden.runs[0].name = "Rev\u{202e}iews".to_owned();
+        assert!(hidden.check().is_err());
     }
 
     #[test]

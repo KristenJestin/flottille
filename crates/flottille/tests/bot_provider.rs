@@ -380,6 +380,35 @@ fn another_provider_keeps_the_bot_its_memory_its_tasks_its_routines_and_its_conv
     assert_eq!(holds(&prompts(&user, "codex"), "good night"), 1);
 }
 
+/// #2752: a date is Flottille's to keep, whatever program the bot runs on.
+#[test]
+fn a_wake_twelve_days_ahead_is_kept_through_a_change_of_program() {
+    const MINUTES: u64 = 12 * 24 * 60;
+    let user = user();
+    let mut script = json!({"models": models("claude"), "turns": turns()});
+    script["turns"].as_array_mut().unwrap().insert(
+        0,
+        json!({"when": "the demo is on Monday", "times": 1, "do": [
+            {"mcp": {"tool": "wake", "arguments":
+                {"minutes": MINUTES, "why": "the demo: read notes/demo.md"}}},
+            {"mcp": {"tool": "tell", "arguments": {"text": "Noted."}}}]}),
+    );
+    user.provider_script("claude", script);
+    let id = on(&user, "claude");
+    answered(&user, &id, "the demo is on Monday");
+
+    moved(&user, &id, "codex");
+    answered(&user, &id, "good evening");
+    let coming = user.call("bot.coming", json!({"bot": id})).unwrap();
+    assert_eq!(coming["wakes"][0]["why"], "the demo: read notes/demo.md");
+
+    user.call("test.advance", json!({"ms": (MINUTES + 1) * 60_000}))
+        .unwrap();
+    eventually("the wake", || {
+        holds(&prompts(&user, "codex"), "Woken by the timer: the demo") == 1
+    });
+}
+
 #[test]
 fn a_bot_in_a_turn_goes_to_another_provider_once_it_ended() {
     let user = user();

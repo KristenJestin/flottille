@@ -33,6 +33,8 @@ mod bot_agents;
 mod bot_attached_sessions;
 #[path = "../bot_ceiling.rs"]
 mod bot_ceiling;
+#[path = "../bot_coming.rs"]
+mod bot_coming;
 #[path = "../bot_compaction.rs"]
 mod bot_compaction;
 #[path = "../bot_create.rs"]
