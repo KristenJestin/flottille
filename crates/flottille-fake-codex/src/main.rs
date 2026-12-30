@@ -251,6 +251,12 @@ fn offered(script: &Value, model: &Value, servers: &Value) -> Vec<String> {
     tools
 }
 
+/// The sign-in file of the account it runs for, when `CODEX_HOME` names its folder.
+fn account_sign_in() -> Option<PathBuf> {
+    let folder = std::env::var_os("CODEX_HOME")?;
+    Some(PathBuf::from(folder).join("auth.json"))
+}
+
 /// `codex login status`, `codex login --device-auth` and `codex logout`, as the sign-in every fake
 /// shares (`crates/flottille-fake-gh/src/sign_in.rs`) plays them, in Codex's words (its device
 /// code flow: the address, then the code, each on a line of its own); none for an app-server.
@@ -276,14 +282,23 @@ fn login(dir: &std::path::Path, args: &[String]) -> Option<i32> {
                 1
             }
         },
-        ["login", ..] => sign_in::login(dir, &script, args, |address, code| {
-            eprintln!(
-                "\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n\
-                 1. Open this link in your browser and sign in to your account\n   {address}\n\n\
-                 2. Enter this one-time code (expires in 15 minutes)\n   {code}\n"
-            );
-        }),
-        ["logout", ..] => sign_in::logout(dir, args),
+        ["login", ..] => {
+            let mut script = script;
+            if let Some(file) = account_sign_in() {
+                script["sign_in"]["keeps"] = json!(file);
+            }
+            sign_in::login(dir, &script, args, |address, code| {
+                eprintln!(
+                    "\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n\
+                     1. Open this link in your browser and sign in to your account\n   {address}\n\n\
+                     2. Enter this one-time code (expires in 15 minutes)\n   {code}\n"
+                );
+            })
+        }
+        ["logout", ..] => match account_sign_in() {
+            Some(file) => i32::from(std::fs::remove_file(file).is_err()),
+            None => sign_in::logout(dir, args),
+        },
         _ => return None,
     })
 }

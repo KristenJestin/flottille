@@ -174,6 +174,38 @@ fn a_machine_of_before_runs_the_launches_that_need_no_codex_account_and_refuses_
     );
 }
 
+/// #2702: the name an account is shown by is its machine's own: every other one, of before or not, is
+/// told its first name.
+#[test]
+fn a_machine_of_before_knows_an_account_by_its_first_name() {
+    let there =
+        server_user(allowing()).with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "launch.accounts");
+    let (_hub, pc, server) = pc_and_server(there, Some(""));
+    let server_folder = account(&server.user, "Work 1");
+    pc.wait_for_offer("server", 12);
+    account(&pc.user, "Work 1");
+    activate(&pc.user, "Work 1");
+    let shown = json!({"provider": "claude", "name": "Work 1", "shown": "Studio"});
+    let answer = pc.user.call("provider.rename_account", shown).unwrap();
+    assert_eq!(answer["accounts"][1]["shown"], "Studio", "{answer}");
+    let (_root, mcp) = pc.root("auto");
+
+    done(&launched(
+        &mcp,
+        json!({"kind": "led", "base": "as it is", "machine": "server", "title": "On work", "brief": "Work."}),
+    ));
+
+    let session = titled(&server, "On work");
+    assert_eq!(session["account"], "Work 1");
+    let id = session["id"].as_str().unwrap().to_owned();
+    eventually("the session's first turn", || {
+        server.agent(&id)["state"] == "idle"
+    });
+    assert_eq!(folders(&server), [Some(server_folder)]);
+    let listed = server.user.call("provider.list", json!({})).unwrap();
+    assert!(!listed.to_string().contains("Studio"), "{listed}");
+}
+
 /// #2653: an OpenCode session takes the OpenCode account of its launcher's tree there too.
 #[test]
 fn an_opencode_session_on_another_machine_starts_there_on_the_opencode_account_of_that_name() {

@@ -1195,31 +1195,74 @@ pub fn limited(
     limits: &Value,
 ) {
     let account = crate::accounts::counted(account);
+    let at = now_ms();
     let before = daemon
         .provider_limits
         .lock()
         .unwrap()
-        .insert((provider.name, account.clone()), limits.clone());
+        .insert((provider.name, account.clone()), (limits.clone(), at));
+    keep_limits(daemon, provider.name, &account, Some((limits, at)));
     crate::quota::limits_read(daemon, provider.name, &account, limits);
-    if before.unwrap_or_else(|| json!([])) != *limits {
+    if before.map_or_else(|| json!([]), |(limits, _)| limits) != *limits {
         let _ = daemon.emit("provider.limits_read", json!({"name": provider.name}));
     }
 }
 
-/// The user signed the program `name` in or out (its first account, which Flottille signs in), or
-/// removed its `account`: the limits known are those of the account it had.
+/// Writes in the store what is `said` of the limits of an account, for the daemon's next start.
+fn keep_limits(daemon: &Daemon, provider: &str, account: &str, said: Option<(&Value, u64)>) {
+    let kept = daemon.write(|store| {
+        store.set_account_limits(provider, account, said)?;
+        Ok(((), None::<flottille_core::protocol::Event>))
+    });
+    if let Err(error) = kept {
+        eprintln!("flottille daemon: the limits of {provider}'s {account} were not kept: {error}");
+    }
+}
+
+/// The limits of every account the store keeps, read at the daemon's start. A window whose reset
+/// nobody said has reset once its length has passed (a week when it has none): it would be told for
+/// ever otherwise.
+pub fn limits_kept(
+    store: &flottille_core::store::Store,
+) -> HashMap<(&'static str, String), (Value, u64)> {
+    const WEEK: u64 = 7 * 24 * 60;
+    let now = now_ms();
+    let kept = store.account_limits().unwrap_or_else(|error| {
+        eprintln!("flottille daemon: reading the accounts' limits: {error}");
+        Vec::new()
+    });
+    kept.into_iter()
+        .filter_map(|(provider, account, mut limits, at)| {
+            if let Some(windows) = limits.as_array_mut() {
+                windows.retain(|window| {
+                    let length = window["minutes"].as_u64().unwrap_or(WEEK);
+                    window["resets_at"].is_u64()
+                        || at.saturating_add(length.saturating_mul(60_000)) > now
+                });
+            }
+            Some(((get(&provider)?.name, account), (limits, at)))
+        })
+        .collect()
+}
+
+/// The user signed the program `name` in or out, on its `account` (the first one with none), or
+/// removed it: the limits known are those of the sign-in it had.
 pub fn forget_limits(daemon: &Daemon, name: &str, account: Option<&str>) {
     let account = crate::accounts::counted(account);
-    let mut known = false;
+    let (mut held, mut known) = (false, false);
     let gone = |(of, on): &(&str, String)| *of == name && *on == account;
     daemon
         .provider_limits
         .lock()
         .unwrap()
-        .retain(|key, limits| {
+        .retain(|key, (limits, _)| {
+            held |= gone(key);
             known |= gone(key) && *limits != json!([]);
             !gone(key)
         });
+    if held {
+        keep_limits(daemon, name, &account, None);
+    }
     if known {
         let _ = daemon.emit("provider.limits_read", json!({"name": name}));
     }
@@ -1241,6 +1284,7 @@ fn limits_on(daemon: &Daemon, check: &Check, account: &str) -> Option<Vec<Value>
     let windows: Vec<Value> = kept
         .get(&(name, account))
         .filter(|_| check.enabled)?
+        .0
         .as_array()?
         .iter()
         .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
@@ -1249,12 +1293,22 @@ fn limits_on(daemon: &Daemon, check: &Check, account: &str) -> Option<Vec<Value>
     (!windows.is_empty()).then_some(windows)
 }
 
+/// When a session last said the limits of the provider's `account`, while it is enabled; `None` until
+/// one did.
+fn limits_at(daemon: &Daemon, check: &Check, account: &str) -> Option<u64> {
+    let kept = daemon.provider_limits.lock().unwrap();
+    kept.get(&(check.provider.name, account.to_owned()))
+        .filter(|_| check.enabled)
+        .map(|(_, at)| *at)
+}
+
 /// How much of the most used window of `provider`'s `account` is used, in percent, as a session on
 /// it last said, but those that reset since; `None` when none did.
 pub fn most_used(daemon: &Daemon, provider: &'static str, account: &str) -> Option<u64> {
     let kept = daemon.provider_limits.lock().unwrap();
     let now = now_ms();
     kept.get(&(provider, account.to_owned()))?
+        .0
         .as_array()?
         .iter()
         .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
@@ -1887,6 +1941,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             crate::models::check(&daemon);
             Ok(answer)
         }
+        // The user's too.
+        "provider.rename_account" => crate::accounts::rename(&daemon, params),
         "provider.judge_noticed" => {
             if judge_noticed(&daemon.paths)? {
                 let judge = Settings::load(&daemon.paths)
@@ -2524,11 +2580,17 @@ fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failur
             entry["models_learning"] = json!(crate::models::learning(check.provider.name));
             entry["images"] = json!(takes_images(daemon, check.provider.name));
             entry["limits"] = json!(limits(daemon, check, &settings));
-            entry["accounts"] = crate::accounts::listed(check.provider.name, &settings);
+            entry["accounts"] = crate::accounts::listed(daemon, check.provider.name, &settings);
             for account in entry["accounts"].as_array_mut().into_iter().flatten() {
-                let name = account["name"].as_str().unwrap_or_default();
-                if let Some(limits) = limits_on(daemon, check, name) {
+                let name = account["name"].as_str().unwrap_or_default().to_owned();
+                if let Some(limits) = limits_on(daemon, check, &name) {
                     account["limits"] = json!(limits);
+                }
+                if let Some(at) = limits_at(daemon, check, &name) {
+                    account["limits_at"] = json!(at);
+                }
+                if crate::sign_in::runs_on(check.provider.name, &name) {
+                    account["signing_in"] = json!(true);
                 }
             }
             entry["sign_in"] = crate::accounts::sign_in(check.provider);

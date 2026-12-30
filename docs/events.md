@@ -163,14 +163,15 @@ reads the providers again.
 
 ### `provider.accounts_changed`
 
-The user added or removed an account of a provider's program, or chose the active one, through
-the daemon (`provider.add_account`, `provider.remove_account`, `provider.set_account`). An edit of
+The user added or removed an account of a provider's program, chose the active one or the name one is
+shown by, through the daemon (`provider.add_account`, `provider.remove_account`, `provider.set_account`,
+`provider.rename_account`). An edit of
 `providers.toml` by hand is not announced. The window reads the providers again.
 
 | Field | |
 |---|---|
 | `provider` | The provider's name. |
-| `accounts` | Its accounts, as `provider.list` gives them. |
+| `accounts` | Its accounts, as `provider.list` gives them, without their limits. |
 
 ### `provider.new_session_changed`
 
@@ -221,6 +222,7 @@ rest.
 |---|---|
 | `program` | `claude`, `codex`, `gh`, `glab`, `acli` or `bkt`. |
 | `host` | The host it signs in to, `null` for an agent. |
+| `account` | The account's name, only when it is one the user added; absent for the first one. |
 | `state` | `started`, `signed_in`, `failed`, `cancelled` or `signed_out`. |
 | `why` | Only for `failed`: Flottille's own sentence (the exit code, a time passed) and, when the program ended with a code, its last three lines of error output, masked, without any line holding an address, a one-time code or the code the user pasted, a token said after its name masked and an email address masked as an account is (#1529). |
 

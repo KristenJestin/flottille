@@ -2281,6 +2281,22 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     DROP TABLE bot_of;
 "#,
     ),
+    (
+        "provider_accounts",
+        r#"
+    -- What is kept of a provider's account, by its name, its key everywhere (#2702,
+    -- `docs/agents.md`, "Accounts"): `shown` the name the user has it shown by, NULL for its own;
+    -- `limits` the windows of its usage limits a session last said, and when.
+    CREATE TABLE provider_accounts (
+        provider  TEXT NOT NULL,
+        account   TEXT NOT NULL,
+        shown     TEXT,
+        limits    TEXT,
+        limits_at INTEGER,
+        PRIMARY KEY (provider, account)
+    ) STRICT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -5844,6 +5860,70 @@ impl Store {
             "UPDATE agents SET next_account = ?2 WHERE next_account = '' \
              AND coalesce(next_provider, provider) = ?1",
             params![provider, first],
+        )?;
+        Ok(())
+    }
+
+    /// The names the accounts of `provider` are shown by, by the account's own; those shown by their
+    /// own are left out.
+    pub fn shown_accounts(&self, provider: &str) -> Result<BTreeMap<String, String>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT account, shown FROM provider_accounts \
+             WHERE provider = ?1 AND shown IS NOT NULL",
+        )?;
+        let rows = statement.query_map([provider], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Has `provider`'s `account` shown by the name `shown`, by its own with none.
+    pub fn show_account(&self, provider: &str, account: &str, shown: Option<&str>) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO provider_accounts (provider, account, shown) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (provider, account) DO UPDATE SET shown = ?3",
+            params![provider, account, shown],
+        )?;
+        Ok(())
+    }
+
+    /// The windows of the usage limits last said of each account, and when: the provider, the account,
+    /// the windows, the instant.
+    pub fn account_limits(&self) -> Result<Vec<(String, String, Value, u64)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT provider, account, limits, limits_at FROM provider_accounts \
+             WHERE limits IS NOT NULL AND limits_at IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let limits: String = row.get(2)?;
+            let limits = serde_json::from_str(&limits).unwrap_or_default();
+            Ok((row.get(0)?, row.get(1)?, limits, row.get(3)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps the windows `said` of `provider`'s `account` and when, in place of those before; `None`
+    /// forgets them.
+    pub fn set_account_limits(
+        &self,
+        provider: &str,
+        account: &str,
+        said: Option<(&Value, u64)>,
+    ) -> Result<()> {
+        let limits = said.map(|(limits, _)| limits.to_string());
+        let at = said.map(|(_, at)| at);
+        self.connection.execute(
+            "INSERT INTO provider_accounts (provider, account, limits, limits_at) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (provider, account) DO UPDATE SET limits = ?3, limits_at = ?4",
+            params![provider, account, limits, at],
+        )?;
+        Ok(())
+    }
+
+    /// `provider`'s `account` is gone: nothing kept of it is another's of its name.
+    pub fn forget_account(&self, provider: &str, account: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM provider_accounts WHERE provider = ?1 AND account = ?2",
+            params![provider, account],
         )?;
         Ok(())
     }

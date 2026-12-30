@@ -788,7 +788,7 @@ child stays where it started, and goes with its parent's end.
 
 **What waits can be read**: `3 things wait for it` unfolds to who each is from, its first words and when it
 came (`agent.waiting`). **The account's line in the sidebar unfolds** to the usage of every account and provider of its machine,
-the limited one first. A usage is what the last session on that account said since Flottille started, never
+the limited one first. A usage is what the last session on that account said, kept when Flottille stops, never
 a sign-in read for it.
 
 The phone has the same bar (#2575, `docs/remote.md`, "The Android app"): what it says and when is decided
