@@ -3441,7 +3441,7 @@ fn only_done_takes(tool: &str, args: &Value) -> Result<(), Outcome> {
 }
 
 /// The user's machines as `remote.machines` says them to the window: each one's name, role, state
-/// and agent providers, never its key nor how it is reached; and of the caller's projects, those
+/// and agent providers with their accounts, never its key nor how it is reached; and of the caller's projects, those
 /// it has and those a launch brings there.
 async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Outcome> {
     if daemon.link().is_none() {

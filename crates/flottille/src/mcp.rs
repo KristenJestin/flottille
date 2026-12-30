@@ -821,9 +821,9 @@ const SERVED: [Definition; 45] = [
             \"...\", \"workspace\": \"login\"}; {\"kind\": \"session\", \"title\": \"Add API\", \
             \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\"} base, \
             required with new_workspace or a session's machine: \"base branch\" (fetched), \"as \
-            it is\" (a copy of your place with your uncommitted changes) or a branch. machine: \
-            one of project machines. account: one it lists, only if the user asked for it. \
-            project: another registered project, held for the user.",
+            it is\" (a copy of your place with your uncommitted changes) or a branch. machine, \
+            account (only if the user asks): of project machines. project: another registered \
+            project, held for the user.",
         read_only: false,
         idempotent: false,
         destructive: false,

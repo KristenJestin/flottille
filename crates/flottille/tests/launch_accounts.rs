@@ -8,7 +8,8 @@ use crate::common;
 use crate::remote_bot_scope::{bot, machines_with};
 use crate::remote_bot_sessions::task_for;
 use crate::remote_launch::{
-    Machine, done, eventually, launched, pc_and_server, refused, server_user, titled,
+    Machine, done, eventually, launched, pc_and_server, pc_and_server_with, refused, server_user,
+    titled,
 };
 
 use common::User;
@@ -344,7 +345,9 @@ fn an_agent_reads_the_accounts_of_each_machine_and_nothing_of_a_sign_in() {
 fn a_machine_of_before_refuses_an_account_named_and_says_it_must_be_updated() {
     let unknown = "launch.named_account,accounts";
     let there = server_user(None).with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", unknown);
-    let (_hub, pc, server) = pc_and_server(there, Some(""));
+    // Nor does it say its own: what it would say is refused here, as if it never did.
+    let here = server_user(None).with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "accounts");
+    let (_hub, pc, server) = pc_and_server_with("runner", here, there, Some(""));
     studio(&pc, &server);
     let (_root, mcp) = pc.root("full");
 
@@ -359,6 +362,8 @@ fn a_machine_of_before_refuses_an_account_named_and_says_it_must_be_updated() {
     let text = done(&mcp.call("project", json!({"action": "machines"}))).to_owned();
     let line = text.split("\n- ").find(|line| line.starts_with("server"));
     assert!(!line.unwrap().contains("accounts of"), "{text}");
+    let told = "server runs an older Flottille, which does not take the accounts";
+    eventually("said once in the log", || pc.log().contains(told));
     done(&launched(&mcp, asked("led", "there", true, json!({}))));
     assert_eq!(on(&server, "there"), "Default");
 }
