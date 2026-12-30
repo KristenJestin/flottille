@@ -1898,7 +1898,7 @@ impl Snapshot {
         };
         // A wake a day away or more is a date its agent keeps, not what it waits for: the daemon
         // reads it so too (`subscriptions::waiting_for`). Of the others, the next one is said.
-        let far = crate::shell::now_ms() + 24 * 3_600_000;
+        let far = crate::shell::now_ms() + flottille_core::subscription::NEAR_MS;
         let mut open: Vec<&Value> = list(answers.subscriptions, "subscriptions")
             .iter()
             .filter(|s| s["source"] != "timer" || s["expires_at"].as_u64().unwrap_or(0) < far)

@@ -673,6 +673,26 @@ fn a_waiting_session_says_what_it_waits_for_on_its_row(cx: &mut TestAppContext) 
     );
 }
 
+/// A date days away is one its agent keeps (#2752): what it waits for is the pull request.
+#[gpui_kit::test]
+fn the_rail_says_what_a_session_waits_for_not_a_wake_days_away(cx: &mut TestAppContext) {
+    let user = user();
+    script(&user, pull());
+    let (lead, mcp) = lead(&user);
+    subscribe(&mcp, json!(["checks", "review"]));
+    let kept = mcp.call("wake", json!({"minutes": 9 * 1440, "why": "the demo"}));
+    assert!(!kept.error, "{}", kept.text);
+    let (shell, cx) = open_session(&user, &lead, cx);
+
+    let line = format!("rail-waiting-{lead}");
+    until(&shell, cx, "the rail says it waits", |cx| {
+        label(cx, &line).is_some() && present(cx, flottille_window::coming::HEADING)
+    });
+    settle(cx);
+    let said = label(cx, &line).unwrap();
+    assert!(said.contains("#12") && !said.contains("wake"), "{said}");
+}
+
 #[gpui_kit::test]
 fn the_waiting_line_folds_away_once_it_stops_waiting(cx: &mut TestAppContext) {
     let user = user();

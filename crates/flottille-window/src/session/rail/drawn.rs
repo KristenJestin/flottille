@@ -311,13 +311,15 @@ impl Render for SessionRail {
         let agent_menu = self.agent_menu.clone();
         // A row that holds agents says how many beside its own line, folded or not (#1804).
         let held = self.held();
-        // An agent waiting on its wake says when it is due, as its row in the sidebar does.
+        // An agent waiting on its wake says when it is due, as its row in the sidebar does: one a
+        // day away or more is a date it keeps, not what it waits for.
+        let far = crate::shell::now_ms() + flottille_core::subscription::NEAR_MS;
         let wakes: HashMap<String, u64> = self
             .subscriptions
             .read(cx)
             .rows()
             .iter()
-            .filter(|row| row.wake)
+            .filter(|row| row.wake && row.expires_at < far)
             .fold(HashMap::new(), |mut wakes, row| {
                 // The next one, of those it has.
                 let next = wakes.entry(row.agent.clone()).or_insert(row.expires_at);
