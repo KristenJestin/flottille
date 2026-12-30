@@ -456,7 +456,11 @@ const TEST_GIT: &str = "FLOTTILLE_TEST_GIT";
 
 /// Finds the `git` of [`GIT`] and [`OWN`] at the daemon's start, before anything runs.
 pub fn find_git() {
-    let chosen = crate::ssh_agent::chosen(crate::ssh_agent::candidates("git"));
+    if OWN.get().is_some() {
+        return;
+    }
+    let found = crate::ssh_agent::candidates("git");
+    let chosen = crate::ssh_agent::chosen(found.into_iter().flat_map(behind_apple_s).collect());
     GIT.get_or_init(|| {
         let found = chosen
             .clone()
@@ -475,6 +479,33 @@ pub fn find_git() {
         }
         chosen.map(|(git, _)| git)
     });
+}
+
+/// `git`, or the ones Apple's own `/usr/bin/git` stands for: that one is no git but a program that
+/// starts the one of the developer tools, by a path it keeps in a file of the user's temporary
+/// folder, which any run may write. It is so judged and run as itself: the one the user selected,
+/// and that of the command line tools, which is root's where Xcode is often the user's own.
+fn behind_apple_s(git: PathBuf) -> Vec<PathBuf> {
+    if !cfg!(target_os = "macos") || git != Path::new("/usr/bin/git") {
+        return vec![git];
+    }
+    let mut asked = std::process::Command::new("/usr/bin/xcode-select");
+    asked
+        .arg("-p")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let selected = crate::children::spawn_std(&mut asked)
+        .and_then(std::process::Child::wait_with_output)
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end()));
+    selected
+        .into_iter()
+        .chain([PathBuf::from("/Library/Developer/CommandLineTools")])
+        .filter_map(|tools| tools.join("usr/bin/git").canonicalize().ok())
+        .collect()
 }
 
 /// The `PATH` that finds nothing: a path to no folder. An empty one is the current folder to
@@ -1226,8 +1257,6 @@ pub(crate) mod tests {
 
     /// What confines a git reads the user's `ssh` configuration, which may never answer: a git of
     /// an agent's line waits for a thread of its own for it, and its caller's goes on.
-    // It asks for a confinement, which Linux alone has (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_git_of_an_agent_s_line_is_confined_off_its_caller_s_thread() {
         let dir = tempfile::tempdir().unwrap();

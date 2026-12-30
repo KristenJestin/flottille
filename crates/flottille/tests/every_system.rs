@@ -1,6 +1,6 @@
 //! The scenarios of #2658, on every system the daemon runs on (Linux and macOS): it starts, a
 //! project is added, an agent takes a turn, reads and writes files, asks a permission, and the
-//! daemon stops clean; a command that must be confined runs confined or not at all, and one in Full
+//! daemon stops clean; a command runs confined in Ask and in Auto, and one in Full
 //! runs; what a killed daemon left running is ended by the next one; a secret is kept and masked. The
 //! agents are the fake ACP agent, in throwaway repositories and temporary XDG folders, with the
 //! keyring in the daemon's memory, never the machine's.
@@ -15,12 +15,9 @@ use common::mcp::{Answer, Mcp, server_of};
 use flottille_system::processes;
 use serde_json::{Value, json};
 
-/// What a command that must be confined is answered where nothing is.
-const CANNOT: &str = "This machine cannot confine a command yet: it runs in Full only";
+/// What a command that must be confined is answered where nothing is confined: on neither system.
+const CANNOT: &str = "This machine cannot confine a command: it runs in Full only";
 const SECRET: &str = "s3cr3t-jira-token";
-
-/// Whether this system confines a command: Linux alone does.
-const CONFINES: bool = cfg!(target_os = "linux");
 
 /// A project `app` over a throwaway repository; its folder.
 fn project(user: &User) -> PathBuf {
@@ -56,6 +53,14 @@ fn done(answer: Answer) -> String {
     assert!(!answer.error, "an error: {}", answer.text);
     assert!(!answer.text.starts_with("Waiting for"), "{}", answer.text);
     answer.text
+}
+
+/// The number of the request a call waits for, if it does.
+fn held(answer: &Answer) -> Option<&str> {
+    let rest = answer
+        .text
+        .strip_prefix("Waiting for the user's approval, request #")?;
+    Some(rest.split_once('.')?.0)
 }
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
@@ -106,12 +111,7 @@ fn a_daemon_starts_an_agent_works_through_its_tools_asks_a_permission_and_the_da
         "fs_write",
         json!({"path": "notes.txt", "content": "written\n"}),
     );
-    let number = held
-        .text
-        .strip_prefix("Waiting for the user's approval, request #")
-        .and_then(|rest| rest.split_once('.'))
-        .unwrap_or_else(|| panic!("not held: {}", held.text))
-        .0;
+    let number = self::held(&held).unwrap_or_else(|| panic!("not held: {}", held.text));
     assert!(!notes.exists());
     cli(&user, &["approve", number]);
     eventually("the file the user allowed", || {
@@ -135,7 +135,7 @@ fn a_daemon_starts_an_agent_works_through_its_tools_asks_a_permission_and_the_da
 }
 
 #[test]
-fn a_command_that_must_be_confined_is_confined_or_refused_whole_and_in_full_it_runs() {
+fn a_command_runs_confined_in_ask_and_in_auto_and_in_full_it_runs() {
     let user = User::with_fake_agent().with_allowing_judge();
     let folder = project(&user);
     let (id, mcp) = agent(&user, "hello");
@@ -143,20 +143,11 @@ fn a_command_that_must_be_confined_is_confined_or_refused_whole_and_in_full_it_r
         cli(&user, &["agent", "mode", &id, mode]);
         let made = folder.join(format!("made-in-{mode}"));
         let answer = mcp.call("run", json!({"line": format!("touch {}", made.display())}));
-        match CONFINES {
-            true => assert!(!answer.text.contains(CANNOT), "{}", answer.text),
-            false => {
-                assert!(answer.error, "{}", answer.text);
-                assert!(answer.text.contains(CANNOT), "{}", answer.text);
-                std::thread::sleep(Duration::from_millis(500));
-                assert!(!made.exists(), "it ran in {mode}");
-            }
+        assert!(!answer.text.contains(CANNOT), "{}", answer.text);
+        if let Some(number) = held(&answer) {
+            cli(&user, &["approve", number]);
         }
-    }
-    // Refused, not held for an answer that could not make it run.
-    if !CONFINES {
-        let asked: Value = serde_json::from_str(&cli(&user, &["approvals", "--json"])).unwrap();
-        assert_eq!(asked["requests"], json!([]));
+        eventually("the command", || made.exists());
     }
 
     cli(&user, &["agent", "mode", &id, "full"]);
@@ -167,7 +158,7 @@ fn a_command_that_must_be_confined_is_confined_or_refused_whole_and_in_full_it_r
 }
 
 #[test]
-fn a_task_and_a_service_of_the_users_are_confined_or_refused_whole() {
+fn a_task_of_the_users_runs() {
     let user = User::with_fake_agent();
     let folder = project(&user);
     let file = user.project_file("app");
@@ -181,17 +172,8 @@ fn a_task_and_a_service_of_the_users_are_confined_or_refused_whole() {
 
     let ran = user.call("task.run", json!({"project": "app", "name": "make"}));
 
-    match CONFINES {
-        true => {
-            ran.unwrap();
-            eventually("the task", || made.exists());
-        }
-        false => {
-            assert!(ran.unwrap_err().1.contains(CANNOT));
-            std::thread::sleep(Duration::from_millis(500));
-            assert!(!made.exists());
-        }
-    }
+    ran.unwrap();
+    eventually("the task", || made.exists());
 }
 
 #[test]
@@ -202,7 +184,7 @@ fn what_flottille_says_of_its_sandbox_is_what_it_does() {
     let report: Value = serde_json::from_slice(&user.run(&["doctor", "--json"]).stdout).unwrap();
 
     let warnings = report["sandbox"]["warnings"].to_string();
-    assert_eq!(warnings.contains(CANNOT), !CONFINES, "{warnings}");
+    assert!(!warnings.contains(CANNOT), "{warnings}");
 }
 
 #[test]

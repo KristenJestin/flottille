@@ -23,6 +23,8 @@ mode:
   ask: "Ask"
   auto: "Auto"
   full: "Full"
+  ask_open: "Every call to judge comes to you. A command can still read the environment your other programs were started with."
+  auto_open: "The judge allows a call or asks you. A command can still read the environment your other programs were started with."
 
 coming:
   title: "Coming up"
