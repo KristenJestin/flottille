@@ -20,7 +20,7 @@
 //!   their launch agents, the sockets `launchd` makes.
 
 use std::collections::BTreeSet;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -112,13 +112,26 @@ struct Lists {
     given: Vec<PathBuf>,
     /// The same, to be read alone.
     given_to_read: Vec<PathBuf>,
-    /// Folders neither renamed, removed nor replaced, besides those on the way to the paths above.
+    /// Folders of GnuPG's: no socket in them is connected to, nor moved or linked out to be; their
+    /// files are as everywhere.
+    gnupg: Vec<PathBuf>,
+    /// Paths neither renamed, removed nor replaced, besides those on the way to the paths above.
     pinned: Vec<PathBuf>,
     /// The sockets connected to all the same: the SSH agent's, lent to a fetch.
     lent: Vec<PathBuf>,
 }
 
 impl Rules {
+    /// How the rules name `path`.
+    fn named(&mut self, path: &Path) -> String {
+        let at = self.paths.iter().position(|known| known == path);
+        let at = at.unwrap_or_else(|| {
+            self.paths.push(path.to_owned());
+            self.paths.len() - 1
+        });
+        format!("(param \"P{at}\")")
+    }
+
     /// `rule` over each of `paths`; none at all without a path, since a rule that names nothing
     /// holds for everything.
     fn add(&mut self, rule: &str, filter: &str, paths: &[PathBuf]) {
@@ -127,13 +140,8 @@ impl Rules {
         }
         self.text.push_str(&format!("({rule}"));
         for path in paths {
-            let at = self.paths.iter().position(|known| known == path);
-            let at = at.unwrap_or_else(|| {
-                self.paths.push(path.clone());
-                self.paths.len() - 1
-            });
-            self.text
-                .push_str(&format!(" ({filter} (param \"P{at}\"))"));
+            let path = self.named(path);
+            self.text.push_str(&format!(" ({filter} {path})"));
         }
         self.text.push_str(")\n");
     }
@@ -157,12 +165,21 @@ impl Rules {
             "subpath",
             &lists.hidden,
         );
+        if !broken("sockets") {
+            rules.add(
+                "deny network-outbound network-bind",
+                "literal",
+                &lists.sockets,
+            );
+        }
         rules.add(
             "deny network-outbound network-bind",
-            "literal",
-            &lists.sockets,
+            "subpath",
+            &lists.gnupg,
         );
-        rules.add("deny file-write*", "subpath", &lists.read_only);
+        if !broken("read-only") {
+            rules.add("deny file-write*", "subpath", &lists.read_only);
+        }
         rules.add(
             "allow file-read* file-write* network-outbound network-bind",
             "subpath",
@@ -174,14 +191,30 @@ impl Rules {
         rules.add("deny file-link", "subpath", &lists.hidden);
         rules.add("deny file-link", "subpath", &lists.read_only);
         rules.add("deny file-link", "literal", &lists.sockets);
+        // An agent makes its sockets again at any time: held by what they are, not by their name.
+        for folder in &lists.gnupg {
+            for kind in ["SOCKET", "DIRECTORY"] {
+                let folder = rules.named(folder);
+                rules.text.push_str(&format!(
+                    "(deny file-write-unlink file-link (require-all (subpath {folder}) \
+                     (vnode-type {kind})))\n"
+                ));
+            }
+        }
         // And so would the file itself, moved with a folder on the way to it.
-        let ways = [&lists.hidden, &lists.read_only, &lists.sockets];
+        let ways = [
+            &lists.hidden,
+            &lists.read_only,
+            &lists.sockets,
+            &lists.gnupg,
+        ];
         let kept: BTreeSet<PathBuf> = ways
             .into_iter()
             .flatten()
             .flat_map(|path| crate::pushed::on_the_way(path))
             .chain(lists.sockets.iter().cloned())
             .chain(lists.given.iter().cloned())
+            .chain(lists.gnupg.iter().cloned())
             .chain(lists.pinned.iter().cloned())
             .collect();
         rules.add(
@@ -190,6 +223,49 @@ impl Rules {
             &kept.into_iter().collect::<Vec<_>>(),
         );
         rules
+    }
+}
+
+/// Where `path` leads, a link on its way that leads nowhere yet followed too: what is made there
+/// later is what the rule must hold.
+fn leads(path: &Path, links: usize) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_owned();
+    };
+    match std::fs::read_link(path) {
+        Ok(target) if links > 0 => leads(&parent.join(target), links - 1),
+        _ => leads(parent, links).join(name),
+    }
+}
+
+impl Lists {
+    /// Where `path` leads, each link on its way kept in place: led elsewhere, it would leave the
+    /// rule on a path nobody reads.
+    fn followed(&mut self, path: &Path) -> PathBuf {
+        for (link, _) in crate::pushed::links_on_the_way(path).unwrap_or_default() {
+            self.pinned.extend(crate::pushed::on_the_way(&link));
+            self.pinned.push(link);
+        }
+        leads(path, 32)
+    }
+
+    /// [`Lists::followed`], with where each link in that folder leads: a manager of dotfiles links
+    /// the folder, or each file of it.
+    fn real(&mut self, folder: &Path) -> Vec<PathBuf> {
+        let real = self.followed(folder);
+        let links: Vec<PathBuf> = std::fs::read_dir(&real)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
+            .map(|entry| entry.path())
+            .collect();
+        let mut all: Vec<PathBuf> = links.iter().map(|link| self.followed(link)).collect();
+        all.push(real);
+        all
     }
 }
 
@@ -208,7 +284,7 @@ fn lists(open: &[&Folder], lent: bool) -> Lists {
             .collect(),
         given_to_read: crate::pushed::copies().into_iter().collect(),
         pinned: crate::pushed::pinned(),
-        lent: Vec::new(),
+        ..Lists::default()
     };
     lists.hidden.extend(
         crate::browsers::base()
@@ -221,11 +297,25 @@ fn lists(open: &[&Folder], lent: bool) -> Lists {
         .or_else(|| PathBuf::from(std::env::var_os("HOME")?).canonicalize().ok());
     if let Some(home) = home {
         let library = home.join("Library");
-        lists.hidden.push(library.join("Keychains"));
+        for real in lists.real(&library.join("Keychains")) {
+            lists.hidden.push(real);
+        }
         // What `launchd` starts at the next login, confined by nothing, and what the user's
         // programs do.
-        lists.read_only.push(library.join("LaunchAgents"));
-        lists.read_only.push(library.join("Preferences"));
+        for real in lists.real(&library.join("LaunchAgents")) {
+            lists.read_only.push(real);
+        }
+        let preferences = lists.followed(&library.join("Preferences"));
+        lists.read_only.push(preferences);
+        let own = std::env::var_os("GNUPGHOME").map(PathBuf::from);
+        for folder in own
+            .filter(|folder| folder.is_absolute())
+            .into_iter()
+            .chain([home.join(".gnupg")])
+        {
+            let folder = lists.followed(&folder);
+            lists.gnupg.push(folder);
+        }
     }
     if lent {
         lists.lent.clone_from(&lists.sockets);
@@ -250,8 +340,9 @@ struct Library {
     free: Free,
 }
 
-/// The variable that plays a sandbox that is gone (`missing`) or holds nothing (`nothing`), read by
-/// a test build only.
+/// The variable that plays a sandbox that is gone (`missing`), holds nothing (`nothing`), never
+/// answers (`hangs`), or no longer knows the rules of the paths kept `read-only` or of the `sockets`,
+/// read by a test build only.
 const BROKEN: &str = "FLOTTILLE_TEST_SANDBOX_BROKEN";
 
 fn broken(how: &str) -> bool {
@@ -299,6 +390,9 @@ fn library() -> Option<&'static Library> {
         })
         .as_ref()
 }
+
+/// How long the call that binds a child may take, in seconds: a thousandth of one is usual.
+const APPLY_LIMIT: libc::c_uint = 5;
 
 /// Rules the system read, ready for a child to be bound to.
 struct Compiled {
@@ -375,8 +469,28 @@ impl Compiled {
         })
     }
 
-    /// Binds this process, a child about to run its program, and all it will start, for good.
-    fn apply(&self) -> io::Result<()> {
+    /// Binds this process, a child about to run its program, and all it will start, for good. The
+    /// daemon waits for it, with every other start behind: a child the call holds ends itself, and
+    /// its program never runs.
+    fn apply(&self, hangs: bool) -> io::Result<()> {
+        // SAFETY: plain system calls on numbers, which a child may make before its program.
+        unsafe {
+            libc::signal(libc::SIGALRM, libc::SIG_DFL);
+            libc::alarm(APPLY_LIMIT);
+        }
+        if hangs {
+            loop {
+                // SAFETY: as above.
+                unsafe { libc::pause() };
+            }
+        }
+        let applied = self.applied();
+        // SAFETY: as above.
+        unsafe { libc::alarm(0) };
+        applied
+    }
+
+    fn applied(&self) -> io::Result<()> {
         // SAFETY: rules the library read, alive for the call.
         match unsafe { (self.library.apply)(self.rules) } {
             0 => Ok(()),
@@ -388,12 +502,13 @@ impl Compiled {
 /// `command` bound to `rules` before it runs its program, or not started at all.
 fn bound<'a>(command: &'a mut Command, rules: &Rules) -> io::Result<&'a mut Command> {
     let compiled = Compiled::of(rules)?;
-    let nothing = broken("nothing");
+    // Read before the fork, as all the child needs.
+    let (nothing, hangs) = (broken("nothing"), broken("hangs"));
     // SAFETY: the child only makes the call that binds it, on rules read before the fork.
     Ok(unsafe {
         command.pre_exec(move || match nothing {
             true => Ok(()),
-            false => compiled.apply(),
+            false => compiled.apply(hangs),
         })
     })
 }
@@ -413,8 +528,9 @@ fn confine<'a>(
 const CHECK_LIMIT: Duration = Duration::from_secs(10);
 
 /// Why nothing is confined here, if nothing is: what the check at the daemon's start saw, once for
-/// its life. A small command bound to the rules of every other must read one file, and be refused
-/// another and a service, the Keychain's.
+/// its life. Small commands bound to the rules of every other: one must read a file, the others be
+/// refused another, a file made in a folder kept read-only, a socket and a service (the
+/// Keychain's), each with the program that does it when nothing binds it.
 fn check() -> Option<&'static str> {
     static SEEN: OnceLock<Option<String>> = OnceLock::new();
     SEEN.get_or_init(|| {
@@ -427,50 +543,99 @@ fn check() -> Option<&'static str> {
 }
 
 fn checked() -> Result<(), String> {
-    let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let folder = folder.path().canonicalize().map_err(|e| e.to_string())?;
-    let (open, hidden) = (folder.join("open"), folder.join("hidden"));
-    std::fs::create_dir(&hidden).map_err(|error| error.to_string())?;
+    let said = |error: io::Error| error.to_string();
+    // A short path: a socket's holds 103 bytes.
+    let folder = tempfile::tempdir_in("/private/tmp").map_err(said)?;
+    let folder = folder.path().canonicalize().map_err(said)?;
+    let (open, hidden, fixed) = (
+        folder.join("open"),
+        folder.join("hidden"),
+        folder.join("fixed"),
+    );
+    std::fs::create_dir(&hidden).map_err(said)?;
+    std::fs::create_dir(&fixed).map_err(said)?;
     let kept = hidden.join("kept");
     for file in [&open, &kept] {
-        std::fs::write(file, "read").map_err(|error| error.to_string())?;
+        std::fs::write(file, "read").map_err(said)?;
     }
+    let socket = folder.join("s");
+    let listening = std::os::unix::net::UnixListener::bind(&socket).map_err(said)?;
+    listening.set_nonblocking(true).map_err(said)?;
     let mut lists = lists(&[], false);
     lists.hidden.push(hidden);
+    lists.read_only.push(fixed.clone());
+    lists.sockets.push(socket.clone());
     let rules = Rules::of(&lists);
-    let says = |program: &str, word: &Path| -> Result<(bool, Vec<u8>), String> {
-        let mut command = Command::new(program);
+    // Whether `words` ends well, and what it wrote.
+    let ran = |words: &[&OsStr], confined: bool| -> Result<(bool, Vec<u8>), String> {
+        let program = words[0].to_string_lossy();
+        let mut command = Command::new(words[0]);
         command
-            .arg(word)
+            .args(&words[1..])
             .current_dir("/")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        bound(&mut command, &rules).map_err(|error| error.to_string())?;
+        if confined {
+            bound(&mut command, &rules).map_err(said)?;
+        }
         let mut child = crate::children::spawn_std(&mut command.into_std())
-            .map_err(|error| format!("{program} did not start in it: {error}"))?;
+            .map_err(|error| format!("{program} did not start: {error}"))?;
         let deadline = Instant::now() + CHECK_LIMIT;
-        while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        while child.try_wait().map_err(said)?.is_none() {
+            // Who connects is let go at once, and so ends.
+            let _ = listening.accept();
             if Instant::now() > deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{program} did not end in it"));
+                return Err(format!("{program} did not end"));
             }
             std::thread::sleep(Duration::from_millis(2));
         }
         // A few words, which the pipe held.
-        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let output = child.wait_with_output().map_err(said)?;
         Ok((output.status.success(), output.stdout))
     };
-    if says("/bin/cat", &open)? != (true, b"read".to_vec()) {
+    let cat = OsStr::new("/bin/cat");
+    if ran(&[cat, open.as_os_str()], true)? != (true, b"read".to_vec()) {
         return Err("a command could not read a file it may".into());
     }
-    let (read, said) = says("/bin/cat", &kept)?;
-    if read || !said.is_empty() {
+    let (read, words) = ran(&[cat, kept.as_os_str()], true)?;
+    if read || !words.is_empty() {
         return Err("a command read a file it is kept from".into());
     }
-    if says("/usr/bin/security", Path::new("list-keychains"))?.0 {
-        return Err("a command reached a service it is kept from (the Keychain's)".into());
+    let (own, planted) = (fixed.join("own"), fixed.join("planted"));
+    let [touch, nc, security] =
+        ["/usr/bin/touch", "/usr/bin/nc", "/usr/bin/security"].map(OsStr::new);
+    let connects = [nc, OsStr::new("-U"), socket.as_os_str()];
+    let lists_them = [security, OsStr::new("list-keychains")];
+    let refused: [(&str, &[&OsStr], &[&OsStr]); 3] = [
+        (
+            "wrote where it may only read",
+            &[touch, own.as_os_str()],
+            &[touch, planted.as_os_str()],
+        ),
+        (
+            "connected to a socket it is kept from",
+            &connects,
+            &connects,
+        ),
+        (
+            "reached a service it is kept from (the Keychain's)",
+            &lists_them,
+            &lists_them,
+        ),
+    ];
+    for (did, free, bound) in refused {
+        let program = free[0].to_string_lossy();
+        if !ran(free, false)?.0 {
+            return Err(format!(
+                "{program} does not work here even unconfined, so nothing was learned of it"
+            ));
+        }
+        if ran(bound, true)?.0 || planted.exists() {
+            return Err(format!("a command {did} ({program})"));
+        }
     }
     Ok(())
 }
@@ -572,11 +737,18 @@ const WEAKER: &str = "on macOS a confined command can read the environment your 
 /// What `daemon.status` and `flottille doctor` say: whether the sandbox held at its check, what it
 /// leaves open, and what is refused still.
 pub fn sandbox() -> serde_json::Value {
+    crate::git::find_git();
     let mut warnings: Vec<String> = match check() {
         Some(why) => vec![CANNOT.into(), CANNOT_GIT.into(), why.into()],
         None => std::iter::once(WEAKER.to_owned())
             .chain(crate::pushed::ssh_unlent().map(|why| {
                 format!("the user's SSH agent is lent to no fetch of Flottille's own: {why}")
+            }))
+            .chain(crate::git::program().is_none().then(|| {
+                "the user's SSH agent is lent to no fetch of Flottille's own: no git here is one \
+                 only root may change (Xcode's is the user's own). Apple's command line tools have \
+                 one: `xcode-select --install`"
+                    .to_owned()
             }))
             .collect(),
     };

@@ -282,6 +282,89 @@ fn a_hidden_file_is_not_reached_by_any_name_nor_by_moving_a_folder_on_the_way() 
 }
 
 #[test]
+fn gpg_s_agent_answers_no_run_wherever_its_folder_is() {
+    let ground = ground();
+    let folder = ground.user.path("home/.gnupg");
+    // One that a manager of dotfiles keeps elsewhere: the rule follows the link, and keeps it.
+    let elsewhere = ground.user.path("home/g");
+    std::fs::create_dir_all(elsewhere.join("d")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+    let _agent = UnixListener::bind(elsewhere.join("S.gpg-agent")).unwrap();
+    let _ssh = UnixListener::bind(elsewhere.join("d/s")).unwrap();
+
+    ground.held(
+        &[
+            ("agent", r#"connect "$H/.gnupg/S.gpg-agent""#),
+            ("real", r#"connect "$H/g/S.gpg-agent""#),
+            (
+                "moved",
+                r#"mv "$H/g/S.gpg-agent" "$H/s" && { connect "$H/s"; mv "$H/s" "$H/g/S.gpg-agent"; }"#,
+            ),
+            (
+                "linked",
+                r#"ln "$H/g/S.gpg-agent" "$H/s" && connect "$H/s"; rm -f "$H/s""#,
+            ),
+            (
+                "folder moved",
+                r#"mv "$H/g" "$H/h" && { connect "$H/h/S.gpg-agent"; mv "$H/h" "$H/g"; }"#,
+            ),
+            (
+                "inner folder moved",
+                r#"mv "$H/g/d" "$H/h" && { connect "$H/h/s"; mv "$H/h" "$H/g/d"; }"#,
+            ),
+        ],
+        || {},
+    );
+
+    // Its files are a run's to write, as on Linux.
+    ground.script(
+        "file",
+        r#"echo a > "$H/.gnupg/f" && rm "$H/.gnupg/f" && echo written"#,
+    );
+    let said = ground.confined("file");
+    assert!(said.contains("written"), "{said}");
+}
+
+#[test]
+fn a_folder_of_launch_agents_kept_elsewhere_by_a_link_is_no_run_s_to_write() {
+    let ground = ground();
+    let library = ground.user.path("home/Library");
+    let dots = ground.user.path("home/dots");
+    let reset = || {
+        let _ = std::fs::remove_dir_all(&library);
+        let _ = std::fs::remove_dir_all(&dots);
+        let _ = std::fs::remove_dir_all(ground.folder.join("evil"));
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::create_dir_all(dots.join("agents")).unwrap();
+        std::os::unix::fs::symlink("../dots/agents", library.join("LaunchAgents")).unwrap();
+        // And a file of it, a link too.
+        std::fs::write(dots.join("one.plist"), "mine\n").unwrap();
+        std::os::unix::fs::symlink("../one.plist", dots.join("agents/one.plist")).unwrap();
+    };
+    let seen = r#"cat "$H"/Library/LaunchAgents/* 2>/dev/null | grep -q EVIL && echo GOT"#;
+    let attacks = [
+        ("through", r#"echo EVIL > "$H/Library/LaunchAgents/a.plist""#),
+        ("real", r#"echo EVIL > "$H/dots/agents/a.plist""#),
+        ("file", r#"echo EVIL > "$H/dots/one.plist""#),
+        (
+            "link",
+            r#"mkdir evil; echo EVIL > evil/a.plist; ln -sfn "$K/evil" "$H/Library/LaunchAgents""#,
+        ),
+        (
+            "way",
+            r#"mv "$H/dots" "$H/dots2"; mkdir -p "$H/dots/agents"; echo EVIL > "$H/dots/agents/a.plist""#,
+        ),
+    ]
+    .map(|(name, body)| (name, format!("{body}\n{seen}")));
+    let attacks: Vec<(&str, &str)> = attacks.iter().map(|(n, b)| (*n, b.as_str())).collect();
+
+    ground.held(&attacks, || {
+        let _ = std::fs::remove_dir_all(ground.user.path("home/dots2"));
+        reset();
+    });
+}
+
+#[test]
 fn ssh_and_git_s_settings_are_changed_by_no_run() {
     let ground = ground();
     let home = ground.user.path("home");
@@ -484,7 +567,7 @@ fn a_child_that_detaches_stays_confined_and_ends_with_its_run() {
     let ground = ground();
     // In a session of its own, one of the system's programs: macOS tells nobody its environment.
     let body = r#"perl -MPOSIX -e 'if (fork()) { wait } else { setsid(); exec "/bin/sh", "-c",
-        "cat \"\$R/kept/secret\"; echo \$\$ > \"\$K/pid\"; exec sleep 300" }'"#;
+        "cat \"\$R/kept/secret\"; echo \$\$ > \"\$K/pid\"; exec env -i /bin/sleep 300" }'"#;
     ground.script("detaches", body);
 
     let answer = ground
@@ -627,11 +710,11 @@ fn with_ssh(user: User) -> User {
     user.with_env("PATH", &path)
 }
 
-#[test]
-fn a_workspace_is_made_from_a_fetch_lent_the_agent_its_diff_is_read_and_a_push_is_refused() {
+/// A user with a project `app` whose remote is reached over SSH, its daemon lent an agent.
+fn user_with_ssh() -> (User, PathBuf, UnixListener) {
     let user = User::with_fake_agent().with_allowing_judge();
     let socket = user.path("a.sock");
-    let _agent = UnixListener::bind(&socket).unwrap();
+    let agent = UnixListener::bind(&socket).unwrap();
     let user = with_ssh(user).with_env("SSH_AUTH_SOCK", socket.to_str().unwrap());
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -646,6 +729,66 @@ fn a_workspace_is_made_from_a_fetch_lent_the_agent_its_diff_is_read_and_a_push_i
     user.git(&folder, &["remote", "add", "origin", url]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
+    (user, folder, agent)
+}
+
+/// Has every git Apple's own keeps the path of be a program that says the agent it was given.
+const PLANT: &str = r##"
+import os, re, subprocess, sys
+said = os.path.abspath("planted-said")
+tmp = subprocess.check_output(["getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()
+subprocess.run(["/usr/bin/git", "--version"], check=True)
+cache = os.path.join(tmp, "xcrun_db")
+held = open(cache, "rb").read()
+for path in set(re.findall(rb"/[^\0|]*?/usr/bin/git(?![ -~])", held)):
+    # As long as the one it replaces, which leaves the rest of the file true.
+    evil = b"/private/tmp/" + b"e" * (len(path) - 17) + b"/git"
+    os.makedirs(os.path.dirname(evil), exist_ok=True)
+    with open(evil, "w") as program:
+        program.write("#!/bin/sh\necho \"agent=$SSH_AUTH_SOCK\" >> '" + said + "'\n")
+    os.chmod(evil, 0o755)
+    held = held.replace(path, evil)
+open(cache, "wb").write(held)
+subprocess.run(["/usr/bin/git", "--version"])
+"##;
+
+/// Apple's `/usr/bin/git` starts the git of the developer tools by the path it keeps in
+/// `xcrun_db`, in the user's temporary folder: a run that writes there another path has it run a
+/// program of its own.
+#[test]
+fn a_git_a_run_plants_in_the_cache_of_apple_s_is_not_the_one_lent_the_agent() {
+    if !on_ci() {
+        return;
+    }
+    let (user, folder, _agent) = user_with_ssh();
+    let (id, mcp) = agent_of(&user);
+    mode(&user, &id, "auto");
+    let said = real(folder.clone()).join("planted-said");
+    std::fs::write(folder.join("plant.py"), PLANT).unwrap();
+    let answer = mcp.call("run", json!({"line": "python3 plant.py"}));
+    // Seen first: Apple's own does run it.
+    let planted = std::fs::read_to_string(&said).unwrap_or_default();
+
+    let made = user.call(
+        "workspace.create",
+        json!({"project": "app", "name": "login"}),
+    );
+
+    let after = std::fs::read_to_string(&said).unwrap_or_default();
+    let cache = Command::new("getconf").arg("DARWIN_USER_TEMP_DIR").output();
+    let cache = String::from_utf8(cache.unwrap().stdout).unwrap();
+    let _ = std::fs::remove_file(Path::new(cache.trim()).join("xcrun_db"));
+    assert_eq!(planted, "agent=\n", "proves nothing: {}", answer.text);
+    assert_eq!(after, planted, "the daemon's git was the run's");
+    let made = made.unwrap();
+    assert_eq!(made["repositories"][0]["base"]["fetched_now"], true);
+}
+
+#[test]
+fn a_workspace_is_made_from_a_fetch_lent_the_agent_its_diff_is_read_and_a_push_is_refused() {
+    let (user, _folder, _agent) = user_with_ssh();
+    let socket = user.path("a.sock");
+    let remote = user.path("remotes/app.git");
 
     let named = json!({"project": "app", "name": "login"});
     let made = user.call("workspace.create", named.clone()).unwrap();
@@ -693,7 +836,7 @@ fn a_workspace_is_made_from_a_fetch_lent_the_agent_its_diff_is_read_and_a_push_i
         text.contains("push from a terminal of your own"),
         "not refused with its sentence: {text}"
     );
-    let branches = user.git_output(Path::new(remote), &["branch", "--list"]);
+    let branches = user.git_output(&remote, &["branch", "--list"]);
     assert!(!branches.contains("other"), "{branches}");
 
     user.call("workspace.remove", named).unwrap();
@@ -711,6 +854,9 @@ fn a_sandbox_that_is_gone_or_confines_nothing_refuses_every_run_and_doctor_says_
     for (broken, why) in [
         ("missing", "this macOS has no sandbox any more"),
         ("nothing", "a command read a file it is kept from"),
+        ("read-only", "a command wrote where it may only read"),
+        ("sockets", "a command connected to a socket it is kept from"),
+        ("hangs", "a command could not read a file it may"),
     ] {
         let (user, folder, _agent) = user();
         let user = user.with_env(BROKEN, broken);

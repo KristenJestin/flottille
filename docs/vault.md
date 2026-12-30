@@ -1293,23 +1293,40 @@ beside the rules, never inside them:
 - files are open but for those lists: the runtime folder, the browsers' profiles and the Keychain's
   files are neither read, listed, written nor connected to; `~/.ssh`, the user's git settings,
   `~/Library/LaunchAgents` and `~/Library/Preferences` are read-only; the copies of the git settings
-  are given back to be read. A rule holds a path, so each folder on the way to one of them is kept
-  where it is, as on Linux, and no hard link to one is made;
+  are given back to be read. A rule holds a path, so each is where its links lead when the command
+  starts (a manager of dotfiles links `LaunchAgents`, or each file in it), each link and each folder
+  on the way is kept where it is, and no hard link to one is made;
 - the SSH agent's socket and every socket `launchd` makes are refused, but the agent's to a fetch it
-  is lent to;
+  is lent to; so is every socket in GnuPG's folder (`~/.gnupg`, and the daemon's `GNUPGHOME`), where
+  macOS has `gpg-agent`'s and Linux has it in the runtime folder: a command signs and decrypts with
+  no passphrase the user gave it. The folder's files are as everywhere;
 - **the services of macOS are closed but for fourteen**, named one by one with their reason in
   `src/confine/macos.rs` (names of users and hosts, certificates, the log, the proxies, watching
   files, reading preferences) and the names the processes of a test Chromium find one another by. So
-  no program does for a command what it may not do itself: not the Keychain, `launchctl`, `open`,
-  `osascript`, the clipboard, the screen nor a debugger. A service a new macOS brings is refused;
+  no service of macOS does for a command what it may not do itself: not the Keychain, `launchctl`,
+  `open`, `osascript`, the clipboard, the screen nor a debugger. A service a new macOS brings is
+  refused. A program that listens on a socket of its own is no such service ("The same as on Linux",
+  below);
 - a command gains no right (`sudo` does not start), signals and looks at no program outside its
-  sandbox, and mounts nothing. What it starts is under the same rules for good, and is ended with it.
+  sandbox, and mounts nothing. What it starts is under the same rules for good. It is ended with the
+  run, in a session of its own too, as long as its parents run; one that detached and whose parent
+  ended goes on after the run was stopped, still confined.
 
 The rules are given to macOS by the library `sandbox-exec` itself calls, in the child, before its
-program: the command keeps its session, its streams and its environment.
+program: the command keeps its session, its streams and its environment. A child that call holds for
+five seconds ends itself, its program never run.
 
-**It is checked at each start of the daemon**, since Apple calls that sandbox deprecated: a small
-command must read one file, and be refused another and the Keychain's service. If it does not answer
+**The daemon's git is never Apple's `/usr/bin/git`**, which is no git: it starts the one of the
+developer tools by a path it keeps in the user's temporary folder, and a run that writes another
+there has it run a program of its own, the SSH agent lent to it. The daemon runs the git behind it,
+found at its start: the selected tools' (`xcode-select -p`) or the command line tools', the first that
+only root may change. Xcode is often the user's own to change, and so a run's: without the command
+line tools (`xcode-select --install`), the agent is lent to no fetch, and `flottille doctor` says so.
+
+**It is checked at each start of the daemon**, since Apple calls that sandbox deprecated: small
+commands must read one file, and be refused another, a file made where they may only read, a socket
+and the Keychain's service. Each of the last three is first seen to work with nothing binding it, or
+the check fails as well. If it does not answer
 so (the sandbox is gone, does not know a rule, or holds nothing), everything that would be confined is
 refused, whole, as the table says, and `flottille doctor` and the daemon's log say why. A version of
 macOS nobody tried is judged by that alone.
@@ -1333,10 +1350,17 @@ macOS nobody tried is judged by that alone.
   file of the runtime folder. OpenCode takes the password of its own server that way alone, so its
   agents do not run on macOS yet (`docs/agents.md`, "Bare mode for OpenCode");
 - a hidden file that already had another name (a hard link made before) is read by it;
+- what launchd starts at the next login is read-only, not the programs it names: one in a folder a
+  command can write is changed as any file of the home, as a user service's is on Linux;
 - a run of a project that lets its runs open windows opens none: the service that shows them is
   closed;
 - a tool that starts a sandbox of its own fails, as macOS puts no sandbox in a sandbox (`swift
   build`, unless given `--disable-sandbox`), and so does `xcodebuild`: the run's answer says it.
+
+**The same as on Linux:** a program of the user's that takes orders on a socket outside the hidden
+folders does what a command asks, with nothing of the sandbox: Docker's, tmux's, a password manager's
+SSH agent that `SSH_AUTH_SOCK` did not name when the daemon started. The gate judges the lines that
+name them, not what a script does.
 
 In Full, what "A run in Full is the exception" says
 holds there too, and one thing more is weaker: macOS gives what a process leaves behind to `launchd`,

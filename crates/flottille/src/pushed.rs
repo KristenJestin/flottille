@@ -928,7 +928,7 @@ fn leads(named: &Path) -> Option<PathBuf> {
 
 /// The links on the way to `path`, each with the real folder it is in: what the kernel walks to
 /// open it, the targets of the links met included.
-fn links_on_the_way(path: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+pub(crate) fn links_on_the_way(path: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     let mut links = Vec::new();
     if !path.is_absolute() {
         return Ok(links);
