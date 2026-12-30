@@ -48,6 +48,9 @@ struct Row<'a> {
     /// What filled the agent's context, in estimated tokens: instructions, files read, tool
     /// outputs, its own replies, compactions; `None` for a row recorded before it was.
     filled: Option<[u64; 5]>,
+    /// The bot it was for, by its id (empty for none) and its name then; `None` for a row recorded
+    /// before the bot was.
+    bot: Option<(&'a str, Option<&'a str>)>,
 }
 
 impl Default for Row<'_> {
@@ -72,6 +75,7 @@ impl Default for Row<'_> {
             review: None,
             at: None,
             filled: None,
+            bot: None,
         }
     }
 }
@@ -92,9 +96,9 @@ fn write(user: &User, rows: &[Row]) {
                  role, model, started_at, ended_at, stop_reason, input, output, cache_read, \
                  cache_write, reasoning, cost_usd, tuning, effort, purpose, review, \
                  filled_instructions, filled_files, filled_tools, filled_replies, \
-                 filled_compaction) \
+                 filled_compaction, bot, bot_name) \
                  VALUES (?1, ?15, ?2, ?3, ?4, ?19, ?5, ?6, ?7, ?8, 'end_turn', ?9, ?10, \
-                 ?11, ?12, ?13, 0.5, ?14, ?16, ?17, ?18, ?20, ?21, ?22, ?23, ?24)",
+                 ?11, ?12, ?13, 0.5, ?14, ?16, ?17, ?18, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
                 rusqlite::params![
                     row.agent,
                     row.session,
@@ -119,7 +123,9 @@ fn write(user: &User, rows: &[Row]) {
                     filled(1),
                     filled(2),
                     filled(3),
-                    filled(4)
+                    filled(4),
+                    row.bot.map(|(bot, _)| bot),
+                    row.bot.and_then(|(_, name)| name)
                 ],
             )
             .unwrap();
@@ -1791,4 +1797,147 @@ fn the_weekly_trend_is_the_same_at_the_edges_of_a_week_in_utc_and_ahead_of_it() 
             );
         }
     }
+}
+
+/// #2706: a turn keeps the bot it was for when its agent, and the bot itself, are forgotten; one
+/// recorded before the bot was, whose agent was forgotten already, is said not recorded.
+#[test]
+fn a_forgotten_agent_s_turns_stay_its_bot_s_and_those_of_before_are_not_recorded() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            Row {
+                bot: Some(("b1", Some("Ada"))),
+                ..spent("app", None, "gone", "gone", 300)
+            },
+            Row {
+                bot: Some(("", None)),
+                ..spent("app", None, "mine", "mine", 200)
+            },
+            spent("app", None, "old", "old", 100),
+        ],
+    );
+
+    let stats = stats(&user, None, "bot");
+
+    assert_eq!(
+        parts(&stats["groups"]),
+        owned(&[("b1", 300.0), ("", 200.0), ("unknown", 100.0)]),
+        "{stats}"
+    );
+    assert_eq!(stats["groups"][0]["title"], "Ada", "{stats}");
+}
+
+/// #2706: the command line names each bot, the turns of none and those not recorded.
+#[test]
+fn flottille_usage_by_bot_says_how_much_each_bot_used() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            Row {
+                bot: Some(("b1", Some("Ada"))),
+                ..spent("app", None, "s1", "s1", 3000)
+            },
+            Row {
+                bot: Some(("b2", Some("Bo"))),
+                ..spent("app", None, "s2", "s2", 4000)
+            },
+            Row {
+                bot: Some(("", None)),
+                ..spent("app", None, "s3", "s3", 200)
+            },
+            spent("app", None, "s4", "s4", 100),
+        ],
+    );
+
+    let output = user.run(&["usage", "--since", "1d", "--by", "bot"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = said
+        .lines()
+        .skip_while(|line| *line != "By bot:")
+        .skip(1)
+        .map(|line| line.split(" (too short").next().unwrap().trim())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "Bo (b2)  4,000",
+            "Ada (b1)  3,000",
+            "No bot  200",
+            "Not recorded  100"
+        ],
+        "{said}"
+    );
+}
+
+/// #2706: the hours are the machine's own, in the order they passed: the one that comes twice as
+/// the clocks go back is two hours.
+#[test]
+fn the_split_by_hour_is_in_local_hours_across_a_change_of_time() {
+    let user = User::new().with_env("TZ", "Europe/Paris");
+    let at = |utc: &str| {
+        let at: jiff::Timestamp = utc.parse().unwrap();
+        at.as_millisecond() as u64
+    };
+    let turn = |utc: &str, input: u64| Row {
+        at: Some(at(utc)),
+        ..spent("app", None, "s1", "s1", input)
+    };
+    write(
+        &user,
+        &[
+            turn("2026-10-25T01:30:00Z", 4),
+            turn("2026-10-24T23:10:00Z", 1),
+            turn("2026-10-25T00:30:00Z", 2),
+            turn("2026-10-25T00:50:00Z", 1),
+            turn("2026-10-25T02:05:00Z", 5),
+        ],
+    );
+
+    let stats = user
+        .call(
+            "usage.stats",
+            json!({"since": at("2026-10-24T22:00:00Z"), "until": at("2026-10-25T23:00:00Z"),
+                "by": "hour"}),
+        )
+        .unwrap();
+
+    assert_eq!(
+        parts(&stats["groups"]),
+        owned(&[
+            ("2026-10-25T01:00+02:00", 1.0),
+            ("2026-10-25T02:00+02:00", 3.0),
+            ("2026-10-25T02:00+01:00", 4.0),
+            ("2026-10-25T03:00+01:00", 5.0),
+        ]),
+        "{stats}"
+    );
+}
+
+/// #2706: a period under a day is read as any other, beside the one before it, as long.
+#[test]
+fn a_period_under_a_day_is_said_with_the_period_before() {
+    let user = User::new();
+    let until = now();
+    let ago = |hours: u64, input: u64| Row {
+        at: Some(until - hours * HOUR),
+        ..spent("app", None, "s1", "s1", input)
+    };
+    write(&user, &[ago(1, 100), ago(5, 50), ago(8, 30), ago(13, 7)]);
+
+    let stats = user
+        .call(
+            "usage.stats",
+            json!({"since": until - 6 * HOUR, "until": until, "by": "hour"}),
+        )
+        .unwrap();
+
+    assert_eq!(weighted(&stats["total"]), 150.0, "{stats}");
+    assert_eq!(weighted(&stats["before"]["total"]), 30.0, "{stats}");
+    assert_eq!(stats["before"]["since"], until - 12 * HOUR, "{stats}");
+    assert_eq!(stats["before"]["until"], until - 6 * HOUR, "{stats}");
 }

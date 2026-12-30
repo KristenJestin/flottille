@@ -239,6 +239,11 @@ pub struct TurnUsage {
     /// The account it ran on, by its name; empty for a provider that has none; `None` for a row
     /// recorded before the account was.
     pub account: Option<String>,
+    /// The bot it was for, by its id: itself, or the one at the top of what launched its agent;
+    /// empty when it was for none; `None` when that is not known (`docs/usage.md`, "The bot").
+    pub bot: Option<String>,
+    /// That bot's name then: a bot removed since keeps it.
+    pub bot_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

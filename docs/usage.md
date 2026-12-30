@@ -87,6 +87,29 @@ read as `Default`. A name that several providers' turns have in the period is sa
 `Claude · Work`, `Codex · Work`. Rows recorded before the account was read as `unknown`. The split by account
 says what each account spent, so that the user sees where a quota went.
 
+## The bot
+
+Each turn records the bot it was for, by its id and its name then: the bot's own turns, and those of
+all it launched, its helpers, its sessions, their helpers and the sessions these started. It is found
+when the turn ends, going up from the agent to what launched it until a bot. The judge's, the
+compactor's and the memory writer's turns are for the bot of the session they worked for. A turn for
+no bot records it empty (`No bot`).
+
+- **On every machine alike.** What a bot launched on another machine is counted for that bot, in the
+  usage of the machine where the turn ran. That machine knows it from the launch, which says that its
+  caller is a bot; when the launcher is a session of there, from the ghost it holds of that session
+  ([`remote.md`](remote.md), "Machines are one"), which says its bot or what launched it in turn. A
+  turn that ends before that ghost came is not recorded for a bot.
+- **It stays.** An agent forgotten or a bot removed changes nothing of its turns: they keep the bot
+  and its name.
+- **A session the user detaches is theirs**: its turns are for no bot from then on, those of before
+  stay the bot's. One a bot takes for a task is the bot's while it leads it.
+- **The turns recorded before** were given their bot once, at the update, by their session, while it
+  was known and said what launched it. The others are read as `unknown` (`Not recorded`): those of a
+  forgotten session, of one that was detached, or of one started by a bot removed since. The update
+  is one statement over the turns, made as the store opens: half a second for 200,000 turns
+  (measured on a CI runner, a debug build).
+
 ## The model
 
 A turn records the model the provider answered with: the id an alias resolved to
@@ -211,7 +234,8 @@ opens.
 
 `usage.stats` ([`protocol.md`](protocol.md)), `flottille usage` ([`cli.md`](cli.md)) and the
 **Usage** tab of Settings read the same numbers, over a period, of every project or of one, split
-by day, model, provider, role, tuning, effort, purpose, account or session. A split by session lists the
+by day, hour, model, provider, role, tuning, effort, purpose, account, bot or session. The bots come the
+costliest first, by their names. A split by session lists the
 sessions that cost the most, by title, the costliest first: the first 20, the rest summed in one
 part. Two splits joined (`purpose,effort`, `purpose,model`) split each part of the first by the
 second: a table of the one by the other. The Usage tab shows the cost of a review beside the cost
@@ -233,7 +257,12 @@ those whose answer the agent never reported, are counted under **No reason recor
   one task. Its branch is the workspace's, or, once it is gone, the last its events say: the one it was
   created with, or the one a `git switch` or a rename gave it since. A pull request from a fork is
   not its own.
-- **Days are the machine's own**: a turn's day is the day it started, in the machine's time zone.
+- **Days and hours are the machine's own**: a turn's day and its hour are those it started in, in the
+  machine's time zone. An hour is said with its offset from UTC (`2026-10-25T02:00+02:00`): the one
+  that comes twice as the clocks go back is two hours. Hours are read from the turns, nothing more is
+  recorded for them.
+- **The period before** is as long, and ends where the period starts: a change is read against it. A
+  period may be of any length, a few hours included.
 - **Each part of a split has its own tasks**: a task with turns in two parts is counted in both,
   with the cost it spent in each.
 - **A purpose is read from the launch records** when the turn ends: Review's record of its reviewer

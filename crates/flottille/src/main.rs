@@ -396,11 +396,12 @@ enum Command {
         /// Only this project's
         #[arg(long, value_name = "P")]
         project: Option<String>,
-        /// From this many days back (7d) or this day (2026-11-01); the last 30 days without
+        /// From this many days (7d) or hours (12h) back, or this day (2026-11-01); the last 30 days
+        /// without
         #[arg(long, value_name = "D")]
         since: Option<String>,
-        /// Split by day, model, provider, role, tuning, effort, purpose, account or session; two joined
-        /// by a comma (purpose,effort) split each part of the first by the second
+        /// Split by day, hour, model, provider, role, tuning, effort, purpose, account, bot or
+        /// session; two joined by a comma (purpose,effort) split each part of the first by the second
         #[arg(long, value_name = "B", default_value = "day")]
         by: String,
         #[arg(long)]

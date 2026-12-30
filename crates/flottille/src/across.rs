@@ -275,6 +275,25 @@ fn launch_of(daemon: &Daemon, session: &str, stand_in: &str) -> Option<Launch> {
         .find(|launch| launch.caller == caller && launch.state != "refused")
 }
 
+/// The session of the agent of another machine stood in for here as `stand_in` that launched
+/// `agent` (`<root>@<machine's key>`), and whether it is a bot, as its launch said them.
+pub(crate) fn launcher_there(
+    daemon: &Daemon,
+    agent: &str,
+    stand_in: &str,
+) -> Option<(String, bool)> {
+    let launch = launch_of(daemon, agent, stand_in)?;
+    let asked = &launch.asked["asked"];
+    let root = asked["tree"]
+        .as_str()
+        .filter(|tree| !tree.is_empty())
+        .unwrap_or(&launch.caller);
+    Some((
+        format!("{root}@{}", launch.machine),
+        !asked["bot"].is_null(),
+    ))
+}
+
 /// Tells `stand_in`, the agent of another machine that started `session` here, one line: a
 /// delivery of `kind` through its launch, kept until that machine takes it, as a wake crosses.
 /// Told whether its launch leads the session or not: a bot that takes or gives back the session

@@ -1993,3 +1993,72 @@ fn a_bot_s_agent_launch_offers_sessions_that_wake_it_when_their_work_ends_and_it
     // It leads every session it launches: nothing offers it to let one go.
     assert!(!tool.to_string().contains("handed"), "{tool}");
 }
+
+/// The bot each turn recorded was for, by its agent: its id and its name then.
+fn bots_of_turns(user: &User) -> Vec<(String, Option<String>, Option<String>)> {
+    let rows = store(user).turn_usage().unwrap();
+    rows.into_iter()
+        .map(|row| (row.agent, row.bot, row.bot_name))
+        .collect()
+}
+
+/// #2706: what a bot, the session it launched and that session's helper used is the bot's, and
+/// stays so once the bot is removed; the user's own session is no bot's.
+#[test]
+fn a_bot_its_session_and_that_session_s_helper_count_for_the_bot() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "times": 1, "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "title": "Tests",
+                "brief": "Run the login tests."}}},
+            {"say": "Handed to a helper."}]},
+        {"when": "Run the login tests.", "times": 1, "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "Green."}}}, {"say": "Green."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    let mine = user
+        .call("agent.run", json!({"project": "app", "message": "Hello."}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recorded = |agent: &str| {
+        bots_of_turns(&user)
+            .into_iter()
+            .find(|(of, _, _)| of == agent)
+    };
+    eventually("a turn of each", || {
+        let turns = bots_of_turns(&user);
+        let known = [&bot, &session, &mine];
+        known
+            .iter()
+            .all(|id| turns.iter().any(|(of, _, _)| of == *id))
+            && turns.iter().any(|(of, _, _)| !known.contains(&of))
+    });
+
+    let turns = bots_of_turns(&user);
+    for (agent, of, name) in &turns {
+        let expected = match *agent == mine {
+            true => (Some(""), None),
+            false => (Some(bot.as_str()), Some("Ada")),
+        };
+        assert_eq!((of.as_deref(), name.as_deref()), expected, "{turns:#?}");
+    }
+
+    user.call("bot.remove", json!({"bot": bot})).unwrap();
+    assert_eq!(
+        recorded(&session).unwrap().1.as_deref(),
+        Some(bot.as_str()),
+        "{turns:#?}"
+    );
+    let stats = user.call("usage.stats", json!({"by": "bot"})).unwrap();
+    let groups = stats["groups"].as_array().unwrap();
+    assert!(
+        groups
+            .iter()
+            .any(|group| group["key"] == bot.as_str() && group["title"] == "Ada"),
+        "{stats}"
+    );
+}

@@ -503,6 +503,8 @@ fn turn(session: &str, agent: &str, started: u64, lasted: u64, models: &[&str]) 
             review: None,
             filled: None,
             account: Some(String::new()),
+            bot: Some(String::new()),
+            bot_name: None,
         })
         .collect()
 }

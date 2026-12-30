@@ -4329,6 +4329,11 @@ impl Remote {
         Ok((members, name))
     }
 
+    /// This machine's own key, as the ids of its agents stood in for elsewhere hold it.
+    pub(crate) fn own_key(&self) -> String {
+        hex_of(&self.endpoint.key())
+    }
+
     /// `request`, as a link or a client of this machine carried it from the machine `from`:
     /// checked (`accept`), then served on a connection of its own (`start`).
     async fn serve(

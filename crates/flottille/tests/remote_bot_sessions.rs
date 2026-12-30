@@ -1834,3 +1834,89 @@ fn a_bot_reads_the_sessions_it_launched_in_a_project_named_otherwise_there() {
         read.text
     );
 }
+
+/// The bot the turns of `agent` on `machine` were recorded for: its id and its name then.
+fn bot_of_turns(machine: &Machine, agent: &str) -> Option<(Option<String>, Option<String>)> {
+    Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .turn_usage()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.agent == agent)
+        .map(|row| (row.bot, row.bot_name))
+}
+
+/// #2706: machines are one: what a bot's session used on another machine is the bot's there.
+#[test]
+fn a_session_a_bot_launched_on_another_machine_counts_for_the_bot_there() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+
+    eventually("its turn recorded", || {
+        bot_of_turns(&server, &session).is_some()
+    });
+    assert_eq!(
+        bot_of_turns(&server, &session),
+        Some((Some(bot), Some("Ada".to_owned())))
+    );
+}
+
+/// #2706: a helper there, launched by the bot's session here: the ghost of that session says whose
+/// it is.
+#[test]
+fn a_helper_on_another_machine_of_a_bot_s_session_counts_for_the_bot() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &pc,
+        json!([{"when": "Check it on the server.", "times": 1, "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "machine": "server",
+                "title": "Check the export", "brief": "Check the export there."}}},
+            {"say": "Handed over."}]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    done(&answer);
+    let session = titled(&pc, "Finish the export")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    prompted(&pc, "Finish the export.");
+    // The server knows the session by its ghost, as it shows it.
+    eventually("the session's ghost on the server", || {
+        let store = server.user.path("state/flottille/flottille.db");
+        rusqlite::Connection::open(store)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM ghosts WHERE session = ?1 AND instr(view, ?2) > 0",
+                [&session, &bot],
+                |row| row.get::<_, u64>(0),
+            )
+            .is_ok_and(|held| held == 1)
+    });
+
+    pc.user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Check it on the server."}),
+        )
+        .unwrap();
+
+    let helper = titled(&server, "Check the export")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its turn recorded", || {
+        bot_of_turns(&server, &helper).is_some()
+    });
+    assert_eq!(
+        bot_of_turns(&server, &helper),
+        Some((Some(bot), Some("Ada".to_owned())))
+    );
+}

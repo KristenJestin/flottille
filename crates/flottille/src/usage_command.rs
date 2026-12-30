@@ -11,7 +11,8 @@ use crate::client::Client;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const DAY: u64 = 24 * 3_600_000;
+const HOUR: u64 = 3_600_000;
+const DAY: u64 = 24 * HOUR;
 
 pub fn run(
     paths: &Paths,
@@ -34,14 +35,20 @@ pub fn run(
     Ok(())
 }
 
-/// `--since`: a number of days back (`7d`), or a day (`2026-11-01`), from its start on this
-/// machine. In milliseconds.
+/// `--since`: a number of days (`7d`) or of hours (`12h`) back, or a day (`2026-11-01`), from its
+/// start on this machine. In milliseconds.
 fn start_of(since: &str, now: Timestamp) -> Result<u64> {
-    if let Some(days) = since.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()) {
-        return Ok((now.as_millisecond() as u64).saturating_sub(days * DAY));
+    for (unit, length) in [('d', DAY), ('h', HOUR)] {
+        if let Some(count) = since.strip_suffix(unit).and_then(|n| n.parse::<u64>().ok()) {
+            let back = count.saturating_mul(length);
+            return Ok((now.as_millisecond() as u64).saturating_sub(back));
+        }
     }
     let day: Date = since.parse().map_err(|_| {
-        format!("--since takes a number of days (7d) or a day (2026-11-01), not {since}")
+        format!(
+            "--since takes a number of days (7d) or of hours (12h), or a day (2026-11-01), not \
+             {since}"
+        )
     })?;
     let at = day.to_zoned(TimeZone::system())?.timestamp();
     Ok(at.as_millisecond().max(0) as u64)
@@ -71,10 +78,28 @@ fn share(value: &Value) -> String {
     }
 }
 
+/// The change of the weighted tokens from the period before, as long: nothing when it had none.
+fn change(stats: &Value) -> String {
+    let weighted = |of: &Value| of["total"]["weighted"].as_f64().unwrap_or_default();
+    let before = weighted(&stats["before"]);
+    if before <= 0.0 {
+        return String::new();
+    }
+    let change = (weighted(stats) / before - 1.0) * 100.0;
+    format!(" · {change:+.0}% from the period before")
+}
+
 fn text(stats: &Value) -> String {
+    // Under a day, a period is said by its hours.
+    let time = |key: &str| stats[key].as_u64().unwrap_or_default();
+    let short = (1..DAY).contains(&time("until").saturating_sub(time("since")));
     let day = |at: &Value| {
         Timestamp::from_millisecond(at.as_i64().unwrap_or_default())
-            .map(|at| at.to_zoned(TimeZone::system()).date().to_string())
+            .map(|at| at.to_zoned(TimeZone::system()))
+            .map(|at| match short {
+                true => at.strftime("%Y-%m-%d %H:%M").to_string(),
+                false => at.date().to_string(),
+            })
             .unwrap_or_default()
     };
     let mut out = format!(
@@ -87,9 +112,10 @@ fn text(stats: &Value) -> String {
     );
     let total = &stats["total"];
     out.push_str(&format!(
-        "Weighted tokens: {}{}\n",
+        "Weighted tokens: {}{}{}\n",
         tokens(&total["weighted"]),
-        share(total)
+        share(total),
+        change(stats)
     ));
     let tasks = &stats["tasks"];
     let count = |key: &str| tasks[key].as_u64().unwrap_or_default();
@@ -119,25 +145,28 @@ fn text(stats: &Value) -> String {
     if !groups.is_empty() {
         let by = stats["by"].as_str().unwrap_or("day");
         out.push_str(&format!("By {}:\n", by.replace(',', ", ")));
-        let session = by.starts_with("session");
+        let (first, second) = by.split_once(',').unwrap_or((by, ""));
         for group in groups {
-            out.push_str(&format!("  {}\n", part(group, session)));
+            out.push_str(&format!("  {}\n", part(group, first)));
             for inner in group["split"].as_array().into_iter().flatten() {
-                out.push_str(&format!("    {}\n", part(inner, by.ends_with(",session"))));
+                out.push_str(&format!("    {}\n", part(inner, second)));
             }
         }
     }
     out
 }
 
-/// One part of a split: its name, its weighted tokens and its share of cache reads. A session is
-/// named by its title and its id; the rest of the sessions by how many they are.
-fn part(group: &Value, session: bool) -> String {
+/// One part of the split `by`: its name, its weighted tokens and its share of cache reads. A
+/// session or a bot is named by its title and its id; the rest of the sessions by how many they
+/// are.
+fn part(group: &Value, by: &str) -> String {
     let key = group["key"].as_str().unwrap_or_default();
     let name = match (group["others"].as_u64(), group["title"].as_str(), key) {
         (Some(1), _, _) => "1 other session".to_owned(),
         (Some(others), _, _) => format!("{others} other sessions"),
-        (None, Some(title), _) if session => format!("{title} ({key})"),
+        (None, _, "") if by == "bot" => "No bot".to_owned(),
+        (None, _, "unknown") if by == "bot" => "Not recorded".to_owned(),
+        (None, Some(title), _) if matches!(by, "session" | "bot") => format!("{title} ({key})"),
         (None, _, "") => "(none)".to_owned(),
         (None, _, key) => key.to_owned(),
     };
@@ -274,9 +303,25 @@ mod tests {
     }
 
     #[test]
-    fn since_takes_days_or_a_day() {
+    fn a_period_under_a_day_is_said_by_its_hours_and_against_the_one_before() {
+        let stats = json!({"project": null, "since": DAY, "until": DAY + 6 * HOUR, "by": "hour",
+            "total": {"weighted": 1500.0, "cache_read_share": null},
+            "before": {"since": DAY - 6 * HOUR, "until": DAY, "total": {"weighted": 1000.0}},
+            "tasks": {}, "groups": []});
+        let said = text(&stats);
+        let period = said.lines().next().unwrap();
+        assert_eq!(period.matches(':').count(), 2, "{said}");
+        assert!(
+            said.contains("Weighted tokens: 1,500 · +50% from the period before\n"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn since_takes_days_hours_or_a_day() {
         let now = Timestamp::from_millisecond(10 * DAY as i64).unwrap();
         assert_eq!(start_of("7d", now).unwrap(), 3 * DAY);
+        assert_eq!(start_of("12h", now).unwrap(), 9 * DAY + 12 * HOUR);
         assert!(start_of("2026-11-01", now).is_ok());
         assert!(start_of("soon", now).is_err());
     }
