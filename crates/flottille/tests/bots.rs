@@ -1454,6 +1454,7 @@ fn a_former_build_that_ran_meanwhile_takes_off_none_of_the_new_pieces() {
 
 #[test]
 fn a_new_piece_of_a_later_version_is_kept_and_draws_nothing() {
+    use flottille_window::face::{Still, Style, Temper};
     let user = user();
     let id = bot(&user, "Ada");
     assert!(user.run(&["daemon", "stop"]).status.success());
@@ -1469,7 +1470,11 @@ fn a_new_piece_of_a_later_version_is_kept_and_draws_nothing() {
     }
     assert_eq!(listed(&user)[0]["look"], later);
     let still = user.run(&["bot", "face", "Ada"]);
-    let plain = flottille_window::face::Still::named("dome", "teal", "awake", 128, false).unwrap();
+    let calm = Style {
+        temper: Some(Temper::Calm),
+        ..Style::default()
+    };
+    let plain = Still::named_dressed("dome", "teal", "awake", 128, false, calm).unwrap();
     assert_eq!(String::from_utf8(still.stdout).unwrap(), plain.svg());
     // Said again beside another change, it is no one's mistake; set on another bot, it is.
     let again = with(
