@@ -329,7 +329,8 @@ fn its_task_ends_and_the_wake_stays() {
     passed(
         &mcp,
         "bot_task",
-        json!({"action": "drop", "task": task, "reason": "nothing left to do"}),
+        json!({"action": "update", "task": task, "state": "dropped",
+            "reason": "nothing left to do"}),
     );
 
     assert_eq!(whys(&user, &id), ["the demo: say how it went"]);
