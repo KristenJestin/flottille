@@ -1527,3 +1527,234 @@ fn two_tasks_that_hold_one_since_before_keep_it() {
         refused.text
     );
 }
+
+// What a task is doing, said by the daemon in a sentence (#2678).
+
+/// The forge now has the pull request #12 with `checks` (each its status, `COMPLETED` once ended)
+/// and a review asked of `asked`: a round of the items reads it.
+fn forge_has(user: &User, checks: &[&str], asked: Value) {
+    static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let rollup: Vec<Value> = checks
+        .iter()
+        .enumerate()
+        .map(|(at, status)| {
+            let conclusion = if *status == "COMPLETED" {
+                "SUCCESS"
+            } else {
+                ""
+            };
+            json!({"__typename": "CheckRun", "name": format!("check {at}"), "status": status,
+                "conclusion": conclusion,
+                "detailsUrl": format!("https://github.com/acme/api/actions/runs/900/job/{at}")})
+        })
+        .collect();
+    user.gh_script(json!({
+        "issues": {"acme/api": {"5": {
+            "number": 5, "title": "The login fails", "state": "OPEN", "body": "What it is.",
+            "url": "https://github.com/acme/api/issues/5",
+            "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+            "comments": []
+        }}},
+        "pulls": {"acme/api": {"app/login": {
+            "number": 12, "title": "Add the login page", "state": "OPEN", "isDraft": false,
+            "headRefName": "app/login", "headRefOid": "aaaaaaa1", "baseRefName": "main",
+            "url": "https://github.com/acme/api/pull/12", "statusCheckRollup": rollup,
+            "reviewRequests": asked, "comments": [], "reviews": [],
+            "updatedAt": format!("2999-02-01T{:02}:{:02}:00Z", n / 60 % 24, n % 60)
+        }}}
+    }));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+}
+
+/// The bot watches the pull request #12 for its task `task`, for `events`.
+fn watch_pull(mcp: &Mcp, task: u64, events: &[&str]) {
+    let watch = mcp.call(
+        "forge",
+        json!({"action": "subscribe", "project": "app", "repository": "api", "number": 12,
+            "task": task, "events": events}),
+    );
+    assert!(!watch.error, "{}", watch.text);
+}
+
+/// What the task is doing, once its code is `code`.
+fn doing(user: &User, bot: &str, id: u64, code: &str) -> Value {
+    eventually(&format!("the task said by {code}"), || {
+        task(user, bot, id)["doing"]["code"] == code
+    });
+    task(user, bot, id)["doing"].clone()
+}
+
+const RUN: &str = "IN_PROGRESS";
+const ENDED: &str = "COMPLETED";
+
+#[test]
+fn a_task_says_it_waits_for_the_user() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Pick the colours", "waiting_for_you");
+
+    assert_eq!(
+        task(&user, &bot, id)["doing"],
+        json!({"code": "you", "says": "Waits for you"})
+    );
+}
+
+#[test]
+fn a_task_says_it_waits_for_someone_since_a_day() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = waiting(&mcp, "Ship the export", &["Maya"]);
+
+    let said = task(&user, &bot, id);
+    let doing = &said["doing"];
+    assert_eq!(doing["code"], "someone", "{doing}");
+    assert_eq!(doing["by"], json!(["Maya"]), "{doing}");
+    assert_eq!(doing["why"], "review of #12", "{doing}");
+    assert_eq!(doing["since"], said["waits_for"]["since"], "{doing}");
+    assert!(
+        doing["says"]
+            .as_str()
+            .unwrap()
+            .starts_with("Waits for Maya · review of #12, since "),
+        "{doing}"
+    );
+}
+
+#[test]
+fn a_task_says_it_waits_for_the_checks_3_of_4() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Fix the login", "in_progress");
+    watch_pull(&mcp, id, &["checks"]);
+
+    forge_has(&user, &[ENDED, ENDED, ENDED, RUN], json!([]));
+
+    assert_eq!(
+        doing(&user, &bot, id, "checks"),
+        json!({"code": "checks", "pull": "#12", "ended": 3, "of": 4,
+            "says": "Waits for the checks, 3 of 4"})
+    );
+    // The command line says it in place of its state.
+    let ran = user.run(&["bot", "tasks", "Ada"]);
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert!(
+        out.contains("Fix the login: Waits for the checks, 3 of 4"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_task_says_it_waits_for_the_checks_of_its_session_s_pull_request() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login.",
+            "workspace": "login"}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+
+    forge_has(&user, &[ENDED, RUN, RUN], json!([]));
+
+    let said = doing(&user, &bot, id, "checks");
+    assert_eq!(said["says"], "Waits for the checks, 1 of 3", "{said}");
+}
+
+#[test]
+fn a_task_says_it_waits_for_a_review() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Fix the login", "in_progress");
+    watch_pull(&mcp, id, &["review"]);
+
+    // Asked after the watch, which no event of the pull request says.
+    let maya = json!([{"__typename": "User", "login": "maya", "name": "Maya"}]);
+    forge_has(&user, &[ENDED], maya);
+
+    let said = doing(&user, &bot, id, "review");
+    assert_eq!(said["by"], json!(["Maya"]), "{said}");
+    assert_eq!(said["pull"], "#12", "{said}");
+    assert!(said["since"].as_u64().is_some(), "{said}");
+    assert!(
+        said["says"]
+            .as_str()
+            .unwrap()
+            .starts_with("Waits for Maya · review of #12, since "),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_task_says_a_session_works_on_it() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"hold": "release"}, {"say": "On it."}]},
+        {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}]}
+    ]}));
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+
+    let (answer, session) = launch(&user, &mcp, "Login", "Fix the login.", Some(id));
+    assert!(!answer.error, "{}", answer.text);
+
+    assert_eq!(
+        doing(&user, &bot, id, "session"),
+        json!({"code": "session", "session": session.unwrap(), "says": "A session works on it"})
+    );
+    // At rest with nothing it waits for: nothing is sure any more.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("the task said by nothing", || {
+        task(&user, &bot, id)["doing"].is_null()
+    });
+}
+
+#[test]
+fn a_task_says_nothing_when_nothing_is_sure() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let to_do = add(&mcp, "Speed up the search");
+    let id = moved_to(&mcp, "Fix the login", "in_progress");
+    watch_pull(&mcp, id, &["checks", "review"]);
+    forge_has(&user, &[ENDED, ENDED], json!([]));
+    std::thread::sleep(Duration::from_millis(500));
+
+    for id in [to_do, id] {
+        let said = task(&user, &bot, id);
+        assert_eq!(said.get("doing"), Some(&Value::Null), "{said}");
+    }
+}
+
+#[test]
+fn the_sentence_changes_when_its_cause_does_with_no_reload() {
+    let user = with_a_pull_request();
+    let (_bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Fix the login", "in_progress");
+    watch_pull(&mcp, id, &["checks"]);
+    let watch = user.watch(&["--after", "0"]);
+    watch.within(Duration::from_secs(1));
+    let told = |events: Vec<Value>| -> Vec<Value> {
+        events
+            .into_iter()
+            .filter(|event| event["name"] == "bot_task.changed")
+            .map(|event| event["data"]["task"]["doing"]["says"].clone())
+            .collect()
+    };
+
+    // Each change of its cause is told, once.
+    forge_has(&user, &[ENDED, ENDED, RUN, RUN], json!([]));
+    let said = told(watch.within(Duration::from_secs(3)));
+    assert_eq!(said, [json!("Waits for the checks, 2 of 4")]);
+    forge_has(&user, &[ENDED, ENDED, ENDED, RUN], json!([]));
+    let said = told(watch.within(Duration::from_secs(3)));
+    assert_eq!(said, [json!("Waits for the checks, 3 of 4")]);
+    // What changes nothing of it is not: a round that finds the same.
+    forge_has(&user, &[ENDED, ENDED, ENDED, RUN], json!([]));
+    let said = told(watch.within(Duration::from_secs(3)));
+    assert!(said.is_empty(), "{said:?}");
+    forge_has(&user, &[ENDED; 4], json!([]));
+    let said = told(watch.within(Duration::from_secs(3)));
+    assert_eq!(said, [Value::Null]);
+}

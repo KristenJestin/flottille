@@ -19,6 +19,8 @@ pub struct WatchElsewhere {
     /// Its source and what it watches, as that machine names it.
     pub source: String,
     pub named: String,
+    /// What it waits for, as that machine last said it; `null` from one of before.
+    pub waits: serde_json::Value,
 }
 
 const TASK: &str = "id, bot, title, state, sessions, pull, ticket, proof, reason, carded, \
@@ -507,15 +509,16 @@ impl Store {
     /// Keeps `watch`, which another machine holds for a task of a bot of this one.
     pub fn keep_task_watch(&mut self, watch: &WatchElsewhere) -> Result<()> {
         self.connection.execute(
-            "INSERT OR REPLACE INTO task_watches (machine, id, bot, task, source, named) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO task_watches (machine, id, bot, task, source, named, \
+             waits) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 watch.machine,
                 watch.id,
                 watch.bot,
                 watch.task as i64,
                 watch.source,
-                watch.named
+                watch.named,
+                watch.waits.to_string()
             ],
         )?;
         Ok(())
@@ -542,7 +545,7 @@ impl Store {
     /// The watches other machines hold for the task `task` of `bot`.
     pub fn task_watches(&self, bot: &str, task: u64) -> Result<Vec<WatchElsewhere>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT machine, id, source, named FROM task_watches \
+            "SELECT machine, id, source, named, waits FROM task_watches \
              WHERE bot = ?1 AND task = ?2 ORDER BY rowid",
         )?;
         let rows = statement.query_map(params![bot, task as i64], |row| {
@@ -553,6 +556,10 @@ impl Store {
                 task,
                 source: row.get(2)?,
                 named: row.get(3)?,
+                waits: row
+                    .get::<_, Option<String>>(4)?
+                    .and_then(|waits| serde_json::from_str(&waits).ok())
+                    .unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -6518,8 +6518,6 @@ mod tests {
     }
 
     /// `git` in `dir`, as the tests' own user, which must succeed.
-    // Of the tests Linux alone has.
-    #[cfg(target_os = "linux")]
     async fn git_ok(dir: &Path, args: &[&str]) -> String {
         let line = [
             &[
@@ -6537,8 +6535,6 @@ mod tests {
     }
 
     /// [`as_laid`] for the one file `path`, with the code git gives it now.
-    // Of the tests Linux alone has.
-    #[cfg(target_os = "linux")]
     async fn one_as_laid(dir: &Path, snapshot: &str, path: &str) -> bool {
         let status = git::output(
             dir,
@@ -6551,8 +6547,6 @@ mod tests {
         as_laid(dir, snapshot, &[(code, path.to_owned())]).await[0]
     }
 
-    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_missing_snapshot_counts_every_change_as_a_loss() {
         let dir = tempfile::tempdir().unwrap();
@@ -6580,8 +6574,6 @@ mod tests {
         assert!(!one_as_laid(repo, &snapshot, "a.txt").await);
     }
 
-    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_staged_change_put_back_on_disk_is_still_a_loss() {
         let dir = tempfile::tempdir().unwrap();

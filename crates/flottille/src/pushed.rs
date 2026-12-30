@@ -535,8 +535,6 @@ fn same_bytes(setting: &Setting, now: &Path) -> Option<PathBuf> {
 /// The folder of the copies of what the user's git settings held at the daemon's start, where it
 /// took one: given read-only to every command it confines (`confine::confined`), which the
 /// runtime folder it is in is kept from, as they read the settings themselves.
-// Asked by the confinement, which Linux alone has.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn copies() -> Option<PathBuf> {
     found()?
         .settings
@@ -546,8 +544,6 @@ pub fn copies() -> Option<PathBuf> {
 
 /// The paths every confined command has read-only: those found at the daemon's start, and the
 /// files a setting was relinked to since (for the commands started after).
-// Asked by the confinement, which Linux alone has.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn read_only() -> Vec<PathBuf> {
     found()
         .map(|found| {
@@ -567,8 +563,6 @@ pub fn read_only() -> Vec<PathBuf> {
 }
 
 /// The folders every confined command has kept where they are, outermost first.
-// Asked by the confinement, which Linux alone has.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn pinned() -> Vec<PathBuf> {
     found()
         .map(|found| {
@@ -704,25 +698,34 @@ pub fn ssh_unlent() -> Option<String> {
     if let Some(why) = crate::confine::cannot() {
         return Some(why.into());
     }
+    // What a kernel may lack is Linux's: the sandbox of macOS holds both, or nothing is confined.
+    if cfg!(target_os = "linux")
+        && let Some(why) = kernel_unlent()
+    {
+        return Some(why.into());
+    }
+    match found() {
+        Some(found) => folder_unlent(&found),
+        None => Some("the account's home could not be read at the daemon's start".into()),
+    }
+}
+
+/// What the kernel lacks to keep `~/.ssh` from the commands Flottille confines.
+fn kernel_unlent() -> Option<&'static str> {
     if !crate::confine::private_mounts() {
         return Some(
             "the kernel gives no user namespace to the commands Flottille confines, so ~/.ssh \
-             cannot be kept read-only to them"
-                .into(),
+             cannot be kept read-only to them",
         );
     }
     if !landlock_enforced() {
         return Some(
             "the kernel has no Landlock (its second ABI or later) to confine the commands \
              Flottille runs, so they reach ~/.ssh through /proc as a process outside their \
-             namespace sees it"
-                .into(),
+             namespace sees it",
         );
     }
-    match found() {
-        Some(found) => folder_unlent(&found),
-        None => Some("the account's home could not be read at the daemon's start".into()),
-    }
+    None
 }
 
 /// Whether the commands Flottille confines are confined by Landlock (`confine::confined`): what
@@ -740,7 +743,7 @@ fn landlock_enforced() -> bool {
 /// `git` only root may change was found at the daemon's start. Every such push is then refused,
 /// over SSH or not.
 pub fn unlifted() -> Option<String> {
-    if let Some(why) = crate::confine::cannot() {
+    if let Some(why) = crate::confine::cannot_push() {
         return Some(why.into());
     }
     if !landlock_enforced() {
@@ -925,7 +928,7 @@ fn leads(named: &Path) -> Option<PathBuf> {
 
 /// The links on the way to `path`, each with the real folder it is in: what the kernel walks to
 /// open it, the targets of the links met included.
-fn links_on_the_way(path: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+pub(crate) fn links_on_the_way(path: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     let mut links = Vec::new();
     if !path.is_absolute() {
         return Ok(links);
@@ -1489,6 +1492,11 @@ pub(crate) fn includes(
 /// a bind mount of the home elsewhere, the top of a Btrfs volume mounted beside its subvolumes.
 /// And why a mount below it is not made read-only with it.
 fn aliased(path: &Path) -> Option<String> {
+    // The sandbox of macOS holds a path, whatever is mounted there or below it; and another mount
+    // of the same files takes a right no command it confines has.
+    if cfg!(target_os = "macos") {
+        return None;
+    }
     let mounts = match std::fs::read_to_string("/proc/self/mountinfo") {
         Ok(mounts) => mounts,
         Err(error) => return Some(format!("the mounts cannot be read: {error}")),
@@ -1511,6 +1519,36 @@ fn aliased(path: &Path) -> Option<String> {
 }
 
 /// The mount points at `path`, a path with no link, and below it.
+#[cfg(target_os = "macos")]
+pub(crate) fn mounted_in(path: &Path) -> Result<Vec<PathBuf>, String> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let failed = || {
+        let error = std::io::Error::last_os_error();
+        format!("the mounts cannot be read: {error}")
+    };
+    // SAFETY: with no buffer the call only answers how many there are.
+    let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+    // Room for a few made meanwhile.
+    let count = usize::try_from(count).map_err(|_| failed())? + 16;
+    // SAFETY: an all-zero structure of numbers and characters is a valid one.
+    let mut mounts: Vec<libc::statfs> = vec![unsafe { std::mem::zeroed() }; count];
+    let size = std::mem::size_of_val(mounts.as_slice()) as libc::c_int;
+    // SAFETY: the call writes at most the size of the vector.
+    let read = unsafe { libc::getfsstat(mounts.as_mut_ptr(), size, libc::MNT_NOWAIT) };
+    mounts.truncate(usize::try_from(read).map_err(|_| failed())?);
+    Ok(mounts
+        .iter()
+        .map(|mount| {
+            // SAFETY: the kernel ends the name with a NUL.
+            let point = unsafe { std::ffi::CStr::from_ptr(mount.f_mntonname.as_ptr()) };
+            PathBuf::from(OsStr::from_bytes(point.to_bytes()))
+        })
+        .filter(|point| point.starts_with(path))
+        .collect())
+}
+
+/// The mount points at `path`, a path with no link, and below it.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn mounted_in(path: &Path) -> Result<Vec<PathBuf>, String> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo")
         .map_err(|error| format!("the mounts cannot be read: {error}"))?;
@@ -2544,8 +2582,6 @@ mod tests {
         assert!(git_unlent(&found).is_some());
     }
 
-    // The daemon's own git reads the settings to copy: it is confined, and so refused elsewhere.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_retargeted_git_config_holding_the_same_is_read_from_the_copy_taken_at_the_start() {
         let temp = tempfile::tempdir().unwrap();
@@ -2568,7 +2604,7 @@ mod tests {
         std::fs::remove_dir_all(a.parent().unwrap()).unwrap();
 
         let read = git_now(&found).unwrap();
-        assert_eq!(read, [copies.join("0")]);
+        assert_eq!(read, [copies.canonicalize().unwrap().join("0")]);
         assert!(git_unlent(&found).is_none());
         // A run that writes the file git reads now writes nothing a push reads, and the next
         // judgement refuses it.
@@ -2580,8 +2616,6 @@ mod tests {
         assert!(git_unlent(&found).is_some());
     }
 
-    // The daemon's own git reads the settings to copy: it is confined, and so refused elsewhere.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_git_config_that_names_a_file_from_its_own_place_is_not_copied() {
         let temp = tempfile::tempdir().unwrap();
@@ -2618,8 +2652,6 @@ mod tests {
         assert_eq!(taken, [false, false, false, true]);
     }
 
-    // The daemon's own git reads the settings to copy: it is confined, and so refused elsewhere.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_moved_config_with_an_include_changed_since_the_start_is_refused() {
         let temp = tempfile::tempdir().unwrap();

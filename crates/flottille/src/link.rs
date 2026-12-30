@@ -6675,8 +6675,6 @@ mod tests {
         assert_eq!(kept.len(), 0);
     }
 
-    // Of the tests Linux alone has.
-    #[cfg(target_os = "linux")]
     fn git_in(folder: &Path, args: &[&str]) {
         let status = crate::git::blocking(crate::git::own(), folder, args)
             .unwrap()
@@ -6685,8 +6683,6 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[test]
     fn remote_sessions_spawns_no_git_when_no_project_changed() {
         let dir = tempfile::tempdir().unwrap();
@@ -6770,8 +6766,6 @@ mod tests {
         assert_eq!(unlisted(&["aa"]), 0);
     }
 
-    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_remote_changed_in_the_main_repository_of_a_worktree_is_noticed() {
         let dir = tempfile::tempdir().unwrap();

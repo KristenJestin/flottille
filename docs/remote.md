@@ -1591,7 +1591,8 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   to tell apart, with `machine`. A machine of before (0.7.1) does not know a project in
   such a call: it refuses the call, and the bot is told that machine needs updating. A routine
   such a call makes is owned by the bot's stand-in, whose wake goes to the bot; a watch it makes
-  for a task of the bot is told to the bot's machine as it opens and ends (`watch-told`), which
+  for a task of the bot is told to the bot's machine as it opens and ends and as what it waits for
+  changes (`watch-told`, `waits`: the checks that run, the people), which
   ends it with the task (`task-ended`, a kept call). One held for a session of another machine (a
   task's, handed to its next session) is told to that machine the same way, for the task `0`, which
   no task is: the session waits for it there (`docs/bots.md`, "What it waits for", #2231). It

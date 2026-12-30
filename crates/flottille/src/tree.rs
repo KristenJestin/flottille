@@ -4726,6 +4726,7 @@ pub(crate) fn summary_known(
     let hushed = agent.role == crate::roles::BOT.name
         && crate::compaction::bot::at_rest_meanwhile(daemon, &agent.id);
     let bot = crate::bot_sessions::bot_of(daemon, agent);
+    let followed = crate::blocked::followed(daemon, agent);
     let mut said = json!({
         "id": agent.id,
         "provider": agent.provider,
@@ -4776,7 +4777,7 @@ pub(crate) fn summary_known(
         "pinned": agent.pinned,
         // At rest, it waits on a person through a subscription (`blocked`): who, what for,
         // since when; `null` otherwise.
-        "blocked": crate::blocked::of(daemon, agent),
+        "blocked": crate::blocked::of(daemon, agent, &followed),
         // At rest, for one an agent of another machine launched: until when it goes on
         // (`going_on`), which that agent's machine counts on; `null` when it does not.
         "goes_on_until": (agent.state == AgentState::Idle
@@ -4823,6 +4824,11 @@ pub(crate) fn summary_known(
     let places = known.places.as_ref().map(|all| all.shown(daemon, agent));
     if let Some(places) = places.filter(|places| !places.is_null()) {
         said["places"] = places;
+    }
+    // At rest, the checks it waits for and how many ended (`task_doing`): only then, as below.
+    let checks = crate::task_doing::checks_of(daemon, agent, &followed, &said["subject"]);
+    if let Some(checks) = checks {
+        said["checks"] = json!(checks);
     }
     // The limit of its account it comes near, which its page says once: only then, as below.
     let near = crate::quota::near(daemon, agent, known.quota.get(&agent.id));

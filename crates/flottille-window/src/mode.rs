@@ -15,6 +15,7 @@ use gpui_kit::{
 
 use crate::actions::Command;
 use crate::design::{self, Scale as _};
+use crate::sentences::say;
 use crate::settings::Reveal;
 use crate::shell::Shell;
 
@@ -48,6 +49,15 @@ const MODES: [(&str, &str, &str, Tone); 3] = [
 ];
 const AUTO: &str = "auto";
 
+/// The line under `mode` in the select: `line`, unless its machine leaves the environments `open`.
+fn line_of(mode: &str, line: &'static str, open: bool) -> &'static str {
+    match (open, mode) {
+        (true, "ask") => say!("mode.ask_open"),
+        (true, "auto") => say!("mode.auto_open"),
+        _ => line,
+    }
+}
+
 pub struct ModeSwitch {
     shell: WeakEntity<Shell>,
     /// How it asks its session's machine, given when its session's page is made (#1271).
@@ -62,6 +72,9 @@ pub struct ModeSwitch {
     /// A flip sent and not yet seen in the tree: what it asked for.
     pending: Option<String>,
     judge_chosen: bool,
+    /// Whether its machine lets a confined command read the environment of the user's other
+    /// programs, as the daemon says (macOS): Ask and Auto then say it.
+    environments_open: bool,
     refused: Option<String>,
     /// For the composer that starts a session: the mode the machine gives a new session
     /// (`provider.set_new_session_mode`), Auto until it is read, and whether the user chose
@@ -87,6 +100,7 @@ impl ModeSwitch {
             pending: None,
             // Until the providers are read, no sentence about a judge that may well be chosen.
             judge_chosen: true,
+            environments_open: false,
             refused: None,
             default: AUTO.to_owned(),
             chosen_here: false,
@@ -164,6 +178,13 @@ impl ModeSwitch {
         }
     }
 
+    pub fn set_environments_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.environments_open != open {
+            self.environments_open = open;
+            cx.notify();
+        }
+    }
+
     /// The daemon's answer to a flip: on a refusal the switch goes back and says why.
     pub fn answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         // Once the daemon took it, the mode is the one asked for, whatever the tree said meanwhile.
@@ -205,8 +226,11 @@ impl Render for ModeSwitch {
             .unwrap_or(0);
         let prefix = self.prefix;
         let id = move |suffix: &str| SharedString::from(format!("{prefix}{suffix}"));
-        let options = MODES
-            .map(|(mode, title, line, tone)| SelectOption::new(mode, title).line(line).tone(tone));
+        let options = MODES.map(|(mode, title, line, tone)| {
+            SelectOption::new(mode, title)
+                .line(line_of(mode, line, self.environments_open))
+                .tone(tone)
+        });
         let control = Select::new(id(""), options, chosen)
             .compact()
             .disabled(self.mode.is_none() || self.pending.is_some())
@@ -275,7 +299,7 @@ impl Render for ModeSwitch {
 
 #[cfg(test)]
 mod tests {
-    use super::MODES;
+    use super::{MODES, line_of};
 
     #[test]
     fn the_mode_picker_says_what_full_lends() {
@@ -285,5 +309,14 @@ mod tests {
         assert!(line.contains("commands run as yours"), "{line}");
         assert!(line.contains("keyring, the vault included"), "{line}");
         assert!(line.contains("act as this machine"), "{line}");
+    }
+
+    #[test]
+    fn ask_and_auto_say_what_a_command_can_still_read_where_the_machine_leaves_it_open() {
+        for (mode, _, line, _) in MODES {
+            assert_eq!(line_of(mode, line, false), line);
+            let said = line_of(mode, line, true);
+            assert_eq!(said.contains("can still read"), mode != "full", "{said}");
+        }
     }
 }

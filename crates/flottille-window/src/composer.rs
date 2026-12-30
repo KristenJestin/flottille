@@ -476,8 +476,11 @@ impl Composer {
         let default = (project.0.map(str::to_owned), project.1.map(str::to_owned));
         if providers.known {
             let chosen = providers.judge.is_some();
-            self.mode
-                .update(cx, |mode, cx| mode.set_judge_chosen(chosen, cx));
+            let open = providers.environments_open;
+            self.mode.update(cx, |mode, cx| {
+                mode.set_judge_chosen(chosen, cx);
+                mode.set_environments_open(open, cx);
+            });
         }
         if let Some(default) = &providers.new_session_mode {
             self.mode

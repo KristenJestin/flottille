@@ -4634,6 +4634,15 @@ pub(crate) fn unreachable_named(daemon: &Daemon, machine: &str) -> Option<String
     Some(why.split(": ").next().unwrap_or(why).to_owned())
 }
 
+/// Whether the machine of key `machine` is linked now.
+pub(crate) fn linked(daemon: &Daemon, machine: &str) -> bool {
+    crate::link::remote_of(daemon)
+        .ok()
+        .zip(key_of(machine))
+        .and_then(|(remote, key)| remote.name_of(&key))
+        .is_some_and(|name| unreachable_named(daemon, &name).is_none())
+}
+
 /// The tools `agent` has, by Flottille's names, as its call or its launch carries them to another
 /// machine: its stand-in there has them all (`docs/remote.md`, "Machines are one").
 pub(crate) fn carried(daemon: &Daemon, agent: &Agent) -> Vec<String> {
@@ -6963,11 +6972,13 @@ pub(crate) const WATCH_TOLD: &str = "watch-told";
 /// agent's tool, its daemon's.
 const TASK_ENDED: &str = "task-ended";
 
-/// Tells the machine of the bot `watch` is of, stood in for here, that it opened or ended.
+/// Tells the machine of the bot `watch` is of, stood in for here, that it opened or ended, or that
+/// what it waits for changed.
 pub(crate) fn tell_watch(
     daemon: &Daemon,
     watch: &flottille_core::subscription::Subscription,
     task: u64,
+    waits: &crate::task_doing::Waits,
 ) {
     let Some(daemon) = crate::link::remote_of(daemon)
         .ok()
@@ -6985,7 +6996,7 @@ pub(crate) fn tell_watch(
                 && (task != crate::bot_tasks::OF_A_SESSION || !crate::subscriptions::unread(kept))
         });
     let body = json!({"id": watch.id, "task": task, "source": watch.source,
-        "named": crate::subscriptions::named(watch), "open": open});
+        "named": crate::subscriptions::named(watch), "open": open, "waits": waits});
     deliveries::deliver(
         &daemon,
         &watch.agent,

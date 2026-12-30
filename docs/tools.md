@@ -707,10 +707,14 @@ pending requests.
     crash ("Runs are records"), and `FLOTTILLE_RUN_OF` to the state folder of the daemon that
     started it, by which a client of what it left open is refused after a restart
     (`docs/protocol.md`).
-- **On a machine that cannot confine a command yet (macOS), a run outside Full is refused**, whole,
-  before a card, a service or a check: `refused: This machine cannot confine a command yet: it runs
-  in Full only`. So are a project's tasks, services and setup, and a push the gate would let through
-  (`docs/vault.md`, "Where nothing is confined").
+- **On macOS, a run is confined by the system's own sandbox** (`docs/vault.md`, "The sandbox of
+  macOS"), and three things differ. A push the gate let through is refused. `sudo`, `ps`, `at` and
+  `crontab` do not start, as every program that gains rights. A tool that cannot work inside fails,
+  and its answer says so with what to do: one that starts a sandbox of its own (`swift build`, which
+  takes `--disable-sandbox`), and `xcodebuild`, which works in Full alone.
+- **On a machine that cannot confine a command (a macOS whose sandbox failed its check), a run
+  outside Full is refused**, whole, before a card, a service or a check: `refused: This machine
+  cannot confine a command: it runs in Full only`. So are a project's tasks, services and setup.
 - **In Full, a run is the user's own, as in their terminal, and nothing is held back from it.**
   A command an agent runs while its session is in Full (the mode read at the run's start: a
   switch reaches the next run, never one that goes on) gets none of the above: the daemon's

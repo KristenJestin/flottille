@@ -638,6 +638,11 @@ after.
 | `OPENCODE_SERVER_PASSWORD` | 32 random hexadecimal digits, new for each process | The HTTP server `opencode acp` runs for itself, which has shell and terminal routes and is open to anyone on the machine without a password (`opencode/src/cli/cmd/serve.ts:15`). The daemon listens to it with this password ("Limits and errors", below). |
 | `OPENCODE_CONFIG_CONTENT` | below | Merged after every file it reads (`core/src/flag/flag.ts:22`, `opencode/src/config/config.ts`). |
 
+**On macOS no OpenCode agent runs yet**, a judge and a compactor included: a confined command there
+can read the environment of another program (`docs/vault.md`, "The sandbox of macOS"), so that
+password, which OpenCode takes by its environment alone, would have its server run a command confined
+by nothing. The provider is said not ready, with that sentence.
+
 ```json
 {
   "default_agent": "flottille",

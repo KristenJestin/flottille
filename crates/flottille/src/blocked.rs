@@ -2,7 +2,7 @@
 //! waits through one of its open subscriptions on a person, a review asked of someone else than
 //! the user and not given yet, or a ticket assigned to someone else. Derived from the items the
 //! daemon keeps, never set by hand and never asked of the forge: the session's line of the tree
-//! says it (`blocked`), and `agent.blocked` says each change.
+//! says it (`blocked`), and `agent.blocked` says each change, and each of the checks it waits for.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,8 +20,18 @@ use crate::subscriptions::TICKETS;
 /// on no one.
 const BY_PEOPLE: [&str; 3] = ["review", "approved", "comment"];
 
-/// What the session's line says: `{by, why, since}`, or `null` while it is not blocked.
-pub fn of(daemon: &Daemon, agent: &Agent) -> Value {
+/// The open subscriptions of a session at rest, read once for all it waits for; none while it is not
+/// at rest.
+pub fn followed(daemon: &Daemon, agent: &Agent) -> Vec<Subscription> {
+    match agent.state {
+        AgentState::Idle => crate::subscriptions::of(daemon, &agent.id),
+        _ => Vec::new(),
+    }
+}
+
+/// What the session's line says, from what it follows (`followed`): `{by, why, since}`, or `null`
+/// while it is not blocked.
+pub fn of(daemon: &Daemon, agent: &Agent, followed: &[Subscription]) -> Value {
     if agent.state != AgentState::Idle || agent.waiting_on_answer {
         return Value::Null;
     }
@@ -32,7 +42,7 @@ pub fn of(daemon: &Daemon, agent: &Agent) -> Value {
         return Value::Null;
     }
     let me = crate::items::me_names(daemon);
-    crate::subscriptions::of(daemon, &agent.id)
+    followed
         .iter()
         .find_map(|subscription| {
             let (by, why, on) = waits_on(daemon, subscription, &me)?;
@@ -49,7 +59,7 @@ pub fn of(daemon: &Daemon, agent: &Agent) -> Value {
 /// The people `subscription` waits on, what for in words (`review of #12`, `ticket ABC-1`) and
 /// what it is as data (`{"kind": "pull_request", "repository": "api", "number": 12}`,
 /// `{"kind": "ticket", "key": "ABC-1"}`); none when it waits on no one.
-fn waits_on(
+pub(crate) fn waits_on(
     daemon: &Daemon,
     subscription: &Subscription,
     me: &[String],
@@ -135,7 +145,7 @@ fn waits_on(
 
 /// Whether an event may change whether a session is blocked: what its items, its subscriptions,
 /// its turns and its asks become.
-fn moves(name: &str) -> bool {
+pub(crate) fn moves(name: &str) -> bool {
     name.starts_with("item.")
         || name.starts_with("subscription.")
         || name.starts_with("approval.")
@@ -155,23 +165,32 @@ fn moves(name: &str) -> bool {
         )
 }
 
-/// What each live session's `blocked` is now, by its id.
-fn now(daemon: &Daemon) -> HashMap<String, Value> {
+/// What each live session's `blocked` and `checks` are now, by its id.
+fn now(daemon: &Daemon) -> HashMap<String, (Value, Value)> {
     daemon
         .read(Store::agents)
         .unwrap_or_default()
         .iter()
         .filter(|agent| !agent.state.is_final())
-        .map(|agent| (agent.id.clone(), of(daemon, agent)))
+        .map(|agent| {
+            let followed = followed(daemon, agent);
+            let subject = daemon
+                .read(|store| store.agent_subject(&agent.id))
+                .map_or(Value::Null, |(_, subject)| subject);
+            let checks = crate::task_doing::checks_of(daemon, agent, &followed, &subject);
+            let blocked = of(daemon, agent, &followed);
+            (agent.id.clone(), (blocked, json!(checks)))
+        })
         .collect()
 }
 
-/// Says each change of a session's `blocked` with `agent.blocked`, until the daemon stops. What
+/// Says each change of a session's `blocked` or `checks` with `agent.blocked`, until the daemon stops. What
 /// it is at the start is no change: the line of the tree says it.
 pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     let Some(mut live) = daemon.live() else {
         return;
     };
+    let mut stored = daemon.items.stored.subscribe();
     let first = daemon.clone();
     let Ok(mut known) = crate::timings::spawn_blocking(move || now(&first)).await else {
         return;
@@ -184,7 +203,7 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
                 Err(broadcast::error::RecvError::Closed) => return,
             },
             // What a round stores may change no event says: a reviewer asked or withdrawn.
-            () = daemon.items.stored.notified() => true,
+            _ = stored.changed() => true,
             _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => return,
         };
         // A round says hundreds of `item.*` at once: one reading for all that is queued.
@@ -203,10 +222,12 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
         let Ok(found) = crate::timings::spawn_blocking(move || now(&read)).await else {
             return;
         };
-        for (agent, blocked) in &found {
-            let was = known.get(agent).unwrap_or(&Value::Null);
-            if was != blocked {
-                let _ = daemon.emit("agent.blocked", json!({"agent": agent, "blocked": blocked}));
+        let nothing = (Value::Null, Value::Null);
+        for (agent, waits) in &found {
+            if known.get(agent).unwrap_or(&nothing) != waits {
+                let (blocked, checks) = waits;
+                let said = json!({"agent": agent, "blocked": blocked, "checks": checks});
+                let _ = daemon.emit("agent.blocked", said);
             }
         }
         // A session that ended is blocked by no one: its end says it.

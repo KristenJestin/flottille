@@ -253,9 +253,13 @@ impl Shell {
         // A provider ready since may be the compactor Flottille picks: the daemon says it.
         self.actions.send(Command::CompactionRead);
         let chosen = providers.judge.is_some();
+        let open = providers.environments_open;
         for reply in self.replies.values() {
             let mode = reply.read(cx).mode.clone();
-            mode.update(cx, |mode, cx| mode.set_judge_chosen(chosen, cx));
+            mode.update(cx, |mode, cx| {
+                mode.set_judge_chosen(chosen, cx);
+                mode.set_environments_open(open, cx);
+            });
         }
         for (name, (composer, _)) in &self.forms {
             let project = self.pages().projects.iter().find(|p| &p.name == name);

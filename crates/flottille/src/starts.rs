@@ -892,8 +892,6 @@ mod tests {
         assert_eq!(sent(one, json!({}), &["h/api"]), "");
     }
 
-    // Of the tests Linux alone has.
-    #[cfg(target_os = "linux")]
     fn git(dir: &Path, args: &[&str]) -> String {
         let mut command = std::process::Command::new("git");
         command.arg("-C").arg(dir).args(args);
@@ -916,8 +914,6 @@ mod tests {
     }
 
     /// The place of a launch that starts as it is: a repository on `main` with one new file.
-    // Of the tests Linux alone has.
-    #[cfg(target_os = "linux")]
     fn as_it_is(dir: &Path) -> Chosen {
         git(dir, &["init", "--quiet", "--initial-branch=main"]);
         git(dir, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
@@ -935,8 +931,6 @@ mod tests {
         }
     }
 
-    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_card_never_says_no_change_of_a_place_git_could_not_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -953,8 +947,6 @@ mod tests {
         );
     }
 
-    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_answer_says_brought_only_what_was_laid() {
         let dir = tempfile::tempdir().unwrap();

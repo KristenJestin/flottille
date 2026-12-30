@@ -1280,25 +1280,89 @@ hold for what is made there (above). And the missing `XAUTHORITY` does not keep 
   user cannot write in these folders anyway; a runtime folder set in one the user writes to (an
   `XDG_RUNTIME_DIR` in `/tmp`) takes that folder's new entries from what the daemon runs.
 
-## Where nothing is confined
+## The sandbox of macOS
 
-All of "The runtime folder" rests on what Linux has: Landlock, namespaces, seccomp. macOS has none of
-them, and what takes their place there is not decided. Until then Flottille confines nothing on
-macOS, and **what would have to be confined is refused, whole**: no process of it is started, not
-even to fail. `src/confine.rs` is the one place that says so, by the type of what it answers: a
-caller that asks for a confinement is given a command that has it, or an error and no command.
+"The runtime folder" rests on what Linux has: Landlock, namespaces, seccomp. macOS has a sandbox of
+its own, the one `sandbox-exec` starts a command in, and Flottille confines there the runs and git
+(#2754, after the trial of #2735). `src/confine.rs` is the one interface to both: a caller that asks
+for a confinement is given a command that has it, or an error and no command.
 
-| What | On macOS |
-|---|---|
-| A run outside Full, its readiness probe, the line that prints its address | refused: `This machine cannot confine a command yet: it runs in Full only` |
-| A task or a service the user starts, a workspace's setup line, a project's checks of a commit or of a push | refused, the same |
-| A push the gate let through | refused: no folder is out of a run's reach to push from |
-| The daemon's own git (status, log, worktrees, fetch) | refused: it is walled like a run's, and a repository's settings may name programs. A project can be added; it has no workspace, branch nor diff there |
-| The reader of a web page or of a document | refused, the page or the document not read; a page of plain text needs no reader |
-| The program of a connection, its browser, its login | refused; a connection reached by its URL has no program, and works |
-| A run in Full, a block of a message the user runs, the agents' own programs | run: they are confined on no system |
+**The rules** are written for each command, from the very lists Linux uses, each a real path given
+beside the rules, never inside them:
 
-`flottille doctor` and the daemon's log say it. In Full, what "A run in Full is the exception" says
+- files are open but for those lists: the runtime folder, the browsers' profiles and the Keychain's
+  files are neither read, listed, written nor connected to; `~/.ssh`, the user's git settings,
+  `~/Library/LaunchAgents` and `~/Library/Preferences` are read-only; the copies of the git settings
+  are given back to be read. A rule holds a path, so each is where its links lead when the command
+  starts (a manager of dotfiles links `LaunchAgents`, or each file in it), each link and each folder
+  on the way is kept where it is, and no hard link to one is made;
+- the SSH agent's socket and every socket `launchd` makes are refused, but the agent's to a fetch it
+  is lent to; so is every socket in GnuPG's folder (`~/.gnupg`, and the daemon's `GNUPGHOME`), where
+  macOS has `gpg-agent`'s and Linux has it in the runtime folder: a command signs and decrypts with
+  no passphrase the user gave it. The folder's files are as everywhere;
+- **the services of macOS are closed but for fourteen**, named one by one with their reason in
+  `src/confine/macos.rs` (names of users and hosts, certificates, the log, the proxies, watching
+  files, reading preferences) and the names the processes of a test Chromium find one another by. So
+  no service of macOS does for a command what it may not do itself: not the Keychain, `launchctl`,
+  `open`, `osascript`, the clipboard, the screen nor a debugger. A service a new macOS brings is
+  refused. A program that listens on a socket of its own is no such service ("The same as on Linux",
+  below);
+- a command gains no right (`sudo` does not start), signals and looks at no program outside its
+  sandbox, and mounts nothing. What it starts is under the same rules for good. It is ended with the
+  run, in a session of its own too, as long as its parents run; one that detached and whose parent
+  ended goes on after the run was stopped, still confined.
+
+The rules are given to macOS by the library `sandbox-exec` itself calls, in the child, before its
+program: the command keeps its session, its streams and its environment. A child that call holds for
+five seconds ends itself, its program never run.
+
+**The daemon's git is never Apple's `/usr/bin/git`**, which is no git: it starts the one of the
+developer tools by a path it keeps in the user's temporary folder, and a run that writes another
+there has it run a program of its own, the SSH agent lent to it. The daemon runs the git behind it,
+found at its start: the selected tools' (`xcode-select -p`) or the command line tools', the first that
+only root may change. Xcode is often the user's own to change, and so a run's: without the command
+line tools (`xcode-select --install`), the agent is lent to no fetch, and `flottille doctor` says so.
+
+**It is checked at each start of the daemon**, since Apple calls that sandbox deprecated: small
+commands must read one file, and be refused another, a file made where they may only read, a socket
+and the Keychain's service. Each of the last three is first seen to work with nothing binding it, or
+the check fails as well. If it does not answer
+so (the sandbox is gone, does not know a rule, or holds nothing), everything that would be confined is
+refused, whole, as the table says, and `flottille doctor` and the daemon's log say why. A version of
+macOS nobody tried is judged by that alone.
+
+| What | On macOS | Its sandbox failed its check |
+|---|---|---|
+| A run outside Full, its readiness probe, the line that prints its address | confined | refused: `This machine cannot confine a command: it runs in Full only` |
+| A task or a service the user starts, a workspace's setup line, a project's checks of a commit or of a push | confined | refused, the same |
+| The daemon's own git (status, log, worktrees, fetch) | confined; a fetch over SSH is lent the user's agent | refused: a project can be added; it has no workspace, branch nor diff |
+| A push the gate let through | refused: what it reads is not yet kept from the runs; one to a folder of this machine runs confined, as on Linux | refused |
+| The reader of a web page or of a document | refused, the page or the document not read; a page of plain text needs no reader | the same |
+| The program of a connection, its browser, its login | refused; a connection reached by its URL has no program, and works | the same |
+| A run in Full, a block of a message the user runs, the agents' own programs | run: they are confined on no system | the same |
+
+**Weaker than on Linux:**
+
+- **a command can read the environment the user's other programs were started with**, the daemon's
+  among them, where tokens are often put: no rule takes that away. Ask and Auto say it where the mode
+  is chosen. Flottille puts no secret of its own in an environment: a vault entry goes to a
+  connection's program, which is not started there, and an agent's token goes through its input or a
+  file of the runtime folder. OpenCode takes the password of its own server that way alone, so its
+  agents do not run on macOS yet (`docs/agents.md`, "Bare mode for OpenCode");
+- a hidden file that already had another name (a hard link made before) is read by it;
+- what launchd starts at the next login is read-only, not the programs it names: one in a folder a
+  command can write is changed as any file of the home, as a user service's is on Linux;
+- a run of a project that lets its runs open windows opens none: the service that shows them is
+  closed;
+- a tool that starts a sandbox of its own fails, as macOS puts no sandbox in a sandbox (`swift
+  build`, unless given `--disable-sandbox`), and so does `xcodebuild`: the run's answer says it.
+
+**The same as on Linux:** a program of the user's that takes orders on a socket outside the hidden
+folders does what a command asks, with nothing of the sandbox: Docker's, tmux's, a password manager's
+SSH agent that `SSH_AUTH_SOCK` did not name when the daemon started. The gate judges the lines that
+name them, not what a script does.
+
+In Full, what "A run in Full is the exception" says
 holds there too, and one thing more is weaker: macOS gives what a process leaves behind to `launchd`,
 never to the daemon, and tells nobody the environment of its own programs (`/bin/sh`). A client that a
 run in Full started, whose parents all ended, is known by the environment it was given alone. **One
