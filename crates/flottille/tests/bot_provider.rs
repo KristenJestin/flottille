@@ -274,7 +274,7 @@ fn a_bot_on_each_provider_answers_uses_its_tools_launches_and_is_woken() {
         assert_eq!(sessions[0]["title"], "Login", "{provider}: {sessions:#}");
         assert_eq!(sessions[0]["provider"], provider);
         assert_eq!(
-            tasks["open"][0]["sessions"][0], sessions[0]["id"],
+            tasks["open"][0]["sessions"][0]["id"], sessions[0]["id"],
             "{tasks:#}"
         );
         assert_eq!(
@@ -534,7 +534,7 @@ fn a_session_and_a_helper_start_on_the_provider_their_choice_names() {
     assert_eq!(holds(&prompts(&user, "codex"), "Read the export code."), 1);
     let session = user.call("agent.list", json!({})).unwrap()["agents"][0].clone();
     assert_eq!(session["provider"], "opencode", "{session:#}");
-    assert_eq!(session["chosen"]["model"], large.as_str(), "{session:#}");
+    assert_eq!(session["model"], large.as_str(), "{session:#}");
 }
 
 #[test]
