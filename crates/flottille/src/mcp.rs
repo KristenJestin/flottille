@@ -1711,7 +1711,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 13] = [
+const BOT_ON_DEMAND: [(&str, &str); 14] = [
     (
         "listen",
         "Wakes you, for good, when another program of the user's announces something. heard \
@@ -1756,6 +1756,12 @@ const BOT_ON_DEMAND: [(&str, &str); 13] = [
         "notebook",
         "Your own working state, 8,000 characters at most: read it, edit it where it changed, or \
          write it whole.",
+    ),
+    (
+        "wake",
+        "Wakes you once, at a date or in minutes. {\"at\": \"2027-01-11 08:30\", \"why\": \"the demo: \
+         read notes/demo.md\"}. Each adds one; number moves one, or drops it with cancel; no \
+         argument lists them.",
     ),
     (
         "history",
