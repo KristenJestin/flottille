@@ -19,7 +19,7 @@ use crate::clock;
 use crate::design::{Scale as _, radius};
 use gpui_design_system::motion::{Motion, PANEL, SWAP_FROM};
 use gpui_design_system::theme::{Palette, palette};
-use gpui_design_system::{Icon, TextStep, Type};
+use gpui_design_system::{Icon, TextStep};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentState {
