@@ -2662,6 +2662,17 @@ window is closed.
   second one. No sound server: the daemon says it once in its log, plays nothing and goes on. One
   client of the sound server serves every sound; a sound that rings while another plays is dropped,
   not queued, and one that does not end within 5 seconds is given up.
+  **A bot that tells and asks in one turn is heard once** (#2738): its message (`told`) and its
+  question, one after the other in the same turn and within a minute, have the sound of the first
+  alone, the second shown as ever (its toast or desktop notification, its row, its card, the unread
+  mark) with no sound, in either order, on whichever machine the user is at. The
+  bot's machine decides, from the turn (`agent.prompted`) its two events belong to, and says
+  `silent` with what it tells the machine that rings. The first counts only if it made a sound:
+  with a kind's sound turned off, the quiet hours, Do not disturb or its page in sight, the second
+  rings as the settings say. Two messages, a request for approval, a failure and a vault ask ring
+  as they do, and so does a question of a later turn or of more than a minute after. A daemon that
+  restarts between the two may ring both. The phone's notice says a kind and ids only, and no
+  silent one exists: it is told as before.
 - **Content.** The title (`Request #3 waits for you`), the project and the session, the excerpt:
   masked with the daemon's secrets too, never a secret. For a request whose call can be said
   whole, the call and why the gate held it instead (`notification::whole`), on lines of their

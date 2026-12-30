@@ -35,6 +35,10 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     let tells = |text: &str| json!({"mcp": {"tool": "tell", "arguments": {"text": text}}});
+    let asks = || {
+        json!({"mcp": {"tool": "ask", "arguments": {"questions": [
+            {"question": "Ship it?", "options": [{"label": "Ship"}, {"label": "Wait"}]}]}}})
+    };
     user.fake_script(json!({"turns": [
         {"when": "status", "do": [tells(TOLD), {"say": "Told the user."}]},
         {"when": "finish the export", "do": [tells("Merged."), {"say": "Told the user."}]},
@@ -45,7 +49,17 @@ fn user() -> User {
         {"when": "say the signs", "do": [
             tells("R&D is done: a & b, and 1 < 2."), {"say": "Told."}]},
         {"when": "say the tag", "do": [
-            tells("Write `<b>`, `</b>` and `&lt;` in the page."), {"say": "Told."}]}
+            tells("Write `<b>`, `</b>` and `&lt;` in the page."), {"say": "Told."}]},
+        {"when": "tell then ask", "do": [tells("Export ready."), asks(), {"say": "Told and asked."}]},
+        {"when": "ask then tell", "do": [asks(), tells("Export ready."), {"say": "Asked and told."}]},
+        {"when": "just ask", "do": [asks(), {"say": "Asked."}]},
+        {"when": "tell twice", "do": [tells("First."), tells("Second."), {"say": "Told."}]},
+        {"when": "tell, wait, ask", "do": [
+            tells("Export ready."), {"hold": "release"}, asks(), {"say": "Told and asked."}]},
+        {"when": "tell then fetch", "do": [
+            tells("Export ready."),
+            {"mcp": {"tool": "fs_read", "arguments": {"path": "first/.env"}}},
+            {"say": "Told, and asked for a file."}]}
     ]}));
     user
 }
@@ -354,4 +368,167 @@ fn a_bots_message_rung_in_the_window_is_titled_by_the_bot() {
         desk.server.notified().is_empty(),
         "the window's, not the desktop's"
     );
+}
+
+/// The rows of the centre a bot's message or question made, oldest first.
+fn heard_rows(user: &User) -> Vec<Value> {
+    let rows = user.call("notifications.list", json!({})).unwrap()["notifications"].clone();
+    let mut rows: Vec<Value> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "told" || row["kind"] == "question")
+        .cloned()
+        .collect();
+    rows.sort_by_key(|row| row["id"].as_u64());
+    rows
+}
+
+/// Sends the bot `message` and waits for `count` more rows of its messages and questions, and for
+/// the desktop to have been told of each: the sounds of them are played by then, or never.
+fn say(desk: &Desk, message: &str, count: usize) {
+    let before = heard_rows(&desk.user).len();
+    desk.user
+        .call("bot.send", json!({"bot": desk.bot, "message": message}))
+        .unwrap();
+    eventually("its rows", || {
+        heard_rows(&desk.user).len() >= before + count
+    });
+    desk.server.wait_for(before + count);
+    // What is played goes out beside what is shown: a moment for a sound that would be late.
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+fn played(desk: &Desk) -> Vec<String> {
+    let file = desk.user.path("played.txt");
+    desktop::played(&file)
+}
+
+#[test]
+fn a_bot_that_tells_and_asks_in_one_turn_is_heard_once() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+
+    say(&desk, "tell then ask", 2);
+
+    // Two notifications, as ever: one sound, the first's.
+    assert_eq!(
+        desk.server.notified().len(),
+        2,
+        "{:?}",
+        desk.server.notified()
+    );
+    assert_eq!(played(&desk), ["zen-receive"]);
+}
+
+#[test]
+fn a_bot_that_asks_and_tells_in_one_turn_is_heard_once_by_its_question() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+
+    say(&desk, "ask then tell", 2);
+
+    assert_eq!(
+        desk.server.notified().len(),
+        2,
+        "{:?}",
+        desk.server.notified()
+    );
+    assert_eq!(played(&desk), ["zen-mention"]);
+}
+
+#[test]
+fn a_bot_that_tells_in_one_turn_and_asks_in_the_next_is_heard_twice() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+
+    say(&desk, "finish the export", 1);
+    say(&desk, "just ask", 1);
+
+    assert_eq!(played(&desk), ["zen-receive", "zen-mention"]);
+}
+
+#[test]
+fn a_bot_that_asks_more_than_a_minute_after_it_told_is_heard_twice() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+    desk.user
+        .call(
+            "bot.send",
+            json!({"bot": desk.bot, "message": "tell, wait, ask"}),
+        )
+        .unwrap();
+    eventually("its message", || heard_rows(&desk.user).len() == 1);
+    desk.server.wait_for(1);
+
+    // The same turn, a minute and a second on.
+    desk.user
+        .call("test.advance", json!({"ms": 61_000}))
+        .unwrap();
+    std::fs::write(desk.user.path("fake").join("release"), "").unwrap();
+    eventually("its question", || heard_rows(&desk.user).len() == 2);
+    desk.server.wait_for(2);
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(played(&desk), ["zen-receive", "zen-mention"]);
+}
+
+#[test]
+fn two_messages_of_a_bot_in_one_turn_are_each_heard() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+
+    say(&desk, "tell twice", 2);
+
+    assert_eq!(played(&desk), ["zen-receive", "zen-receive"]);
+}
+
+#[test]
+fn when_the_sound_of_a_bots_messages_is_off_its_question_is_heard() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+    desk.user
+        .call(
+            "notifications.set_settings",
+            json!({"sound": {"kinds": {"told": false}}}),
+        )
+        .unwrap();
+
+    say(&desk, "tell then ask", 2);
+
+    // The message made no sound, so the question is the one heard.
+    assert_eq!(played(&desk), ["zen-mention"]);
+}
+
+#[test]
+fn a_request_for_approval_in_the_turn_of_a_message_is_heard() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+    desk.user
+        .call("bot.set", json!({"bot": desk.bot, "mode": "ask"}))
+        .unwrap();
+
+    desk.user
+        .call(
+            "bot.send",
+            json!({"bot": desk.bot, "message": "tell then fetch"}),
+        )
+        .unwrap();
+    eventually("its message", || heard_rows(&desk.user).len() == 1);
+    eventually("its request", || {
+        desk.user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .is_some_and(|requests| !requests.is_empty())
+    });
+    desk.server.wait_for(2);
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(played(&desk), ["zen-receive", "zen-mention"]);
 }
