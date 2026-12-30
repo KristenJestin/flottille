@@ -3,7 +3,8 @@
 //! without naming a path in one (a patch applied, a branch checked out or merged, a stash popped,
 //! a folder copied, an archive unpacked): the gate, which refuses every write of such a folder it
 //! sees, cannot see those, so what the run changed there is undone once it ends and the run's
-//! result says so (`docs/design.md` §7.1).
+//! result says so (`docs/design.md` §7.1). A `node_modules` folder is not walked: what a package
+//! publishes is not the repository's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -747,7 +748,7 @@ impl Walk<'_> {
                 if agent && login(name) && kind != Kind::Folder {
                     continue;
                 }
-                if kind == Kind::Folder {
+                if kind == Kind::Folder && (agent || self.entered(&path)) {
                     pending.push((path.clone(), agent));
                 }
                 if !agent {
@@ -762,6 +763,23 @@ impl Walk<'_> {
             }
         }
         true
+    }
+
+    /// Whether the walk goes into the folder `path`, which is not an agent folder: not into a
+    /// `node_modules`, whose packages are not the repository's, as the tool `search` does not.
+    /// What is on the way to a repository of the place under one is entered, and what is below
+    /// that repository, `node_modules` of its own left out again. Only a real folder of the exact
+    /// name is left out: a file system that does not tell cases apart is walked, the strict side.
+    fn entered(&self, path: &Path) -> bool {
+        let packages = |path: &Path| {
+            path.components()
+                .any(|part| part.as_os_str() == "node_modules")
+        };
+        !packages(path)
+            || self.tops.iter().any(|top| {
+                top.starts_with(path)
+                    || path.strip_prefix(top).is_ok_and(|inside| !packages(inside))
+            })
     }
 
     /// The contents of the files `wanted`, up to `KEPT_TOTAL`: the settings files first, then
