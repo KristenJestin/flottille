@@ -6,8 +6,10 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Once, OnceLock};
+use std::sync::Once;
 use std::time::Duration;
+
+use flottille_system::processes::{Handle, Process, all as processes, read as stat};
 
 use crate::agents::start_time;
 
@@ -128,15 +130,10 @@ pub const MARKER: &str = "FLOTTILLE_RUN";
 /// started it. It outlives that daemon, and the run's record, which goes with its session.
 pub const OWNER: &str = "FLOTTILLE_RUN_OF";
 
-/// This boot's id (`/proc/sys/kernel/random/boot_id`), empty when it cannot be read: a pid and a
-/// start time say nothing of a process of another boot.
+/// This boot's id, empty when it cannot be read: a pid and a start time say nothing of a process of
+/// another boot.
 pub fn boot() -> &'static str {
-    static BOOT: OnceLock<String> = OnceLock::new();
-    BOOT.get_or_init(|| {
-        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-            .map(|id| id.trim().to_owned())
-            .unwrap_or_default()
-    })
+    flottille_system::processes::boot()
 }
 
 /// Whether `pid` carries the marker of the run `run` (`MARKER`) and started at `at` or later:
@@ -153,7 +150,7 @@ fn carries(pid: u32, run: &str) -> bool {
 
 /// Whether the environment `pid` started with sets `name` to `value`.
 fn started_with(pid: u32, name: &str, value: &[u8]) -> bool {
-    let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
+    let Some(environ) = flottille_system::processes::environment(pid) else {
         return false;
     };
     let wanted = [name.as_bytes(), b"=", value].concat();
@@ -210,11 +207,11 @@ pub async fn started_by(leader: u32, confined: bool) -> Option<Started> {
 }
 
 /// The living processes below `leader`, as `/proc` says their parents now.
-fn descendants(leader: u32) -> Vec<(u32, Stat)> {
-    let mut others: Vec<(u32, Stat)> = processes()
+fn descendants(leader: u32) -> Vec<(u32, Process)> {
+    let mut others: Vec<(u32, Process)> = processes()
         .into_iter()
         .filter_map(|pid| Some((pid, stat(pid)?)))
-        .filter(|(_, process)| !matches!(process.state, 'Z' | 'X'))
+        .filter(|(_, process)| !process.ended)
         .collect();
     let mut below = Vec::new();
     let mut parents = HashSet::from([leader]);
@@ -246,22 +243,20 @@ fn end_left_now(started: &Started, run: &str, grace: Duration) {
             .filter(|(pid, process)| {
                 started.sessions.contains(&process.session)
                     && process.started >= started.at
-                    && !matches!(process.state, 'Z' | 'X')
+                    && !process.ended
                     && carries(*pid, run)
             })
             .map(|(pid, process)| (pid, process.started))
             .collect()
     };
     let signal = |(pid, at): (u32, u64), signal: libc::c_int| {
-        let Some(fd) = pidfd(pid) else {
+        let Some(held) = held(pid) else {
             return;
         };
         // Read again now that the descriptor holds it: still the process that was chosen.
         if start_time(pid) == Some(at) && carries(pid, run) {
-            signal_through(fd, signal);
+            held.signal(signal);
         }
-        // SAFETY: the descriptor is ours and closed once.
-        unsafe { libc::close(fd) };
     };
     let deadline = std::time::Instant::now() + grace;
     let mut asked = HashSet::new();
@@ -294,10 +289,12 @@ fn end_left_now(started: &Started, run: &str, grace: Duration) {
 /// port, and none has a terminal or a window, nor was started from a session that has. A run in
 /// Full may have opened the user's browser or editor, or a terminal they type in, which are not its
 /// to end.
-fn servers(lineage: &[(u32, Stat)]) -> HashSet<u32> {
+fn servers(lineage: &[(u32, Process)]) -> HashSet<u32> {
     let mut theirs: HashSet<u32> = lineage
         .iter()
-        .filter(|(pid, process)| process.terminal != 0 || shows_windows(*pid))
+        .filter(|(pid, process)| {
+            process.terminal || flottille_system::processes::shows_windows(*pid)
+        })
         .map(|(_, process)| process.session)
         .collect();
     let sessions: HashMap<u32, u32> = lineage
@@ -324,17 +321,6 @@ fn servers(lineage: &[(u32, Stat)]) -> HashSet<u32> {
         .filter(|(pid, process)| listening.contains(pid) && !theirs.contains(&process.session))
         .map(|(_, process)| process.session)
         .collect()
-}
-
-/// Whether `pid` has loaded a library that talks to the display; one that cannot be read counts
-/// as one that has.
-fn shows_windows(pid: u32) -> bool {
-    std::fs::read(format!("/proc/{pid}/maps")).map_or(true, |maps| {
-        let maps = String::from_utf8_lossy(&maps);
-        ["/libwayland-client.so", "/libX11.so", "/libxcb.so"]
-            .iter()
-            .any(|library| maps.contains(library))
-    })
 }
 
 /// `end_session`, on the calling thread.
@@ -373,16 +359,14 @@ fn end_where(scope: Scope, leader: u32, ours: impl Fn(u32) -> bool) -> bool {
             if !led(pid, scope, leader) {
                 continue;
             }
-            let Some(fd) = pidfd(pid) else {
+            let Some(held) = held(pid) else {
                 continue;
             };
             if led(pid, scope, leader) && ours(pid) {
                 found = true;
                 any = true;
-                kill_through(fd);
+                held.signal(libc::SIGKILL);
             }
-            // SAFETY: the descriptor is ours and closed once.
-            unsafe { libc::close(fd) };
         }
         if !found {
             return any;
@@ -396,16 +380,12 @@ fn end_where(scope: Scope, leader: u32, ours: impl Fn(u32) -> bool) -> bool {
 /// its start is read, so a process that took its pid meanwhile is never signalled; then the
 /// session's members, each through its own (`end_session_now`). Without a pidfd, nothing is.
 pub fn end_session_led(leader: u32, at: u64) -> bool {
-    let Some(fd) = pidfd(leader) else {
+    let Some(held) = held(leader) else {
         return false;
     };
     let same = start_time(leader) == Some(at);
     if same {
-        kill_through(fd);
-    }
-    // SAFETY: the descriptor is ours and closed once.
-    unsafe { libc::close(fd) };
-    if same {
+        held.signal(libc::SIGKILL);
         end_session_now(leader);
     }
     same
@@ -417,59 +397,30 @@ pub fn end_session_led(leader: u32, at: u64) -> bool {
 /// its own. Without a pidfd, nothing is signalled, and never a group by its bare number: it may
 /// be empty by then, and its number a stranger's.
 pub fn end_group_led(leader: u32, at: u64) -> bool {
-    let Some(fd) = pidfd(leader) else {
+    let Some(held) = held(leader) else {
         return false;
     };
     let same = start_time(leader) == Some(at);
     if same {
-        kill_through(fd);
-    }
-    // SAFETY: the descriptor is ours and closed once.
-    unsafe { libc::close(fd) };
-    if same {
+        held.signal(libc::SIGKILL);
         end_where(Scope::Group, leader, |_| true);
     }
     same
 }
 
-/// A pidfd of `pid`, `None` when it ended or none can be opened.
-fn pidfd(pid: u32) -> Option<libc::c_int> {
-    // SAFETY: pidfd_open takes a pid and flags and returns a descriptor or -1.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-    if fd < 0 {
-        let error = io::Error::last_os_error();
-        // One that ended meanwhile is no failure; anything else (a kernel before 5.3, a seccomp
-        // filter) is, and no process is ever signalled by its bare pid instead.
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            PIDFD_FAILED.call_once(|| {
-                eprintln!(
-                    "flottille daemon: cannot open a pidfd ({error}): no process is signalled by \
-                     its bare pid, so the whole run is left running when it ends"
-                );
-            });
-        }
-        return None;
-    }
-    Some(fd as libc::c_int)
-}
-
-/// SIGKILL to the process of the pidfd: to nobody once it ended, whoever took its pid since.
-fn kill_through(fd: libc::c_int) {
-    signal_through(fd, libc::SIGKILL);
-}
-
-/// `signal` to the process of the pidfd, as `kill_through`.
-fn signal_through(fd: libc::c_int, signal: libc::c_int) {
-    // SAFETY: the descriptor is an open pidfd; no siginfo is passed.
-    unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            fd,
-            signal,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
-        );
-    }
+/// A hold on `pid` (a pidfd on Linux), `None` when it ended or none can be had.
+fn held(pid: u32) -> Option<Handle> {
+    Handle::open(pid).unwrap_or_else(|error| {
+        // Anything but its end (a kernel before 5.3, a seccomp filter) is a failure, and no process
+        // is ever signalled by its bare pid instead.
+        PIDFD_FAILED.call_once(|| {
+            eprintln!(
+                "flottille daemon: cannot open a pidfd ({error}): no process is signalled by its \
+                 bare pid, so the whole run is left running when it ends"
+            );
+        });
+        None
+    })
 }
 
 /// How many times `end_session` reads `/proc` at most.
@@ -490,7 +441,7 @@ fn led(pid: u32, scope: Scope, leader: u32) -> bool {
             Scope::Session => stat.session,
             Scope::Group => stat.group,
         };
-        number == leader && !matches!(stat.state, 'Z' | 'X')
+        number == leader && !stat.ended
     })
 }
 
@@ -551,7 +502,7 @@ impl Group {
         processes()
             .into_iter()
             .filter(|pid| stat(*pid).is_some_and(|process| process.group == self.child.id()))
-            .filter_map(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+            .filter_map(flottille_system::processes::program)
             .collect()
     }
 }
@@ -564,16 +515,6 @@ impl Drop for Group {
     }
 }
 
-fn processes() -> Vec<u32> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-        .collect()
-}
-
 /// Waits for every child of the daemon that ended and that the daemon did not start: the
 /// processes it was handed as their subreaper, which nobody else waits for, whatever their
 /// session or group. A child it started is waited for by whoever started it (tokio,
@@ -583,66 +524,24 @@ pub fn reap_strays() {
     let started = guard.get_or_insert_default();
     // The ones waited for since: gone, or their pid taken by another process.
     started.retain(|pid, at| start_time(*pid) == Some(*at));
-    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
-        return;
-    };
-    for task in tasks.flatten() {
-        let Ok(children) = std::fs::read_to_string(task.path().join("children")) else {
-            continue;
-        };
-        for pid in children
-            .split_whitespace()
-            .filter_map(|pid| pid.parse().ok())
+    for pid in flottille_system::processes::children(std::process::id()) {
+        if let Some(child) = stat(pid)
+            && child.ended
+            && started.get(&pid) != Some(&child.started)
         {
-            if let Some(child) = stat(pid)
-                && child.state == 'Z'
-                && started.get(&pid) != Some(&child.started)
-            {
-                // SAFETY: waitpid has no memory precondition with a null status.
-                unsafe { libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) };
-            }
+            // SAFETY: waitpid has no memory precondition with a null status.
+            unsafe { libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) };
         }
     }
-}
-
-/// The fields of `/proc/<pid>/stat` read here.
-struct Stat {
-    state: char,
-    parent: u32,
-    group: u32,
-    session: u32,
-    /// The number of its controlling terminal, 0 when it has none.
-    terminal: i32,
-    /// In clock ticks after boot.
-    started: u64,
-}
-
-fn stat(pid: u32) -> Option<Stat> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name, field 2, is in parentheses and may hold spaces.
-    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-    Some(Stat {
-        state: fields.first()?.chars().next()?,
-        parent: fields.get(1)?.parse().ok()?,
-        group: fields.get(2)?.parse().ok()?,
-        session: fields.get(3)?.parse().ok()?,
-        terminal: fields.get(4)?.parse().ok()?,
-        started: fields.get(19)?.parse().ok()?,
-    })
 }
 
 /// How long the process `pid` that started at `at` has run; `None` once it is gone.
 pub fn age(pid: u32, at: u64) -> Option<Duration> {
     let process = stat(pid)?;
-    if process.started != at || matches!(process.state, 'Z' | 'X') {
+    if process.started != at || process.ended {
         return None;
     }
-    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
-    let uptime: f64 = uptime.split_whitespace().next()?.parse().ok()?;
-    // SAFETY: sysconf has no memory precondition.
-    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    let age = uptime - at as f64 / ticks as f64;
-    Some(Duration::try_from_secs_f64(age).unwrap_or_default())
+    flottille_system::processes::age(at)
 }
 
 /// Whether `pid` is `ancestor` or one of its descendants, walking up the parents; a process that
@@ -665,7 +564,7 @@ pub fn descends_from(pid: u32, ancestor: u32) -> bool {
         };
         // A parent that started after its child is another process under the pid of one that
         // ended: the child was taken in since, and its ancestry is not known.
-        if parent.started > process.started {
+        if parent.started_after(&process) {
             return true;
         }
         pid = process.parent;
@@ -689,9 +588,7 @@ pub fn left_by_a_run(client: u32, state: &Path) -> bool {
             let ours = started_with(pid, OWNER, state.as_os_str().as_bytes());
             // Read after: its number may be another process's by now, whose environment says
             // nothing of it.
-            let Some(process) =
-                stat(pid).filter(|now| now.started == started && !matches!(now.state, 'Z' | 'X'))
-            else {
+            let Some(process) = stat(pid).filter(|now| now.started == started && !now.ended) else {
                 break;
             };
             if ours {
@@ -701,13 +598,12 @@ pub fn left_by_a_run(client: u32, state: &Path) -> bool {
             if process.parent == 0 {
                 return false;
             }
-            let Some(parent) = stat(process.parent).filter(|it| it.started <= started) else {
+            let Some(parent) = stat(process.parent).filter(|it| !it.started_after(&process)) else {
                 break;
             };
             (pid, started) = (process.parent, parent.started);
         }
-        let there = stat(client)
-            .is_some_and(|now| now.started == asked.started && !matches!(now.state, 'Z' | 'X'));
+        let there = stat(client).is_some_and(|now| now.started == asked.started && !now.ended);
         if !there {
             return true;
         }
@@ -723,6 +619,8 @@ mod tests {
     use super::*;
 
     /// The `sleep` below `shell`, once it is one: before, `env` still has the shell's environment.
+    // Of the tests Linux alone has.
+    #[cfg(target_os = "linux")]
     fn sleep_below(shell: u32) -> Option<u32> {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
@@ -738,6 +636,8 @@ mod tests {
         None
     }
 
+    // macOS tells nobody the environment of its own programs, the shell's here.
+    #[cfg(target_os = "linux")]
     #[test]
     fn what_a_run_left_open_is_known_by_the_folder_it_carries_or_its_parents_do() {
         let state = Path::new("/state/flottille");
@@ -786,7 +686,7 @@ mod tests {
 
     fn gone(pid: u32) -> bool {
         for _ in 0..100 {
-            if stat(pid).is_none_or(|stat| matches!(stat.state, 'Z' | 'X')) {
+            if stat(pid).is_none_or(|stat| stat.ended) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(20));

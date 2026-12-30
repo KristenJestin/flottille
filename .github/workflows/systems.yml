@@ -1,14 +1,28 @@
 name: systems
 
 # Flottille on macOS and Windows (docs/releases.md, "What CI checks"): every crate the window is made
-# of is checked there, with its unit tests, so that no new code makes the way longer. The daemon's
-# crate is not there yet. A workflow of its own, not a job of ci.yml: it is not a required check,
-# nothing is published after it, and a pull request that touches none of these paths has no run of it.
+# of is checked there, with its unit tests, so that no new code makes the way longer; the daemon's
+# crate on macOS alone, with the scenarios it has on every system (`group_systems`). A workflow of
+# its own, not a job of ci.yml: it is not a required check, nothing is published after it, and a pull
+# request that touches none of these paths has no run of it.
 on:
   push:
     branches: [dev]
   pull_request:
+    # Of the daemon's crate, what a system does its own way: a change of the rest is judged on dev,
+    # since nearly every pull request makes one and the macOS runners are few.
     paths:
+      - "crates/flottille/Cargo.toml"
+      - "crates/flottille/src/children.rs"
+      - "crates/flottille/src/confine.rs"
+      - "crates/flottille/src/confine/**"
+      - "crates/flottille/src/gate.rs"
+      - "crates/flottille/src/keyring.rs"
+      - "crates/flottille/src/keyring/**"
+      - "crates/flottille/src/nofollow.rs"
+      - "crates/flottille/src/place.rs"
+      - "crates/flottille/tests/every_system.rs"
+      - "crates/flottille/tests/group/systems.rs"
       - "crates/flottille-client/**"
       - "crates/flottille-core/**"
       - "crates/flottille-face/**"
@@ -42,7 +56,7 @@ jobs:
         os: [macos-15, windows-2025]
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: 0
       # Nobody debugs here, and a panic says its line without it: with that of the dependencies, the
@@ -51,6 +65,8 @@ jobs:
       CRATES: >-
         -p flottille-protocol -p flottille-system -p flottille-face -p flottille-core
         -p flottille-link -p flottille-client -p flottille-window
+      # Whether the daemon is built there.
+      DAEMON: ${{ startsWith(matrix.os, 'macos') }}
     defaults:
       run:
         shell: bash
@@ -68,4 +84,13 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       - run: cargo clippy --locked $NO_DEBUG --all-targets $CRATES -- -D warnings
+      - if: env.DAEMON == 'true'
+        run: cargo clippy --locked $NO_DEBUG --all-targets -p flottille -- -D warnings
       - run: cargo nextest run --locked $NO_DEBUG --profile systems $CRATES
+      - if: env.DAEMON == 'true'
+        run: |
+          # What its tests start: the fakes are programs of their own.
+          fakes=()
+          for crate in crates/flottille-fake-*; do fakes+=(-p "${crate#crates/}"); done
+          cargo build --locked $NO_DEBUG "${fakes[@]}"
+          cargo nextest run --locked $NO_DEBUG --profile systems -p flottille --bin flottille --test group_systems

@@ -23,6 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flottille_core::protocol::{Event, Message as Answer};
 use flottille_link::{Accepted, Answers, Link, LinkError, PublicKey, Streamed, TunnelStream};
+use flottille_system::processes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -833,9 +834,20 @@ impl Via {
             Via::V6 => Ipv6Addr::LOCALHOST.into(),
         }
     }
+
+    /// The one that reaches a socket listening on `address`: `127.0.0.1` or `0.0.0.0`, mapped in IPv6
+    /// too, `::1` or `::`; none for any other, the rest of `127.0.0.0/8` included, which a connection
+    /// to `127.0.0.1` does not reach.
+    fn of(address: IpAddr) -> Option<Via> {
+        match address.to_canonical() {
+            IpAddr::V4(Ipv4Addr::LOCALHOST | Ipv4Addr::UNSPECIFIED) => Some(Via::V4),
+            IpAddr::V6(Ipv6Addr::LOCALHOST | Ipv6Addr::UNSPECIFIED) => Some(Via::V6),
+            _ => None,
+        }
+    }
 }
 
-/// A socket of `/proc/net/tcp*` that listens.
+/// A TCP socket of this machine that listens.
 #[derive(Debug, PartialEq)]
 struct Listener {
     port: u16,
@@ -845,21 +857,20 @@ struct Listener {
     via: Option<Via>,
 }
 
-/// What the run whose session `pid` leads, and that reports `url`, reaches. Reads `/proc`.
+/// What the run whose session `pid` leads, and that reports `url`, reaches.
 fn reached(pid: u32, url: Option<&str>) -> Reached {
     let inodes = sockets_of(&crate::children::session_members(pid));
     reach(url, &inodes, &every_listener())
 }
 
-/// The machine's listening TCP sockets.
+/// The machine's listening TCP sockets, as far as the system tells them.
 fn every_listener() -> Vec<Listener> {
-    let mut all = Vec::new();
-    for (table, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
-        if let Ok(text) = std::fs::read_to_string(table) {
-            all.extend(listeners(&text, v6));
-        }
-    }
-    all
+    let listener = |one: processes::Listener| Listener {
+        port: one.port,
+        inode: one.socket,
+        via: Via::of(one.address),
+    };
+    processes::listeners().into_iter().map(listener).collect()
 }
 
 /// Those of `pids` that listen on a TCP port, on whatever address.
@@ -948,71 +959,10 @@ fn list<'a>(ports: impl Iterator<Item = &'a u16>) -> String {
     ports.map(u16::to_string).collect::<Vec<_>>().join(", ")
 }
 
-/// The inodes of the sockets the processes `pids` hold open.
+/// The sockets the processes `pids` hold open, each by its inode, or what the system has for one.
 fn sockets_of(pids: &[u32]) -> HashSet<u64> {
-    let mut inodes = HashSet::new();
-    for pid in pids {
-        let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(target) = std::fs::read_link(entry.path()) else {
-                continue;
-            };
-            let target = target.to_string_lossy();
-            if let Some(inode) = target
-                .strip_prefix("socket:[")
-                .and_then(|rest| rest.strip_suffix(']'))
-                .and_then(|inode| inode.parse().ok())
-            {
-                inodes.insert(inode);
-            }
-        }
-    }
-    inodes
-}
-
-/// Every socket a table of `/proc/net/tcp` (`v6`: `tcp6`) lists as listening, on whatever
-/// address.
-fn listeners(table: &str, v6: bool) -> Vec<Listener> {
-    // Little-endian words, as the kernel prints them. IPv4: 127.0.0.1 and 0.0.0.0. IPv6: ::1 and
-    // `::` reach through [::1]; 127.0.0.1 and 0.0.0.0 mapped through 127.0.0.1.
-    const HERE: [&str; 2] = ["0100007F", "00000000"];
-    const HERE6: [&str; 2] = [
-        "00000000000000000000000001000000",
-        "00000000000000000000000000000000",
-    ];
-    const MAPPED: [&str; 2] = [
-        "0000000000000000FFFF00000100007F",
-        "0000000000000000FFFF000000000000",
-    ];
-    let mut found = Vec::new();
-    for line in table.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        // `local_address`, `st` (0A listens) and `inode`.
-        let (Some(local), Some(state), Some(inode)) = (fields.get(1), fields.get(3), fields.get(9))
-        else {
-            continue;
-        };
-        let Some((host, port)) = local.split_once(':') else {
-            continue;
-        };
-        let (Ok(port), Ok(inode)) = (u16::from_str_radix(port, 16), inode.parse::<u64>()) else {
-            continue;
-        };
-        if *state != "0A" {
-            continue;
-        }
-        let via = if !v6 && HERE.contains(&host) || v6 && MAPPED.contains(&host) {
-            Some(Via::V4)
-        } else if v6 && HERE6.contains(&host) {
-            Some(Via::V6)
-        } else {
-            None
-        };
-        found.push(Listener { port, inode, via });
-    }
-    found
+    let sockets = pids.iter().flat_map(|pid| processes::open_sockets(*pid));
+    sockets.collect()
 }
 
 #[cfg(test)]
@@ -1037,19 +987,16 @@ mod tests {
         assert!(_same.local_addr().unwrap().ip().is_loopback());
     }
 
-    const TABLE: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
-   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1 0000000000000000 100 0 0 10 0\n\
-   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 222 1 0000000000000000 100 0 0 10 0\n\
-   2: 0100007F:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 333 1 0000000000000000 100 0 0 10 0\n\
-   3: 0100007F:1770 0100007F:9999 01 00000000:00000000 00:00000000 00000000  1000        0 111 1 0000000000000000 100 0 0 10 0\n\
-   4: 0A00020F:2328 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1 0000000000000000 100 0 0 10 0\n";
-
     #[test]
     fn only_the_listening_sockets_of_the_run_s_processes_on_the_loopback_count() {
-        let all = listeners(TABLE, false);
-        // Listening sockets only: 3000, 8080, 22 and 9000 (a LAN address); 6000 is connected.
-        let ports: Vec<u16> = all.iter().map(|listener| listener.port).collect();
-        assert_eq!(ports, vec![3000, 8080, 22, 9000]);
+        let at = |address: &str, port, inode| on(port, inode, Via::of(address.parse().unwrap()));
+        let all = [
+            at("127.0.0.1", 3000, 111),
+            at("0.0.0.0", 8080, 222),
+            at("127.0.0.1", 22, 333),
+            at("192.0.2.10", 9000, 111),
+            at("127.0.0.2", 9100, 111),
+        ];
         let reach = reach_of(None, &[111, 222], &all);
         // 22 is another process's, and 9000 listens on a LAN address: no address of ours
         // reaches it.
@@ -1060,15 +1007,20 @@ mod tests {
         assert_eq!(reach.target(3000), Some(Ipv4Addr::LOCALHOST.into()));
         assert_eq!(reach.target(22), None);
         assert_eq!(reach.target(9000), None);
-        let v6 = "  sl  local_address rem_address st tx rx tr tm retr uid timeout inode\n\
-            0: 00000000000000000000000001000000:2328 00000000000000000000000000000000:0000 0A 0:0 0:0 0 1000 0 444 1\n\
-            1: 0000000000000000FFFF0000C0A80001:2329 00000000000000000000000000000000:0000 0A 0:0 0:0 0 1000 0 444 1\n\
-            2: 0000000000000000FFFF00000100007F:232A 00000000000000000000000000000000:0000 0A 0:0 0:0 0 1000 0 444 1\n";
-        let reach = reach_of(None, &[444], &listeners(v6, true));
+        // Another address of the loopback, which 127.0.0.1 does not reach.
+        assert_eq!(reach.target(9100), None);
+        let v6 = [
+            at("::1", 9000, 444),
+            at("::ffff:192.0.2.10", 9001, 444),
+            at("::ffff:127.0.0.1", 9002, 444),
+            at("::", 9003, 444),
+        ];
+        let reach = reach_of(None, &[444], &v6);
         // ::1 is reached on [::1], a mapped 127.0.0.1 on 127.0.0.1, a mapped LAN address not.
         assert_eq!(reach.target(9000), Some(Ipv6Addr::LOCALHOST.into()));
         assert_eq!(reach.target(9002), Some(Ipv4Addr::LOCALHOST.into()));
         assert_eq!(reach.target(9001), None);
+        assert_eq!(reach.target(9003), Some(Ipv6Addr::LOCALHOST.into()));
     }
 
     fn reach_of(url: Option<&str>, inodes: &[u64], all: &[Listener]) -> Reached {
@@ -1139,10 +1091,7 @@ mod tests {
             return;
         };
         let v4 = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let mut all = Vec::new();
-        for (table, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
-            all.extend(listeners(&std::fs::read_to_string(table).unwrap(), v6));
-        }
+        let all = every_listener();
         let ours = sockets_of(&[std::process::id()]);
         let reach = reach(None, &ours, &all);
         let (port6, port4) = (

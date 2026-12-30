@@ -506,18 +506,16 @@ fn real(path: &Path) -> PathBuf {
 
 /// Whether a name is an agent's folder, in any case: a file system may not tell them apart.
 fn agent_folder(name: &OsStr) -> bool {
-    AGENT_FOLDERS.iter().any(|folder| {
-        name.as_encoded_bytes()
-            .eq_ignore_ascii_case(folder.as_bytes())
-    })
+    AGENT_FOLDERS
+        .iter()
+        .any(|folder| crate::gate::one_name(name, folder))
 }
 
 /// Whether a name below an agent folder is a login's, never read.
 fn login(name: &OsStr) -> bool {
-    AGENT_LOGINS.iter().any(|file| {
-        name.as_encoded_bytes()
-            .eq_ignore_ascii_case(file.as_bytes())
-    })
+    AGENT_LOGINS
+        .iter()
+        .any(|file| crate::gate::one_name(name, file))
 }
 
 /// What the entry `name` of `folder` is, not followed.
@@ -1646,9 +1644,9 @@ mod tests {
     #[test]
     fn a_login_file_and_the_home_s_agent_folders_are_never_read_nor_touched() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let root = &dir.path().canonicalize().unwrap();
         made(&root.join(".claude/.credentials.json"), "before");
-        let snapshot = Snapshot::take(root, Some(&root.join("home")), &dir.path().join("kept"));
+        let snapshot = Snapshot::take(root, Some(&root.join("home")), &root.join("kept"));
         assert!(snapshot.contents.is_empty());
 
         made(&root.join(".claude/.credentials.json"), "after");
@@ -1806,8 +1804,9 @@ mod tests {
     #[test]
     fn what_the_put_back_removes_or_overwrites_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("place");
-        let kept = dir.path().join("state/agent-folders");
+        let dir = dir.path().canonicalize().unwrap();
+        let root = dir.join("place");
+        let kept = dir.join("state/agent-folders");
         made(&root.join(".claude/settings.json"), "{}\n");
         let snapshot = Snapshot::take(&root, None, &kept);
 

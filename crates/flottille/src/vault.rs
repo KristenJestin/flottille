@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
 use crate::deliveries;
+use crate::keyring::Trouble;
 use crate::mcp::{Grant, Outcome, arguments};
 use crate::projects::Failure;
 
@@ -99,7 +100,7 @@ async fn writing_all(names: &[&str]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
 
 /// Where the secrets are.
 pub enum Keyring {
-    /// The Secret Service of the session (`oo7`).
+    /// The user's own (`keyring.rs`): the Secret Service of the session, or the Keychain.
     Os,
     /// The daemon's memory: lost when it stops. Its file is read again at each use: `locked =
     /// true` there plays a locked keyring, its table `kept` (name = secret) the secrets a keyring
@@ -194,9 +195,10 @@ impl Keyring {
                 Ok(())
             }
             Keyring::Os => {
+                let secret = crate::keyring::Secret::Text(secret);
                 let keyring = os().await?;
                 keyring
-                    .create_item(&item.label(), &item.attributes(), secret, true)
+                    .store(&item.label(), &item.attributes(), secret, true)
                     .await
                     .map_err(said)
             }
@@ -257,19 +259,11 @@ impl Keyring {
                     .or_else(|| held_before(file, name)))
             }
             Keyring::Os => {
-                let keyring = os().await?;
-                let items = keyring
-                    .search_items(&item.attributes())
-                    .await
-                    .map_err(said)?;
-                let Some(item) = items.first() else {
+                let found = os().await?.read(&item.attributes()).await.map_err(said)?;
+                let Some(found) = found else {
                     return Ok(None);
                 };
-                if item.is_locked().await.map_err(said)? {
-                    return Err(LOCKED.to_owned());
-                }
-                let secret = item.secret().await.map_err(said)?;
-                String::from_utf8(secret.as_bytes().to_vec())
+                String::from_utf8(found.to_vec())
                     .map(Some)
                     .map_err(|_| "the keyring holds a secret that is not text".to_owned())
             }
@@ -311,26 +305,11 @@ impl Keyring {
             }
             Keyring::Os => {
                 let keyring = os().await?;
-                let items = keyring
-                    .search_items(&from.attributes())
+                let (was, label) = (from.label(), to.label());
+                keyring
+                    .rename((&from.attributes(), &was), (&to.attributes(), &label))
                     .await
-                    .map_err(said)?;
-                let Some(item) = items.first() else {
-                    return Ok(false);
-                };
-                // The label first: the item is found by its attributes, so until they change it is
-                // still the old entry's, and a refused attributes' write puts the label back.
-                item.set_label(&to.label()).await.map_err(said)?;
-                if let Err(error) = item.set_attributes(&to.attributes()).await {
-                    if let Err(back) = item.set_label(&from.label()).await {
-                        eprintln!(
-                            "flottille daemon: a keyring item keeps the label {}: {back}",
-                            to.label()
-                        );
-                    }
-                    return Err(said(error));
-                }
-                Ok(true)
+                    .map_err(said)
             }
         }
     }
@@ -410,31 +389,24 @@ fn held_before(file: &Path, name: &str) -> Option<String> {
     document.get("kept")?.get(name)?.as_str().map(str::to_owned)
 }
 
-async fn os() -> Result<oo7::Keyring, String> {
-    oo7::Keyring::new().await.map_err(said)
+async fn os() -> Result<crate::keyring::Open, String> {
+    crate::keyring::Open::reached().await.map_err(said)
 }
 
-/// What a machine with no keyring says: the vault keeps no secret anywhere else.
-pub const NO_KEYRING: &str = "this machine has no keyring: no Secret Service runs in its \
-                              session (a headless server), and a vault entry is kept in a \
-                              keyring alone, never in a file";
+/// What a machine with no keyring says.
+pub use crate::keyring::NONE as NO_KEYRING;
 
-/// A keyring's error, which names what failed and never a secret.
-fn said(error: oo7::Error) -> String {
-    if crate::remote_command::no_service(&error) {
-        return NO_KEYRING.to_owned();
+/// A keyring's failure in Flottille's words, which say what to do.
+pub(crate) fn said(why: Trouble) -> String {
+    match why {
+        Trouble::Absent => NO_KEYRING.to_owned(),
+        Trouble::Locked => LOCKED.to_owned(),
+        Trouble::Withheld => "the Keychain keeps this secret from this build of Flottille, since \
+                              another one saved it: remove the entry and save it again"
+            .to_owned(),
+        Trouble::Several(items) => format!("the keyring: {items} items are the same one"),
+        Trouble::Other(why) => format!("the keyring: {why}"),
     }
-    // A locked collection, or its prompt dismissed: Flottille's words, which say what to do.
-    if matches!(
-        error,
-        oo7::Error::DBus(
-            oo7::dbus::Error::Service(oo7::dbus::ServiceError::IsLocked(_))
-                | oo7::dbus::Error::Dismissed
-        ) | oo7::Error::File(oo7::file::Error::Locked)
-    ) {
-        return LOCKED.to_owned();
-    }
-    format!("the keyring: {error}")
 }
 
 #[derive(Deserialize)]
@@ -3115,13 +3087,7 @@ mod tests {
 
     #[test]
     fn a_save_to_a_locked_keyring_says_the_locked_sentence_not_the_dbus_error() {
-        use oo7::dbus::{Error, ServiceError};
-        let refused = oo7::Error::DBus(Error::Service(ServiceError::IsLocked(
-            "Cannot create an item in a locked collection".into(),
-        )));
-        assert_eq!(said(refused), LOCKED);
-        // The user who dismisses the keyring's prompt leaves it locked: the same sentence.
-        assert_eq!(said(oo7::Error::DBus(Error::Dismissed)), LOCKED);
+        assert_eq!(said(Trouble::Locked), LOCKED);
     }
 
     /// A daemon on temporary folders whose keyring is its memory.

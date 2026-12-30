@@ -3,6 +3,10 @@
 //! Each test file stays in `tests/` and is a module of this binary, so a test is named
 //! `<file>::<test>` and `cargo test -p flottille --test group_daemon <file>::` runs one file
 //! (`AGENTS.md`, "Adding a test file", says how a new one joins a group).
+//!
+//! On Linux alone: they read `/proc`, serve the session bus and the sound server of a Linux session, and run
+//! confined commands, which macOS refuses (`src/confine.rs`).
+#![cfg(target_os = "linux")]
 
 #[path = "../common/mod.rs"]
 mod common;

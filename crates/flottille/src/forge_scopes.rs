@@ -150,11 +150,12 @@ pub(crate) fn pushes_over_ssh(folder: &std::path::Path, remote: &str) -> bool {
     if !folder.join(".git").exists() {
         return false;
     }
-    crate::children::spawn_std(&mut crate::git::blocking(
+    crate::git::blocking(
         crate::git::own(),
         folder,
         &["remote", "get-url", "--push", "--end-of-options", remote],
-    ))
+    )
+    .and_then(|mut git| crate::children::spawn_std(&mut git))
     .and_then(std::process::Child::wait_with_output)
     .is_ok_and(|output| {
         output.status.success() && is_ssh(String::from_utf8_lossy(&output.stdout).trim())

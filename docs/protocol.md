@@ -8,9 +8,11 @@ it (`docs/design.md` §3, §11).
 
 - One daemon per user listens on the Unix socket `$XDG_RUNTIME_DIR/flottille/daemon.sock`. The
   folder is the user's only (mode 700, owned by the user, checked at every start); a folder open
-  to other users is refused.
+  to other users is refused. On macOS, where no session sets the variable, it is in the folder the
+  system keeps for this user (`/var/folders/…/0/flottille/`, made private as elsewhere). A path longer than a socket may
+  have (107 bytes on Linux, 103 on macOS) is refused by every command, in a sentence.
 - The socket is a Unix socket on macOS and Windows too (Windows has them since 10 1809), through
-  `flottille_system::socket`; the daemon does not run there yet. **Who may connect** is held by the
+  `flottille_system::socket`; the daemon runs on Linux and macOS, not on Windows yet. **Who may connect** is held by the
   rights of files on each: another user of the machine is refused. On Linux and macOS the folder
   (mode 700) and the socket's mode refuse them. On Windows a user may cross a folder they cannot
   read, and the access list the socket takes from its folder refuses them: it names the user, the
@@ -512,7 +514,9 @@ user's SSH agent is lent to a push the gate lets through (`ssh_lent`: false when
 reads could be written by a confined command, the reason then among the warnings), whether an
 agent-browser connection's browser can run in a network of its own (`browser_network`,
 `docs/vault.md`, "The browser's network"), and a sentence
-for each gap, which `flottille doctor` adds to its warnings.
+for each gap, which `flottille doctor` adds to its warnings. On a machine that confines nothing yet
+(macOS), its ABI is 0, each of the others false, and the sentences say what is refused for it
+(`docs/vault.md`, "Where nothing is confined").
 
 ### `daemon.stop`
 

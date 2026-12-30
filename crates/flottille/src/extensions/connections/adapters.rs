@@ -1332,7 +1332,7 @@ impl Adapter {
             if reached.refused.is_some() {
                 continue;
             }
-            reached.refused = if !RUNNERS.contains(&program) {
+            reached.refused = if !RUNNERS.contains(&&*program) {
                 Some(match at + set {
                     0 => format!("starts with {program}"),
                     _ => format!("runs {program}"),
@@ -1596,7 +1596,10 @@ pub fn within_runs_reach(landlock: i64, namespaces: bool) -> Option<String> {
 
 /// [`within_runs_reach`] on this machine.
 pub fn out_of_reach() -> Result<(), String> {
-    match within_runs_reach(crate::landlock::abi(), crate::mounts::available()) {
+    if crate::confine::cannot().is_some() {
+        return Err(crate::confine::CANNOT_CONNECT.to_owned());
+    }
+    match within_runs_reach(crate::confine::landlock(), crate::confine::private_mounts()) {
         Some(why) => Err(why),
         None => Ok(()),
     }
@@ -4122,6 +4125,8 @@ mod tests {
         );
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_chrome_is_found_by_its_profile_under_its_server_alone() {
         let profile = tempfile::tempdir().unwrap();

@@ -1470,13 +1470,8 @@ mod tests {
 
     /// Whether the process `pid` still runs: a zombie waiting for its parent does not.
     fn runs(pid: &str) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|stat| {
-                let state = stat.rsplit_once(") ")?.1.chars().next()?;
-                Some(state != 'Z' && state != 'X')
-            })
-            .unwrap_or(false)
+        flottille_system::processes::read(pid.parse().unwrap())
+            .is_some_and(|process| !process.ended)
     }
 
     /// #1185 round 2: a status cut after its time leaves nothing of it running, not even what it

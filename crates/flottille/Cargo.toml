@@ -28,6 +28,7 @@ flottille-core = { version = "0.1.0", path = "../flottille-core" }
 flottille-face = { version = "0.1.0", path = "../flottille-face" }
 flottille-link = { version = "0.1.0", path = "../flottille-link" }
 flottille-protocol = { version = "0.1.0", path = "../flottille-protocol" }
+flottille-system = { version = "0.1.0", path = "../flottille-system" }
 flottille-window = { version = "0.1.0", path = "../flottille-window" }
 futures = { version = "0.3.32", default-features = false, features = ["std", "async-await"] }
 http = "1.4.0"
@@ -38,18 +39,11 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 # (`quota.rs`), from the system's time zone database.
 jiff = "0.2.38"
 libc = "0.2.191"
-# The vault's keyring: the Secret Service. Already built for the window (GPUI Fast keeps its
-# credentials with it), with the same features: nothing more is compiled.
-oo7 = { version = "0.6.0", default-features = false, features = ["async-std", "native_crypto"] }
 # Already in the tree (GPUI Fast uses it for the window): parses the Markdown an agent writes, to turn it into Jira's ADF.
 markdown = "1.0.0"
 # Already in the tree (`pdf_oxide` depends on it): the text of an office document attached to a message.
 office_oxide = { version = "0.1.16", default-features = false }
 pdf_oxide = { version = "0.3.78", default-features = false }
-# The sounds of a notification, played through the session's sound server (PulseAudio's protocol,
-# which PipeWire answers too): pure Rust over a socket, no ALSA or other C library linked into
-# the daemon, so that it starts on a machine without sound (#1002).
-pulseaudio = "0.3.2"
 # The client of the user's connections too: their servers over stdio and Streamable HTTP.
 rmcp = { version = "3.7.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }
 # Already built under rmcp's test client: the HTTP client of a URL connection, its TLS the daemon's
@@ -60,8 +54,6 @@ rustix = { version = "1.1.5", features = ["event", "fs"] }
 rustls-native-certs = "0.8.5"
 # The store's own, for the extensions' tables (`docs/extensions.md`, "Data").
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
-# Firecracker's seccomp filter compiler, pure Rust over libc: the page reader's allowlist.
-seccompiler = "0.5.0"
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -88,12 +80,29 @@ tree-sitter-python = "0.25.0"
 tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
 url = "2.5.8"
+# The device key read from the session's keyring by `flottille remote setup`, wiped when dropped.
+zeroize = "1.9.1"
+
+# What Linux alone has: its sandbox's filter, and what speaks to its session's services.
+[target.'cfg(target_os = "linux")'.dependencies]
+# The vault's keyring: the Secret Service. Already built for the window (GPUI Fast keeps its
+# credentials with it), with the same features: nothing more is compiled.
+oo7 = { version = "0.6.0", default-features = false, features = ["async-std", "native_crypto"] }
+# The sounds of a notification, played through the session's sound server (PulseAudio's protocol,
+# which PipeWire answers too): pure Rust over a socket, no ALSA or other C library linked into
+# the daemon, so that it starts on a machine without sound (#1002).
+pulseaudio = "0.3.2"
+# Firecracker's seccomp filter compiler, pure Rust over libc: the page reader's allowlist.
+seccompiler = "0.5.0"
 # The desktop's notifications on the session bus (`org.freedesktop.Notifications`, #1002): the
 # library the vault's Secret Service already uses (oo7), with its default features: nothing more
 # is compiled. The scenarios serve a notification server on a private bus with it.
 zbus = "5.19.0"
-# The device key read from the session's keyring by `flottille remote setup`, wiped when dropped.
-zeroize = "1.9.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The vault's keyring there: the Keychain. Both already in the lock, for the window.
+core-foundation = "0.10.1"
+security-framework = "3.7.0"
 
 [dev-dependencies]
 # The hub the remote scenarios serve in the test, on loopback.
@@ -141,6 +150,10 @@ path = "tests/group/remote.rs"
 [[test]]
 name = "group_daemon"
 path = "tests/group/daemon.rs"
+
+[[test]]
+name = "group_systems"
+path = "tests/group/systems.rs"
 
 [[test]]
 name = "group_window_session"

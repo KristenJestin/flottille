@@ -14,6 +14,7 @@ use flottille_core::paths::Paths;
 use serde_json::{Value, json};
 
 use crate::client::Client;
+use crate::keyring::Trouble;
 use crate::project_command::in_full;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -643,53 +644,23 @@ struct SessionKeyring;
 impl SessionKeyring {
     fn with<T>(
         &self,
-        act: impl AsyncFnOnce(oo7::Keyring) -> std::result::Result<T, flottille_link::KeyringError>,
+        act: impl AsyncFnOnce(
+            crate::keyring::Open,
+        ) -> std::result::Result<T, flottille_link::KeyringError>,
     ) -> std::result::Result<T, flottille_link::KeyringError> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| flottille_link::KeyringError::Failed(error.to_string()))?;
         runtime.block_on(async {
-            let keyring = oo7::Keyring::new().await.map_err(|error| {
-                if no_service(&error) {
-                    flottille_link::KeyringError::Absent
-                } else {
-                    flottille_link::KeyringError::Failed(format!("the keyring: {error}"))
-                }
-            })?;
+            let keyring = crate::keyring::Open::reached()
+                .await
+                .map_err(|why| match why {
+                    Trouble::Absent => flottille_link::KeyringError::Absent,
+                    why => failed(why),
+                })?;
             act(keyring).await
         })
-    }
-}
-
-/// Whether `error` says there is no Secret Service to reach: no session bus, or none that has it.
-/// Any other failure is said, and the device key is not made in a file instead: a second identity
-/// for a passing failure would be worse than a refusal.
-pub(crate) fn no_service(error: &oo7::Error) -> bool {
-    use oo7::zbus;
-    let oo7::Error::DBus(oo7::dbus::Error::ZBus(error)) = error else {
-        return false;
-    };
-    let absent = |name: &str| {
-        matches!(
-            name,
-            "org.freedesktop.DBus.Error.ServiceUnknown"
-                | "org.freedesktop.DBus.Error.NameHasNoOwner"
-        )
-    };
-    match error {
-        zbus::Error::Address(_) => true,
-        // No bus at its address: what a session with none, a headless server's, gives.
-        zbus::Error::InputOutput(error) | zbus::Error::Connection(error, _) => matches!(
-            error.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-        ),
-        zbus::Error::FDO(error) => matches!(
-            **error,
-            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
-        ),
-        zbus::Error::MethodError(name, _, _) => absent(name.as_str()),
-        _ => false,
     }
 }
 
@@ -699,23 +670,7 @@ impl flottille_link::Keyring for SessionKeyring {
         attributes: &[(&str, &str)],
     ) -> std::result::Result<Option<zeroize::Zeroizing<Vec<u8>>>, flottille_link::KeyringError>
     {
-        let failed = |error: oo7::Error| flottille_link::KeyringError::Failed(error.to_string());
-        self.with(async |keyring| {
-            let items = keyring.search_items(&attributes).await.map_err(failed)?;
-            let item = match items.as_slice() {
-                [] => return Ok(None),
-                [item] => item,
-                // Two clients kept one at the same moment: which is the member's cannot be told.
-                more => return Err(flottille_link::KeyringError::Several(more.len())),
-            };
-            if item.is_locked().await.map_err(failed)? {
-                return Err(flottille_link::KeyringError::Failed(
-                    crate::vault::LOCKED.to_owned(),
-                ));
-            }
-            let secret = item.secret().await.map_err(failed)?;
-            Ok(Some(zeroize::Zeroizing::new(secret.as_bytes().to_vec())))
-        })
+        self.with(async |keyring| keyring.read_alone(attributes).await.map_err(failed))
     }
 
     fn store(
@@ -724,11 +679,10 @@ impl flottille_link::Keyring for SessionKeyring {
         attributes: &[(&str, &str)],
         secret: &[u8],
     ) -> std::result::Result<(), flottille_link::KeyringError> {
+        let secret = crate::keyring::Secret::Bytes(secret);
         self.with(async |keyring| {
-            keyring
-                .create_item(label, &attributes, secret, false)
-                .await
-                .map_err(|error| flottille_link::KeyringError::Failed(error.to_string()))
+            let stored = keyring.store(label, attributes, secret, false).await;
+            stored.map_err(failed)
         })
     }
 
@@ -736,43 +690,44 @@ impl flottille_link::Keyring for SessionKeyring {
         &self,
         attributes: &[(&str, &str)],
     ) -> std::result::Result<(), flottille_link::KeyringError> {
-        self.with(async |keyring| {
-            keyring
-                .delete(&attributes)
-                .await
-                .map_err(|error| flottille_link::KeyringError::Failed(error.to_string()))
-        })
+        self.with(async |keyring| keyring.delete(attributes).await.map_err(failed))
     }
 }
+
+/// A failure of a keyring that is there, said: the device key is not made in a file instead, a
+/// second identity for a passing failure would be worse than a refusal.
+fn failed(why: Trouble) -> flottille_link::KeyringError {
+    match why {
+        // Two clients kept one at the same moment: which is the member's cannot be told.
+        Trouble::Several(items) => flottille_link::KeyringError::Several(items),
+        Trouble::Withheld => flottille_link::KeyringError::Failed(WITHHELD.to_owned()),
+        why => flottille_link::KeyringError::Failed(crate::vault::said(why)),
+    }
+}
+
+/// What a device key that another build of Flottille's saved says: it is no entry of the vault, and
+/// this device is known by it.
+const WITHHELD: &str = "the Keychain keeps this device's key from this build of Flottille, since \
+                        another one saved it: in Keychain Access, open the item Flottille: device, \
+                        and allow this program under Access Control; or delete that item, and pair \
+                        this device again (flottille remote pair)";
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oo7::zbus;
-
-    fn dbus(error: zbus::Error) -> oo7::Error {
-        oo7::Error::DBus(oo7::dbus::Error::ZBus(error))
-    }
 
     #[test]
-    fn only_a_secret_service_that_is_not_there_is_no_keyring() {
-        let io = |kind: std::io::ErrorKind| {
-            dbus(zbus::Error::InputOutput(std::sync::Arc::new(kind.into())))
+    fn a_device_key_kept_from_this_build_says_what_to_do_with_it_and_not_with_a_vault_entry() {
+        let flottille_link::KeyringError::Failed(said) = failed(Trouble::Withheld) else {
+            panic!("a failure that is said");
         };
-        // No session bus, or none that has a Secret Service: the key file.
-        assert!(no_service(&dbus(zbus::Error::Address("no bus".to_owned()))));
-        assert!(no_service(&io(std::io::ErrorKind::NotFound)));
-        assert!(no_service(&io(std::io::ErrorKind::ConnectionRefused)));
-        assert!(no_service(&dbus(zbus::Error::FDO(Box::new(
-            zbus::fdo::Error::ServiceUnknown("org.freedesktop.secrets".to_owned())
-        )))));
-        // Anything else is a failure, said.
-        assert!(!no_service(&io(std::io::ErrorKind::PermissionDenied)));
-        assert!(!no_service(&io(std::io::ErrorKind::TimedOut)));
-        assert!(!no_service(&dbus(zbus::Error::Failure("busy".to_owned()))));
-        assert!(!no_service(&oo7::Error::DBus(oo7::dbus::Error::Dismissed)));
-        assert!(!no_service(&dbus(zbus::Error::FDO(Box::new(
-            zbus::fdo::Error::AccessDenied("no".to_owned())
-        )))));
+        assert!(said.contains("remote pair"), "{said}");
+        assert!(!said.contains("remove the entry"), "{said}");
+        assert_ne!(said, crate::vault::said(Trouble::Withheld));
+        // Two keys are said as two, whatever else is wrong with them.
+        assert!(matches!(
+            failed(Trouble::Several(2)),
+            flottille_link::KeyringError::Several(2)
+        ));
     }
 }

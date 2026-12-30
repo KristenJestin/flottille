@@ -4,6 +4,14 @@ The daemon is the child subreaper of everything it starts (`PR_SET_CHILD_SUBREAP
 orphaned anywhere below it is handed to the daemon, not to init. So the daemon has two kinds of
 children, and waits for each in its own way.
 
+What each system does its own way is in `flottille_system::processes`, one interface on Linux and
+macOS; the rest of this page says Linux's. **macOS** has no subreaper: what is orphaned goes to
+`launchd`, which waits for it, so the daemon has the children it started alone. It reads the processes
+with `libproc` (a process's start in microseconds since 1970, its session, its program, the sockets of
+the user's own) and `sysctl` (its words and its environment, but for the system's own programs). It
+has no pidfd: a process is held by its pid and its start, read again right before each signal, and
+macOS gives a pid again only once it went through all the others.
+
 ## Waited for by knowing, not by guessing
 
 - **The children it started.** Every process the daemon starts (agents, runs, tasks, setup steps,

@@ -35,8 +35,15 @@ pub const LOOK: OFlags = READ;
 
 /// How a folder is opened to go through it, not read: looking at its entries by name needs only
 /// the permission to search it.
+#[cfg(not(target_os = "macos"))]
 pub const THROUGH: OFlags = LOOK
     .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// `O_SEARCH`, which rustix does not name there.
+#[cfg(target_os = "macos")]
+pub const THROUGH: OFlags = OFlags::from_bits_retain(libc::O_SEARCH as _)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 

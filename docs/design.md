@@ -93,7 +93,10 @@ child, and a child never asks the user anything: what it needs goes to its paren
 - **One daemon per user**, started on demand by the CLI or by a user service. It is the only
   process that spawns agents, runs git, or writes the store. Socket in `$XDG_RUNTIME_DIR`,
   state in `$XDG_STATE_HOME/flottille` (or `$XDG_DATA_HOME`), configuration in
-  `$XDG_CONFIG_HOME/flottille`. The folder is checked to be owned by the user.
+  `$XDG_CONFIG_HOME/flottille`. The folder is checked to be owned by the user. It runs on Linux and
+  macOS, with the same folders in the home where no variable is set; what macOS does not have yet
+  (a sandbox, notifications, sounds) is refused or said, never skipped in silence
+  (`docs/vault.md`, "Where nothing is confined").
 - **The socket protocol is the API.** JSON request/response plus a subscription for events.
   It is written so that the same protocol can later travel over the network (see section 12):
   every request is self-contained, identifiers are opaque strings, nothing depends on sharing a
@@ -1097,7 +1100,7 @@ have: shell syntax (in a line, a task's or a setup step's line, a `git rebase --
 malformed call or an unknown action, a tool the agent does not have (a child's
 `agent_launch` of a session, a child's `workspace`, a tool of its provider), a login printed (`gh
 auth token`, `aws configure get`, `kubectl config view --raw`, `gcloud auth print-access-token`,
-`git credential fill`, a password manager or a keyring: `pass`, `gopass`, `op`, `bw`, `rbw`,
+`git credential fill`, a password manager or a keyring: `pass`, `gopass`, `op`, `bw`, `rbw`, `security`,
 `secret-tool`, `docker-credential-*`),
 the daemon driven from a command (`flottille`), a brief, a title or a body longer than the judge
 is given whole, a path that goes up out of a folder that is not there, a text the call does not take, a project write that cannot be done
@@ -1193,6 +1196,7 @@ line names, every program a wrapper or a runner runs included:
 - **a write of a startup file**, or of a folder above one: `~/.bashrc`, `~/.bash_profile`,
   `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`,
   `~/.config/fish`, `~/.gitconfig`, `~/.config/git`, `~/.config/autostart`,
+  `~/Library/LaunchAgents` (on macOS alone),
   `~/.config/systemd/user`, `~/.config/environment.d`, the desktop's `~/.config/hypr`,
   `~/.config/sway`, `~/.config/niri` (and the same under `XDG_CONFIG_HOME`),
   `~/.local/share/systemd/user` (and under `XDG_DATA_HOME`), and the user's programs,
@@ -1211,7 +1215,7 @@ line names, every program a wrapper or a runner runs included:
   their click (`docs/tools.md`, "Showing a link");
 - **a launcher** that starts what it runs outside the daemon's tree, later or on a host:
   `systemd-run`, `tmux`, `screen`, `zellij`, `dtach`, `abduco`, `setsid`, `at`, `batch`,
-  `crontab`, `dbus-send`, `gdbus`, `busctl`, `loginctl`, `systemctl` but for its reads (`status`,
+  `crontab`, `launchctl`, `osascript`, `dbus-send`, `gdbus`, `busctl`, `loginctl`, `systemctl` but for its reads (`status`,
   `show`, `cat`, `list-*`, `is-*`…), a desktop's or a terminal's remote control (`hyprctl`,
   `swaymsg`, `i3-msg`, `niri msg`, `kitty @`, `wezterm cli`; what drives the user's windows is
   refused in Ask and Auto and passes in Full, below), `ssh`, `scp`, `sftp` and `rsync`
@@ -2727,8 +2731,9 @@ window is closed.
 - **No bus, no server.** The daemon says it once in its log, keeps the reason for Settings ("This
   desktop shows no notifications": `notifications.status`) and goes on; the window's toast and the
   sound still tell the user.
-- **Other platforms.** macOS and Windows are not built; the sender is one module
-  (`system_notifications.rs`), so that another platform's can sit beside it.
+- **Other platforms.** macOS has no sender yet: Settings says why nothing is shown, and the window's
+  toast still tells the user; nor are the sounds played there. The sender is one module
+  (`system_notifications.rs`), so that another platform's can sit beside Linux's.
 
 The rest of the desktop is the command line only: `flottille status --json` (counts of agents
 running, waiting for the user, failed), `flottille watch` (events), `flottille open <id>`

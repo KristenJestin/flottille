@@ -164,10 +164,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     // What the daemon's descendants leave behind when their parent ends is taken in by the
     // daemon, not by init: a process an agent started stays its descendant, however it detached,
     // and so is recognised when it connects (`started_by_an_agent`).
-    // SAFETY: prctl with these arguments only sets a flag of this process.
-    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } == -1 {
-        return Err(std::io::Error::last_os_error().into());
-    }
+    flottille_system::processes::adopt_orphans()?;
     ensure_private_dir(&paths.runtime)?;
     ensure_private_dir(&paths.state)?;
     let Some(_lock) = wait_for_lock(paths)? else {
@@ -217,11 +214,11 @@ pub fn run(paths: &Paths) -> Result<()> {
     let _ = std::fs::remove_dir_all(paths.runtime.join("pushes"));
     // Before anything runs: where the SSH agent's socket is, which every run is kept from.
     crate::ssh_agent::find();
-    crate::mounts::find_bus();
+    crate::confine::find();
     // Before anything runs: the browsers' profiles, which every command it confines is kept out of.
     crate::browsers::find(paths)?;
-    if crate::mounts::namespaces() == crate::mounts::Namespaces::Refused {
-        eprintln!("flottille daemon: {}", crate::mounts::REFUSED_GAP);
+    if let Some(gap) = crate::confine::gap() {
+        eprintln!("flottille daemon: {gap}");
     }
     // Before anything runs: the git a push the gate let through runs, and the daemon's own,
     // never one planted later.
@@ -2061,7 +2058,14 @@ async fn programs_aside<T: Send + 'static>(
 /// `ssh` configuration. One that does not come is the last one read, which says so.
 async fn sandbox(daemon: &Arc<Daemon>) -> Value {
     let wait = crate::test_time::tuned("FLOTTILLE_TEST_SYSTEM_WAIT_MS", SANDBOX_WAIT);
-    let read = off_the_runtime(daemon, "daemon.status", wait, false, crate::mounts::sandbox).await;
+    let read = off_the_runtime(
+        daemon,
+        "daemon.status",
+        wait,
+        false,
+        crate::confine::sandbox,
+    )
+    .await;
     let mut last = daemon.sandbox.lock().unwrap();
     match read {
         Ok(read) => last.insert(read).clone(),

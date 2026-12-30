@@ -775,6 +775,8 @@ mod tests {
         silences(|silences| silences.remove(&link));
     }
 
+    // The mounts are read of Linux's `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_silent_folder_is_asked_again_once_a_minute_while_few_threads_are_stuck_there() {
         let dir = Path::new("/nonexistent/flottille-asked-again");

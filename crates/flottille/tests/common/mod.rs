@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod claude_drops;
+#[cfg(target_os = "linux")]
 pub mod desktop;
 pub mod files;
 pub mod mcp;
@@ -33,8 +34,10 @@ const GIT_ENV: [(&str, &str); 6] = [
 
 /// What a test names that would reach the machine outside the test's folders if it ran: faked by
 /// `User::with_fake_launchers`.
-const LAUNCHERS: [&str; 41] = [
+const LAUNCHERS: [&str; 43] = [
     "systemd-run",
+    "launchctl",
+    "osascript",
     "systemctl",
     "loginctl",
     "tmux",
@@ -128,6 +131,7 @@ pub fn names_in(dir: &Path) -> Vec<String> {
 /// it from the test's thread, not from a scoped one that ends before the test.
 pub struct Spawned(Child);
 
+#[cfg(target_os = "linux")]
 impl Spawned {
     pub fn new(mut command: Command) -> Spawned {
         let parent = std::process::id();
@@ -1619,6 +1623,7 @@ pub fn weekly_limit_ahead() -> String {
 }
 
 /// The ABI of the kernel's Landlock, 0 where it has none.
+#[cfg(target_os = "linux")]
 pub fn landlock_abi() -> i64 {
     // SAFETY: with a null attribute and the version flag, the call only returns a number.
     unsafe {

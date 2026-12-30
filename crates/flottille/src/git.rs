@@ -109,7 +109,7 @@ pub async fn run_there<S: AsRef<OsStr>>(
 ) -> Result<Output, String> {
     let mut command = command(dir, args);
     command.envs(env.iter().copied());
-    let command = confined_aside(command, false).await?;
+    let command = confined_git(command, false).await?;
     bounded(command, dir, args, class.limit(), OUTPUT_LIMIT, None).await
 }
 
@@ -127,9 +127,21 @@ async fn output_apart(
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
-    let command = confined_aside(command, false).await?;
+    let command = confined_git(command, false).await?;
     let limit = Class::Work.limit();
     said(bounded(command, dir, args, limit, OUTPUT_LIMIT, input).await?)
+}
+
+/// [`confined_aside`] for the daemon's own git, refused in words of its own where nothing is
+/// confined: it is walled like a run (`docs/vault.md`), or not run.
+async fn confined_git(
+    command: tokio::process::Command,
+    lent: bool,
+) -> Result<tokio::process::Command, String> {
+    if crate::confine::cannot().is_some() {
+        return Err(crate::confine::CANNOT_GIT.to_owned());
+    }
+    confined_aside(command, lent).await
 }
 
 /// `command` confined, the user's SSH agent `lent` to it or not, off the runtime's thread.
@@ -139,12 +151,13 @@ pub(crate) async fn confined_aside(
 ) -> Result<tokio::process::Command, String> {
     of_ssh(&CONFINING, Class::Read.limit(), move || {
         match lent {
-            true => crate::landlock::confined_lent(&mut command),
-            false => crate::landlock::confined(&mut command),
-        };
-        command
+            true => crate::confine::confined_lent(&mut command),
+            false => crate::confine::confined(&mut command),
+        }
+        .map_err(|why| why.to_string())?;
+        Ok(command)
     })
-    .await
+    .await?
 }
 
 /// The threads that read the user's `ssh` configuration for git at once: one it includes from a
@@ -239,7 +252,7 @@ pub async fn output_remote(
     if let Some(socket) = lent {
         git.env(crate::ssh_agent::VARIABLE, socket);
     }
-    let git = confined_aside(git, lent.is_some()).await?;
+    let git = confined_git(git, lent.is_some()).await?;
     let output = bounded(git, dir, &args, class.limit(), OUTPUT_LIMIT, None).await?;
     said(explained(output, dir, &args).await)
 }
@@ -276,7 +289,7 @@ pub(crate) fn start_listed<S: AsRef<OsStr>>(args: &[S]) -> Option<String> {
 
 fn start_output<S: AsRef<OsStr>>(args: &[S]) -> Option<std::process::Output> {
     let mut command = command_of(own(), Path::new("/"), args);
-    crate::landlock::confined(&mut command);
+    crate::confine::confined(&mut command).ok()?;
     let mut command = command.into_std();
     command.stderr(Stdio::null());
     crate::children::spawn_std(&mut command)
@@ -620,7 +633,7 @@ pub async fn run_in<S: AsRef<OsStr>>(
     held::answers(dir).await?;
     // It runs the line's own options and its transport (a remote's helper, its ssh command), as
     // the run would: kept from what a run is kept from.
-    let command = confined_aside(read_in(dir, words, env, input.is_some()), false).await?;
+    let command = confined_git(read_in(dir, words, env, input.is_some()), false).await?;
     let limit = Class::Read.limit();
     bounded(command, dir, &words[1..], limit, OUTPUT_LIMIT, input).await
 }
@@ -665,10 +678,14 @@ fn read_in<S: AsRef<OsStr>>(
 
 /// [`command`] of the program `git`, confined, for a caller that cannot wait on the runtime (the
 /// gate, while it judges a line): its caller bounds it in time.
-pub fn blocking<S: AsRef<OsStr>>(git: &OsStr, dir: &Path, args: &[S]) -> std::process::Command {
+pub fn blocking<S: AsRef<OsStr>>(
+    git: &OsStr,
+    dir: &Path,
+    args: &[S],
+) -> std::io::Result<std::process::Command> {
     let mut command = command_of(git, dir, args);
-    crate::landlock::confined(&mut command);
-    command.into_std()
+    crate::confine::confined(&mut command)?;
+    Ok(command.into_std())
 }
 
 fn command<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> tokio::process::Command {
@@ -1209,6 +1226,8 @@ pub(crate) mod tests {
 
     /// What confines a git reads the user's `ssh` configuration, which may never answer: a git of
     /// an agent's line waits for a thread of its own for it, and its caller's goes on.
+    // It asks for a confinement, which Linux alone has (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_git_of_an_agent_s_line_is_confined_off_its_caller_s_thread() {
         let dir = tempfile::tempdir().unwrap();

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::os::fd::AsFd as _;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -30,12 +31,19 @@ const AT_ONCE: Duration = Duration::from_secs(1);
 /// its open files, its program, its mapped files.
 pub const LEADS_ELSEWHERE: [&str; 5] = ["root", "cwd", "fd", "exe", "map_files"];
 
+/// The open files of whoever looks, by their number: the daemon's own here. A link into `/proc` on
+/// Linux, a folder on macOS, and what is in it leads elsewhere as much.
+pub const OWN_FILES: &str = "/dev/fd";
+
 /// Why a path could not be followed to where it leads.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unfollowed {
     /// It goes through a process's folder in `/proc` that leads elsewhere (`LEADS_ELSEWHERE`),
     /// under whatever name it was reached.
     Through(PathBuf),
+    /// The disk finds it by a number, or by a name that is not its own for a reason the gate does not
+    /// know (macOS): it may be any file, a login or a startup file.
+    Misnamed,
     /// The disk would not let it be followed: more than `LINKS_MAX` links, a folder it may not
     /// look into.
     Failed(String),
@@ -53,6 +61,9 @@ impl std::fmt::Display for Unfollowed {
                 "goes through {}, which leads anywhere on the disk",
                 process.display()
             ),
+            Unfollowed::Misnamed => {
+                f.write_str("is found on the disk under another name, which may be any file's")
+            }
             Unfollowed::Failed(why) => write!(f, "could not be followed on the disk ({why})"),
             Unfollowed::UpFromMissing => {
                 f.write_str("names a folder that does not exist and then goes up out of it")
@@ -267,7 +278,8 @@ impl Place {
     /// An absolute path, resolved.
     pub fn at(&self, joined: &Path) -> Resolved {
         let written = lexical(joined);
-        let real_root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let real_root =
+            flottille_system::files::canonical(&self.root).unwrap_or_else(|_| self.root.clone());
         let unfollowed = |why: Unfollowed| Resolved {
             shown: self.shown_outside(&written),
             path: written.clone(),
@@ -430,7 +442,8 @@ impl Place {
 
     /// How a path inside the place is shown.
     pub fn shown(&self, path: &Path) -> String {
-        let real_root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let real_root =
+            flottille_system::files::canonical(&self.root).unwrap_or_else(|_| self.root.clone());
         match path.strip_prefix(&real_root) {
             Ok(relative) => shown_inside(relative),
             Err(_) => self.shown_outside(path),
@@ -599,7 +612,8 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
                 continue;
             }
             Some(Component::ParentDir)
-                if real.starts_with("/proc") && real != Path::new("/proc") =>
+                if leads_elsewhere(&real)
+                    || real.starts_with("/proc") && real != Path::new("/proc") =>
             {
                 let process = through.unwrap_or_else(|| real.clone());
                 return Ok(Followed {
@@ -615,17 +629,21 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
                     folders.pop();
                 }
                 real.pop();
+                real = one_path(&folders).unwrap_or(real);
                 continue;
             }
             _ => {}
         }
         let next = real.join(&part);
-        if missing == 0 && real.starts_with("/proc") {
+        if missing == 0 && (real.starts_with("/proc") || real.starts_with(OWN_FILES)) {
             real = next;
             if through.is_none() && leads_elsewhere(&real) {
                 through = Some(real.clone());
             }
             continue;
+        }
+        if flottille_system::files::by_number(&next) {
+            return Err(Unfollowed::Misnamed);
         }
         let name = part.as_os_str();
         if file || name.len() > NAME_MAX {
@@ -661,7 +679,10 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
                     let opened = rustix::fs::openat(folder, name, nofollow::THROUGH, Mode::empty())
                         .map_err(failed)?;
                     folders.push(opened);
-                    real = next;
+                    real = one_path(&folders).unwrap_or(next);
+                }
+                _ if !flottille_system::files::is_named(folder.as_fd(), name) => {
+                    return Err(Unfollowed::Misnamed);
                 }
                 _ => {
                     file = true;
@@ -682,8 +703,17 @@ pub fn follow(path: &Path) -> Result<Followed, Unfollowed> {
     })
 }
 
-/// Whether a path is a process's folder in `/proc` that leads elsewhere, or below one.
+/// The one path of the last of `folders`, on a system where a folder has several.
+fn one_path(folders: &[std::os::fd::OwnedFd]) -> Option<PathBuf> {
+    flottille_system::files::one_path(folders.last()?.as_fd())
+}
+
+/// Whether a path is a process's folder in `/proc` that leads elsewhere, or below one, or an open
+/// file of this process ([`OWN_FILES`]).
 fn leads_elsewhere(path: &Path) -> bool {
+    if path.starts_with(OWN_FILES) && path != Path::new(OWN_FILES) {
+        return true;
+    }
     let Ok(rest) = path.strip_prefix("/proc") else {
         return false;
     };

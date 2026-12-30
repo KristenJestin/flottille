@@ -13,6 +13,7 @@ use flottille_client::{Answer, Connection};
 use flottille_core::paths::{Paths, ensure_private_dir};
 use flottille_core::protocol::{Event, WatchParams};
 use flottille_protocol::pages::{self, Pages};
+use flottille_system::processes::{self, Handle};
 use serde_json::Value;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -730,51 +731,17 @@ const STOPPING_EACH: Duration = Duration::from_secs(5);
 /// killed outright leaves its `index.lock`.
 const TERM_GRACE: Duration = Duration::from_secs(2);
 
-/// A process, through a pidfd: signalled through it, never one that took its pid since.
+/// A process held (a pidfd on Linux): signalled through its handle, never one that took its pid
+/// since.
 struct Process {
     pid: u32,
-    fd: libc::c_int,
+    handle: Handle,
 }
 
 impl Process {
     fn open(pid: u32) -> Option<Process> {
-        // SAFETY: pidfd_open takes a pid and flags and returns a descriptor or -1.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-        (fd >= 0).then_some(Process {
-            pid,
-            fd: fd as libc::c_int,
-        })
-    }
-
-    fn signal(&self, signal: libc::c_int) {
-        // SAFETY: the descriptor is a pidfd of ours; no siginfo is passed.
-        unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                self.fd,
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-    }
-
-    /// Whether it ended: its pidfd reads as ready then.
-    fn ended(&self) -> bool {
-        let mut poll = libc::pollfd {
-            fd: self.fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one pollfd, valid for the call.
-        unsafe { libc::poll(&mut poll, 1, 0) == 1 }
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor is ours and closed once.
-        unsafe { libc::close(self.fd) };
+        let handle = Handle::open(pid).ok()??;
+        Some(Process { pid, handle })
     }
 }
 
@@ -813,7 +780,7 @@ impl Daemon {
         let mut next = vec![daemon];
         while let Some(pid) = next.pop() {
             // A detached helper's own children are left with it.
-            for child in children_of(pid) {
+            for child in processes::children(pid) {
                 if session(child).is_some_and(|session| owned(daemon, &leaders, session)) {
                     tree.push(child);
                     next.push(child);
@@ -840,15 +807,15 @@ impl Daemon {
             .collect();
         let all: Vec<&Process> = std::iter::once(&self.0).chain(&processes).collect();
         for process in &all {
-            process.signal(libc::SIGTERM);
+            process.handle.signal(libc::SIGTERM);
         }
         let deadline = Instant::now() + TERM_GRACE;
-        while Instant::now() < deadline && !all.iter().all(|process| process.ended()) {
+        while Instant::now() < deadline && !all.iter().all(|process| process.handle.ended()) {
             std::thread::sleep(POLL);
         }
         // The daemon last: it may be the one ending itself (`end_itself`).
-        for process in all.iter().rev().filter(|process| !process.ended()) {
-            process.signal(libc::SIGKILL);
+        for process in all.iter().rev().filter(|process| !process.handle.ended()) {
+            process.handle.signal(libc::SIGKILL);
         }
         processes.len()
     }
@@ -869,30 +836,9 @@ fn owned(daemon: u32, leaders: &[u32], session: u32) -> bool {
 
 /// The session of `pid`, while it runs.
 fn session(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name, field 2, is in parentheses and may hold spaces.
-    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-    if matches!(fields.first()?.chars().next()?, 'Z' | 'X') {
-        return None;
-    }
-    fields.get(3)?.parse().ok()
-}
-
-/// The children of `pid`, of every thread of it.
-fn children_of(pid: u32) -> Vec<u32> {
-    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
-        return Vec::new();
-    };
-    tasks
-        .flatten()
-        .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
-        .flat_map(|children| {
-            children
-                .split_whitespace()
-                .filter_map(|child| child.parse().ok())
-                .collect::<Vec<u32>>()
-        })
-        .collect()
+    processes::read(pid)
+        .filter(|process| !process.ended)
+        .map(|process| process.session)
 }
 
 /// Waits until the daemon `pid` (`locked_by`, read before it was asked to stop) has let go of its

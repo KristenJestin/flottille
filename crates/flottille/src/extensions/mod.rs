@@ -743,6 +743,8 @@ pub fn secrets_in(value: &str) -> Vec<String> {
 
 /// Why a connection's browser does not run on this machine, where a run would reach the socket
 /// that drives it (`flottille doctor`).
+// Asked by the confinement, which Linux alone has.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn browser_out_of_reach() -> Result<(), String> {
     connections::browser_out_of_reach()
 }
@@ -761,6 +763,8 @@ pub fn browser_network() -> ! {
 
 /// Whether a connection's browser can run in a network of its own here, and why not
 /// (`flottille doctor`).
+// Asked by the confinement, which Linux alone has.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn browser_network_available() -> Result<(), String> {
     connections::network::available()
 }

@@ -274,9 +274,23 @@ fn tag_of(version: &Version) -> String {
     format!("v{version}")
 }
 
+/// Refused where no build is published: the one there is would be put over this program and not
+/// start.
+fn published() -> Result<()> {
+    match cfg!(target_os = "linux") {
+        true => Ok(()),
+        false => Err(
+            "Flottille publishes no build for this system yet: it is updated by \
+                      building it again from its source"
+                .into(),
+        ),
+    }
+}
+
 /// The archive of exactly this version; when there is none, the error names the versions
 /// published nearest to it.
 fn exact_url(version: &Version) -> Result<String> {
+    published()?;
     let name = format!("flottille-{version}-x86_64-linux.tar.gz");
     let tagged = json(&format!("{}/releases/tags/{}", api(), tag_of(version)))?;
     let found = tagged
@@ -562,6 +576,7 @@ fn next_paged(mut page: impl FnMut(u32) -> Result<Vec<Value>>) -> Result<Vec<Val
 /// chosen: an rc or a next build then follows its own line, where the next channel chosen takes
 /// the newest next line's latest build.
 fn archive_url(channel: &str, branch: Option<&str>, line: bool) -> Result<String> {
+    published()?;
     let found = match channel {
         "stable" => {
             let release = json(&format!("{}/releases/latest", api()))?

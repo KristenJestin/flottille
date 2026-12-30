@@ -2473,6 +2473,7 @@ pub(crate) fn started_here(daemon: &Daemon, agent: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use flottille_core::workspace::{Base, Workspace, Worktree};
 
     #[test]
@@ -2540,6 +2541,8 @@ mod tests {
     }
 
     /// Runs `git` in `dir`, in a home and a configuration of its own.
+    // Of the tests Linux alone has.
+    #[cfg(target_os = "linux")]
     async fn git(dir: &std::path::Path, args: &[&str]) {
         let nowhere = std::ffi::OsStr::new("/dev/null");
         let name = std::ffi::OsStr::new("Test");
@@ -2559,6 +2562,8 @@ mod tests {
 
     /// A workspace made of code that came (a repository laid), in a throwaway repository, with
     /// `notes.txt` written in it and not committed: what the sender's work was.
+    // Of the tests Linux alone has.
+    #[cfg(target_os = "linux")]
     async fn made_of_code_that_came(dir: &std::path::Path) -> (Arc<Daemon>, Workspace) {
         let project = dir.join("app");
         let folder = dir.join("workspace");
@@ -2617,6 +2622,8 @@ mod tests {
         (daemon, workspace)
     }
 
+    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_workspace_of_code_that_came_goes_when_nothing_was_written_after_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -2628,6 +2635,8 @@ mod tests {
         assert!(!workspace.folder.exists());
     }
 
+    // The daemon's own git is confined, and so refused elsewhere (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn work_written_after_a_held_agent_stops_is_not_lost_by_the_removal() {
         let dir = tempfile::tempdir().unwrap();

@@ -3,6 +3,10 @@
 //! Each test file stays in `tests/` and is a module of this binary, so a test is named
 //! `<file>::<test>` and `cargo test -p flottille --test group_window_shell <file>::` runs one file
 //! (`AGENTS.md`, "Adding a test file", says how a new one joins a group).
+//!
+//! On Linux alone: their daemon runs confined commands, which macOS refuses (`src/confine.rs`). The window's
+//! own tests, of its crate, run on the three systems.
+#![cfg(target_os = "linux")]
 
 #[path = "../common/mod.rs"]
 mod common;

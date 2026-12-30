@@ -78,6 +78,11 @@ installed from them.
 
 ## The daemon
 
+Where its files are, on Linux and macOS alike: `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME` and
+`$XDG_STATE_HOME`, each with `flottille/`, or `~/.config`, `~/.local/share` and `~/.local/state` when
+they are not set; its socket in `$XDG_RUNTIME_DIR/flottille/`, or on macOS, which sets none, in the
+folder the system keeps for this user (`docs/protocol.md`, "Transport").
+
 ### `flottille daemon`
 
 Runs the daemon in the foreground, as a user service would. Any other command starts one in the

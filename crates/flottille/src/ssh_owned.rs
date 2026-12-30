@@ -49,7 +49,7 @@ pub fn copies() -> Vec<Copied> {
     // A command's child cannot log: a failure of one is said here, at a later start, once for as
     // long as it lasts.
     static SAID: Mutex<Option<String>> = Mutex::new(None);
-    let failed = crate::mounts::copies_failed();
+    let failed = crate::confine::copies_failed();
     if let Ok(mut said) = SAID.lock()
         && *said != failed
     {
@@ -372,14 +372,7 @@ fn globbed(pattern: &Path, links: bool, examined: &mut usize) -> (Vec<PathBuf>, 
 /// kernel without `openat2` (before Linux 5.6) reads none.
 fn read(path: &Path) -> Option<(std::fs::Metadata, Vec<u8>)> {
     use std::io::Read;
-    use std::os::fd::FromRawFd;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    let fd = crate::mounts::open_unfollowed(&path, libc::O_RDONLY | libc::O_NONBLOCK);
-    if fd < 0 {
-        return None;
-    }
-    // SAFETY: a descriptor just opened, owned by the file alone.
-    let file = unsafe { std::fs::File::from_raw_fd(fd as libc::c_int) };
+    let file = crate::confine::open_unfollowed(path, libc::O_RDONLY | libc::O_NONBLOCK)?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > CONFIG_MAX {
         return None;
@@ -412,7 +405,7 @@ pub async fn said(file: &Path, confined: bool) -> Option<String> {
     let looked = file.to_owned();
     let (machine, gap) = tokio::task::spawn_blocking(move || {
         let found = walk(&system(), crate::pushed::account(), 0, false).found;
-        let hidden = crate::landlock::runtime_folders();
+        let hidden = crate::confine::runtime_folders();
         if !refusable(&looked, crate::pushed::account(), &hidden, &found) {
             return None;
         }
@@ -432,7 +425,7 @@ pub async fn said(file: &Path, confined: bool) -> Option<String> {
         true => Some(seen_in_a_run(file).await),
         false => None,
     };
-    let said = said_of(file, machine, in_run, crate::mounts::copies_failed(), gap);
+    let said = said_of(file, machine, in_run, crate::confine::copies_failed(), gap);
     if let Ok(mut last) = LAST.lock() {
         *last = Some(said.clone());
     }
@@ -478,7 +471,9 @@ async fn seen_in_a_run(file: &Path) -> Option<(u32, u32)> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    let child = crate::children::spawn(crate::landlock::confined(&mut command)).ok()?;
+    let child = crate::confine::confined(&mut command)
+        .and_then(crate::children::spawn)
+        .ok()?;
     let output = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait_with_output())
         .await
         .ok()?
@@ -946,6 +941,8 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
+    // What a confined run's `ssh` is given, which Linux alone has (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn doctor_names_no_file_a_run_linked_into_an_outside_include() {
         let dir = tempfile::tempdir().unwrap();
@@ -1015,6 +1012,8 @@ mod tests {
         );
     }
 
+    // What a confined run's `ssh` is given, which Linux alone has (`confine.rs`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn files_past_the_limit_are_said_only_when_the_owner_has_one() {
         let dir = tempfile::tempdir().unwrap();

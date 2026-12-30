@@ -206,7 +206,7 @@ design is marked there "Replaced by the rule (#1517)", kept until the code follo
 
 ### Adding a test file
 
-The integration tests of `crates/flottille/tests/` link as **nine binaries**, not one per file
+The integration tests of `crates/flottille/tests/` link as **ten binaries**, not one per file
 (each link of the crate is tens of seconds and gigabytes). A test file stays a file of `tests/`,
 and is a module of one **group**: the `main` of the group in `tests/group/<group>.rs`. To add
 `tests/<file>.rs`:
@@ -220,7 +220,8 @@ and is a module of one **group**: the `main` of the group in `tests/group/<group
 The groups: `group_agents` (the agents and their providers), `group_sessions` (sessions and their
 tree), `group_forges` (forges, workspaces, services), `group_tickets` (tickets, projects),
 `group_remote` (connections, vault, MCP, remote), `group_daemon` (the daemon, its protocol, the
-CLI, the release and CI files), and the window's `group_window_session` (a conversation),
+CLI, the release and CI files), `group_systems` (what the daemon does on every system, the one group
+macOS runs too), and the window's `group_window_session` (a conversation),
 `group_window_shell` (the shell, settings, composer) and `group_window_work` (items,
 reviews). Pick by what the file tests; a group that grows far beyond the others' build time is
 split in a pull request of its own. A pull request's `Tests:` line names the files, never a whole

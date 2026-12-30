@@ -268,8 +268,9 @@ pub async fn version_of(path: &str) -> Option<String> {
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     crate::children::in_own_session(&mut command);
-    crate::landlock::confined(&mut command);
-    let child = crate::children::spawn(&mut command).ok()?;
+    let child = crate::confine::confined(&mut command)
+        .and_then(crate::children::spawn)
+        .ok()?;
     let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
         .await
         .ok()?

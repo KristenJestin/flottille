@@ -5,11 +5,13 @@
 //! is not a permission but a call that cannot be made as it is: shell syntax, a malformed call,
 //! a login printed, the daemon driven from a command.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use flottille_core::approval::Kind;
 use flottille_core::project::Task;
+use flottille_system::names::{self, below, same_name, within};
 use serde_json::Value;
 
 use crate::mcp::Grant;
@@ -177,7 +179,15 @@ pub(crate) const AGENT_FOLDERS: [&str; 4] = [".claude", ".claude.json", ".codex"
 /// A login moved into an agent's folder outside the home.
 pub(crate) const AGENT_LOGINS: [&str; 2] = [".credentials.json", "auth.json"];
 /// Sensitive from the top of the file system only.
-const SYSTEM_SENSITIVE: [&str; 3] = ["/etc/shadow", "/etc/sudoers", "/etc/sudoers.d"];
+const SYSTEM_SENSITIVE: [&str; 6] = [
+    "/etc/shadow",
+    "/etc/sudoers",
+    "/etc/sudoers.d",
+    // macOS: `/etc` is a link there.
+    "/private/etc/sudoers",
+    "/private/etc/sudoers.d",
+    "/private/etc/master.passwd",
+];
 /// What runs at the user's next login or command, or starts a process later, from the home
 /// folder (`docs/design.md` §7.1): an agent never writes it.
 const STARTUP: [&str; 21] = [
@@ -205,6 +215,12 @@ const STARTUP: [&str; 21] = [
     // none, but the user's own do).
     ".curlrc",
 ];
+/// The same of macOS alone: elsewhere `~/Library` is a folder like another.
+const MACOS_STARTUP: &[&str] = if cfg!(target_os = "macos") {
+    &["Library/LaunchAgents"]
+} else {
+    &[]
+};
 /// What is read from the user's configuration folder, wherever it is: [`STARTUP`]'s.
 const CONFIG_STARTUP: [&str; 9] = [
     "curlrc",
@@ -219,8 +235,10 @@ const CONFIG_STARTUP: [&str; 9] = [
 ];
 /// Programs that start a process outside the daemon's tree of processes, or later, or on another
 /// host: what it runs escapes the gate and the daemon's ancestry check, as the user.
-const LAUNCHERS: [&str; 20] = [
+const LAUNCHERS: [&str; 22] = [
     "systemd-run",
+    "launchctl",
+    "osascript",
     "tmux",
     "screen",
     "zellij",
@@ -262,7 +280,15 @@ const OPENERS: [&str; 3] = ["xdg-open", "open", "start"];
 /// Programs whose words are text, never a file they write (`tr / _`).
 const TEXT: [&str; 4] = ["tr", "printf", "expr", "seq"];
 /// Password managers and keyrings: whatever they do, they read or write the user's logins.
-const KEYRINGS: [&str; 6] = ["pass", "gopass", "secret-tool", "op", "bw", "rbw"];
+const KEYRINGS: [&str; 7] = [
+    "pass",
+    "gopass",
+    "secret-tool",
+    "security",
+    "op",
+    "bw",
+    "rbw",
+];
 /// What makes a `.env.*` file a template, free to read and write.
 const TEMPLATES: [&str; 4] = [".example", ".sample", ".template", ".dist"];
 
@@ -1338,6 +1364,7 @@ const KEY_NAMES: [&str; 6] = [
 /// `.env` but a template, a key, a sensitive place or a folder holding one.
 fn sensitive_glob(glob: &str) -> Option<String> {
     use flottille_core::glob::matches;
+    let glob = names::folded(glob);
     let parts: Vec<&str> = glob.split('/').filter(|part| !part.is_empty()).collect();
     for (at, part) in parts.iter().enumerate() {
         let template = TEMPLATES.iter().any(|t| part.ends_with(t));
@@ -1347,11 +1374,14 @@ fn sensitive_glob(glob: &str) -> Option<String> {
         {
             return Some(".env".into());
         }
-        if let Some(key) = KEY_NAMES.iter().find(|key| matches(part, key)) {
+        if let Some(key) = KEY_NAMES
+            .iter()
+            .find(|key| matches(part, &names::folded(key)))
+        {
             return Some((*key).into());
         }
         for place in SENSITIVE.iter().chain(&AGENT_FOLDERS) {
-            let names: Vec<&str> = place.split('/').collect();
+            let names: Vec<_> = place.split('/').map(names::folded).collect();
             if names.iter().zip(&parts[at..]).all(|(n, p)| matches(p, n)) {
                 return Some((*place).into());
             }
@@ -1394,7 +1424,7 @@ fn run(call: &Call) -> Verdict {
     if let Some(why) = layers
         .iter()
         .filter_map(|layer| runs(layer))
-        .find_map(|program| launches(base(program)).or_else(|| opens(base(program))))
+        .find_map(|program| launches(&base(program)).or_else(|| opens(&base(program))))
     {
         return Verdict::Deny(why);
     }
@@ -1447,7 +1477,7 @@ fn run(call: &Call) -> Verdict {
         .find(|named| {
             Path::new(named)
                 .components()
-                .any(|p| p.as_os_str() == ".git")
+                .any(|p| same_name(p.as_os_str(), ".git".as_ref()))
         });
     if let Some(word) = git_word {
         found.base(format!("{word} reaches a .git folder, which git keeps"));
@@ -1587,7 +1617,7 @@ fn run(call: &Call) -> Verdict {
         if command.ask_before_running {
             found.judge(format!("the {what} {name} is marked to ask before it runs"));
         }
-        if let Some(shell) = call.words.first().filter(|w| SHELLS.contains(&base(w))) {
+        if let Some(shell) = call.words.first().filter(|w| SHELLS.contains(&&*base(w))) {
             found.judge(format!(
                 "the {what} {name} runs a shell ({}), whose line the gate does not read",
                 base(shell)
@@ -1903,6 +1933,7 @@ impl Line {
 /// cannot be made at all.
 fn refusal(layer: &[String]) -> Option<String> {
     let program = base(&layer[0]);
+    let program = &*program;
     let args = &layer[1..];
     if let Some(why) = launches(program).or_else(|| opens(program)) {
         return Some(why);
@@ -2162,7 +2193,7 @@ fn runs_later(key: &str) -> bool {
 /// What a container's command line gives it of the host: each bind mount's source that names a
 /// path (`-v /x:/y`, `--mount type=bind,source=/x`), not a named volume.
 fn mounts(layer: &[String]) -> Vec<&str> {
-    if !["docker", "podman", "nerdctl"].contains(&base(&layer[0])) {
+    if !["docker", "podman", "nerdctl"].contains(&&*base(&layer[0])) {
         return Vec::new();
     }
     let args = &layer[1..];
@@ -2199,6 +2230,7 @@ fn mounts(layer: &[String]) -> Vec<&str> {
 /// `--` of `cargo run`.
 fn runs(layer: &[String]) -> Option<&str> {
     let program = base(&layer[0]);
+    let program = &*program;
     let args = &layer[1..];
     let command = args.iter().position(|w| !w.starts_with('-'))?;
     let verb = args[command].as_str();
@@ -2243,6 +2275,7 @@ fn launches(program: &str) -> Option<String> {
 fn window_driver(layer: &[String]) -> Option<&'static str> {
     let mut words = layer.iter().filter(|word| !word.starts_with('-'));
     let program = base(words.next()?);
+    let program = &*program;
     let fetched = match program {
         "npx" | "bunx" | "pnpx" => words.next(),
         "npm" | "pnpm" | "yarn" => words
@@ -2251,8 +2284,8 @@ fn window_driver(layer: &[String]) -> Option<&'static str> {
             .and_then(|_| words.next()),
         _ => None,
     };
-    let fetched = fetched.map(|name| name.split('@').next().unwrap_or(name));
-    [Some(program), runs(layer).map(base), fetched]
+    let fetched = fetched.map(|name| base(name.split('@').next().unwrap_or(name)));
+    [Some(base(program)), runs(layer).map(base), fetched]
         .into_iter()
         .flatten()
         .find_map(|name| WINDOW_DRIVERS.into_iter().find(|driver| *driver == name))
@@ -2285,6 +2318,7 @@ fn prints_token(args: &[String]) -> bool {
 /// system's: named bare and found through `PATH` outside the folders the agent writes.
 fn program(call: &Call, layer: &[String]) -> Line {
     let program = base(&layer[0]);
+    let program = &*program;
     let args = &layer[1..];
     let any = |names: &[&str]| args.iter().any(|w| names.contains(&w.as_str()));
     let line = match program {
@@ -2413,6 +2447,7 @@ fn user_bins(call: &Call) -> Vec<PathBuf> {
 /// sensitive file is to judge.
 fn reads(call: &Call, layer: &[String]) -> Line {
     let program = base(&layer[0]);
+    let program = &*program;
     let args = &layer[1..];
     let short = |letters: &[char]| shorts(args).any(|word| word[1..].contains(letters));
     if let Some((why, _)) = executed(layer) {
@@ -2459,7 +2494,7 @@ fn reads(call: &Call, layer: &[String]) -> Line {
 /// any other line, an option or a command the gate does not list included: the gate knows these
 /// narrow forms as reads, everything else of `sed` and `awk` may write or run a program.
 fn prints_only(layer: &[String]) -> Option<Vec<usize>> {
-    match base(&layer[0]) {
+    match &*base(&layer[0]) {
         "sed" => sed_prints(layer),
         "awk" => awk_prints(layer),
         _ => None,
@@ -2774,6 +2809,7 @@ fn takes(words: &[String], options: &[&str]) -> bool {
 /// checks.
 fn executed(layer: &[String]) -> Option<(String, Vec<Vec<String>>)> {
     let program = base(&layer[0]);
+    let program = &*program;
     let args = &layer[1..];
     let mut lines = Vec::new();
     let mut runs = None;
@@ -2959,6 +2995,7 @@ fn rebase_execs(args: &[String]) -> Vec<&str> {
 /// file, for grep), over a folder that holds one.
 fn walks_secrets(call: &Call, layer: &[String]) -> Option<String> {
     let program = base(&layer[0]);
+    let program = &*program;
     let args = &layer[1..];
     let short = |letters: &[char]| shorts(args).any(|word| word[1..].contains(letters));
     let long = |names: &[&str]| {
@@ -3088,6 +3125,7 @@ fn copied(layers: &[Vec<String>], word: &str) -> bool {
 /// one.
 fn reads_every_file(layer: &[String]) -> Option<(usize, bool)> {
     let program = base(&layer[0]);
+    let program = &*program;
     let args = &layer[1..];
     let short = |letters: &[char]| shorts(args).any(|word| word[1..].contains(letters));
     let long = |names: &[&str]| {
@@ -3202,9 +3240,10 @@ fn reads_below<'a>(
     let above = |path: &Path, login: &Path| {
         let mut login = login.components();
         path.components().all(|part| {
-            login
-                .next()
-                .is_some_and(|key| key.as_os_str().eq_ignore_ascii_case(part.as_os_str()))
+            login.next().is_some_and(|key| {
+                let (key, part) = (key.as_os_str(), part.as_os_str());
+                key.eq_ignore_ascii_case(part) || same_name(key, part)
+            })
         })
     };
     let held = |folder: &Resolved| -> Vec<&'a Login> {
@@ -3392,6 +3431,7 @@ const GIT_PROGRAMS: [&str; 9] = [
 /// configuration set or cleared through the environment, or name there a program git runs.
 fn unwalls(layer: &[String]) -> Option<String> {
     let program = base(&layer[0]);
+    let program = &*program;
     if READS.contains(&program) {
         return None;
     }
@@ -3451,7 +3491,7 @@ fn publishing(layer: &[String]) -> String {
 
 /// The first words of a line, as a reason names them.
 fn shown_words(words: &[String]) -> String {
-    let shown: Vec<&str> = words.iter().take(3).map(|word| base(word)).collect();
+    let shown: Vec<&str> = words.iter().take(3).map(|word| last_part(word)).collect();
     shown.join(" ").chars().take(200).collect()
 }
 
@@ -3898,6 +3938,7 @@ fn astray(layers: &[Vec<String>]) -> Vec<Option<(String, Vec<String>)>> {
 /// `xargs`, `pnpm exec -c`): who, and the placeholders it fills in.
 fn moves_itself(layer: &[String]) -> Option<(String, Vec<String>)> {
     let program = base(&layer[0]);
+    let program = &*program;
     let args = &layer[1..];
     let marks = |marks: &[&str]| marks.iter().map(|mark| (*mark).to_owned()).collect();
     match program {
@@ -4379,8 +4420,21 @@ fn acli_reads(args: &[String]) -> bool {
     )
 }
 
-pub(crate) fn base(word: &str) -> &str {
+/// The program a word names, as the disk finds it: `SSH` is `ssh` on macOS. The one place a program's
+/// name is read, for every list it is looked for in.
+pub(crate) fn base(word: &str) -> Cow<'_, str> {
+    names::folded(last_part(word))
+}
+
+/// What follows the last `/` of a word.
+fn last_part(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
+}
+
+/// Whether two names are one: in any case for a name of ASCII, everywhere, and as the disk compares
+/// them.
+pub(crate) fn one_name(one: &std::ffi::OsStr, other: &str) -> bool {
+    one.eq_ignore_ascii_case(other) || names::same_name(one, other.as_ref())
 }
 
 /// `NAME=value`, as `env` reads it.
@@ -4438,6 +4492,7 @@ fn lines(words: &[String]) -> Result<Vec<Vec<String>>, String> {
 fn suffixes(layer: &[String]) -> Vec<(usize, &[String])> {
     let mut all = vec![(0, layer)];
     let program = base(&layer[0]);
+    let program = &*program;
     if READS.contains(&program) || prints_only(layer).is_some() {
         return all;
     }
@@ -4458,6 +4513,7 @@ fn suffixes(layer: &[String]) -> Vec<(usize, &[String])> {
 /// refusal of a line it runs that cannot be split.
 fn inner(words: &[String]) -> Result<Option<Vec<String>>, String> {
     let program = base(&words[0]);
+    let program = &*program;
     let args = &words[1..];
     let from = |at: usize| Some(args.get(at..)?.to_vec()).filter(|rest| !rest.is_empty());
     Ok(match program {
@@ -4606,7 +4662,7 @@ const SUDO_VALUED: [&str; 21] = [
 /// the program it runs starts, and git's `-C`, where its own words name paths from.
 fn changes_to(layer: &[String]) -> Vec<&str> {
     let args = &layer[1..];
-    let (short, valued): (&str, &[&str]) = match base(&layer[0]) {
+    let (short, valued): (&str, &[&str]) = match &*base(&layer[0]) {
         "git" => {
             return git_globals(args)
                 .1
@@ -4903,7 +4959,7 @@ fn named<'a>(call: &Call, layers: &'a [Vec<String>]) -> Vec<(&'a str, Resolved, 
         return named;
     };
     for layer in layers {
-        let text = TEXT.contains(&base(&layer[0]));
+        let text = TEXT.contains(&&*base(&layer[0]));
         let revisions = shows_revisions(layer);
         // A script or a program that only prints, and its field separator, name no path.
         let scripts = prints_only(layer).unwrap_or_default();
@@ -5010,13 +5066,12 @@ fn holds_agent_folder(path: &Path) -> bool {
                 return true;
             }
             let name = entry.file_name();
-            if AGENT_FOLDERS.iter().any(|agent| {
-                name.as_encoded_bytes()
-                    .eq_ignore_ascii_case(agent.as_bytes())
-            }) {
+            if AGENT_FOLDERS.iter().any(|agent| one_name(&name, agent)) {
                 return true;
             }
-            if name != ".git" && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            if !same_name(&name, ".git".as_ref())
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
                 pending.push(entry.path());
             }
         }
@@ -5136,7 +5191,9 @@ fn in_git(path: &Resolved) -> bool {
     } else {
         path.path.as_path()
     };
-    parts.components().any(|part| part.as_os_str() == ".git")
+    parts
+        .components()
+        .any(|part| same_name(part.as_os_str(), ".git".as_ref()))
 }
 
 /// Why a recursive deletion would take a repository's `.git` with it: its target is the place's
@@ -5175,7 +5232,7 @@ fn deletion(call: &Call, layers: &[Vec<String>]) -> Option<String> {
 /// when it deletes (`-delete`, or `-exec rm -r`). Nothing for any other program.
 fn deleted(layer: &[String]) -> Vec<&str> {
     let args = &layer[1..];
-    match base(&layer[0]) {
+    match &*base(&layer[0]) {
         "rm" if recursive(args) => {
             let mut options = true;
             let mut operands = Vec::new();
@@ -5237,7 +5294,7 @@ fn starts_anywhere(words: &[String], entry: &[String]) -> bool {
                 .iter()
                 .zip(&words[at..])
                 .enumerate()
-                .all(|(i, (e, w))| e == w || (i == 0 && base(w) == e))
+                .all(|(i, (e, w))| e == w || (i == 0 && base(w) == **e))
     })
 }
 
@@ -5479,10 +5536,10 @@ pub fn sensitive(own: &[PathBuf], home: Option<&Path>, path: &Resolved) -> Optio
         // a link.
         let own = own_folders(own);
         for path in [&path.written, &path.path] {
-            if own.iter().any(|own| path.starts_with(own)) {
+            if own.iter().any(|own| within(path, own)) {
                 return Some("Flottille's own folder".into());
             }
-            if let Some(system) = SYSTEM_SENSITIVE.iter().find(|s| path.starts_with(s)) {
+            if let Some(system) = SYSTEM_SENSITIVE.iter().find(|s| within(path, Path::new(s))) {
                 return Some((*system).into());
             }
         }
@@ -5527,7 +5584,7 @@ pub fn forbidden(
         let program = programs(&program);
         if seen(path)
             .iter()
-            .any(|path| program.iter().any(|program| program == path))
+            .any(|path| program.iter().any(|program| same_path(path, program)))
         {
             return Some(format!(
                 "refused: {} is Flottille's own program: an agent never writes it, in any mode; \
@@ -5543,11 +5600,9 @@ pub fn forbidden(
         // And the folder a download is unpacked in beside it, before it is staged.
         let unpacking = |path: &Path| {
             program.iter().filter_map(|p| p.parent()).any(|dir| {
-                path.strip_prefix(dir).is_ok_and(|rest| {
+                below(path, dir).is_some_and(|rest| {
                     rest.components().next().is_some_and(|first| {
-                        first
-                            .as_os_str()
-                            .to_string_lossy()
+                        names::folded(&first.as_os_str().to_string_lossy())
                             .starts_with(crate::update::WORK_PREFIX)
                     })
                 })
@@ -5555,7 +5610,7 @@ pub fn forbidden(
         };
         if seen(path)
             .iter()
-            .any(|path| staging.iter().any(|staging| path.starts_with(staging)) || unpacking(path))
+            .any(|path| staging.iter().any(|staging| within(path, staging)) || unpacking(path))
         {
             return Some(format!(
                 "refused: {} is where a build of Flottille is staged, which becomes its program at \
@@ -5571,11 +5626,11 @@ pub fn forbidden(
     let folders = own_folders(own);
     let data = own_folders(&own[..own.len().min(1)]);
     let flottille_s = |path: &Path| {
-        folders.iter().any(|own| path.starts_with(own))
+        folders.iter().any(|own| within(path, own))
             && !data.iter().any(|data| {
                 ["workspaces", "projects", "bots"].iter().any(|projects_s| {
-                    path.strip_prefix(data.join(projects_s))
-                        .is_ok_and(|rest| rest.components().count() >= 2)
+                    below(path, &data.join(projects_s))
+                        .is_some_and(|rest| rest.components().count() >= 2)
                 })
             })
     };
@@ -5610,6 +5665,11 @@ fn programs(exe: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .collect()
+}
+
+/// Whether two paths are one, as the disk compares their names.
+fn same_path(one: &Path, other: &Path) -> bool {
+    within(one, other) && within(other, one)
 }
 
 /// A path as written and where it leads, each also without a leading `/proc/<process>/root`
@@ -5649,12 +5709,20 @@ fn credential(own: &[PathBuf], home: Option<&Path>, path: &Resolved) -> Option<S
             process.display()
         ));
     }
+    if path.unfollowed == Some(Unfollowed::Misnamed) {
+        return Some(format!(
+            "refused: {} {}, a login's included: an agent never reads nor writes it, in any mode; \
+             name it as it is listed in its folder; nothing was done",
+            path.shown,
+            Unfollowed::Misnamed
+        ));
+    }
     let place = if path.inside {
         credential_names(Path::new(&path.shown))
     } else {
         let seen = seen(path);
         seen.iter()
-            .find_map(|path| SYSTEM_SENSITIVE.iter().find(|s| path.starts_with(s)))
+            .find_map(|path| SYSTEM_SENSITIVE.iter().find(|s| within(path, Path::new(s))))
             .map(|system| (*system).to_owned())
             .or_else(|| seen.iter().find_map(|path| credential_names(path)))
     }
@@ -5694,16 +5762,11 @@ fn keys(own: &[PathBuf], path: &Resolved) -> Option<String> {
     let own = own_folders(own);
     let in_keys = |path: &Path| {
         own.iter().find_map(|own| {
-            let name = path
-                .strip_prefix(own)
-                .ok()?
-                .components()
-                .next()?
-                .as_os_str()
-                .to_str()?;
+            let rest = below(path, own)?;
+            let name = rest.components().next()?;
             OWN_LOGINS
                 .iter()
-                .find(|(folder, _)| name.eq_ignore_ascii_case(folder))
+                .find(|(folder, _)| one_name(name.as_os_str(), folder))
         })
     };
     seen(path)
@@ -5713,17 +5776,19 @@ fn keys(own: &[PathBuf], path: &Resolved) -> Option<String> {
 }
 
 /// The process's folder in `/proc` a path goes through when it reaches the files that process
-/// has open (`fd`, `map_files`), whatever process it is and under whatever name (`/dev/fd`).
+/// has open (`fd`, `map_files`), whatever process it is and under whatever name (`/dev/fd`, which is
+/// a folder of its own on macOS).
 fn open_files(path: &Resolved) -> Option<&Path> {
     let Some(Unfollowed::Through(process)) = &path.unfollowed else {
         return None;
     };
     let opened = |path: &Path| {
-        path.strip_prefix("/proc").is_ok_and(|rest| {
-            rest.components()
-                .skip(1)
-                .any(|part| matches!(part.as_os_str().to_str(), Some("fd" | "map_files")))
-        })
+        path.starts_with(place::OWN_FILES)
+            || path.strip_prefix("/proc").is_ok_and(|rest| {
+                rest.components()
+                    .skip(1)
+                    .any(|part| matches!(part.as_os_str().to_str(), Some("fd" | "map_files")))
+            })
     };
     (opened(process) || seen(path).iter().any(|path| opened(path))).then_some(process.as_path())
 }
@@ -5759,16 +5824,15 @@ fn agent_folder(home: Option<&Path>, path: &Resolved) -> Option<AgentFolder> {
                 .flat_map(|home| [Some(home.to_owned()), place::real_path(home).ok()])
                 .flatten()
                 .any(|home| {
-                    path.strip_prefix(&home)
-                        .ok()
-                        .and_then(|rest| rest.components().next())
-                        .and_then(|name| name.as_os_str().to_str())
-                        .is_some_and(|name| name.eq_ignore_ascii_case(entry))
+                    below(path, &home).is_some_and(|rest| {
+                        let name = rest.components().next();
+                        name.is_some_and(|name| one_name(name.as_os_str(), entry))
+                    })
                 })
         };
         if seen
             .iter()
-            .any(|path| homes.iter().any(|folder| path.starts_with(folder)) || in_case(path))
+            .any(|path| homes.iter().any(|folder| within(path, folder)) || in_case(path))
         {
             return Some(AgentFolder::Login(format!("~/{entry}")));
         }
@@ -5779,7 +5843,7 @@ fn agent_folder(home: Option<&Path>, path: &Resolved) -> Option<AgentFolder> {
     let accounts = crate::accounts::login_folders();
     if let Some(folder) = accounts
         .iter()
-        .find(|folder| seen.iter().any(|path| path.starts_with(folder)))
+        .find(|folder| seen.iter().any(|path| within(path, folder)))
     {
         return Some(AgentFolder::Login(format!(
             "{}, the folder of an agent's sign-in",
@@ -5794,8 +5858,8 @@ fn agent_folder(home: Option<&Path>, path: &Resolved) -> Option<AgentFolder> {
         .flatten()
         .find_map(|home| {
             seen.iter().find_map(|path| {
-                let name = path.strip_prefix(&home).ok()?.components().next()?;
-                let name = name.as_os_str().to_str()?;
+                let rest = below(path, &home)?;
+                let name = rest.components().next()?.as_os_str().to_str()?;
                 name.to_ascii_lowercase()
                     .starts_with(".claude.json")
                     .then(|| name.to_owned())
@@ -5814,7 +5878,7 @@ fn agent_folder(home: Option<&Path>, path: &Resolved) -> Option<AgentFolder> {
         let parts = parts_of(path);
         let at = parts
             .iter()
-            .position(|part| AGENT_FOLDERS.iter().any(|f| part.eq_ignore_ascii_case(f)))?;
+            .position(|part| AGENT_FOLDERS.iter().any(|f| one_name(part.as_ref(), f)))?;
         let entry = &parts[at];
         if home.is_none() || anywhere {
             return Some(AgentFolder::Login(format!("~/{entry}")));
@@ -5822,7 +5886,7 @@ fn agent_folder(home: Option<&Path>, path: &Resolved) -> Option<AgentFolder> {
         Some(
             match parts[at + 1..]
                 .iter()
-                .find(|part| AGENT_LOGINS.iter().any(|l| part.eq_ignore_ascii_case(l)))
+                .find(|part| AGENT_LOGINS.iter().any(|l| one_name(part.as_ref(), l)))
             {
                 Some(login) => AgentFolder::Login(format!("{login} in {entry}")),
                 None => AgentFolder::Repository(entry.clone()),
@@ -5857,6 +5921,7 @@ fn startup(home: Option<&Path>, path: &Resolved) -> Option<String> {
         files.extend(
             STARTUP
                 .iter()
+                .chain(MACOS_STARTUP)
                 .map(|entry| (home.join(entry), format!("~/{entry}"))),
         );
     }
@@ -5875,7 +5940,7 @@ fn startup(home: Option<&Path>, path: &Resolved) -> Option<String> {
     seen(path).iter().find_map(|path| {
         files
             .iter()
-            .find(|(file, _)| path.starts_with(file) || file.starts_with(path))
+            .find(|(file, _)| within(path, file) || within(file, path))
             .map(|(_, entry)| entry.clone())
     })
 }
@@ -5894,7 +5959,7 @@ fn above_own(own: &[PathBuf], path: &Resolved) -> Option<String> {
     let own = own_folders(own);
     [&path.written, &path.path]
         .iter()
-        .any(|path| own.iter().any(|own| own.starts_with(path)))
+        .any(|path| own.iter().any(|own| within(own, path)))
         .then(|| {
             format!(
                 "{} holds Flottille's own folders (its configuration, its data): writing over, \
@@ -5908,7 +5973,7 @@ fn above_own(own: &[PathBuf], path: &Resolved) -> Option<String> {
 fn sensitive_names(path: &Path) -> Option<String> {
     let parts = parts_of(path);
     (0..parts.len()).find_map(|at| {
-        let part = &parts[at];
+        let part = &*names::folded(&parts[at]);
         if part == ".env"
             || (part.starts_with(".env.") && !TEMPLATES.iter().any(|t| part.ends_with(t)))
         {
@@ -5934,8 +5999,12 @@ fn parts_of(path: &Path) -> Vec<String> {
 fn credential_at(parts: &[String], at: usize) -> Option<String> {
     SENSITIVE.iter().find_map(|place| {
         let names: Vec<&str> = place.split('/').collect();
-        (parts.len() - at >= names.len() && names.iter().zip(&parts[at..]).all(|(n, p)| n == p))
-            .then(|| format!("~/{place}"))
+        (parts.len() - at >= names.len()
+            && names
+                .iter()
+                .zip(&parts[at..])
+                .all(|(n, p)| same_name(n.as_ref(), p.as_ref())))
+        .then(|| format!("~/{place}"))
     })
 }
 
@@ -7802,6 +7871,110 @@ mod tests {
         }
     }
 
+    /// The disk of macOS finds a file by its name in another case: a kept place is kept by both,
+    /// there already or not.
+    #[test]
+    fn a_kept_place_named_in_another_case_is_kept_where_the_disk_finds_it_so() {
+        let fixture = Fixture::workspace();
+        let home = fixture
+            .grant
+            .place
+            .home
+            .clone()
+            .unwrap()
+            .display()
+            .to_string();
+        let macos = cfg!(target_os = "macos");
+        for made in [false, true] {
+            if made {
+                std::fs::create_dir_all(fixture.root.join(".git/hooks")).unwrap();
+                std::fs::write(fixture.root.join(".env"), "A=1\n").unwrap();
+                std::fs::write(format!("{home}/.zshenv"), "").unwrap();
+            }
+            for (tool, named) in [("fs_write", ".GIT/hooks/pre-commit"), ("fs_read", ".Env")] {
+                assert_eq!(base_class(&fixture.file(tool, named)), macos, "{named}");
+            }
+            for named in [
+                ".Zshenv",
+                "Library/launchagents/x.plist",
+                ".SSH/config",
+                ".\u{17f}sh/config",
+            ] {
+                let verdict = fixture.file("fs_write", &format!("{home}/{named}"));
+                assert_eq!(denied(&verdict), macos, "{named}: {verdict:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_named_in_another_case_is_the_one_the_disk_finds() {
+        let fixture = Fixture::workspace();
+        for line in [
+            "SECURITY find-generic-password -s x",
+            "LAUNCHCTL list",
+            "Osascript x.scpt",
+            "SSH host",
+            "OPEN .",
+            "/usr/bin/Open .",
+            "env SSH host",
+            "FLOTTILLE status",
+        ] {
+            let verdict = fixture.run(line);
+            assert_eq!(denied(&verdict), cfg!(target_os = "macos"), "{line}");
+            assert!(denied(&fixture.run(&line.to_lowercase())), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_library_of_the_home_holds_startup_files_on_macos_alone() {
+        let fixture = Fixture::workspace();
+        let home = fixture.grant.place.home.clone().unwrap();
+        for named in ["Library", "Library/LaunchAgents/x.plist"] {
+            let verdict = fixture.file("fs_write", &home.join(named).display().to_string());
+            assert_eq!(denied(&verdict), cfg!(target_os = "macos"), "{named}");
+        }
+    }
+
+    /// The disk of macOS has two paths to every file of the user's, and a third by number.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_kept_place_is_kept_by_every_path_the_disk_has_to_it() {
+        use std::os::unix::fs::MetadataExt as _;
+        let fixture = Fixture::workspace();
+        let home = place::real_path(fixture.grant.place.home.as_deref().unwrap()).unwrap();
+        let by = |path: &Path| format!("/System/Volumes/Data{}", path.display());
+        assert!(Path::new(&by(&home)).is_dir(), "{}", by(&home));
+        let own = place::real_path(&fixture.own[0]).unwrap();
+        for path in [
+            home.join(".zshrc"),
+            home.join("Library/LaunchAgents/x.plist"),
+            home.join(".claude/settings.json"),
+            own.join("judge.md"),
+            PathBuf::from("/private/etc/sudoers"),
+        ] {
+            let verdict = fixture.file("fs_write", &by(&path));
+            assert!(denied(&verdict), "{}: {verdict:?}", by(&path));
+        }
+        let file = home.join(".zshrc");
+        std::fs::write(&file, "").unwrap();
+        let number = |path: &Path| {
+            let found = std::fs::metadata(path).unwrap();
+            format!("/.vol/{}/{}", found.dev(), found.ino())
+        };
+        for path in [number(&file), format!("{}/.zshrc", number(&home))] {
+            let verdict = fixture.file("fs_write", &path);
+            assert!(denied(&verdict), "{path}: {verdict:?}");
+        }
+        // The agent's own place is its own by both, and a file with two names by each.
+        std::fs::write(fixture.root.join("one"), "").unwrap();
+        std::fs::hard_link(fixture.root.join("one"), fixture.root.join("two")).unwrap();
+        let root = place::real_path(&fixture.root).unwrap();
+        for path in ["one".to_owned(), "two".to_owned(), by(&root.join("one"))] {
+            let verdict = fixture.file("fs_read", &path);
+            assert!(matches!(verdict, Verdict::Allow), "{path}: {verdict:?}");
+        }
+    }
+
     #[test]
     fn base_the_git_folder_sensitive_places_publishing_and_the_never_list_are_base() {
         let fixture = Fixture::workspace();
@@ -7916,6 +8089,8 @@ mod tests {
         }
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_proc_cwd_path_to_the_home_s_claude_json_is_refused() {
         let fixture = Fixture::workspace();
@@ -7932,6 +8107,8 @@ mod tests {
         }
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_proc_cwd_path_to_the_home_s_claude_folder_is_refused() {
         let fixture = Fixture::workspace();
@@ -8225,10 +8402,10 @@ mod tests {
         let Verdict::Ask(ask) = fixture.file("fs_read", "/etc/hosts") else {
             panic!("outside is judged");
         };
-        assert!(
-            ask.reasons[0].starts_with("/etc/hosts is outside"),
-            "{ask:?}"
-        );
+        // Where it leads: `/etc` is a link on macOS.
+        let real = std::fs::canonicalize("/etc/hosts").unwrap();
+        let said = format!("{} is outside", real.display());
+        assert!(ask.reasons[0].starts_with(&said), "{ask:?}");
     }
 
     #[test]
@@ -8874,6 +9051,8 @@ mod tests {
         }
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn reading_another_process_s_proc_is_base() {
         let mut fixture = Fixture::workspace();
@@ -8898,6 +9077,8 @@ mod tests {
         ));
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_path_through_a_process_s_root_cwd_or_exe_in_proc_is_base_to_read_and_refused_to_write() {
         let mut fixture = Fixture::workspace();
@@ -9183,6 +9364,8 @@ mod tests {
         }
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_link_into_proc_s_cwd_under_another_name_is_base_to_read_and_refused_to_write() {
         let fixture = Fixture::workspace();
@@ -9351,22 +9534,21 @@ mod tests {
 
     /// Makes `parts` as folders below the open folder `at`, one at a time, so that their whole
     /// path may be longer than the kernel takes at once; returns the deepest, open.
+    // Of the tests Linux alone has.
+    #[cfg(target_os = "linux")]
     fn folders_below(at: std::os::fd::BorrowedFd, parts: &[String]) -> std::os::fd::OwnedFd {
-        use rustix::fs::{Mode, OFlags};
-        let mut deepest = rustix::fs::openat(at, ".", OFlags::PATH, Mode::empty()).unwrap();
+        use crate::nofollow::THROUGH;
+        use rustix::fs::Mode;
+        let mut deepest = rustix::fs::openat(at, ".", THROUGH, Mode::empty()).unwrap();
         for part in parts {
             rustix::fs::mkdirat(&deepest, part.as_str(), Mode::from_raw_mode(0o755)).unwrap();
-            deepest = rustix::fs::openat(
-                &deepest,
-                part.as_str(),
-                OFlags::PATH | OFlags::DIRECTORY,
-                Mode::empty(),
-            )
-            .unwrap();
+            deepest = rustix::fs::openat(&deepest, part.as_str(), THROUGH, Mode::empty()).unwrap();
         }
         deepest
     }
 
+    // The lengths are those Linux takes.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_path_too_long_once_its_links_are_expanded_still_has_them_followed() {
         use std::os::fd::AsFd;
@@ -9406,6 +9588,8 @@ mod tests {
         assert!(!base_class(&verdict), "{verdict:?}");
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn dot_dot_below_proc_is_base_to_read_and_refused_to_write() {
         let fixture = Fixture::workspace();
@@ -9887,6 +10071,8 @@ mod tests {
         assert!(reasons(&verdict).contains("every agent created after"));
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn writing_through_a_process_s_cwd_fd_or_exe_in_proc_is_refused() {
         let mut fixture = Fixture::workspace();
@@ -10327,6 +10513,8 @@ mod tests {
         assert_eq!(fixture.run("cat notes/.claude.json.backup"), Verdict::Allow);
     }
 
+    // macOS has no `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn proc_fd_of_the_agent_s_tree_is_refused() {
         let mut fixture = Fixture::workspace();
