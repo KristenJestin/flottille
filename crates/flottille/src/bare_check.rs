@@ -91,6 +91,13 @@ pub struct Found {
     /// Whether its ACP agent takes the port of its own server (`--port`): OpenCode's.
     #[serde(default)]
     pub takes_port: bool,
+    /// The program that was checked, which a session starts: the one behind a version manager's
+    /// shim. OpenCode's.
+    #[serde(default)]
+    pub program: Option<PathBuf>,
+    /// How it begins to say that it has no tool of the name its model called: OpenCode's.
+    #[serde(default)]
+    pub refusals: Vec<String>,
 }
 
 impl Found {

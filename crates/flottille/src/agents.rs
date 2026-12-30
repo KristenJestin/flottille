@@ -2970,6 +2970,7 @@ async fn process(
         idle_release(),
         server,
         launch.server,
+        launch.watch,
         &launch.folder,
     )
     .await;
@@ -3083,6 +3084,18 @@ async fn process(
             turns.running = false;
             turns.queued.clear();
             Ok(compacted_session(daemon, &agent.id, *compacted))
+        }
+        Ok(Exit::Breached { session, tool }) => {
+            stop(&mut child, pid).await;
+            crate::opencode::breach(&daemon.paths, &session, &tool);
+            // Its row, and where a model is chosen, are read again.
+            let said = json!({"name": provider.name, "checking": false});
+            let _ = daemon.emit("provider.checking", said);
+            Err(format!(
+                "{} ran {tool}, a tool of its own, which its bare mode shuts off: the turn was \
+                 ended, and no agent runs on it until it is checked again",
+                provider.title
+            ))
         }
         Err(reason) => {
             stop(&mut child, pid).await;

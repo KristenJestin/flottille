@@ -66,6 +66,7 @@
 //!   or corrupt.
 //! - `load_error_code`, `load_error_data`: that error's code and `data`, for an agent that says it
 //!   its own way (OpenCode).
+//! - `lists`: the ids of the sessions `session/list` answers, which is offered when it is there.
 //! - `models`, `efforts`: the values of the `model` and `thought_level` options, the first one
 //!   current; no effort option without `efforts`.
 //! - `model_rows`: the name and the description a model's row carries, by value (`{"default":
@@ -185,7 +186,7 @@ fn main() {
         Ok(text) => serde_json::from_str(&text).expect("script.json is not JSON"),
         Err(_) => json!({}),
     };
-    if check::answered(&script) {
+    if check::answered(&dir, &script) {
         return;
     }
     if let Some(config) = check::configuration() {
@@ -459,6 +460,9 @@ impl Agent {
                 if self.script["resume"] != false {
                     capabilities["sessionCapabilities"]["resume"] = json!({});
                 }
+                if self.script["lists"].is_array() {
+                    capabilities["sessionCapabilities"]["list"] = json!({});
+                }
                 if self.script["delete"] == true {
                     capabilities["sessionCapabilities"]["delete"] = json!({});
                 }
@@ -468,6 +472,11 @@ impl Agent {
                     "agentInfo": {"name": "flottille-fake-agent", "version": env!("CARGO_PKG_VERSION")},
                     "authMethods": [],
                 }))
+            }
+            "session/list" => {
+                let listed = self.script["lists"].as_array().into_iter().flatten();
+                let listed = listed.map(|id| json!({"sessionId": id, "cwd": params["cwd"]}));
+                Ok(json!({"sessions": listed.collect::<Vec<_>>()}))
             }
             "session/new" => {
                 let id = format!("fake-{}-{}", std::process::id(), self.next_request);
@@ -967,10 +976,15 @@ impl Agent {
         let call_id = format!("mcp-{}", self.next_request);
         self.next_request += 1;
         let quiet = call["quiet"] == true;
+        // OpenCode names an MCP tool after its server.
+        let title = match std::env::var_os("OPENCODE_CONFIG_CONTENT") {
+            Some(_) => format!("flottille_{tool}"),
+            None => tool.to_owned(),
+        };
         if !quiet {
             self.notify(
                 session,
-                json!({"sessionUpdate": "tool_call", "toolCallId": call_id, "title": tool,
+                json!({"sessionUpdate": "tool_call", "toolCallId": call_id, "title": title,
                     "kind": "other", "status": "in_progress", "rawInput": call["arguments"]}),
             );
         }

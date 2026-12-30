@@ -82,14 +82,30 @@ pub fn limit_of(error: &Error) -> Option<Option<u64>> {
     (by_status || by_name).then(|| data["retryAfterMs"].as_u64())
 }
 
-/// Whether OpenCode refused to open a session again because it has none of that name, for which it does
-/// not use ACP's code: 1.x fails its `session` service and says no more, 2.x names the session (it
-/// has none, or has it for another folder).
-pub fn session_gone(error: &Error) -> bool {
+/// What OpenCode's refusal to open a session again says of it, as it does not use ACP's code for one it
+/// does not have.
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    /// It has none of that name, or has it for another folder: 2.x names it.
+    Gone,
+    /// 1.x fails its `session` service and says no more, for this as for any failure of it: the
+    /// sessions it lists tell.
+    Unsaid,
+    /// Something else.
+    Other,
+}
+
+pub fn not_reopened(error: &Error) -> Refused {
     let Some(data) = &error.data else {
-        return false;
+        return Refused::Other;
     };
-    data["sessionId"].is_string() || data["service"] == "session" && data["errorName"].is_null()
+    if error.code == ErrorCode::InvalidParams && data["sessionId"].is_string() {
+        return Refused::Gone;
+    }
+    match data["service"] == "session" && data["errorName"].is_null() {
+        true => Refused::Unsaid,
+        false => Refused::Other,
+    }
 }
 
 /// Whether an agent's state line says its login is gone, or its account not there or signed out
@@ -192,11 +208,12 @@ mod tests {
             .data(serde_json::json!({"service": "session"}));
         let two = Error::new(-32602, "Invalid params: session not found: ses_1")
             .data(serde_json::json!({"sessionId": "ses_1"}));
-        assert!(session_gone(&one) && session_gone(&two));
+        assert_eq!(not_reopened(&one), Refused::Unsaid);
+        assert_eq!(not_reopened(&two), Refused::Gone);
         let other = Error::new(-32603, "Internal error: No models are available");
-        assert!(!session_gone(&other));
+        assert_eq!(not_reopened(&other), Refused::Other);
         let models = Error::new(-32603, "x").data(serde_json::json!({"service": "models"}));
-        assert!(!session_gone(&models));
+        assert_eq!(not_reopened(&models), Refused::Other);
     }
 
     #[test]

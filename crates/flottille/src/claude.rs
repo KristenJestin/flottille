@@ -55,6 +55,7 @@ pub static PROVIDER: Provider = Provider {
     command,
     env,
     server: |_, _| None,
+    watch: |_, _| None,
     session_folder: |_, folder| folder.to_owned(),
     session_meta,
     // `--allowedTools` is fixed with its process, but the tools it lacks ask permission of the
@@ -203,7 +204,7 @@ pub fn forget_history(paths: &Paths, session: &str) {
 }
 
 /// Flottille's own bridge, `flottille bridge claude`, which drives the user's `claude`.
-fn command() -> Result<Program, String> {
+fn command(_paths: &Paths) -> Result<Program, String> {
     if providers::find_program("claude").is_none() {
         return Err(
             "`claude` is not on PATH: install Claude Code and sign in with it first".into(),

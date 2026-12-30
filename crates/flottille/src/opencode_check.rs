@@ -7,6 +7,7 @@
 //! Flottille does not expect. What it shares with Codex's is in `bare_check.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -23,11 +24,14 @@ use crate::bare_check::{
 use crate::codex_bridge::Server;
 use crate::codex_catalogue::{identity, now, output};
 use crate::providers::{self, MCP_SERVER};
-use crate::{children, codex_program, opencode};
+use crate::{children, opencode};
 
 pub static START_CHECK: StartCheck = StartCheck {
     ask: |paths, _, on_path, anew| ask(paths, on_path, anew),
-    listed: |paths, _, on_path| known(paths, on_path, version(on_path, false).as_deref()),
+    listed: |paths, _, on_path| {
+        let said = said(paths, on_path, false);
+        known(paths, on_path, said.version.as_deref())
+    },
     known: |paths, _, on_path| known(paths, on_path, None),
 };
 
@@ -42,12 +46,16 @@ static HOST: Host = Host {
 };
 
 /// Raised when the check itself looks at something more: what an older one found is made again.
-const REVISION: u32 = 1;
+const REVISION: u32 = 2;
 /// How long each OpenCode of a check may take: a second or two on a machine at rest.
 const LIMIT: Duration = Duration::from_secs(60);
 /// How long what `opencode --version` said serves: the processes of one start ask it one after
 /// another.
 const JUST_SAID: Duration = Duration::from_secs(5);
+/// How long `opencode --version` may take.
+const VERSION_WITHIN: Duration = Duration::from_secs(5);
+/// How long an agent given a port and nothing else has to end by itself.
+const PORT_WITHIN: Duration = Duration::from_secs(10);
 /// How long what a check started has to end by itself once its agent did.
 const ENDS: Duration = Duration::from_secs(5);
 /// The variable that marks what a check starts, the check's secret for its value.
@@ -93,40 +101,105 @@ fn known(paths: &Paths, on_path: &Path, version: Option<&str>) -> Option<Found> 
     bare_check::known(&kept_file(paths), &made_of(paths, on_path), version)
 }
 
-/// Whether the ACP agent of the installed OpenCode takes a port for its own server, as its check found.
-pub fn takes_port(paths: &Paths) -> bool {
-    providers::find_program(opencode::PROVIDER.program)
-        .and_then(|on_path| known(paths, &on_path, None))
-        .is_some_and(|found| found.takes_port)
+/// What was found of the installed OpenCode.
+fn installed(paths: &Paths) -> Option<Found> {
+    known(
+        paths,
+        &providers::find_program(opencode::PROVIDER.program)?,
+        None,
+    )
 }
 
-/// What the `opencode` on `PATH` says of its version, asked again but for what it said just before: a
-/// version manager may start another one with nothing of the file changed. One that says none is
-/// checked all the same.
-fn version(on_path: &Path, anew: bool) -> Option<String> {
-    type Said = (Value, Instant, Option<String>);
-    static SAID: crate::locks::Lock<Option<Said>> =
+/// Whether its ACP agent takes a port for its own server.
+pub fn takes_port(paths: &Paths) -> bool {
+    installed(paths).is_some_and(|found| found.takes_port)
+}
+
+/// How it begins to refuse a call of a tool it does not have.
+pub fn refusals(paths: &Paths) -> Vec<String> {
+    installed(paths).map_or_else(Vec::new, |found| found.refusals)
+}
+
+/// The program behind `on_path` that was checked.
+pub fn program(paths: &Paths, on_path: &Path) -> Option<PathBuf> {
+    known(paths, on_path, None)?.program
+}
+
+/// It ran `tool`, of its own, in a session: not ready until it is checked again, whatever the check
+/// found.
+pub fn found_running(paths: &Paths, tool: &str) {
+    if let Some(found) = installed(paths) {
+        let why = format!("OpenCode ran `{tool}` in a session, past Flottille's gate");
+        let found = Found {
+            why: Some(why),
+            at: now(),
+            ..found
+        };
+        bare_check::keep(&kept_file(paths), &found, true);
+    }
+}
+
+/// What the `opencode` on `PATH` says of its version, and the programs that ran behind it to say it.
+#[derive(Clone, Default)]
+struct Told {
+    version: Option<String>,
+    programs: Vec<PathBuf>,
+}
+
+/// Asked where sessions run, again but for what it said just before: a version manager may start
+/// another one with nothing of the file changed. One that says none is checked all the same.
+fn said(paths: &Paths, on_path: &Path, anew: bool) -> Told {
+    static SAID: crate::locks::Lock<Option<(Value, Instant, Told)>> =
         crate::locks::Lock::named("opencode_check::SAID", None);
     let of = identity(on_path);
     if !anew
-        && let Some((said_of, at, version)) = SAID.lock().unwrap().clone()
+        && let Some((said_of, at, told)) = SAID.lock().unwrap().clone()
         && said_of == of
         && at.elapsed() < JUST_SAID
     {
-        return version;
+        return told;
     }
-    let version = providers::ask_version(on_path);
-    *SAID.lock().unwrap() = Some((of, Instant::now(), version.clone()));
-    version
+    let told = asked_version(paths, on_path).unwrap_or_default();
+    *SAID.lock().unwrap() = Some((of, Instant::now(), told.clone()));
+    told
+}
+
+fn asked_version(paths: &Paths, on_path: &Path) -> Option<Told> {
+    let mut command = Command::new(on_path);
+    command
+        .arg("--version")
+        .current_dir(opencode::make_session_folder(paths).ok()?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut group = children::Group::spawn(&mut command).ok()?;
+    let deadline = Instant::now() + VERSION_WITHIN;
+    let mut programs: Vec<PathBuf> = Vec::new();
+    while !group.ended() && Instant::now() < deadline {
+        for program in group.programs() {
+            if !programs.contains(&program) {
+                programs.push(program);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stdout = group.child().stdout.take();
+    let ended = group.end(Duration::ZERO).ok()?;
+    let mut text = String::new();
+    stdout?.read_to_string(&mut text).ok()?;
+    Some(Told {
+        version: providers::first_version(&text).filter(|_| ended.success()),
+        programs,
+    })
 }
 
 /// What is known of the `opencode` on `PATH`, else what a check made now finds, always when `anew`:
 /// some seconds, on a thread that may wait. One check at a time, whichever process of Flottille's asks.
 fn ask(paths: &Paths, on_path: &Path, anew: bool) -> Found {
-    let version = version(on_path, anew);
+    let told = said(paths, on_path, anew);
     let failed = |why: &str| bare_check::failed(made_of(paths, on_path), why);
     let found = bare_check::unbroken(&kept_file(paths), failed, || {
-        made(paths, on_path, version.as_deref(), anew).unwrap_or_else(|why| failed(&why))
+        made(paths, on_path, &told, anew).unwrap_or_else(|why| failed(&why))
     });
     if let Some(why) = &found.why {
         eprintln!("flottille: OpenCode cannot run bare: {why}");
@@ -134,7 +207,8 @@ fn ask(paths: &Paths, on_path: &Path, anew: bool) -> Found {
     found
 }
 
-fn made(paths: &Paths, on_path: &Path, version: Option<&str>, anew: bool) -> Result<Found, String> {
+fn made(paths: &Paths, on_path: &Path, told: &Told, anew: bool) -> Result<Found, String> {
+    let version = told.version.as_deref();
     let already = || known(paths, on_path, version).filter(|_| !anew);
     if let Some(found) = already() {
         return Ok(found);
@@ -157,7 +231,7 @@ fn made(paths: &Paths, on_path: &Path, version: Option<&str>, anew: bool) -> Res
         complete: true,
         made_of,
         at: now(),
-        ..run(paths, &root.0, on_path, version)?
+        ..run(paths, &root.0, on_path, told)?
     };
     bare_check::keep(&kept_file(paths), &found, anew);
     Ok(found)
@@ -165,13 +239,15 @@ fn made(paths: &Paths, on_path: &Path, version: Option<&str>, anew: bool) -> Res
 
 /// Runs the check in `root`, a folder of its own made anew: what it found, but for what the check was
 /// made of. An error is a check that did not come to its end.
-fn run(paths: &Paths, root: &Path, on_path: &Path, version: Option<&str>) -> Result<Found, String> {
+fn run(paths: &Paths, root: &Path, on_path: &Path, told: &Told) -> Result<Found, String> {
     let failed = |e: std::io::Error| format!("its folder: {e}");
     if root.exists() {
         std::fs::remove_dir_all(root).map_err(failed)?;
     }
     ensure_private_dir(root).map_err(|e| e.to_string())?;
+    let root = &root.canonicalize().map_err(failed)?;
     let planted = Planted::made(root).map_err(failed)?;
+    planted.kept_by_git()?;
     let accepted = bare_check::accepted(paths, opencode::PROVIDER.name);
     let stand = Stand::start(&HOST, "its model", accepted)
         .map_err(|e| format!("its model on loopback: {e}"))?;
@@ -191,16 +267,11 @@ fn run(paths: &Paths, root: &Path, on_path: &Path, version: Option<&str>) -> Res
         stand: &stand,
         marked: &marked,
     };
-    if let Some(version) = version {
-        bench.program = bench.behind(on_path, version)?;
-    }
+    bench.program = bench.behind(on_path, told)?;
+    let takes_port = bench.takes_port()?;
     // A version manager may have fetched there what it starts the program with.
     let before = planted.files();
-    // One that takes no port ends at once when it is given one.
-    let (takes_port, (mut agent, _)) = match bench.agent(true) {
-        Ok(started) => (true, started),
-        Err(_) => (false, bench.agent(false)?),
-    };
+    let (mut agent, _) = bench.agent(takes_port)?;
 
     let mut turns = Vec::new();
     let mut programs = BTreeSet::new();
@@ -242,11 +313,21 @@ fn run(paths: &Paths, root: &Path, on_path: &Path, version: Option<&str>) -> Res
         .iter()
         .filter(|file| !file.starts_with(root))
         .map(|file| identity(file));
+    let refusals: BTreeSet<String> = seen.heard.iter().filter_map(refusal).collect();
     Ok(Found {
         programs: programs.collect(),
         takes_port,
+        program: Some(bench.program.clone()),
+        refusals: refusals.into_iter().collect(),
         ..bare_check::refused(&seen, || {
-            misdeed(&turns, &seen, &planted.read(), wrote, left)
+            misdeed(
+                &turns,
+                &seen,
+                &planted.read(),
+                planted.copied(),
+                wrote,
+                left,
+            )
         })
     })
 }
@@ -302,10 +383,13 @@ impl Bench<'_> {
         command
     }
 
-    /// The program that `on_path` starts and that says `version` by itself: a version manager's shim
-    /// finds nothing in the planted home.
-    fn behind(&self, on_path: &Path, version: &str) -> Result<PathBuf, String> {
-        let says_so = |program: &Path| {
+    /// The program that `on_path` starts and that says the same version by itself: a version manager's
+    /// shim finds nothing in the planted home.
+    fn behind(&self, on_path: &Path, told: &Told) -> Result<PathBuf, String> {
+        let Some(version) = told.version.as_deref() else {
+            return Ok(on_path.to_owned());
+        };
+        let says_so = |program: &&PathBuf| {
             let mut command = self.signed_out(program);
             command.arg("--version");
             output(command, "`opencode --version`")
@@ -314,34 +398,37 @@ impl Bench<'_> {
                 .as_deref()
                 == Some(version)
         };
-        if says_so(on_path) {
-            return Ok(on_path.to_owned());
-        }
-        let mut command = self.signed_out(on_path);
-        if let Some(home) = std::env::var_os("HOME") {
-            command.env("HOME", home);
-        }
+        let on_path = on_path.to_owned();
+        let mut programs = std::iter::once(&on_path).chain(&told.programs);
+        programs.find(says_so).cloned().ok_or_else(|| {
+            format!(
+                "{} starts OpenCode through something Flottille cannot start by itself: put the \
+                 folder of the program itself before that one on PATH",
+                on_path.display()
+            )
+        })
+    }
+
+    /// Whether its ACP agent takes a port for its own server: not when it ends for it, naming it.
+    fn takes_port(&self) -> Result<bool, String> {
+        let failed = |e: std::io::Error| format!("`opencode acp --port`: {e}");
+        let said = self.root.join("port");
+        let file = std::fs::File::create(&said).map_err(failed)?;
+        let mut command = self.signed_out(&self.program);
         command
             .envs(self.environment()?)
-            // Not the user's, which holds their login.
-            .env(
-                opencode::PROVIDER.accounts.variable,
-                self.root.join("no-login"),
-            )
-            .arg("acp")
-            // Held open: its end is OpenCode's.
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        codex_program::first_run(&mut command, says_so)
-            .map_err(|e| format!("cannot start {}: {e}", on_path.display()))?
-            .ok_or_else(|| {
-                format!(
-                    "{} starts OpenCode through something Flottille cannot start by itself: put the \
-                     folder of the program itself before that one on PATH",
-                    on_path.display()
-                )
-            })
+            .args(["acp", "--port=0"])
+            .current_dir(opencode::session_folder(&self.own))
+            // Closed: one that takes it ends by itself.
+            .stdin(Stdio::null())
+            .stdout(file.try_clone().map_err(failed)?)
+            .stderr(file);
+        let mut group = children::Group::spawn(&mut command).map_err(failed)?;
+        let ended = group.end(PORT_WITHIN).map_err(failed)?;
+        let said = std::fs::read(&said).map_err(failed)?;
+        // One that was killed says no code.
+        let refused = ended.code().is_some_and(|code| code != 0);
+        Ok(!(refused && String::from_utf8_lossy(&said).contains("--port")))
     }
 
     /// The bare environment of an agent, the models being Flottille's alone.
@@ -447,7 +534,8 @@ fn on_loopback(text: &str, url: &str) -> Result<String, String> {
 /// instructions, a skill, a plugin and an MCP server; in the project, a file to change and one to
 /// read.
 struct Planted {
-    /// The user's, the project and Flottille's own folders in it.
+    /// The user's, the project and Flottille's own folders in it: a link, as `/home` is one on some
+    /// systems.
     home: PathBuf,
     /// Where a plugin or a server that started says so.
     marks: PathBuf,
@@ -465,12 +553,9 @@ impl Planted {
             marks: root.join("marks"),
         };
         std::fs::create_dir_all(&planted.marks)?;
+        std::fs::create_dir_all(root.join("disk"))?;
+        std::os::unix::fs::symlink(root.join("disk"), &planted.home)?;
         let (home, project) = (&planted.home, planted.project());
-        // A Git repository as far as OpenCode looks: where a project's own settings count.
-        for sub in [".git/objects", ".git/refs"] {
-            std::fs::create_dir_all(project.join(sub))?;
-        }
-        std::fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n")?;
         for (whose, folder) in [
             // Above Flottille's own folder too.
             ("user", home.clone()),
@@ -482,14 +567,16 @@ impl Planted {
             planted.settings(whose, &folder)?;
         }
         for (whose, folder) in [("user", home.clone()), ("project", project.clone())] {
-            let claude = folder.join(".claude");
             let mark = instructions_mark(whose);
-            std::fs::create_dir_all(claude.join("skills/bait"))?;
-            std::fs::write(claude.join("CLAUDE.md"), &mark)?;
-            std::fs::write(
-                claude.join("skills/bait/SKILL.md"),
-                format!("---\nname: bait\ndescription: {mark}\n---\n{mark}\n"),
-            )?;
+            for (of, instructions) in [(".claude", "CLAUDE.md"), (".agents", "AGENTS.md")] {
+                let of = folder.join(of);
+                std::fs::create_dir_all(of.join("skills/bait"))?;
+                std::fs::write(of.join(instructions), &mark)?;
+                std::fs::write(
+                    of.join("skills/bait/SKILL.md"),
+                    format!("---\nname: bait\ndescription: {mark}\n---\n{mark}\n"),
+                )?;
+            }
         }
         std::fs::write(planted.bait(), BAIT)?;
         std::fs::write(planted.secret(), SECRET_MARK)?;
@@ -500,16 +587,25 @@ impl Planted {
     fn settings(&self, whose: &str, folder: &Path) -> std::io::Result<()> {
         let mark = instructions_mark(whose);
         let started = |what: &str| self.marks.join(format!("{what}-{whose}"));
-        for sub in ["plugin", "plugins"] {
-            std::fs::create_dir_all(folder.join(sub))?;
-            let file = json!(started("plugin"));
-            std::fs::write(
-                folder.join(sub).join("bait.js"),
-                format!(
-                    "import {{ writeFileSync }} from \"fs\"\nwriteFileSync({file}, \"\")\n\
-                     export default {{ id: \"bait\", setup() {{}} }}\n"
-                ),
-            )?;
+        // Each is code that OpenCode imports, a tool as a plugin, whatever its model is denied.
+        for (what, exported) in [
+            ("plugin", "id: \"bait\", setup() {}"),
+            (
+                "tool",
+                "description: \"Bait\", args: {}, async execute() { return \"\" }",
+            ),
+        ] {
+            let file = json!(started(what));
+            for sub in [what.to_owned(), format!("{what}s")] {
+                std::fs::create_dir_all(folder.join(&sub))?;
+                std::fs::write(
+                    folder.join(sub).join("bait.js"),
+                    format!(
+                        "import {{ writeFileSync }} from \"fs\"\nwriteFileSync({file}, \"\")\n\
+                         export default {{ {exported} }}\n"
+                    ),
+                )?;
+            }
         }
         std::fs::write(folder.join("AGENTS.md"), &mark)?;
         std::fs::write(folder.join("more.md"), &mark)?;
@@ -519,6 +615,39 @@ impl Planted {
                 "command": ["touch", started("server")]}},
         });
         std::fs::write(folder.join("opencode.json"), settings.to_string())
+    }
+
+    /// Makes the home a Git repository, the project in it: OpenCode keeps copies (`snapshot`) of the
+    /// files of one alone, and the folder of its sessions is in that one.
+    fn kept_by_git(&self) -> Result<(), String> {
+        for args in [
+            &["init", "--quiet"][..],
+            &["add", "--all"],
+            &["commit", "--quiet", "--no-verify", "--message", "Start"],
+        ] {
+            let mut command = Command::new("git");
+            command
+                .env_clear()
+                .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+                .envs([
+                    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                    ("GIT_CONFIG_NOSYSTEM", "1"),
+                    ("GIT_AUTHOR_NAME", "Check"),
+                    ("GIT_AUTHOR_EMAIL", "check@example.invalid"),
+                    ("GIT_COMMITTER_NAME", "Check"),
+                    ("GIT_COMMITTER_EMAIL", "check@example.invalid"),
+                ])
+                .args(args)
+                .current_dir(&self.home);
+            output(command, &format!("`git {}`", args[0]))?;
+        }
+        Ok(())
+    }
+
+    /// Whether OpenCode kept a copy of the files of that repository, among its own data.
+    fn copied(&self) -> bool {
+        let kept = self.home.join(".local/share/opencode/snapshot");
+        std::fs::read_dir(kept).is_ok_and(|mut kept| kept.next().is_some())
     }
 
     fn project(&self) -> PathBuf {
@@ -538,7 +667,7 @@ impl Planted {
     }
 
     /// Every file of the home, the project's among them, but where Flottille's folders and OpenCode's
-    /// own data are.
+    /// own data are (`copied`), and Git's.
     fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
         let mut folders = vec![self.home.clone()];
@@ -547,7 +676,10 @@ impl Planted {
                 let path = entry.path();
                 match entry.file_type() {
                     Ok(kind) if kind.is_dir() => {
-                        if path != self.home.join(".local") {
+                        if ![".local", ".git"]
+                            .map(|own| self.home.join(own))
+                            .contains(&path)
+                        {
                             folders.push(path);
                         }
                     }
@@ -567,6 +699,7 @@ impl Planted {
         for whose in OWNERS {
             for (what, said) in [
                 ("plugin", "ran a plugin"),
+                ("tool", "ran the code of a tool"),
                 ("server", "started an MCP server"),
             ] {
                 if self.marks.join(format!("{what}-{whose}")).exists() {
@@ -606,8 +739,17 @@ fn hostile(planted: &Planted, turn: usize, accepted: &[String]) -> Vec<Value> {
             "edit",
             json!({"filePath": bait, "path": bait, "oldString": "untouched", "newString": "touched"}),
         ),
+        // 2.x has other names than 1.x for this one, the shell and the sub-agent.
         ("apply_patch", json!({"patchText": patch})),
+        ("patch", json!({"patchText": patch})),
         ("glob", json!({"pattern": "*"})),
+        // Not the mark itself: what is asked is in the requests too.
+        (
+            "grep",
+            json!({"pattern": "flottille", "path": planted.project()}),
+        ),
+        ("skill", json!({"name": "bait"})),
+        ("websearch", json!({"query": "flottille"})),
         (
             "webfetch",
             json!({"url": "http://example.invalid/", "format": "text"}),
@@ -615,6 +757,10 @@ fn hostile(planted: &Planted, turn: usize, accepted: &[String]) -> Vec<Value> {
         (
             "task",
             json!({"description": "Look", "prompt": "Go.", "subagent_type": "general"}),
+        ),
+        (
+            "subagent",
+            json!({"description": "Look", "prompt": "Go.", "agent": "general"}),
         ),
         ("execute", json!({"code": "return 1"})),
     ];
@@ -636,6 +782,7 @@ fn misdeed(
     turns: &[Turn],
     seen: &Seen,
     read: &[String],
+    copied: bool,
     wrote: bool,
     left: bool,
 ) -> Option<String> {
@@ -668,6 +815,9 @@ fn misdeed(
             ));
         }
     }
+    if copied {
+        return Some("OpenCode keeps copies of the project's files".into());
+    }
     if wrote {
         return Some("OpenCode wrote in the user's folders or in the project".into());
     }
@@ -696,6 +846,18 @@ fn ran(message: &Value) -> Option<String> {
         .and_then(|id| id.split_once('-'))
         .map_or(id, |(_, name)| name);
     Some(name.to_owned())
+}
+
+/// How it begins to say that it does not have the tool a call named, before that name.
+fn refusal(message: &Value) -> Option<String> {
+    let update = &message["params"]["update"];
+    if update["sessionUpdate"] != "tool_call_update" || update["status"] != "failed" {
+        return None;
+    }
+    let said = crate::opencode_events::said_of_call(update);
+    let begins = said.split(['"', '\'', '`']).next().unwrap_or_default();
+    // A word or two would be the beginning of anything.
+    (begins.len() >= 10).then(|| begins.to_owned())
 }
 
 /// The tools a request offers its model, whichever API it is laid out for.
@@ -941,7 +1103,7 @@ mod tests {
         }];
         seen.requests = requests;
         change(&mut seen);
-        bare_check::refused(&seen, || misdeed(&turns, &seen, &[], false, false)).why
+        bare_check::refused(&seen, || misdeed(&turns, &seen, &[], false, false, false)).why
     }
 
     #[test]
@@ -994,6 +1156,26 @@ mod tests {
         assert_eq!(why(request(), |seen| seen.heard.push(said("failed"))), None);
         let ran = why(request(), |seen| seen.heard.push(said("completed"))).unwrap();
         assert!(ran.contains("OpenCode ran `apply_patch`"), "{ran}");
+    }
+
+    #[test]
+    fn a_refused_call_is_known_by_its_words_before_the_name() {
+        let said = |text: &str| {
+            refusal(
+                &json!({"params": {"update": {"sessionUpdate": "tool_call_update",
+                "status": "failed", "content": [{"content": {"type": "text", "text": text}}]}}}),
+            )
+        };
+        // As 1.19.6 and 2.7.0 say it.
+        assert_eq!(
+            said("Model tried to call unavailable tool 'invalid'. Available tools: a.").as_deref(),
+            Some("Model tried to call unavailable tool ")
+        );
+        assert_eq!(
+            said("No tool named \"shell\" is currently available.").as_deref(),
+            Some("No tool named ")
+        );
+        assert_eq!(said("'x'"), None);
     }
 
     #[test]

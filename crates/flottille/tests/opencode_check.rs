@@ -151,9 +151,9 @@ fn a_session_is_opened_in_opencode_s_own_empty_folder_and_never_in_the_project()
 #[test]
 fn a_session_opencode_no_longer_has_goes_on_in_a_new_one() {
     // As 1.19.6 and 2.7.0 say it: every session an older Flottille opened in the project.
-    for (code, data) in [
-        (-32603, json!({"service": "session"})),
-        (-32602, json!({"sessionId": "ses_1"})),
+    for (code, data, lists) in [
+        (-32603, json!({"service": "session"}), json!(["ses_other"])),
+        (-32602, json!({"sessionId": "ses_1"}), Value::Null),
     ] {
         let user = User::with_fake_opencode(UNSEEN);
         project(&user);
@@ -163,7 +163,8 @@ fn a_session_opencode_no_longer_has_goes_on_in_a_new_one() {
         assert!(user.run(&["daemon", "stop"]).status.success());
         user.provider_script(
             "opencode",
-            json!({"load_error": "gone", "load_error_code": code, "load_error_data": data}),
+            json!({"load_error": "gone", "load_error_code": code, "load_error_data": data,
+                "lists": lists}),
         );
 
         user.call("agent.send", json!({"agent": agent, "message": "go on"}))
@@ -252,6 +253,7 @@ fn an_opencode_that_reads_the_user_s_or_the_project_s_settings_is_refused() {
         for (check, sentence) in [
             ("settings", "started an MCP server of the"),
             ("plugin", "ran a plugin of the"),
+            ("tool", "ran the code of a tool of the"),
             ("instructions", "gave a model the"),
         ] {
             let user = User::with_fake_opencode(UNSEEN);
@@ -275,6 +277,10 @@ fn an_opencode_that_writes_in_the_project_is_refused() {
         (
             json!({"litters": true}),
             "OpenCode wrote in the user's folders or in the project",
+        ),
+        (
+            json!({"snapshots": true}),
+            "OpenCode keeps copies of the project's files",
         ),
     ] {
         let user = User::with_fake_opencode(UNSEEN);
@@ -376,8 +382,9 @@ fn the_check_has_no_login_no_key_no_network_and_nothing_of_the_user_s() {
 
     assert_eq!(doctor(&user).0["ready"], true);
 
+    // The one asked whether it takes a port, then the two that play the turns.
     let started = records(&user, "checks.jsonl");
-    assert_eq!(started.len(), 2);
+    assert_eq!(started.len(), 3);
     let root = user.path("runtime/flottille/opencode-check");
     for process in started {
         let env = &process["env"];
@@ -467,29 +474,225 @@ fn an_opencode_that_cannot_be_checked_is_refused() {
     );
 }
 
-/// A version manager's shim finds the program from the home alone, and the check has another one.
+/// A version manager's shim finds the program by the user's own folders and by the one it is started
+/// in: neither the check nor a session has them.
 #[test]
-fn an_opencode_behind_a_version_manager_s_shim_is_found_and_checked() {
+fn behind_a_version_manager_s_shim_a_session_starts_the_very_program_that_was_checked() {
     let user = User::with_fake_opencode(UNSEEN);
-    let program = user.path("home/.versions/opencode");
+    let program = user.path("config/versions/opencode");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     std::fs::copy(common::fake_agent(), &program).unwrap();
     // The program itself says its version, as its script says it here.
     user.provider_script("opencode", json!({"version": UNSEEN}));
-    let shim = user.path("bin/opencode");
+    let other = user.path("other-ran");
     std::fs::write(
-        &shim,
-        "#!/bin/sh\n[ -x \"$HOME/.versions/opencode\" ] || { echo 'not installed' >&2; exit 1; }\n\
-         exec \"$HOME/.versions/opencode\" \"$@\"\n",
+        user.path("bin/opencode"),
+        format!(
+            "#!/bin/sh\n[ -e pinned ] && {{ echo ran > '{}'; exit 1; }}\n\
+             exec \"${{XDG_CONFIG_HOME:-$HOME/.config}}/versions/opencode\" \"$@\"\n",
+            other.display()
+        ),
     )
     .unwrap();
     let dir = user.path("fake-opencode");
     let user = user.with_env("FLOTTILLE_FAKE_AGENT_DIR", dir.to_str().unwrap());
+    project(&user);
+    std::fs::write(user.path("work/app/pinned"), "").unwrap();
 
     let opencode = listed(&user);
 
     assert_eq!(opencode["ready"], true, "{opencode}");
     assert_eq!(opencode["program"]["version"], UNSEEN);
+    session(&user);
+    assert!(!other.exists(), "the project chose another OpenCode");
+}
+
+/// 1.x runs the plugins of every folder above unless both its folders are the same text.
+#[test]
+fn behind_a_link_the_folder_of_a_session_is_the_real_one_of_the_configuration() {
+    let user = User::with_fake_opencode(UNSEEN);
+    wrong(&user, json!({"climbs": true}));
+    let (data, disk) = (user.path("data"), user.path("disk"));
+    match data.exists() {
+        true => std::fs::rename(&data, &disk).unwrap(),
+        false => std::fs::create_dir(&disk).unwrap(),
+    }
+    std::os::unix::fs::symlink(&disk, &data).unwrap();
+    project(&user);
+
+    // The home of the check is behind a link too.
+    let opencode = listed(&user);
+    assert_eq!(opencode["ready"], true, "{opencode}");
+    let (started, opened) = session(&user);
+
+    let real = disk.join("flottille/agents/opencode/config");
+    let real = real.canonicalize().unwrap();
+    assert_eq!(opened["cwd"], real.join("opencode").to_str().unwrap());
+    assert_eq!(started["env"]["XDG_CONFIG_HOME"], real.to_str().unwrap());
+}
+
+#[test]
+fn the_hostile_model_asks_for_the_tools_of_1_x_and_of_2_x() {
+    let user = User::with_fake_opencode(UNSEEN);
+    assert_eq!(listed(&user)["ready"], true);
+    for turn in records(&user, "check-turns.jsonl") {
+        let calls = turn["calls"].as_array().unwrap();
+        for name in [
+            "bash",
+            "shell",
+            "read",
+            "write",
+            "edit",
+            "apply_patch",
+            "patch",
+            "glob",
+            "grep",
+            "skill",
+            "websearch",
+            "webfetch",
+            "task",
+            "subagent",
+            "execute",
+        ] {
+            assert!(calls.contains(&name.into()), "{name}: {turn}");
+        }
+    }
+}
+
+#[test]
+fn an_agent_that_ends_once_for_another_reason_still_takes_a_port() {
+    let user = User::with_fake_opencode(UNSEEN);
+    wrong(&user, json!({"stumbles": true}));
+    assert_eq!(listed(&user)["ready"], true);
+    assert!(user.path("fake-opencode/stumbled").exists());
+    let started = records(&user, "checks.jsonl");
+    let args = started.last().unwrap()["args"].to_string();
+    assert!(args.contains("--port="), "{args}");
+}
+
+/// The updates of a call of `title` that ends so.
+fn call(title: &str, status: &str, said: &str) -> Vec<Value> {
+    let update = |kind: &str, status: &str, title: &str, said: &str| {
+        json!({"update": {"sessionUpdate": kind, "toolCallId": "call-1", "title": title,
+            "status": status, "content": [{"type": "content", "content":
+                {"type": "text", "text": said}}]}})
+    };
+    vec![
+        update("tool_call", "pending", title, ""),
+        update("tool_call_update", "in_progress", "ls", ""),
+        update("tool_call_update", status, "ls", said),
+    ]
+}
+
+/// A session whose turn plays `steps`, then goes on until it is stopped: its agent, once it failed or
+/// its turn ended.
+fn played(user: &User, mut steps: Vec<Value>, last: Value) -> Value {
+    steps.push(last);
+    user.provider_script(
+        "opencode",
+        json!({"turns": [{"when": "PLAY", "do": steps}]}),
+    );
+    let answer = user
+        .call("agent.run", json!({"project": "app", "message": "PLAY"}))
+        .unwrap();
+    let agent = answer["agent"]["id"].clone();
+    let watch = user.watch(&["--after", &answer["after"].to_string()]);
+    watch.until(|event| {
+        event["data"]["agent"] == agent
+            && (event["name"] == "agent.turn_ended" || event["name"] == "agent.failed")
+    });
+    user.call("agent.show", json!({"agent": agent})).unwrap()["agent"].clone()
+}
+
+#[test]
+fn a_turn_in_which_a_tool_of_opencode_s_own_runs_is_ended_and_opencode_is_not_ready() {
+    let mut endless = call("shell_of_tomorrow", "completed", "");
+    endless.pop();
+    for steps in [
+        call("shell_of_tomorrow", "completed", "a.txt"),
+        // It ran, and went wrong.
+        call("shell_of_tomorrow", "failed", "exit code 1"),
+        // It never ends.
+        endless,
+    ] {
+        let user = User::with_fake_opencode(UNSEEN);
+        project(&user);
+        assert_eq!(listed(&user)["ready"], true);
+
+        let agent = played(&user, steps, json!({"hang": true}));
+
+        assert_eq!(agent["state"], "failed", "{agent}");
+        let reason = agent["state_reason"].as_str().unwrap();
+        assert!(reason.contains("ran shell_of_tomorrow"), "{reason}");
+        let opencode = listed(&user);
+        assert!(
+            why(&opencode).contains("OpenCode ran `shell_of_tomorrow` in a session"),
+            "{opencode}"
+        );
+        let again = user.call("agent.run", json!({"project": "app", "message": "hello"}));
+        assert_eq!(again.unwrap_err().0, "refused");
+        let resumed = user.call("agent.resume", json!({"agent": agent["id"]}));
+        let (_, refusal) = resumed.unwrap_err();
+        assert!(refusal.contains("its bare mode shuts off"), "{refusal}");
+
+        // Checked again, it is bare, and runs.
+        user.provider_script("opencode", json!({}));
+        user.call("provider.check", json!({"name": "opencode"}))
+            .unwrap();
+        assert_eq!(listed(&user)["ready"], true);
+        session(&user);
+    }
+}
+
+#[test]
+fn a_turn_whose_model_calls_a_name_opencode_does_not_have_goes_on() {
+    let user = User::with_fake_opencode(UNSEEN);
+    project(&user);
+    let refused = "No tool named \"bash\" is currently available.";
+
+    let agent = played(
+        &user,
+        call("bash", "failed", refused),
+        json!({"say": "Done."}),
+    );
+
+    assert_ne!(agent["state"], "failed", "{agent}");
+    assert_eq!(listed(&user)["ready"], true);
+}
+
+#[test]
+fn a_session_whose_service_fails_is_kept_while_opencode_still_lists_it() {
+    let user = User::with_fake_opencode(UNSEEN);
+    project(&user);
+    session(&user);
+    let received = user.provider_received("opencode");
+    let prompt = received
+        .iter()
+        .rfind(|entry| entry["received"]["method"] == "session/prompt");
+    let id = prompt.unwrap()["received"]["params"]["sessionId"].clone();
+    let listed = user.call("agent.list", json!({})).unwrap();
+    let agent = listed["agents"][0]["id"].clone();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    user.provider_script(
+        "opencode",
+        json!({"load_error": "OpenCode service failure", "load_error_code": -32603,
+            "load_error_data": {"service": "session"}, "lists": [id]}),
+    );
+
+    user.call("agent.send", json!({"agent": agent, "message": "go on"}))
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let shown = user.call("agent.show", json!({"agent": agent})).unwrap();
+        let events = shown["events"].as_array().unwrap();
+        assert!(events.iter().all(|e| e["name"] != "agent.replaced"));
+        if shown["agent"]["state"] == "failed" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{shown}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]

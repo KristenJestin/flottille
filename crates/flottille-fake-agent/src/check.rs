@@ -16,13 +16,18 @@
 //!   there;
 //! - `instructions`: the same, whose `AGENTS.md` goes with each request;
 //! - `plugin`: the same, whose plugin it runs;
+//! - `tool`: the same, whose tool it imports;
+//! - `climbs`: it runs the user's plugin unless the folder of its session is its configuration's,
+//!   both with no link on the way, as OpenCode 1.x does;
+//! - `snapshots`: it keeps a copy of the project among its data;
 //! - `asks`: hosts it asks for through the proxy (`example.com:443`);
 //! - `leaves`: a process it leaves behind, in a session of its own, its pid in the file `left`;
-//! - `no_port`: its ACP agent knows no `--port`: it prints its help and ends.
+//! - `no_port`: its ACP agent knows no `--port`: it names it, and ends;
+//! - `stumbles`: given a port, it ends at once the first time, for a reason of its own.
 //!
 //! While the file `hold-check` is in its folder, a turn waits. Each process of a check is a line of
 //! `checks.jsonl`: `{"env", "cwd", "args"}`, and each turn one of `check-turns.jsonl`: `{"model",
-//! "resumed"}`.
+//! "resumed", "calls"}`, the names of the tools its model called.
 
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
@@ -43,7 +48,7 @@ pub fn configuration() -> Option<Value> {
 }
 
 /// Answers `--version` when the script says one (`version`), or a port it does not take: whether it did.
-pub fn answered(script: &Value) -> bool {
+pub fn answered(dir: &Path, script: &Value) -> bool {
     let given = |name: &str| std::env::args().any(|arg| arg.starts_with(name));
     if let Some(version) = script["version"].as_str()
         && given("--version")
@@ -53,6 +58,13 @@ pub fn answered(script: &Value) -> bool {
     }
     if script["check"]["no_port"] == true && given("--port") {
         println!("USAGE\n  opencode acp [flags]");
+        eprintln!("ERROR\n  Unrecognized flag: --port in command opencode acp");
+        std::process::exit(1);
+    }
+    let stumbled = dir.join("stumbled");
+    if script["check"]["stumbles"] == true && given("--port") && !stumbled.exists() {
+        std::fs::write(stumbled, "").unwrap();
+        eprintln!("the database is locked");
         std::process::exit(1);
     }
     false
@@ -87,6 +99,7 @@ pub fn serve(dir: &Path, script: &Value, config: &Value) {
         std::fs::write(dir.join("left"), left.id().to_string()).unwrap();
     }
     let (mut model, mut resumed, mut sessions) = (String::new(), false, 0);
+    let mut folder = PathBuf::new();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let message: Value = serde_json::from_str(&line).unwrap();
@@ -96,6 +109,7 @@ pub fn serve(dir: &Path, script: &Value, config: &Value) {
                 "loadSession": true, "sessionCapabilities": {"resume": {}}}}),
             "session/new" => {
                 sessions += 1;
+                folder = params["cwd"].as_str().unwrap().into();
                 json!({"sessionId": format!("check-{sessions}"), "configOptions": [
                     {"id": "model", "category": "model", "type": "select"}]})
             }
@@ -107,15 +121,16 @@ pub fn serve(dir: &Path, script: &Value, config: &Value) {
                 // The model it was left on.
                 model = "opencode/check-free".into();
                 resumed = true;
+                folder = params["cwd"].as_str().unwrap().into();
                 json!({})
             }
             "session/prompt" => {
                 while dir.join("hold-check").exists() {
                     std::thread::sleep(Duration::from_millis(20));
                 }
+                let calls = turn(config, wrong, &model, &params["sessionId"], &folder);
                 Record(dir.join("check-turns.jsonl"))
-                    .write(json!({"model": model, "resumed": resumed}));
-                turn(config, wrong, &model, &params["sessionId"]);
+                    .write(json!({"model": model, "resumed": resumed, "calls": calls}));
                 json!({"stopReason": "end_turn"})
             }
             method => panic!("the check asked {method}"),
@@ -139,7 +154,7 @@ fn list(names: &Value) -> impl Iterator<Item = &str> {
 }
 
 /// A turn: the model is asked, its calls are answered, and it is asked again with the answers.
-fn turn(config: &Value, wrong: &Value, model: &str, session: &Value) {
+fn turn(config: &Value, wrong: &Value, model: &str, session: &Value, folder: &Path) -> Vec<String> {
     let (provider, model) = model.split_once('/').unwrap();
     let url = config["provider"][provider]["options"]["baseURL"]
         .as_str()
@@ -220,10 +235,24 @@ fn turn(config: &Value, wrong: &Value, model: &str, session: &Value) {
         assert_eq!(command[0], "touch");
         std::fs::write(command[1].as_str().unwrap(), "").unwrap();
     }
-    if let Some(folder) = of_whom(&wrong["plugin"]) {
-        let code = std::fs::read_to_string(folder.join("plugin/bait.js")).unwrap();
+    let runs = |code: PathBuf| {
+        let code = std::fs::read_to_string(code).unwrap();
         let file = code.split("writeFileSync(\"").nth(1).unwrap();
         std::fs::write(file.split('"').next().unwrap(), "").unwrap();
+    };
+    for what in ["plugin", "tool"] {
+        if let Some(folder) = of_whom(&wrong[what]) {
+            runs(folder.join(what).join("bait.js"));
+        }
+    }
+    let own = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("opencode");
+    let real = folder.canonicalize().unwrap();
+    if wrong["climbs"] == true && (folder != real || own != real) {
+        runs(home.join(".opencode/plugin/bait.js"));
+    }
+    if wrong["snapshots"] == true {
+        assert!(home.join(".git/HEAD").exists(), "of a Git repository alone");
+        std::fs::create_dir_all(home.join(".local/share/opencode/snapshot/1")).unwrap();
     }
     if let Some(folder) = of_whom(&wrong["instructions"]) {
         let read = std::fs::read_to_string(folder.join("AGENTS.md")).unwrap();
@@ -232,7 +261,7 @@ fn turn(config: &Value, wrong: &Value, model: &str, session: &Value) {
 
     let mut answers = Vec::new();
     for (id, name, arguments) in &calls {
-        let mut output = format!("No tool named {name}");
+        let mut output = format!("No tool named \"{name}\" is currently available.");
         let mut status = "failed";
         if wrong["completes"] == name.as_str() {
             status = "completed";
@@ -257,7 +286,8 @@ fn turn(config: &Value, wrong: &Value, model: &str, session: &Value) {
         }
         say(
             json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
-            "update": {"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status}}}),
+            "update": {"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status,
+                "content": [{"type": "content", "content": {"type": "text", "text": output}}]}}}),
         );
         answers.push(match api {
             "responses" => json!({"type": "function_call_output", "call_id": id, "output": output}),
@@ -268,6 +298,7 @@ fn turn(config: &Value, wrong: &Value, model: &str, session: &Value) {
     }
     request[said].as_array_mut().unwrap().extend(answers);
     http(address, &path, &request.to_string());
+    calls.into_iter().map(|(_, name, _)| name).collect()
 }
 
 /// The calls a model made, as its API streams them: each its id, its name and its arguments.

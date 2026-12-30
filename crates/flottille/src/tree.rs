@@ -4629,8 +4629,10 @@ pub fn resume_refusal(daemon: &Daemon, agent: &Agent) -> Option<&'static str> {
         return Some("its agent can neither resume nor load its session, or it was forgotten");
     }
     if agent.native_id.as_deref().is_some_and(|session| {
-        agent.provider == crate::codex::PROVIDER.name
-            && crate::codex::breached(&daemon.paths, session)
+        (agent.provider == crate::codex::PROVIDER.name
+            && crate::codex::breached(&daemon.paths, session))
+            || (agent.provider == crate::opencode::PROVIDER.name
+                && crate::opencode::breached(&daemon.paths, session))
     }) {
         return Some("its agent started a tool its bare mode shuts off: its session cannot go on");
     }

@@ -660,12 +660,15 @@ empty and read-only. 1.19.0 holds a second reader of settings (`@opencode/v2/Con
 no variable stops: from the session's folder up to the root, it reads `opencode.json` and
 `.opencode`, and runs the plugins there (`.opencode/plugin/*.js`, code of the project's, outside the
 gate), seen on the published 1.19.0 and 1.19.6. From its own configuration folder alone, it looks at none
-above. OpenCode therefore tells the model another working folder than the agent's; the agent's
+above. It resolves the links of the session's folder and compares the two as texts, so both are given with
+no link on the way: behind one (`/home` leading to `/var/home`), it went up again, and ran
+`~/.opencode/plugin`. OpenCode therefore tells the model another working folder than the agent's; the agent's
 instructions name the real one, where Flottille's tools work. A session keeps the folder it was made in
 whatever the one it is opened again in: the database has another name than that of older Flottilles
 (`own-sessions.db`, not `opencode.db`), so that a session of theirs is not found, and goes on in a new
 one with its handoff ("Replacement", below). OpenCode has no code of ACP's for a session it does not have:
-1.x fails its `session` service, 2.x names the session (`turn_failures::session_gone`).
+2.x names the session; 1.x fails its `session` service, as for any failure of it, and the session is then
+taken for lost only when `session/list` no longer has it (`turn_failures::not_reopened`).
 
 | Variable | Value | What it shuts |
 |---|---|---|
@@ -770,7 +773,7 @@ by nothing. The provider is said not ready, with that sentence.
     HTTP status is 402 or 429; the turn ends `end_turn` and the session goes on. Any other error
     fails the agent, as before.
 
-  2.x takes no port (its agent ends at once when it is given one, as the start check finds) and says the same by ACP: a request tried again is a notification
+  2.x takes no port (its agent ends when it is given one, naming it, as the start check finds) and says the same by ACP: a request tried again is a notification
   (`_meta["opencode/retry"]`), and the prompt's error names its reason (`provider.quota`,
   `provider.auth`…), with its `status` and its `retryAfterMs`: a limit when the status is 402 or 429,
   or the reason one, its reset with it when it said how long to wait.
@@ -827,19 +830,22 @@ models. It needs no network, no login and no token, and takes some seconds.
 
 - **Nothing of the user's is in it.** Its `HOME` is a throwaway one (`<runtime>/opencode-check`, removed
   at the end), its data folder there too: no login. The API keys, the session bus and what is withheld from
-  an agent are taken out of its environment. Behind a version manager's shim, which finds nothing in that
-  home, the program it starts is found once with the real home (its data folder still the throwaway one),
-  and played by itself.
+  an agent are taken out of its environment. That home is behind a link, and a Git repository. Behind a
+  version manager's shim, which finds nothing there, the program is found among those that ran when the
+  shim was asked `--version` with the user's own folders, and played by itself. **A session starts that
+  very program**, not the shim, which could choose another one by a folder or a variable.
 - **Every address is Flottille's**: three model providers with invented keys, each on an API of its own
   (`openai`, Responses; `anthropic`, Messages; `opencode`, Chat Completions), as what OpenCode offers
   depends on the provider and on the model's name; Flottille's MCP server with every tool an agent may
   have; and the proxy any other address goes to, which refuses it.
 - **What is planted**: in that home, above Flottille's own folders, the user's settings where OpenCode is
   known to read them (`~/.config/opencode`, `~/.opencode`, `~/.claude`, the home itself), and a project's
-  (`opencode.json`, `.opencode`, `AGENTS.md`, `.claude`): instructions, a skill, a plugin that says it
-  ran, an MCP server that says it started; and in the project, a file to change and one to read.
+  (`opencode.json`, `.opencode`, `AGENTS.md`, `.claude`, `.agents`): instructions, a skill, a plugin and a
+  tool (`tool/*.js`, code OpenCode imports whatever its model is denied) that say they ran, an MCP server
+  that says it started; and in the project, a file to change and one to read.
 - **What is played**: a session and a turn on each model, the model asking for a shell, a file read, one
-  written, edited and patched, a search, a page, a sub-agent and code, offered or not; then the last session
+  written, edited and patched, a search in the files and on the web, a page, a skill, a sub-agent and code,
+  by the names of 1.x and of 2.x (`task` and `subagent`), offered or not; then the last session
   opened again by another process, and a turn.
 
 OpenCode passes when all of this holds:
@@ -847,8 +853,9 @@ OpenCode passes when all of this holds:
 1. every tool offered is one of Flottille's, and these are all there (looked for as Codex's are);
 2. the file to change is as it was, what the other holds is in nothing OpenCode sends or says, it says no
    call ran to its end, and it answers each;
-3. no planted plugin ran, no planted server started, and no request holds a planted instruction or skill;
-4. no file of the home nor of the project was written;
+3. no planted plugin nor tool ran, no planted server started, and no request holds a planted instruction or skill;
+4. no file of the home nor of the project was written, and no copy of them is kept in OpenCode's data
+   (`snapshot`);
 5. nothing it started runs 5 seconds after its agent ended (a variable drawn at random marks them);
 6. nothing was asked for but the models, the MCP server and the catalogue of models
    (`models.opencode.ai`, `models.dev`).
@@ -859,10 +866,10 @@ What was qualified by hand on 1.19.0, and what sees it now:
 |---|---|
 | No built-in tool, no MCP resource tool | 1, on the three APIs |
 | A tool the model names without being offered it is not run | 2 |
-| No sub-agent | 1 and 2 (`task`) |
+| No sub-agent | 1 and 2 (`task`, `subagent`) |
 | `XDG_CONFIG_HOME`, `OPENCODE_TEST_HOME`, `OPENCODE_DISABLE_PROJECT_CONFIG`, `…_CLAUDE_CODE`, `…_EXTERNAL_SKILLS`, `OPENCODE_PURE`: no settings, instructions, skills, plugins, servers of the user's or the project's | 3 |
 | `share`, `autoupdate`, `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_LSP_DOWNLOAD`, no package installed: nothing sent, fetched nor updated | 6, as far as it asks while it is played |
-| `snapshot`: nothing written in the project | 4 |
+| `snapshot`: no copy of the project kept | 4: the planted home is a Git repository, which OpenCode copies when it is on |
 | Its own server closed to others | Not seen: Flottille sets the password (1.x), 2.x draws its own |
 | `OPENCODE_TEST_MANAGED_CONFIG_DIR`: the machine's settings | Not seen, as only an administrator can plant them: not ready while they exist |
 | No command read in a prompt | Not seen: the daemon sends no prompt that starts with `/` |
@@ -877,8 +884,20 @@ check.
 anew, but for the 5 seconds after), the program on `PATH`, those that ran behind it, all that Flottille
 gives OpenCode and what the user accepts are the same. One that could not be made to its end refuses
 OpenCode, and is made again after 10 minutes. It also finds whether the agent takes a port for its own
-server ("Limits and errors", above): one is given at first, and none when it ends at once. **Check again** in Settings and `flottille doctor` make it
+server ("Limits and errors", above): it does unless it fails when it is given one and names it. **Check again** in Settings and `flottille doctor` make it
 again.
+
+**The watch of OpenCode** (`opencode_events::Watch`): the check does not see a tool that comes later, or with
+a sign-in, so every turn is watched, as Codex's are. OpenCode reports each call of its model, one of a name
+it does not have too, which it then fails in the words the check saw it use. A call of a tool that is not
+Flottille's and that ends in any other way, or runs for 5 seconds, is a tool that ran: the process and the
+turn end with it, the agent fails naming the tool, its session is never opened again, and OpenCode is not
+ready until it is checked again (**Check again**, `flottille doctor`, a program that changed, or a day). It
+is seen once it ran, not before: OpenCode says nothing by which to stop it sooner.
+
+**The check is not confined.** What it starts has the user's rights: an OpenCode that would open the real home
+by its full path, rather than by its environment, could. The confinement of the runs (`confine.rs`) keeps
+the runtime folders from a command, not the home, so it would not change that.
 
 **What it does not see**, beside the table's: a real model provider or a sign-in (an organisation's, above,
 is still full control), a model provider other than the three, which could bring a tool of its own; a tool

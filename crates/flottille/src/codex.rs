@@ -63,6 +63,7 @@ pub static PROVIDER: Provider = Provider {
     command,
     env,
     server: |_, _| None,
+    watch: |_, _| None,
     session_folder: |_, folder| folder.to_owned(),
     session_meta,
     // The server's `enabled_tools`, set when its thread starts, filter out every tool they do not
@@ -101,7 +102,7 @@ fn stated_tool(_call: &Value) -> Option<&str> {
 }
 
 /// Flottille's own bridge, `flottille bridge codex`, which drives the user's `codex`.
-fn command() -> Result<Program, String> {
+fn command(_paths: &Paths) -> Result<Program, String> {
     crate::codex_program::on_path()?;
     let program = crate::program::own(crate::program::Started::Here)
         .map_err(|e| format!("cannot find Flottille itself: {e}"))?;

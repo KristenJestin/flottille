@@ -63,13 +63,16 @@ pub struct Provider {
     /// text the model can shape, never taken for a name.
     pub stated_tool: fn(&Value) -> Option<&str>,
     /// The program and the arguments that start its ACP agent.
-    pub command: fn() -> Result<Program, String>,
+    pub command: fn(&Paths) -> Result<Program, String>,
     /// The variables Flottille sets on the agent's process for its bare mode.
     pub env: fn(&Paths, &Agent) -> Result<Env, String>,
     /// The HTTP server its agent runs beside ACP, given a port of its own (`--port`), when what
     /// its model's provider refuses is said there alone (`opencode_events.rs`); it takes the
     /// variables of [`Provider::env`].
     pub server: fn(&Paths, &Env) -> Option<crate::opencode_events::Server>,
+    /// What watches the tools its agent's turns run, where its agent's reports are the only sign of
+    /// one of its own (`opencode_events::Watch`).
+    pub watch: fn(&Paths, &Agent) -> Option<crate::opencode_events::Watch>,
     /// The folder its process and its sessions are opened in, given the agent's.
     pub session_folder: fn(&Paths, &Path) -> PathBuf,
     /// `_meta` of `session/new`, `session/load` and `session/resume`.
@@ -215,6 +218,8 @@ pub struct Launch {
     pub folder: PathBuf,
     /// The server it runs beside ACP, to listen to.
     pub server: Option<crate::opencode_events::Server>,
+    /// What watches the tools its turns run.
+    pub watch: Option<crate::opencode_events::Watch>,
 }
 
 /// The provider's agent for that agent: its program, or, for tests and development, the one
@@ -224,7 +229,7 @@ pub struct Launch {
 pub fn launch(provider: &Provider, paths: &Paths, agent: &Agent) -> Result<Launch, String> {
     let (program, mut args) = match overridden(provider) {
         Some(program) => (program, Vec::new()),
-        None => (provider.command)()?,
+        None => (provider.command)(paths)?,
     };
     let env = (provider.env)(paths, agent)?;
     let server = (provider.server)(paths, &env);
@@ -237,6 +242,7 @@ pub fn launch(provider: &Provider, paths: &Paths, agent: &Agent) -> Result<Launc
         env,
         folder: (provider.session_folder)(paths, &agent.folder),
         server,
+        watch: (provider.watch)(paths, agent),
     })
 }
 
@@ -685,7 +691,7 @@ fn version_of(program: &Path, ask: bool) -> Option<Option<String>> {
     Some(version)
 }
 
-pub(crate) fn ask_version(program: &Path) -> Option<String> {
+fn ask_version(program: &Path) -> Option<String> {
     let mut child = crate::children::spawn_std(
         Command::new(program)
             .arg("--version")

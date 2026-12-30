@@ -7,7 +7,8 @@
 //!
 //! What is not understood, or not heard, changes nothing: the turn goes on as ACP says it.
 
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -51,6 +52,116 @@ pub enum Said {
     },
     /// It refused for good the request of the turn that ends, for a limit.
     Refused,
+}
+
+/// A tool of OpenCode's own that a turn ran, by its name.
+#[derive(Debug, PartialEq)]
+pub struct Foreign {
+    pub tool: String,
+    /// It ended `failed`, in words the start check did not see: a turn that is cut ends so the calls
+    /// it had begun.
+    pub failed: bool,
+}
+
+/// How long a call of a tool that is not Flottille's may run: one of a name OpenCode does not have is
+/// refused at once.
+const REFUSED_WITHIN: Duration = Duration::from_secs(5);
+
+/// The tools a session's agent runs, watched for one that is not Flottille's (`docs/agents.md`, "The
+/// watch of OpenCode"): the start check does not see one that comes later, or with a sign-in. A model
+/// may well call a name it was not offered: OpenCode reports that call too, then fails it in the
+/// words the check saw (`refusals`). Any other end of it, or none, is a tool that ran.
+pub struct Watch {
+    tools: Vec<String>,
+    refusals: Vec<String>,
+    /// The calls of Flottille's tools, by their ids.
+    ours: HashSet<String>,
+    /// The others that did not end, by their ids: the tool, and since when it runs.
+    others: HashMap<String, (String, Option<Instant>)>,
+}
+
+impl Watch {
+    /// Of an agent whose `tools` are named as OpenCode names them.
+    pub fn of(tools: &[String], refusals: Vec<String>) -> Watch {
+        Watch {
+            tools: tools.to_vec(),
+            refusals,
+            ours: HashSet::new(),
+            others: HashMap::new(),
+        }
+    }
+
+    /// What `update` says of a tool that is not Flottille's.
+    pub fn heard(&mut self, update: &Value) -> Option<Foreign> {
+        let kind = update["sessionUpdate"].as_str()?;
+        if !matches!(kind, "tool_call" | "tool_call_update") {
+            return None;
+        }
+        let id = update["toolCallId"].as_str().unwrap_or("?");
+        if self.ours.contains(id) {
+            return None;
+        }
+        // Its title is the tool's name when it begins, and what it does later.
+        if kind == "tool_call" && !self.others.contains_key(id) {
+            let name = update["name"].as_str().or(update["title"].as_str());
+            let name = name.unwrap_or("?");
+            if self.tools.iter().any(|tool| tool == name) {
+                self.ours.insert(id.to_owned());
+                return None;
+            }
+            self.others.insert(id.to_owned(), (name.to_owned(), None));
+        }
+        let title = update["title"].as_str().unwrap_or(id);
+        let (tool, since) = self
+            .others
+            .entry(id.to_owned())
+            .or_insert_with(|| (title.to_owned(), None));
+        let failed = match update["status"].as_str() {
+            Some("completed") => false,
+            Some("failed") => true,
+            Some("in_progress") => {
+                since.get_or_insert_with(Instant::now);
+                return None;
+            }
+            _ => return None,
+        };
+        let tool = tool.clone();
+        self.others.remove(id);
+        let refused = || {
+            let said = said_of_call(update);
+            self.refusals.iter().any(|begins| said.starts_with(begins))
+        };
+        (!failed || !refused()).then_some(Foreign { tool, failed })
+    }
+
+    /// When the first of the calls that run is a tool that ran.
+    pub fn due(&self) -> Option<Instant> {
+        let since = self.others.values().filter_map(|(_, since)| *since);
+        since.min().map(|since| since + REFUSED_WITHIN)
+    }
+
+    /// The tool whose call has run that long.
+    pub fn overdue(&self) -> Option<Foreign> {
+        let mut others = self.others.values();
+        let (tool, _) = others
+            .find(|(_, since)| since.is_some_and(|since| since.elapsed() >= REFUSED_WITHIN))?;
+        Some(Foreign {
+            tool: tool.clone(),
+            failed: false,
+        })
+    }
+
+    /// The turn is over: what it did not end of its calls runs no more.
+    pub fn turn_ended(&mut self) {
+        self.others.clear();
+    }
+}
+
+/// What a call that ended says, its first text.
+pub fn said_of_call(update: &Value) -> &str {
+    update["content"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or_default()
 }
 
 impl Server {
@@ -299,6 +410,60 @@ mod tests {
                 reset_at: Some(NOW + 3_600_000)
             })
         );
+    }
+
+    fn call(id: &str, title: &str, status: &str, said: &str) -> Value {
+        let kind = match status {
+            "pending" => "tool_call",
+            _ => "tool_call_update",
+        };
+        json!({"sessionUpdate": kind, "toolCallId": id, "title": title, "status": status,
+            "content": [{"type": "content", "content": {"type": "text", "text": said}}]})
+    }
+
+    #[test]
+    fn a_tool_that_is_not_flottille_s_is_a_breach_once_it_ran_and_a_name_refused_is_not() {
+        let watch = || {
+            let refusals = vec!["No tool named ".to_owned()];
+            Watch::of(&["flottille_run".to_owned()], refusals)
+        };
+        let play = |updates: &[Value]| {
+            let mut watch = watch();
+            updates.iter().find_map(|update| watch.heard(update))
+        };
+        let begun = |title: &str| {
+            let running = call("1", "ls", "in_progress", "");
+            vec![call("1", title, "pending", ""), running]
+        };
+        let ended = |title: &str, status: &str, said: &str| {
+            let mut updates = begun(title);
+            updates.push(call("1", "ls", status, said));
+            play(&updates)
+        };
+        for status in ["completed", "failed"] {
+            assert_eq!(ended("flottille_run", status, "x"), None);
+        }
+        assert_eq!(ended("bash", "failed", "No tool named \"bash\" is"), None);
+        let ran = |failed| {
+            Some(Foreign {
+                tool: "bash".into(),
+                failed,
+            })
+        };
+        assert_eq!(ended("bash", "completed", "a.txt"), ran(false));
+        assert_eq!(ended("bash", "failed", "exit code 1"), ran(true));
+        // One whose beginning was not heard is not taken for Flottille's.
+        let alone = play(&[call("2", "flottille_run", "completed", "")]);
+        assert!(alone.is_some());
+
+        let mut watch = watch();
+        for update in begun("bash") {
+            assert_eq!(watch.heard(&update), None);
+        }
+        assert!(watch.due().is_some());
+        assert_eq!(watch.overdue(), None, "it has just begun");
+        watch.turn_ended();
+        assert_eq!(watch.due(), None);
     }
 
     #[test]

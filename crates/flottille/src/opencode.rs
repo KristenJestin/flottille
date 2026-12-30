@@ -76,6 +76,10 @@ pub static PROVIDER: Provider = Provider {
     command,
     env,
     server,
+    watch: |paths, agent| {
+        let refusals = opencode_check::refusals(paths);
+        Some(crate::opencode_events::Watch::of(&agent.tools, refusals))
+    },
     session_folder: |paths, _| session_folder(paths),
     session_meta,
     // Its permissions, written when its process starts, deny every tool they do not name.
@@ -129,9 +133,12 @@ fn stated_tool(_call: &Value) -> Option<&str> {
     None
 }
 
-fn command() -> Result<Program, String> {
-    let program = providers::find_program("opencode")
+/// The program that was checked, not the shim that may stand before it on `PATH`: a version manager
+/// may choose another one by a folder or a variable.
+fn command(paths: &Paths) -> Result<Program, String> {
+    let on_path = providers::find_program("opencode")
         .ok_or("`opencode` is not on PATH: install OpenCode and sign in with it first")?;
+    let program = opencode_check::program(paths, &on_path).unwrap_or(on_path);
     Ok((program, vec!["acp".into()]))
 }
 
@@ -165,17 +172,50 @@ fn server(paths: &Paths, env: &Env) -> Option<crate::opencode_events::Server> {
 /// The folder its process and its sessions are given in place of the agent's: its own
 /// configuration folder, empty. From the one it is given, 1.x reads `opencode.json` and runs the
 /// plugins of `.opencode` there and in every folder above, whatever its variables say; from that
-/// one alone it does not look above. The agent's folder is in its instructions, and Flottille's tools
-/// work there.
+/// one alone it does not look above. It compares them as texts, once it followed the links of the first
+/// alone: this is the real path, and `XDG_CONFIG_HOME` its parent. The agent's folder is in its
+/// instructions, and Flottille's tools work there.
 pub fn session_folder(paths: &Paths) -> PathBuf {
-    folder(paths).join("config/opencode")
+    real(folder(paths).join("config/opencode"))
+}
+
+/// `path` with no link on its way, once it exists.
+fn real(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// Where the sessions in which OpenCode ran a tool of its own are marked: none is opened again.
+fn breaches(paths: &Paths) -> PathBuf {
+    folder(paths).join("breaches")
+}
+
+/// The mark of `session`, when its name can be a file's.
+fn breach_of(paths: &Paths, session: &str) -> Option<PathBuf> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    (!session.is_empty() && session.chars().all(plain)).then(|| breaches(paths).join(session))
+}
+
+/// Whether OpenCode ran a tool of its own in that session.
+pub fn breached(paths: &Paths, session: &str) -> bool {
+    breach_of(paths, session).is_some_and(|mark| mark.exists())
+}
+
+/// OpenCode ran `tool`, of its own, in `session`: that one is never opened again, and no agent starts
+/// until OpenCode is checked again.
+pub fn breach(paths: &Paths, session: &str, tool: &str) {
+    if let Some(mark) = breach_of(paths, session) {
+        let _ = ensure_private_dir(&breaches(paths))
+            .map_err(std::io::Error::other)
+            .and_then(|()| std::fs::write(mark, tool));
+    }
+    opencode_check::found_running(paths, tool);
 }
 
 /// Everything Flottille keeps for OpenCode: its own configuration, state and cache folders, an
 /// empty home and an empty folder of managed settings, and the database of its sessions, whatever their
 /// account: a session holds nothing of a sign-in (`docs/agents.md`, "Bare mode for OpenCode").
 pub fn folder(paths: &Paths) -> PathBuf {
-    paths.data.join("agents/opencode")
+    real(paths.data.join("agents/opencode"))
 }
 
 /// Where the agent's instructions are, for OpenCode to read when its process starts.
@@ -214,16 +254,14 @@ pub fn environment(
     tools: &[String],
     compaction: bool,
 ) -> Result<Vec<(String, String)>, String> {
+    ensure_private_dir(&folder(paths)).map_err(|e| e.to_string())?;
     let root = folder(paths);
     for sub in ["config", "state", "cache", "home", "managed"] {
         ensure_private_dir(&root.join(sub)).map_err(|e| e.to_string())?;
     }
     // OpenCode installs its plugin package from npm into each configuration folder it can write
     // to, at every start (`docs/agents.md`): its own is left empty and read-only.
-    let config = session_folder(paths);
-    std::fs::create_dir_all(&config)
-        .and_then(|()| std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o500)))
-        .map_err(|e| format!("cannot make OpenCode's configuration folder: {e}"))?;
+    make_session_folder(paths)?;
     let file = instructions_file(paths, id);
     ensure_private_dir(file.parent().expect("a folder")).map_err(|e| e.to_string())?;
     let text = instructions.replace(&format!("\n\n{BOUNDARY}\n\n"), "\n\n---\n\n");
@@ -237,6 +275,15 @@ pub fn environment(
         .map_err(|e| format!("cannot write the agent's instructions: {e}"))?;
     let password = password().map_err(|e| format!("cannot make OpenCode's password: {e}"))?;
     bare(paths, &file, &password, tools, compaction)
+}
+
+/// The folder of the sessions, made.
+pub fn make_session_folder(paths: &Paths) -> Result<PathBuf, String> {
+    let config = session_folder(paths);
+    std::fs::create_dir_all(&config)
+        .and_then(|()| std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o500)))
+        .map_err(|e| format!("cannot make OpenCode's configuration folder: {e}"))?;
+    Ok(session_folder(paths))
 }
 
 /// The variable that holds the configuration Flottille gives OpenCode.
@@ -253,10 +300,13 @@ pub fn bare(
 ) -> Result<Vec<(String, String)>, String> {
     let root = folder(paths);
     let path = |sub: &str| root.join(sub).to_string_lossy().into_owned();
+    let sessions = session_folder(paths);
+    let config_home = sessions.parent().unwrap_or(&root);
+    let config_home = config_home.to_string_lossy().into_owned();
     Ok(vec![
         // Its configuration folder: the user's `opencode.json`, agents, commands, plugins and
         // `AGENTS.md` stay in theirs.
-        ("XDG_CONFIG_HOME".into(), path("config")),
+        ("XDG_CONFIG_HOME".into(), config_home),
         // Its state (the models used last, which pick the default one) and its cache (the
         // catalogue of models, packages): Flottille's runs write none of the user's.
         ("XDG_STATE_HOME".into(), path("state")),
@@ -388,7 +438,11 @@ fn session_meta(_instructions: &str, _tools: &[String]) -> Value {
 fn forget_process(_paths: &Paths, _pid: u32) {}
 
 /// Its sessions are in OpenCode's database in Flottille's folder: they stay, as history.
-fn forget_session(_paths: &Paths, _account: Option<&str>, _session: &str) {}
+fn forget_session(paths: &Paths, _account: Option<&str>, session: &str) {
+    if let Some(mark) = breach_of(paths, session) {
+        let _ = std::fs::remove_file(mark);
+    }
+}
 
 fn forget_agent(paths: &Paths, agent: &str) {
     let _ = std::fs::remove_file(instructions_file(paths, agent));
@@ -569,6 +623,43 @@ mod tests {
         assert!(on.get("compaction").is_none(), "{on}");
         let off = config(Path::new("/run/a.md"), &[], false).unwrap();
         assert_eq!(off["compaction"], json!({"auto": false}));
+    }
+
+    #[test]
+    fn a_session_s_folder_and_the_configuration_s_are_one_text_with_no_link_on_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().canonicalize().unwrap().join("disk");
+        std::fs::create_dir(&disk).unwrap();
+        let link = dir.path().join("home");
+        std::os::unix::fs::symlink(&disk, &link).unwrap();
+        let paths = Paths {
+            runtime: dir.path().join("runtime"),
+            data: link.join("data"),
+            ..paths()
+        };
+
+        let env = environment(&paths, "a", "Be brief.", &[], true).unwrap();
+
+        let of = |name: &str| &env.iter().find(|(of, _)| of == name).unwrap().1;
+        let config = Path::new(of("XDG_CONFIG_HOME")).join("opencode");
+        assert_eq!(session_folder(&paths), config);
+        assert!(config.starts_with(&disk), "{config:?}");
+        assert!(Path::new(of("OPENCODE_DB")).starts_with(&disk));
+    }
+
+    #[test]
+    fn a_breach_is_marked_by_the_session_s_own_name_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            data: dir.path().into(),
+            ..paths()
+        };
+        breach(&paths, "ses_1", "bash");
+        breach(&paths, "../ses_2", "bash");
+        assert!(breached(&paths, "ses_1"));
+        assert!(!breached(&paths, "../ses_2") && !breached(&paths, "ses_3"));
+        forget_session(&paths, None, "ses_1");
+        assert!(!breached(&paths, "ses_1"));
     }
 
     #[test]
