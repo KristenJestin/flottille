@@ -593,9 +593,11 @@ impl Shell {
         let list = self.sidebar.read(cx).own().clone();
         if list.read(cx).rows() != lines {
             list.update(cx, |list, cx| list.set(lines, cx));
-            // Its heading counts them, and its block is as tall as they need.
+            // Its heading counts them.
             self.sidebar.update(cx, |_, cx| cx.notify());
         }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.measure_own(cx));
         // Whether one of them waits for the user in `project`, on `machine` alone or on any.
         let waits_in = |project: &str, machine: Option<&str>| {
             own.iter().any(|session| {

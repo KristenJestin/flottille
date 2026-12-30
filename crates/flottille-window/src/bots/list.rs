@@ -514,10 +514,17 @@ impl BotLine {
                 div()
                     .flex()
                     .items_center()
-                    .child(title)
-                    .child(machine)
-                    .child(div().flex_1().min_w(space::SM))
-                    .child(when),
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(title)
+                            .child(machine),
+                    )
+                    .child(div().flex_none().child(when)),
             )
             .child(
                 div()

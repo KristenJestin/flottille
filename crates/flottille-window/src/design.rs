@@ -86,6 +86,8 @@ pub mod list {
     pub const BETWEEN: Pixels = super::step::HAIR;
     /// A line of one line of text: a session, a project.
     pub const LINE: Pixels = px(34.);
+    /// The same with a second line under it, as the kit draws it.
+    pub const TWO_LINES: Pixels = px(43.);
     /// A bot's line, the seat its picture has there, and its face, which is larger than its seat.
     pub const BOT: Pixels = px(60.);
     pub const SEAT: f32 = 42.;

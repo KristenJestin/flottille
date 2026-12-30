@@ -639,6 +639,8 @@ pub struct Sidebar {
     /// The user's sessions, under their heading.
     own: Entity<OwnSessions>,
     own_scroll: ScrollHandle,
+    /// How tall their rows are, all of them.
+    own_needed: Pixels,
     /// How tall their block was when it was last wholly unfolded: what it folds from.
     own_full: Pixels,
     /// Whether the sessions and the projects are unfolded under their headings.
@@ -685,6 +687,7 @@ impl Sidebar {
             shell,
             own: cx.new(|_| OwnSessions::default()),
             own_scroll: ScrollHandle::new(),
+            own_needed: Pixels::ZERO,
             own_full: Pixels::ZERO,
             own_open: true,
             projects_open: true,
@@ -730,6 +733,15 @@ impl Sidebar {
     /// The user's own sessions, as the list draws them.
     pub fn own(&self) -> &Entity<OwnSessions> {
         &self.own
+    }
+
+    /// The user's sessions changed: their block has the height their rows need.
+    pub fn measure_own(&mut self, cx: &mut Context<Self>) {
+        let needed = self.own.read(cx).needed(cx);
+        if self.own_needed != needed {
+            self.own_needed = needed;
+            cx.notify();
+        }
     }
 
     /// Whether the user's sessions are unfolded, and the projects.
@@ -1374,7 +1386,11 @@ impl Render for Sidebar {
             presence(
                 "sidebar-ended",
                 present && self.own_open,
-                div().id("ended-footer").child(group).test_support(),
+                div()
+                    .id("ended-footer")
+                    .pt(design::list::BETWEEN)
+                    .child(group)
+                    .test_support(),
             )
         });
         let sessions = self.own_heading(window, cx);
@@ -1571,10 +1587,9 @@ impl Sidebar {
             window,
             cx,
         );
-        let rows = self.own.read(cx).lines() as f32;
-        // What they need at the least: a row may be two lines high.
-        let needed = (design::list::LINE + design::list::BETWEEN) * rows;
-        let kept = needed.min(window.viewport_size().height * SESSIONS_SHARE);
+        let kept = self
+            .own_needed
+            .min(window.viewport_size().height * SESSIONS_SHARE);
         let laid = self.own_scroll.bounds().size.height;
         if shown >= 1. && laid > Pixels::ZERO {
             self.own_full = laid;
@@ -1615,8 +1630,14 @@ impl OwnSessions {
         self.rows.is_empty()
     }
 
-    fn lines(&self) -> usize {
-        self.rows.len()
+    /// How tall its rows are.
+    fn needed(&self, cx: &App) -> Pixels {
+        let rows = self.rows.iter().map(|line| match line {
+            OwnLine::Session(row) if row.read(cx).says_more() => design::list::TWO_LINES,
+            _ => design::list::LINE,
+        });
+        let between = design::list::BETWEEN * self.rows.len().saturating_sub(1) as f32;
+        rows.fold(between, |all, row| all + row)
     }
 
     /// How many sessions it lists.
@@ -3350,14 +3371,17 @@ fn section_heading(
     };
     let fold = hoverable(fold, move |fold, hover| {
         let ink = mix(p.faint, p.text, hover * foldable);
-        fold.text_color(ink).child(label).child(count).child(
-            gpui_design_system::icon(Icon::Chevron)
-                .size(px(14.))
-                .flex_none()
-                .text_color(ink)
-                .opacity(foldable)
-                .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turned))),
-        )
+        fold.text_color(ink)
+            .child(label)
+            .child(div().flex_none().child(count))
+            .child(
+                gpui_design_system::icon(Icon::Chevron)
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(ink)
+                    .opacity(foldable)
+                    .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turned))),
+            )
     });
     div()
         .id(id)

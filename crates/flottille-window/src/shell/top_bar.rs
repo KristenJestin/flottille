@@ -216,7 +216,7 @@ impl TopBar {
                 .gap(space::SM)
                 .cursor_pointer()
                 .text_interface()
-                .child(icon(Icon::Search).size(px(18.)))
+                .child(icon(Icon::Search).size(px(18.)).text_color(p.faint))
                 .child(div().flex_1().child(say!("list.search")))
                 .child(div().text_small().child("Ctrl K"))
                 .presses(move |_, window, cx| {

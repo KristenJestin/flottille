@@ -330,9 +330,20 @@ fn five_bots_and_twenty_five_sessions_at_900_px_high(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn few_sessions_take_their_own_height(cx: &mut TestAppContext) {
     let user = user();
-    let (_shell, cx) = filled(&user, cx, (3, 2, 1));
+    let (shell, cx) = filled(&user, cx, (3, 2, 1));
     let block = bounds(cx, sessions_scroll_id());
     assert_eq!(block.size.height, px(3. * 34. + 2. * 2.));
+    // One that says more is taller, and none of it is cut.
+    let read = shell.read_with(cx, |s, _| {
+        let mut read = s.snapshot().clone();
+        read.sessions[1].waits = "waits for checks of #12".to_owned();
+        read
+    });
+    shell.read_with(cx, |s, _| s.send_update(Update::Snapshot(read, 0)));
+    settle(&shell, cx);
+    assert_eq!(bounds(cx, session_id("s001")).size.height, px(43.));
+    let block = bounds(cx, sessions_scroll_id());
+    assert_eq!(block.size.height, px(2. * 34. + 43. + 2. * 2.));
     assert!(bounds(cx, PROJECTS_HEADING).top() - block.bottom() < px(20.));
 }
 
