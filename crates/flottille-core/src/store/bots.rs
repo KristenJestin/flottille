@@ -69,7 +69,12 @@ fn links(kept: Option<String>) -> Vec<String> {
 
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, machine, is_default, \
     created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, helper_effort, \
-    show_work, ceiling, apart, account";
+    show_work, ceiling, apart, account, session_provider, helper_provider";
+
+/// The column after [`BOT`] in a row read by `bot_row`: the provider the bot runs on, or is about to
+/// (`Store::ask_next`), which its agent record alone keeps.
+const PROVIDER: &str = "(SELECT coalesce(next_provider, provider) FROM agents \
+    WHERE agents.id = bots.id)";
 
 /// The condition that leaves the bots' agent records out of what lists, counts or sweeps the
 /// sessions: a bot is in no project's tree.
@@ -91,6 +96,9 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
             helpers_effort: row.get(16)?,
             sessions: row.get(5)?,
             helpers: row.get(6)?,
+            sessions_provider: row.get(21)?,
+            helpers_provider: row.get(22)?,
+            bot_provider: row.get(23)?,
         },
         machine: row.get(7)?,
         default: row.get(8)?,
@@ -126,7 +134,7 @@ impl Store {
         transaction.execute(
             &format!(
                 "INSERT INTO bots ({BOT}, picture, worn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
             ),
             params![
                 bot.id,
@@ -150,6 +158,8 @@ impl Store {
                 bot.ceiling,
                 bot.apart,
                 bot.account.as_deref().unwrap_or_default(),
+                bot.models.sessions_provider,
+                bot.models.helpers_provider,
                 picture,
                 worn_by(&bot.look)?,
             ],
@@ -174,7 +184,7 @@ impl Store {
              helper_model = ?7, machine = ?8, is_default = ?9, updated_at = ?10, scope = ?11, \
              stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
              helper_effort = ?16, show_work = ?17, ceiling = ?18, \
-             apart = ?19, account = ?21, \
+             apart = ?19, account = ?21, session_provider = ?22, helper_provider = ?23, \
              worn = CASE ?20 WHEN '{}' THEN COALESCE(worn, '{}') ELSE COALESCE(?20, worn) END \
              WHERE id = ?1",
             params![
@@ -199,6 +209,8 @@ impl Store {
                 bot.apart,
                 worn_by(&bot.look)?,
                 bot.account.as_deref().unwrap_or_default(),
+                bot.models.sessions_provider,
+                bot.models.helpers_provider,
             ],
         )?;
         if let Some(picture) = picture {
@@ -268,15 +280,15 @@ impl Store {
     pub fn bot(&self, id: &str) -> Result<Option<Bot>> {
         let mut statement = self
             .connection
-            .prepare_cached(&format!("SELECT {BOT} FROM bots WHERE id = ?1"))?;
+            .prepare_cached(&format!("SELECT {BOT}, {PROVIDER} FROM bots WHERE id = ?1"))?;
         Ok(statement.query_row(params![id], bot_row).optional()?)
     }
 
     /// Every bot, the oldest first.
     pub fn bots(&self) -> Result<Vec<Bot>> {
-        let mut statement = self
-            .connection
-            .prepare_cached(&format!("SELECT {BOT} FROM bots ORDER BY created_at, id"))?;
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {BOT}, {PROVIDER} FROM bots ORDER BY created_at, id"
+        ))?;
         let rows = statement.query_map([], bot_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -677,6 +689,33 @@ mod tests {
         store.add_bot(&bot("b1", false), None).unwrap();
         assert_eq!(store.bot("b1").unwrap(), Some(bot("b1", false)));
         assert_eq!(store.bots().unwrap(), vec![bot("b1", false)]);
+    }
+
+    #[test]
+    fn a_bots_provider_is_its_agents_and_those_of_what_it_launches_are_its_settings() {
+        let (_dir, mut store) = store();
+        let mut kept = bot("b1", false);
+        kept.models.sessions_provider = Some("codex".to_owned());
+        store.add_bot(&kept, None).unwrap();
+        store
+            .create_agent(&record("b1"), ("bot.created", serde_json::json!({})))
+            .unwrap();
+        // A write of the bot changes no provider of its own.
+        kept.models.bot_provider = Some("opencode".to_owned());
+        kept.models.helpers_provider = Some("opencode".to_owned());
+        store.update_bot(&kept, None).unwrap();
+        let models = store.bot("b1").unwrap().unwrap().models;
+        assert_eq!(models.bot_provider.as_deref(), Some("claude"));
+        assert_eq!(models.sessions_provider.as_deref(), Some("codex"));
+        assert_eq!(models.helpers_provider.as_deref(), Some("opencode"));
+        // The one it is about to run on is the one its settings say.
+        let next = crate::store::Next {
+            provider: Some("codex".to_owned()),
+            account: "Default".to_owned(),
+        };
+        assert!(store.ask_next("b1", &next).unwrap());
+        let models = store.bot("b1").unwrap().unwrap().models;
+        assert_eq!(models.bot_provider.as_deref(), Some("codex"));
     }
 
     #[test]

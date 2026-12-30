@@ -536,7 +536,8 @@ impl<'de> Deserialize<'de> for Scope {
 }
 
 /// The models of a bot: its own and the defaults of what it launches; `None` is the provider's
-/// default.
+/// default. Each names its provider, always said, `null` when it names none: that the key is there
+/// tells a client that a provider can be chosen here.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Models {
     /// The model the bot itself runs on.
@@ -544,6 +545,15 @@ pub struct Models {
     pub bot: Option<String>,
     pub sessions: Option<String>,
     pub helpers: Option<String>,
+    /// The provider the bot runs on, or is about to: its agent record's, never a copy of it, so
+    /// that writing a bot changes none (`Store::update_bot`).
+    #[serde(default)]
+    pub bot_provider: Option<String>,
+    /// The providers of what it launches, the bot's own when unsaid.
+    #[serde(default)]
+    pub sessions_provider: Option<String>,
+    #[serde(default)]
+    pub helpers_provider: Option<String>,
     /// The effort of each, the model's own when unsaid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_effort: Option<String>,
@@ -830,6 +840,42 @@ mod tests {
             .appearance(),
             json!({"kind": "icon", "icon": "key", "colour": "blue"})
         );
+    }
+
+    #[test]
+    fn a_released_client_reads_the_models_and_theirs_read_with_no_provider() {
+        /// The models as 0.7.8 reads them.
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct ModelsOf078 {
+            #[serde(default)]
+            bot: Option<String>,
+            sessions: Option<String>,
+            helpers: Option<String>,
+            #[serde(default)]
+            bot_effort: Option<String>,
+        }
+        let models = Models {
+            bot: Some("gpt".into()),
+            bot_provider: Some("codex".into()),
+            sessions_provider: Some("claude".into()),
+            ..Models::default()
+        };
+        let said = serde_json::to_value(&models).unwrap();
+        assert_eq!(said["helpers_provider"], serde_json::Value::Null);
+        assert!(said.get("helpers_provider").is_some(), "always said");
+        assert_eq!(
+            serde_json::from_value::<ModelsOf078>(said).unwrap(),
+            ModelsOf078 {
+                bot: Some("gpt".into()),
+                sessions: None,
+                helpers: None,
+                bot_effort: None,
+            }
+        );
+        let theirs = json!({"bot": "opus", "sessions": null, "helpers": null});
+        let theirs: Models = serde_json::from_value(theirs).unwrap();
+        assert_eq!(theirs.bot_provider, None);
+        assert_eq!(theirs.sessions_provider, None);
     }
 
     #[test]
