@@ -1356,18 +1356,45 @@ action's, and the store renamed them in the agents' fixed lists and their pendin
 
 ## Waking later
 
-**`wake {minutes, why}`** asks Flottille to wake the agent once, `minutes` from now (1 to 6000, 100 hours), by a `subscription` delivery that starts `Woken by the timer: <why>` and
-says when it was asked (`You asked for it at 2026-11-01T10:22:00Z, 20 min later.`). It is a
+**`wake {minutes | at, why}`** asks Flottille to wake the agent once, `minutes` from now (1 to
+525600, a year) or `at` a date and an hour (`2027-01-11 08:30`, a year ahead at most), by a
+`subscription` delivery that starts `Woken by the timer: <why>` and says when it was asked. It is a
 subscription whose source is a timer (`docs/design.md` §5.6), stored, listed and cancelled as the
-others are. The answer comes at once (`Set: a delivery wakes you in 20 min with your why. End your
-turn now.`): the agent ends its turn, it never sleeps in one. `why` is required, at most 200
-characters. An agent has one wake at a time: a new one replaces it, and the answer says which
-(`It replaces your wake for: …`). **`wake {cancel: true}`** drops it (`Cancelled your wake: …`),
-refused when there is none, or when `minutes` or `why` come with it.
+others are. The answer comes at once (`Set: a delivery wakes you on Monday 2027-01-11 08:30 with
+your why. End your turn now.`): the agent ends its turn, it never sleeps in one. `why` is required,
+600 characters at most: what the agent will need then, the file or the ticket that holds the rest
+named in it.
 
-The agent decides when it wants to be woken: wakes in a row are not limited. A wake whose time came while the daemon was down wakes the
-agent at start; an agent that ends takes its wake with it. `forge show` and `forge unsubscribe`
-leave it alone.
+- **Several**: an agent keeps 20 at most, each under a number of its own. A new one replaces none.
+  **`wake {number, minutes | at | why}`** moves that one, or changes its words, what is not given
+  staying as it was; **`wake {number, cancel: true}`** drops it. `number` may be left out of a
+  `cancel` when one wake alone is set. Every answer ends with those still set, by number, and `wake`
+  with nothing lists them.
+- **The time is the machine's**, as a routine's: an hour that does not exist, as the clocks go
+  forward, is as much later (02:30 is 03:30), and one that comes twice, as they go back, is its first;
+  the answer says so. The hour asked is what is kept: a machine whose time zone changes wakes the
+  agent at that hour of its new clocks. What was asked in `minutes` is an instant, and stays.
+- **Refused, with the reason**: a time past and one too far, saying what time it is on the machine; a
+  day without an hour; a twenty-first, with those set.
+- **Kept by Flottille**: a restart, an update, a compaction, a change of account, of model or of
+  provider lose none, and none belongs to a task. What the agent holds after a compaction says them. A
+  wake of a release before, which had one at a time, is number 1.
+- **Late**: a machine that was off or asleep at the hour wakes the agent as soon as it is back, told
+  when it was due and how late it is. **Several missed come in one wake**: `Woken by the timer: 3 wakes
+  came due.`, then each with when it was due and its `why`.
+- An agent that ends takes its wakes with it. A bot whose agent failed comes back by itself, and its
+  wakes wait for it.
+- **The user sees them** (`docs/bots.md`, "What is coming"; a session's panel, `docs/design.md` §5.6),
+  and sets, changes and removes one within the same limits (`wake.add`, `wake.change`, `wake.remove`,
+  `docs/protocol.md`): the agent is told with whatever wakes it next (`wake-changed`), and nobody is
+  woken for it.
+
+A wake less than a day away is what its agent waits for between turns (`waiting for its wake in 20
+min`, the next one alone); one further away is a date it keeps, and the agent is at rest. For a session
+a bot leads, any wake counts: something will wake it (`docs/bots.md`, "What it waits for").
+
+There is no condition and no link between wakes: `why` says it (`unless it is merged by then`), and the
+agent looks at how things stand once woken. `forge show` and `forge unsubscribe` leave them alone.
 
 It is the agent's own bookkeeping: the gate allows it in every mode, never held.
 

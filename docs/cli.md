@@ -1758,6 +1758,31 @@ $ flottille bot tasks Ada
 7  Fix the login (ABC-12): In progress
 ```
 
+### `flottille bot coming <bot> [--add | --change <n> | --remove <n> [--yes]] [--at "<date> <hour>" | --minutes <m>] [--why <text>]`
+
+What is coming for the bot (`docs/bots.md`, "What is coming"): the dates it keeps, each with its number,
+the next one first, then what comes back, its routines, each with its days and its hour, its next run,
+and the machine that runs it when it is another. The bot sets the dates itself: give it one, in words.
+
+`--add` sets it one, `--why` saying what it will need then; `--change <n>` changes that one's hour, its
+words or both; `--remove <n>` removes it, once you confirmed it, its words and its date shown, or with
+`--yes`. The hour is the machine's (`docs/tools.md`, "Waking later"), and the limits are the bot's own.
+The bot is told at its next turn. `--json` prints `bot.coming`'s answer, or the wake.
+
+```
+$ flottille bot coming Ada
+1  Monday 2027-01-11 08:30  the demo: read notes/demo.md
+Comes back:
+  Reviews: every day 07:00, next on Monday 2027-01-04 07:00
+$ flottille bot coming Ada --add --at "2027-01-12 09:00" --why "call Maya about the plan"
+Set: 2  Tuesday 2027-01-12 09:00  call Maya about the plan
+Ada is told at its next turn.
+$ flottille bot coming Ada --remove 1
+Remove 1  Monday 2027-01-11 08:30  the demo: read notes/demo.md? [y/N] y
+Removed: 1  Monday 2027-01-11 08:30  the demo: read notes/demo.md
+Ada is told at its next turn.
+```
+
 ### `flottille bot listens [<bot>]`
 
 What the bot listens to of what your other programs announce, every bot's when it is left out

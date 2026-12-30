@@ -395,6 +395,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.show` | read |
 | `bot.notebook` | read |
 | `bot.tasks` | read |
+| `bot.coming` | read |
 | `bot.listens` | read |
 | `bot.listen_pause` | drive |
 | `bot.listen_resume` | drive |
@@ -411,6 +412,9 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `approval.deny` | drive |
 | `subscription.list` | read |
 | `subscription.cancel` | drive |
+| `wake.add` | drive |
+| `wake.change` | drive |
+| `wake.remove` | drive |
 | `subscription.resume` | drive |
 | `leave.list` | read |
 | `leave.withdraw` | drive |
@@ -3439,6 +3443,7 @@ says what it watches (`pull request #12 of api, workspace login`, a repository t
 folder named by the project; `ticket #5 of api`, `ticket ABC-1`; `wake: <why>`), `target` is the
 source's own (`forge`: `project`, `workspace`, `repository`, `number`; `tickets`: `project`,
 `repository`, the tracker's, empty for Jira, and `key`, `5` or `ABC-1`; `timer`: `why`,
+its `number` and, when a date was asked, `at`, the hour of the machine's clocks (`2027-01-11 08:30`),
 `expires_at` being when it wakes; `session`: `session` and `title`, the session followed, with no
 end of its own, and, for a following alone, `waits`: what that session waits for the user, oldest
 first, each `{"kind", "number", "what"}`, with `by`, the agent's id, for one an agent below the
@@ -3454,7 +3459,7 @@ without the user (`docs/tools.md`, "Sessions that talk to each other"), false ot
 #### `subscription.cancel`
 
 `{"subscription"}`. `{"subscription": {...}}`: the subscription ends as the agent's `forge unsubscribe`
-(or `tickets unsubscribe`) ends it, without a word to the agent, and `subscription.ended` is emitted with `why` `cancelled`.
+(or `tickets unsubscribe`) ends it, without a word to the agent but for a wake (a `wake-changed` delivery, read with what wakes it next), and `subscription.ended` is emitted with `why` `cancelled`.
 `not-found` when it is not open.
 
 #### `subscription.resume`
@@ -3464,6 +3469,21 @@ user's to either session resumes it: its count starts again, its wakes and the `
 between the two come back, and `session.following_resumed` is emitted. The user's alone: no tool
 of an agent does it. `not-found` when it is no open following; `invalid-params` when it is not
 paused.
+
+### The wake methods
+
+What the user does with the wakes of an agent, a session's or a bot, as its tool `wake` does and within
+the same limits (`docs/tools.md`, "Waking later"). Each answers `{"wake"}`, as `subscription.list` gives
+it, and its agent is told with what wakes it next (a `wake-changed` delivery): nobody is woken for it. A
+call past a limit is `refused`, with the reason.
+
+- **`wake.add`** `{"agent", "at" | "minutes", "why"}`: a new one, `agent` being an agent's id, or a bot's
+  id or name.
+- **`wake.change`** `{"wake", "at"? | "minutes"?, "why"?}`: another hour, other words or both, what is not
+  given staying as it was. The wake has another id from then on, and the same number.
+- **`wake.remove`** `{"wake"}`: as `subscription.cancel` of a wake, which clients of before use.
+
+`not-found` when there is no such agent, or no such wake any more.
 
 ### The leave methods
 
@@ -4249,6 +4269,23 @@ request held for them), as its own window says it; `model` the model it runs on 
 (`{"key", "url"}`), `null` when it has none. A session of another machine is drawn from the ghost
 this machine keeps of it, as that machine's own tree says it. Read only: the bot makes and moves its
 tasks with `bot_task`, and no method changes one for the user.
+
+#### `bot.coming`
+
+`{"bot"}` → `{"bot", "wakes": […], "routines": […]}`: what is coming for a bot of this machine, in two
+parts, each the next one first (`docs/bots.md`, "What is coming").
+
+```json
+{"bot": "3f9a1c2b7d04",
+ "wakes": [{"wake": "sub-9e8d7c6b5a40", "number": 1, "at": 1799652600000,
+   "why": "the demo: read notes/demo.md"}],
+ "routines": [{"routine": "8c1d2e3f4a5b", "name": "Reviews", "schedule": "every day 07:00",
+   "at": 1799046000000, "machine": null}]}
+```
+
+- `at` is when, in milliseconds: a routine's is its next run. One with none is not there.
+- `wake` is its id, which `wake.change` and `wake.remove` take; `number` what the bot calls it by.
+- `machine` is the name of the other machine the routine runs on, `null` for this one.
 
 #### `bot.listens`
 
