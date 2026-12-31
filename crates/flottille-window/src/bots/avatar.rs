@@ -149,6 +149,30 @@ pub(super) fn living(
     }
 }
 
+/// The bot in a list of many, `side` px, whatever its look, its face under `id`: a picture as
+/// everywhere, under `<id>-still`, but for the one looked at (`alive`), whose face lives. The two are
+/// two faces, so that the pictures of the bot, which share a life, do not put it to rest.
+#[allow(clippy::too_many_arguments)]
+pub fn one_of_many(
+    bot: &Bot,
+    id: ElementId,
+    side: f32,
+    picture: Option<Arc<gpui_kit::Image>>,
+    waiting: bool,
+    alive: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let drawn = match alive {
+        true => face_shown(bot, id, waiting, cx).map(|face| face.side(side).view(window, cx)),
+        false => {
+            let id = ElementId::Name(format!("{id}-still").into());
+            face(bot, id, FaceSize::of_side(side), side, waiting, window, cx)
+        }
+    };
+    drawn.unwrap_or_else(|| avatar(bot, side, picture, waiting, window, cx))
+}
+
 /// The bot's face in the expression of the moment.
 fn face_shown(bot: &Bot, id: ElementId, waiting: bool, cx: &App) -> Option<Face> {
     let BotLook::Face {

@@ -455,7 +455,7 @@ There is no "Extensions" tab, and the word never shows.
   extension off in Settings is a faded row there, its line "Off in Settings" a link. The global
   page says in one line which projects do otherwise (`notes-app turns it off`), only when one does.
 - **A link to a page** (the mode's "Auto unavailable" line, a notice that a model was picked, the
-  quick switcher, which has an action per page) opens it, `Settings › Features › Review`, with the
+  quick switcher, which finds each by the settings it holds) opens it, `Settings › Features › Review`, with the
   setting in view.
 - **The judge** is not a row of Features: it is found through Auto, and its place is Settings'
   **Approvals** tab, the first section, drawn as a page of rule 14 (its switch "Let a model decide

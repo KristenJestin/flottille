@@ -488,3 +488,31 @@ fn a_users_session_attached_to_a_bot_s_task_says_in_one_line_that_the_bot_leads_
         })
     });
 }
+
+/// #2691: Ctrl K tells the session of a bot from one of the user's by the bot, its face and its
+/// name.
+#[gpui_kit::test]
+fn a_bot_s_session_is_found_with_its_bot_s_face_and_name(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let session = launched(&user, &mcp);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is known", |cx| {
+        shell.read_with(cx, |shell, _| {
+            let read = shell.snapshot();
+            read.sessions.iter().any(|known| known.id == session) && !read.bots.is_empty()
+        })
+    });
+    settle(&shell, cx);
+    cx.simulate_keystrokes("ctrl-k");
+    settle(&shell, cx);
+    // Its bot's name finds it, as its title does.
+    cx.simulate_input("ada");
+    settle(&shell, cx);
+    let key = flottille_window::shell::switcher::session_key(&session);
+    assert_eq!(
+        label(cx, format!("switcher-row-{key}-line")).as_deref(),
+        Some("Ada · app")
+    );
+    assert!(present(cx, format!("switcher-face-{key}")));
+}

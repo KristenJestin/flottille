@@ -875,9 +875,10 @@ impl Shell {
         self.share_remote_agents(cx);
         // The sessions on other machines are found there, not here: they are not in `sessions`.
         let read = self.snapshot.clone();
-        let hidden = self.hidden.clone();
-        self.switcher
-            .update(cx, |switcher, cx| switcher.set_snapshot(&read, &hidden, cx));
+        let (hidden, bots) = (self.hidden.clone(), self.hidden_bots.clone());
+        self.switcher.update(cx, |switcher, cx| {
+            switcher.set_snapshot(&read, &hidden, &bots, cx)
+        });
         self.ring(cx);
 
         self.reshow(window, cx);

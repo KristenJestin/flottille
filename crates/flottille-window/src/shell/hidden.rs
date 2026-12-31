@@ -176,9 +176,10 @@ impl Shell {
     /// Settings' list.
     pub(super) fn hidden_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let read = self.snapshot.clone();
-        let hidden = self.hidden.clone();
-        self.switcher
-            .update(cx, |switcher, cx| switcher.set_snapshot(&read, &hidden, cx));
+        let (hidden, bots) = (self.hidden.clone(), self.hidden_bots.clone());
+        self.switcher.update(cx, |switcher, cx| {
+            switcher.set_snapshot(&read, &hidden, &bots, cx)
+        });
         self.say_hidden(cx);
         let homes = self.snapshot.homes.clone();
         self.bots_view(homes, cx);

@@ -553,6 +553,10 @@ fn a_bot_hidden_on_this_machine_is_still_found_by_the_quick_switcher_and_its_pag
 
     cx.simulate_keystrokes("ctrl-k");
     settle(&shell, cx);
+    assert!(
+        switcher_titles(&shell, cx, "Bots").is_empty(),
+        "hidden, it waits to be asked for"
+    );
     cx.simulate_input("harbo");
     settle(&shell, cx);
     assert_eq!(switcher_titles(&shell, cx, "Bots"), ["Harbourmaster"]);

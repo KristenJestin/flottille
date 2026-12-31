@@ -432,7 +432,8 @@ pub struct Shell {
     seeking: Option<String>,
     /// The user's order and groups of projects.
     arrangement: Arrangement,
-    /// The quick switcher (Ctrl K): sessions, projects and actions found by what is typed.
+    /// The quick switcher (Ctrl K): bots, sessions, projects, settings and actions found by what is
+    /// typed.
     switcher: Entity<Switcher>,
     /// What the window knows of the parts of Flottille it draws in its places.
     extensions: Entity<Registry>,
@@ -1144,9 +1145,6 @@ impl Shell {
     /// is shown as it is now.
     fn extensions_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.update(cx, |_, cx| cx.notify());
-        let features = self.settings.read(cx).features(&self.extensions, cx);
-        self.switcher
-            .update(cx, |switcher, cx| switcher.set_features(features, cx));
         if let Some(page) = self.project_settings.clone() {
             page.update(cx, |_, cx| cx.notify());
         }

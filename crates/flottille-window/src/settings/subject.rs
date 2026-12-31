@@ -139,6 +139,8 @@ pub struct Hit<P: 'static> {
     pub line: &'static Line<P>,
     /// Its name in pieces, each with whether it was typed.
     pub pieces: Vec<(String, bool)>,
+    /// How well it matches: the higher, the better.
+    pub score: u32,
 }
 
 impl<P> Clone for Hit<P> {
@@ -147,6 +149,7 @@ impl<P> Clone for Hit<P> {
             subject: self.subject,
             line: self.line,
             pieces: self.pieces.clone(),
+            score: self.score,
         }
     }
 }
@@ -157,30 +160,35 @@ const MOST: usize = 12;
 /// The lines of `subjects` that `query` names, the best first: by their name, their other words
 /// or their subject's.
 pub fn find<P>(subjects: &[&'static Subject<P>], query: &str) -> Vec<Hit<P>> {
+    let mut hits = find_all(subjects, query, "");
+    hits.truncate(MOST);
+    hits
+}
+
+/// All the lines [`find`] finds, where `also` names each of them besides: `settings`, in a search of
+/// more than the settings.
+pub fn find_all<P>(subjects: &[&'static Subject<P>], query: &str, also: &str) -> Vec<Hit<P>> {
     if query.trim().is_empty() {
         return Vec::new();
     }
-    let mut hits: Vec<(u32, Hit<P>)> = Vec::new();
+    let mut hits: Vec<Hit<P>> = Vec::new();
     for subject in subjects.iter().copied() {
         for line in subject.lines {
             let name = (line.name)();
-            let around = format!("{} {}", (line.also)(), (subject.name)());
+            let around = format!("{} {} {also}", (line.also)(), (subject.name)());
             if let Some(found) = fuzzy::find(query, name, &around) {
-                let pieces = found.pieces(name);
-                hits.push((
-                    found.score,
-                    Hit {
-                        subject,
-                        line,
-                        pieces,
-                    },
-                ));
+                hits.push(Hit {
+                    subject,
+                    line,
+                    pieces: found.pieces(name),
+                    score: found.score,
+                });
             }
         }
     }
     // Equal ones stay in the order of the page.
-    hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    hits.into_iter().take(MOST).map(|(_, hit)| hit).collect()
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
+    hits
 }
 
 /// `Sessions / Reviews`: the name of a subject with the one it is a part of.

@@ -1537,25 +1537,33 @@ English. Screens of the milestone "The window":
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
   click on the field opens it over the page (the modal layer, near the top), its own text field
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
-  the focus goes back to what had it. It finds, in groups with their headings, **Sessions** (by
-  title; each with its project and place and its state as the tree shows it, `NEEDS YOU` or
-  running, else how long ago), **Bots** (by name and by the first words of their role, those of
-  every machine alike; each with its look and, on another machine, `bot on server` and that
-  machine's mark; it opens the bot's page, and a bot is never listed as a session), **Projects** (a
-  project and each of its workspaces, which open the project's page) and **Actions** (New
-  session, Add a project, New bot, Settings and each tab of it, each project's
-  settings, each bot's: one list in code, `actions()` of the switcher, where a new screen adds
-  its entry). It
+  the focus goes back to what had it. It finds, in groups with their headings, **Bots** (by name, by
+  the first words of their role and by the projects they work in, those of every machine alike; each
+  with its picture, its projects, and, on another machine, `on server` and that machine's mark; it
+  opens the bot's page, and a bot is never listed as a session), **Sessions** (by title; each with
+  whose it is, `You` or the bot that launched it, whose face leads it, its project and its
+  workspace, then its state as the tree shows it, else how long ago), **Projects** (a project with
+  its picture and its folder, and each of its workspaces, which open the project's page),
+  **Settings** (the subjects of the settings and their lines, by the names and the other words
+  `settings/subjects/` gives them, never a list of the switcher's own; each project's settings and
+  each bot's) and **Actions** (New session, Add a project, New bot, Services, What's new: one list in
+  code, `actions()` of the switcher, where a new screen adds its entry). A setting found opens the
+  settings where it is; once they are a page, its line lights up. It
   matches each word typed, ignoring case, accents and ligatures, in the title (its letters in
-  order, close together, are enough) or as a whole in the words around it (the project and
-  the place a session is in), a name typed whole first whatever its group, then the best match,
-  and the most recently active among equal ones, and draws what matched in the accent; the best
-  match of all groups is the marked one.
-  With nothing typed it lists the recent sessions, the bots whose page was opened since the window
-  started, the last one first, and the actions. While it is open, a read of
+  order, close together, are enough) or as a whole in the words around it (what is said at the right
+  of the line), a name typed whole first whatever its group, then the best match,
+  and the most recently active among equal ones, and marks what matched; the best
+  match of all groups is the chosen one.
+  With nothing typed it lists the bots, the one whose page was opened last first (one this machine
+  hides only once its page was opened), the recent sessions, the projects, the subjects of the
+  settings and the actions. While it is open, a read of
   the daemon changes what the results say (a state, how long ago) but not their order: nothing
-  moves under the pointer until something is typed. The arrows move the marked result, Enter
-  chooses it, and the pointer marks the row it is on and a click chooses it. Ctrl K waits while
+  moves under the pointer until something is typed. The arrows go from line to line, from the last
+  to the first too, Enter
+  chooses, and the pointer, once it moves, marks the row it is on and a click chooses it. The chosen line has one
+  light for the whole list, which slides from line to line over `HOVER`, from where it is when the
+  keys go faster than it does, and is there at once when what is typed lists others; its face is the
+  only one that lives. Ctrl K waits while
   a dialog or a list is open. It searches what the window already holds from the daemon (the
   tree, the bots, the projects), never the content of conversations (that needs an index);
 - left: the list, 272 px wide (236 px under 1,240 px): **the bots** (`docs/bots.md`, "In the

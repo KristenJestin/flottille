@@ -11,18 +11,6 @@ use crate::extensions::connections;
 use crate::sentences::say;
 
 impl SettingsPage {
-    /// The rows of Features, by key and title: what the quick switcher offers a page of.
-    pub fn features(
-        &self,
-        registry: &Entity<Registry>,
-        cx: &gpui_kit::App,
-    ) -> Vec<(String, String)> {
-        self.feature_rows(Some(registry.clone()), cx)
-            .into_iter()
-            .map(|row| (row.0, row.2))
-            .collect()
-    }
-
     /// The row of a part of Flottille in Features: its key, icon, title, state tag and line.
     fn feature_rows(
         &self,

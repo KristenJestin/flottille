@@ -3,7 +3,7 @@
 //! compositor.
 //!
 //! ```text
-//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--new-project <name> [--in <folder>]] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
+//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--new-project <name> [--in <folder>]] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--switcher <keys>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
 //! ```
 //!
 //! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
@@ -22,7 +22,8 @@
 //! the confirmation of the removal it asks and `--show-request` reads it whole, `--bot-rail` unfolds the
 //! first task with a session in a bot's rail, `--bot-listen` what it listens to under that title and
 //! `--remove-listen` asks to remove it, `--new-bot` opens New bot on a face, its role written, and
-//! `--bot-settings` the settings of a bot, `--workspace-menu` opens the
+//! `--bot-settings` the settings of a bot, `--switcher` opens the quick switcher and presses the keys
+//! given (`"a t l down"`), `--workspace-menu` opens the
 //! rail's Workspace "⋯" menu, `--project-settings` a project's settings page (`--repository` and `--tracker` open its dialogs, `--section` chooses the n-th tab of the project's settings or of Settings, `--use-forge` uses the forge offered for a repository, `--remove-repository` and `--remove-project` ask their confirmation), `--size` the window's size. The daemon is found on
 //! `$XDG_RUNTIME_DIR/flottille/daemon.sock`; it is not started.
 
@@ -38,7 +39,9 @@ use flottille_window::glyphs::Assets;
 use flottille_window::settings::frame::SettingsAsPage;
 use flottille_window::shell::Selection;
 use flottille_window::tree::Part;
-use gpui_kit::{AppContext as _, Bounds, Focusable as _, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AppContext as _, Bounds, Focusable as _, Keystroke, WindowBounds, WindowOptions, px, size,
+};
 
 fn main() {
     let (mut session, mut agent) = (None, None);
@@ -53,6 +56,7 @@ fn main() {
     let (mut remove_request, mut show_request) = (false, false);
     let (mut details, mut workspace_menu, mut bot_rail) = (false, false, false);
     let (mut new_bot, mut bot_settings) = (None::<String>, None::<String>);
+    let mut switcher = None::<String>;
     let (mut bot_listens, mut remove_listen) = (Vec::<String>::new(), None::<String>);
     let mut open_run = None::<String>;
     let (mut edit_task, mut edit_setup, mut run_task) = (None, None, None);
@@ -133,6 +137,7 @@ fn main() {
             "--bot-listen" => bot_listens.push(args.next().expect("a title")),
             "--remove-listen" => remove_listen = Some(args.next().expect("a title")),
             "--new-bot" => new_bot = Some(args.next().expect("a role")),
+            "--switcher" => switcher = Some(args.next().expect("keys, or nothing")),
             "--bot-settings" => bot_settings = Some(args.next().expect("a bot")),
             "--workspace-menu" => workspace_menu = true,
             "--open-run" => open_run = Some(args.next().expect("the text of a run's line")),
@@ -295,6 +300,28 @@ fn main() {
                         });
                     })
                     .ok();
+            }
+            // The quick switcher, once what it lists is read; then its keys, each once it is drawn.
+            if let Some(keys) = switcher {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2000))
+                    .await;
+                window
+                    .update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| shell.toggle_switcher(window, cx))
+                    })
+                    .ok();
+                // `Keystroke::parse` keeps the text it reads.
+                let keys: &'static str = keys.leak();
+                for key in keys.split_whitespace() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    let key = Keystroke::parse(key).expect("a key");
+                    window
+                        .update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))
+                        .ok();
+                }
             }
             // A section of the project's settings, once the page is drawn and has read them.
             if add_command

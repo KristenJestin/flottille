@@ -1600,8 +1600,8 @@ what waits for it waits there; it comes back by itself with its machine.
   rings as it would (#2625), and the quick switcher still finds it under Bots and opens its page.
   Settings, General, **Hidden** lists it with the hidden projects, its **Show**
   bringing it back; `flottille bot hide|unhide <bot>` and `bot list --hidden` are the same methods.
-- **The quick switcher** (Ctrl K) finds it under **Bots**, by its name or the first words of its role
-  (`docs/design.md` §10). The role of a bot of another machine is read from its machine
+- **The quick switcher** (Ctrl K) finds it under **Bots**, by its name, the first words of its role
+  or the projects it works in (`docs/design.md` §10). The role of a bot of another machine is read from its machine
   (`bot.show`) once it is listed and its machine is on, again when its settings change there, and
   30 seconds after a read that failed.
 - **Its state is said once** (#2112, the window's rule): working (its own turn, or a session it

@@ -1,5 +1,5 @@
-//! The scenarios of #312: the top bar's search is a quick switcher (Ctrl K) that finds sessions,
-//! projects with their workspaces, and actions. On GPUI's test platform in front of a real daemon
+//! The scenarios of #312 and #2691: the search of the list is a quick switcher (Ctrl K) that finds
+//! bots, sessions, projects with their workspaces, settings, and actions, all by the keyboard. On GPUI's test platform in front of a real daemon
 //! whose agents are the fake ACP agent, with a throwaway user. No window opens on a screen.
 
 use crate::common;
@@ -9,18 +9,20 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
+use flottille_window::face::seen::seen;
 use flottille_window::link::Connect;
+use flottille_window::settings::SECTIONS;
 use flottille_window::shell::Selection;
 use flottille_window::shell::switcher::{
     SWITCHER, Switcher, action_key, bot_key, bot_settings_key, project_key, row_id, session_key,
-    workspace_key,
+    setting_key, workspace_key,
 };
 use flottille_window::state::AgentState;
 use flottille_window::state::icon_id;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, Focusable as _, Pixels, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 fn user() -> User {
@@ -261,24 +263,33 @@ fn a_word_with_an_accent_is_found_without_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_results_are_grouped_sessions_projects_actions(cx: &mut TestAppContext) {
+fn the_results_are_bots_sessions_projects_settings_then_the_actions(cx: &mut TestAppContext) {
     let world = world();
+    let apple = bot(&world.user, "Apple", "");
     let (shell, cx) = ready(&world, cx);
-    open_with_keys(&shell, cx);
-    cx.simulate_input("app");
-    settle(cx);
-    let said = said(&shell, cx);
+    bot_listed(&shell, cx, &apple);
+    let said = listed(&shell, cx, "app");
     let headings: Vec<&str> = said.iter().map(|(heading, _)| heading.as_str()).collect();
-    assert_eq!(headings, ["Sessions", "Projects", "Actions"], "{said:?}");
+    assert_eq!(
+        headings,
+        ["Bots", "Sessions", "Projects", "Settings"],
+        "{said:?}"
+    );
+    assert_eq!(titles(&said, "Bots"), ["Apple"]);
     // The session in the project `app`, found by its project; its title has no `app` in it.
     assert_eq!(titles(&said, "Sessions"), ["Fix the login bug"]);
     // The project and its workspace (found by its project's name) are in one group.
     assert_eq!(titles(&said, "Projects"), ["app", "login-fix"]);
-    assert_eq!(
-        titles(&said, "Actions"),
-        ["Settings: Approvals", "Settings of app"]
-    );
-    for heading in ["Sessions", "Projects", "Actions"] {
+    // A subject, a line of another one, and the project's own.
+    for wanted in ["Approvals", "Appearance", "Settings of app"] {
+        assert!(
+            titles(&said, "Settings")
+                .iter()
+                .any(|title| title == wanted),
+            "{wanted} in {said:?}"
+        );
+    }
+    for heading in headings {
         assert!(
             cx.update(|window, _| window
                 .try_find(format!("switcher-heading-{}", heading.to_lowercase()))
@@ -286,6 +297,31 @@ fn the_results_are_grouped_sessions_projects_actions(cx: &mut TestAppContext) {
             "{heading} has its heading"
         );
     }
+
+    // Each says at its right what tells it from another.
+    let line = |cx: &mut VisualTestContext, key: String| row_line(cx, &key).unwrap_or_default();
+    assert_eq!(line(cx, bot_key(&apple)), "Every project");
+    assert_eq!(line(cx, session_key(&world.login)), "You · app");
+    assert!(line(cx, project_key("app")).ends_with("/work/app"));
+    assert_eq!(
+        line(cx, workspace_key("app", "login-fix")),
+        "workspace of app"
+    );
+    assert_eq!(
+        line(cx, setting_key("general", "Appearance")),
+        "General",
+        "the subject it is in"
+    );
+    // A project leads with its picture, as its settings do.
+    for key in [project_key("app"), action_key("Settings of app")] {
+        let picture = format!("switcher-picture-{key}");
+        assert!(cx.update(|window, _| window.try_find(picture).is_some()));
+    }
+    let said = listed(&shell, cx, "new");
+    assert_eq!(
+        titles(&said, "Actions"),
+        ["New session", "New bot", "What's new", "Add a project"]
+    );
 }
 
 #[gpui_kit::test]
@@ -350,14 +386,14 @@ fn an_action_is_done_when_chosen(cx: &mut TestAppContext) {
             shell.main().read(cx).settings_page().cloned()
         })
         .expect("Settings is open");
-    let general = flottille_window::settings::SECTIONS
+    let general = SECTIONS
         .iter()
         .position(|(key, _)| *key == "general")
         .unwrap();
     assert_eq!(
         page.read_with(cx, |page, _| page.tab()),
         general,
-        "Appearance is on the General tab"
+        "General is on its tab"
     );
 }
 
@@ -372,7 +408,7 @@ fn the_switcher_opens_approvals_with_the_guidance_in_view(cx: &mut TestAppContex
     settle(cx);
     assert_eq!(
         marked(&shell, cx),
-        Some(action_key("Settings: Judge guidance"))
+        Some(setting_key("approvals", "What the judge is told"))
     );
     cx.simulate_keystrokes("enter");
     settle(cx);
@@ -424,35 +460,61 @@ fn a_click_outside_closes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn with_nothing_typed_the_recent_sessions_and_the_actions_are_listed(cx: &mut TestAppContext) {
+fn with_nothing_typed_each_group_lists_what_is_there(cx: &mut TestAppContext) {
     let world = world();
+    let ada = bot(&world.user, "Ada", "");
     let (shell, cx) = ready(&world, cx);
+    bot_listed(&shell, cx, &ada);
     open_with_keys(&shell, cx);
     let said = said(&shell, cx);
     let headings: Vec<&str> = said.iter().map(|(heading, _)| heading.as_str()).collect();
     assert_eq!(
         headings,
-        ["Sessions", "Actions"],
-        "no project until one is asked for"
+        ["Bots", "Sessions", "Projects", "Settings", "Actions"]
     );
+    assert_eq!(titles(&said, "Bots"), ["Ada"]);
     assert_eq!(
         titles(&said, "Sessions"),
         ["Write the release notes", "Fix the login bug"],
         "the most recent first"
     );
-    let actions = titles(&said, "Actions");
-    for wanted in [
-        "New session",
-        "Add a project",
-        "Settings",
-        "Settings: Approvals",
-    ] {
-        assert!(
-            actions.iter().any(|a| a == wanted),
-            "{wanted} in {actions:?}"
-        );
-    }
-    assert_eq!(marked(&shell, cx), Some(session_key(&world.notes)));
+    // A workspace, a setting of a subject and the settings of one project wait to be asked for.
+    assert_eq!(titles(&said, "Projects"), ["app", "harbor"]);
+    assert_eq!(
+        titles(&said, "Settings"),
+        [
+            "Settings",
+            "General",
+            "Projects",
+            "Notifications",
+            "Sessions",
+            "Reviews",
+            "Approvals",
+            "Programs",
+            "Connections",
+            "Vault",
+            "Memory",
+            "Machines",
+            "Usage",
+            "Version",
+        ]
+    );
+    assert_eq!(
+        titles(&said, "Actions"),
+        [
+            "New session",
+            "Add a project",
+            "New bot",
+            "Services",
+            "What's new"
+        ]
+    );
+    assert_eq!(marked(&shell, cx), Some(bot_key(&ada)), "the first of all");
+    assert_eq!(
+        row_line(cx, &setting_key("reviews", "")).as_deref(),
+        Some("Sessions"),
+        "the subject it is in"
+    );
 }
 
 #[gpui_kit::test]
@@ -468,7 +530,7 @@ fn the_arrows_move_the_mark_and_the_pointer_marks_the_row_it_is_on(cx: &mut Test
     settle(cx);
     assert_eq!(
         marked(&shell, cx),
-        Some(action_key("New session")),
+        Some(project_key("app")),
         "into the next group"
     );
     cx.simulate_keystrokes("up up");
@@ -478,15 +540,47 @@ fn the_arrows_move_the_mark_and_the_pointer_marks_the_row_it_is_on(cx: &mut Test
     settle(cx);
     assert_eq!(
         marked(&shell, cx),
-        Some(session_key(&world.notes)),
-        "it stops at the first"
+        Some(action_key("What's new")),
+        "before the first, the last"
     );
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert_eq!(marked(&shell, cx), Some(session_key(&world.notes)));
+    cx.simulate_keystrokes("up");
+    settle(cx);
     // The field keeps the focus: what is typed still reaches it.
     assert!(field_has_focus(&shell, cx));
 
     cx.update(|window, cx| window.hover(row_id(&action_key("Add a project")), cx));
     settle(cx);
     assert_eq!(marked(&shell, cx), Some(action_key("Add a project")));
+}
+
+#[gpui_kit::test]
+fn a_pointer_at_rest_chooses_no_line(cx: &mut TestAppContext) {
+    let world = world();
+    let (shell, cx) = ready(&world, cx);
+    // Where the second line comes once the switcher is open.
+    open_with_keys(&shell, cx);
+    let row = row_id(&session_key(&world.login));
+    let at = cx.update(|window, _| window.find(row.clone()).bounds().center());
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    cx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+    settle(cx);
+
+    open_with_keys(&shell, cx);
+    let notes = Some(session_key(&world.notes));
+    assert_eq!(marked(&shell, cx), notes, "the first, not the one under it");
+    cx.simulate_keystrokes("down down");
+    settle(cx);
+    assert_eq!(marked(&shell, cx), Some(project_key("app")));
+
+    // It moves on the same line: that one is chosen.
+    let near = at + gpui_kit::point(px(3.), px(0.));
+    cx.simulate_mouse_move(near, None, gpui_kit::Modifiers::default());
+    settle(cx);
+    assert_eq!(marked(&shell, cx), Some(session_key(&world.login)));
 }
 
 #[gpui_kit::test]
@@ -619,7 +713,7 @@ fn an_arrow_right_after_typing_scrolls_to_the_marked_row(cx: &mut TestAppContext
     );
     // The frame that draws them is the one the arrow's scroll reads the rows' places from.
     draw(cx);
-    cx.simulate_keystrokes(&"down ".repeat(40));
+    cx.simulate_keystrokes(&"down ".repeat(15));
     draw(cx);
     // The rows that left fold away while the arrow scrolled, and how far depends on the time that
     // passed: what is read is the place the rows come to at rest, never a place of a frame mixed
@@ -759,10 +853,7 @@ fn a_project_s_settings_and_the_notifications_settings_are_actions(cx: &mut Test
     open_with_keys(&shell, cx);
     cx.simulate_input("notifications");
     settle(cx);
-    assert_eq!(
-        marked(&shell, cx),
-        Some(action_key("Settings: Notifications"))
-    );
+    assert_eq!(marked(&shell, cx), Some(setting_key("notifications", "")));
     cx.simulate_keystrokes("enter");
     settle(cx);
     assert_eq!(
@@ -982,7 +1073,7 @@ fn typing_part_of_a_bot_s_name_lists_it_under_bots_and_enter_opens_its_page(
     let headings: Vec<&str> = said.iter().map(|(heading, _)| heading.as_str()).collect();
     assert_eq!(
         headings,
-        ["Sessions", "Bots", "Projects", "Actions"],
+        ["Bots", "Sessions", "Projects", "Settings"],
         "{said:?}"
     );
     assert_eq!(titles(&said, "Bots"), ["Harbourmaster"]);
@@ -1046,7 +1137,7 @@ fn a_bot_of_another_machine_is_found_as_this_one_s_and_shows_its_machine(cx: &mu
     assert!(titles(&said, "Sessions").is_empty(), "{said:?}");
     assert_eq!(
         row_line(cx, &format!("bot-{there}")).as_deref(),
-        Some("bot on server")
+        Some("on server")
     );
     let mark = format!("switcher-machine-{there}");
     assert!(cx.update(|window, _| window.try_find(mark).is_some()));
@@ -1058,7 +1149,10 @@ fn a_bot_of_another_machine_is_found_as_this_one_s_and_shows_its_machine(cx: &mu
 
     // This machine's says none.
     assert_eq!(titles(&listed(&shell, cx, "inbox"), "Bots"), ["Bo"]);
-    assert_eq!(row_line(cx, &format!("bot-{here}")).as_deref(), Some("bot"));
+    assert_eq!(
+        row_line(cx, &format!("bot-{here}")).as_deref(),
+        Some("Every project")
+    );
     let mark = format!("switcher-machine-{here}");
     assert!(cx.update(|window, _| window.try_find(mark).is_none()));
 
@@ -1082,7 +1176,9 @@ fn an_empty_query_lists_a_bot_just_visited(cx: &mut TestAppContext) {
         shell.open(Selection::Project("app".into()), window, cx)
     });
     settle(cx);
-    assert!(!titles(&listed(&shell, cx, ""), "Bots").contains(&"Bo".to_owned()));
+    let mut known = titles(&listed(&shell, cx, ""), "Bots");
+    known.sort();
+    assert_eq!(known, ["Ada", "Bo"], "both are there before any visit");
     cx.simulate_keystrokes("escape");
     settle(cx);
 
@@ -1428,13 +1524,10 @@ fn a_name_typed_whole_comes_first_even_when_two_machines_have_a_bot_of_it(cx: &m
     assert_eq!(marked(&shell, cx), Some(bot_key(&here)));
     assert_eq!(
         row_line(cx, &bot_key(&here)).as_deref(),
-        Some("bot"),
+        Some("Every project"),
         "each says its machine"
     );
-    assert_eq!(
-        row_line(cx, &bot_key(&there)).as_deref(),
-        Some("bot on server")
-    );
+    assert_eq!(row_line(cx, &bot_key(&there)).as_deref(), Some("on server"));
     cx.simulate_keystrokes("enter");
     settle(cx);
     assert_eq!(
@@ -1449,4 +1542,303 @@ fn a_name_typed_whole_comes_first_even_when_two_machines_have_a_bot_of_it(cx: &m
         shell.read_with(cx, |shell, _| shell.selected().cloned()),
         Some(Selection::Bot(there))
     );
+}
+
+fn settings_page(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Entity<flottille_window::settings::SettingsPage> {
+    shell
+        .read_with(cx, |shell, cx| {
+            shell.main().read(cx).settings_page().cloned()
+        })
+        .expect("Settings is open")
+}
+
+/// Closes the settings that are open, from the page of a feature back to its list first.
+fn leave(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        if matches!(
+            selected(shell, cx),
+            Some(Selection::Settings | Selection::ProjectSettings(_))
+        ) {
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+        }
+    }
+}
+
+/// Types `query` in the switcher, opened anew from the page, and chooses the marked result.
+fn go(shell: &Entity<Shell>, cx: &mut VisualTestContext, query: &str) {
+    listed(shell, cx, query);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(!is_open(shell, cx), "{query:?} chose something");
+}
+
+fn selected(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<Selection> {
+    shell.read_with(cx, |shell, _| shell.selected().cloned())
+}
+
+/// #2691, the first way to verify: one of each group, with no pointer.
+#[gpui_kit::test]
+fn all_by_keyboard(cx: &mut TestAppContext) {
+    let world = world();
+    let ada = bot(&world.user, "Ada", "");
+    let (shell, cx) = ready(&world, cx);
+    bot_listed(&shell, cx, &ada);
+
+    // With nothing typed: the bot is chosen, a session, a project and a setting are arrows away.
+    let down = |cx: &mut VisualTestContext, steps: usize| {
+        open_with_keys(&shell, cx);
+        cx.simulate_keystrokes(&format!("{}enter", "down ".repeat(steps)));
+        settle(cx);
+        assert!(!is_open(&shell, cx));
+    };
+    down(cx, 1);
+    let notes = Some(Selection::Session(world.notes.clone()));
+    assert_eq!(selected(&shell, cx), notes);
+    down(cx, 0);
+    assert_eq!(selected(&shell, cx), Some(Selection::Bot(ada)));
+    down(cx, 4);
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Project("harbor".into()))
+    );
+    down(cx, 5);
+    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
+    leave(&shell, cx);
+
+    // An action, up from the first.
+    open_with_keys(&shell, cx);
+    cx.simulate_keystrokes("up up enter");
+    settle(cx);
+    assert_eq!(selected(&shell, cx), Some(Selection::Services));
+}
+
+/// #2691, the second way to verify: what the switcher of before listed, by the words of then.
+#[gpui_kit::test]
+fn what_could_be_reached_from_it_still_can(cx: &mut TestAppContext) {
+    let world = world();
+    let (shell, cx) = ready(&world, cx);
+    until(&shell, cx, "the parts of Flottille are known", |cx| {
+        shell.read_with(cx, |s, cx| s.extensions().read(cx).is_known())
+    });
+    settle(cx);
+
+    // Each tab of Settings.
+    for (tab, (_, name)) in SECTIONS.iter().enumerate() {
+        go(&shell, cx, &format!("settings {name}"));
+        assert_eq!(selected(&shell, cx), Some(Selection::Settings), "{name}");
+        let page = settings_page(&shell, cx);
+        assert_eq!(page.read_with(cx, |page, _| page.tab()), tab, "{name}");
+        leave(&shell, cx);
+    }
+    // Each row of Features, on its page.
+    for (query, feature) in [
+        ("settings review", "review"),
+        ("settings connections", "connections"),
+        ("settings web", "web"),
+        ("settings compaction", "compaction"),
+    ] {
+        go(&shell, cx, query);
+        let page = settings_page(&shell, cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.open_feature().map(str::to_owned)),
+            Some(feature.to_owned()),
+            "{query}"
+        );
+        leave(&shell, cx);
+    }
+    // The actions and the projects' own settings; those of a bot, New bot, Add a project and the
+    // judge's guidance have their scenarios above.
+    go(&shell, cx, "settings");
+    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
+    leave(&shell, cx);
+    go(&shell, cx, "settings of harbor");
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::ProjectSettings("harbor".into()))
+    );
+    leave(&shell, cx);
+    // A line of Connections has the same name: the page comes first, the line is found besides.
+    go(&shell, cx, "services");
+    assert_eq!(selected(&shell, cx), Some(Selection::Services));
+    listed(&shell, cx, "settings services");
+    assert_eq!(
+        marked(&shell, cx),
+        Some(setting_key("connections", "Services"))
+    );
+    go(&shell, cx, "login-fix");
+    assert_eq!(selected(&shell, cx), Some(Selection::Project("app".into())));
+    go(&shell, cx, "release notes");
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Session(world.notes.clone()))
+    );
+    listed(&shell, cx, "changelog");
+    assert_eq!(marked(&shell, cx), Some(action_key("What's new")));
+}
+
+fn light(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (Pixels, Pixels) {
+    switcher(shell, cx).read_with(cx, |switcher, _| switcher.light())
+}
+
+/// The top of the marked line in the list and its height, as the last frame drew it.
+fn marked_line(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (Pixels, Pixels) {
+    let key = marked(shell, cx).expect("a line is marked");
+    let list = switcher(shell, cx).read_with(cx, |switcher, _| {
+        switcher
+            .scroll()
+            .bounds_for_item(0)
+            .expect("the list")
+            .top()
+            + switcher.scroll().offset().y
+    });
+    let row = cx.update(|window, _| window.find(row_id(&key)).bounds());
+    (row.top() - list, row.size.height)
+}
+
+fn near(a: (Pixels, Pixels), b: (Pixels, Pixels)) -> bool {
+    (a.0 - b.0).abs() < px(1.) && (a.1 - b.1).abs() < px(1.)
+}
+
+fn frame(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    draw(cx);
+}
+
+#[gpui_kit::test]
+fn the_light_slides_from_a_line_to_the_next_and_never_jumps(cx: &mut TestAppContext) {
+    let world = world();
+    let ada = bot(&world.user, "Ada", "");
+    let (shell, cx) = ready(&world, cx);
+    bot_listed(&shell, cx, &ada);
+    open_with_keys(&shell, cx);
+    let first = light(&shell, cx);
+    assert!(near(first, marked_line(&shell, cx)), "{first:?}");
+    assert_eq!(first.1, px(46.), "a bot's line");
+
+    // One key: it leaves from where it was, and gets there in several frames.
+    cx.simulate_keystrokes("down");
+    draw(cx);
+    let left = light(&shell, cx);
+    assert!(near(left, first), "it leaves from {first:?}, not {left:?}");
+    let to = marked_line(&shell, cx);
+    let mut at = left;
+    for _ in 0..3 {
+        frame(cx);
+        let now = light(&shell, cx);
+        assert!(
+            now.0 > at.0 && now.0 < to.0,
+            "{now:?} between {at:?} and {to:?}"
+        );
+        at = now;
+    }
+    // Other keys before it is there: it goes on from where it is.
+    cx.simulate_keystrokes("down down");
+    draw(cx);
+    let turned = light(&shell, cx);
+    assert!(near(turned, at), "from {at:?}, not {turned:?}");
+    cx.simulate_keystrokes("up up up");
+    draw(cx);
+    let back = light(&shell, cx);
+    assert!(near(back, at), "from {at:?}, not {back:?}");
+    settle(cx);
+    assert!(near(light(&shell, cx), first), "back on the first");
+    assert_eq!(pending_frames(cx), 0, "at rest, nothing is drawn");
+
+    // The pointer moves it as the keys do.
+    cx.update(|window, cx| window.hover(row_id(&session_key(&world.notes)), cx));
+    draw(cx);
+    assert!(near(light(&shell, cx), first), "it leaves from the first");
+    settle(cx);
+    assert!(near(light(&shell, cx), marked_line(&shell, cx)));
+
+    // What is typed lists others: it is there at once.
+    cx.simulate_input("harbor");
+    settle(cx);
+    assert!(near(light(&shell, cx), marked_line(&shell, cx)));
+
+    // With reduced motion it jumps.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_keystrokes("down");
+    draw(cx);
+    assert!(near(light(&shell, cx), marked_line(&shell, cx)));
+}
+
+#[gpui_kit::test]
+fn only_the_face_of_the_chosen_line_lives(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let made = |name: &str| {
+        let made = user
+            .call(
+                "bot.create",
+                json!({"name": name, "look": {"face": {"head": "dome", "colour": "blue"}},
+                    "default": false}),
+            )
+            .unwrap();
+        made["bot"]["id"].as_str().unwrap().to_owned()
+    };
+    let bots = [made("Ada"), made("Bo")];
+    let (shell, cx) = window(&user, cx);
+    for id in &bots {
+        bot_listed(&shell, cx, id);
+    }
+    open_with_keys(&shell, cx);
+    // How many frames each face was drawn with its eyes closing, over a minute: the living one of
+    // the chosen line, the picture of the other.
+    let blinks = |cx: &mut VisualTestContext| {
+        let on = marked(&shell, cx);
+        let mut closing = [0; 2];
+        for _ in 0..1200 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            for (id, closing) in bots.iter().zip(&mut closing) {
+                let still = if Some(bot_key(id)) == on {
+                    ""
+                } else {
+                    "-still"
+                };
+                let blink = seen(format!("bot-face-{id}{still}-blink"));
+                let blink = blink.expect("its face is drawn");
+                *closing += usize::from(blink > 0.);
+            }
+        }
+        closing
+    };
+    let on = marked(&shell, cx);
+    let first = bots.iter().position(|id| Some(bot_key(id)) == on).unwrap();
+    let closing = blinks(cx);
+    assert!(closing[first] > 0, "the chosen one lives: {closing:?}");
+    assert_eq!(closing[1 - first], 0, "the other is still: {closing:?}");
+
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    let closing = blinks(cx);
+    assert!(closing[1 - first] > 0, "it wakes: {closing:?}");
+    assert_eq!(closing[first], 0, "and the first is still: {closing:?}");
+}
+
+#[gpui_kit::test]
+fn the_switcher_draws_no_frame_at_rest(cx: &mut TestAppContext) {
+    let world = world();
+    let (shell, cx) = ready(&world, cx);
+    open_with_keys(&shell, cx);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    cx.update(|window, _| window.reset_layout_stats());
+    let mut asked = 0;
+    for _ in 0..600 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        asked += cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    let drawn = cx.update(|window, _| window.layout_stats().frames);
+    assert_eq!((drawn, asked), (0, 0), "(frames drawn, frames asked)");
 }
