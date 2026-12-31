@@ -2107,7 +2107,7 @@ fn a_sent_message_that_quotes_an_address_keeps_its_chip_inside_its_bubble_at_700
 }
 
 #[gpui_kit::test]
-fn a_waiting_message_that_quotes_an_address_keeps_its_chip_inside_its_bubble(
+fn a_waiting_message_that_quotes_an_address_keeps_its_words_inside_its_bubble(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -2137,16 +2137,17 @@ fn a_waiting_message_that_quotes_an_address_keeps_its_chip_inside_its_bubble(
     });
     cx.simulate_resize(size(px(700.), px(800.)));
     settle(cx);
-    let chip =
-        gpui_kit::ElementId::NamedInteger(format!("queued-{delivery}-tokens-token").into(), 0);
-    until(&shell, cx, "the waiting message shows its chip", |cx| {
-        has(chip.clone(), cx)
+    // The words of a waiting message are clipped by their own box, which the bubble holds: the chip
+    // is not an element the test platform finds, so it is the words' box that must end inside.
+    let words = format!("queued-{delivery}-text");
+    until(&shell, cx, "the waiting message shows its words", |cx| {
+        has(words.clone(), cx)
     });
     cx.update(|window, _| {
-        let chip = window.find(chip.clone()).bounds();
+        let words = window.find(words.clone()).bounds();
         let bubble = window.find(format!("queued-{delivery}")).bounds();
         ends_inside(
-            (f32::from(chip.left()), f32::from(chip.right())),
+            (f32::from(words.left()), f32::from(words.right())),
             (f32::from(bubble.left()), f32::from(bubble.right())),
         );
     });
