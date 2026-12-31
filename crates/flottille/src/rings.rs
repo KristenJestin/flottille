@@ -1133,20 +1133,7 @@ fn face_of(daemon: &Daemon, bot: &flottille_core::bot::Bot, expression: &str) ->
     use base64::Engine as _;
     use flottille_core::bot::Look;
     let bytes = match &bot.look {
-        Look::Face {
-            head,
-            colour,
-            mouth,
-            style,
-        } => {
-            let style = flottille_window::face::style_of(&serde_json::json!(style));
-            flottille_window::face::Still::named_dressed(
-                head, colour, expression, FACE_SIDE, *mouth, style,
-            )
-            .ok()?
-            .png()
-            .ok()?
-        }
+        Look::Face { .. } => crate::bot_face::drawn(&bot.look, expression, FACE_SIDE)?,
         Look::Picture(true) => daemon.read(|store| store.bot_picture(&bot.id)).ok()??,
         _ => return None,
     };

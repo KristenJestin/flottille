@@ -2386,6 +2386,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
             }
         }
     })?;
+    crate::bot_face::keep(daemon, &bot);
     if bot.default {
         updated(daemon, None);
     }
@@ -2593,6 +2594,7 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         crate::mcp::with_tools_now(daemon, &record, &project);
     }
     let bot = find(daemon, &bot.id)?;
+    crate::bot_face::keep(daemon, &bot);
     updated(daemon, Some(&bot));
     // The one it replaced as the default is told it is no longer.
     if bot.default
@@ -3337,6 +3339,18 @@ mod tests {
             total <= BOUND,
             "a bot carries {total} characters into every call ({instructions} of instructions, \
              {listed} of tools, {NOTEBOOK_CHARS} of notebook, {digest} of digest), at most {BOUND}"
+        );
+    }
+
+    #[test]
+    fn a_bot_is_told_where_its_face_is() {
+        let rules = crate::rules::Rules::default();
+        let about = crate::about::About::default();
+        let folder = std::path::Path::new("/data/flottille/bots/b1");
+        let told = roles::bot_instructions(&rules, &about, folder, "");
+        assert!(
+            told.contains(&format!("`{}`", crate::bot_face::FILE)),
+            "{told}"
         );
     }
 

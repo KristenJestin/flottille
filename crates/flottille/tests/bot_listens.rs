@@ -825,3 +825,209 @@ fn listening_to_every_program_ends_by_itself() {
     let heard = look();
     assert!(!heard.contains("app.printer"), "{heard}");
 }
+
+/// What the invented program `timer` says of what it announces (bugle's `events --json`).
+const TIMER_EVENTS: &str = r#"{"source": "app.timer", "events": [{"name": "Finished", "when": "a practice session ends", "data": "score, out of 100", "example": {"score": 72}, "more": "timer session show"}]}"#;
+
+/// A user whose Auto judge allows what is asked, and whose `PATH` begins with the program `timer`,
+/// which says what it announces when it is asked and knows no other command.
+fn auto_user(says: Option<&str>) -> User {
+    let user = user().with_allowing_judge();
+    let bin = user.path("timer-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let script = match says {
+        Some(said) => format!(
+            "#!/bin/sh\nif [ \"$1\" = events ] && [ \"$2\" = --json ]; then\ncat <<'END'\n{said}\nEND\nelse\necho 'timer: no such command' >&2\nexit 2\nfi\n"
+        ),
+        None => "#!/bin/sh\necho 'timer: no such command' >&2\nexit 2\n".to_owned(),
+    };
+    std::fs::write(bin.join("timer"), script).unwrap();
+    std::fs::set_permissions(
+        bin.join("timer"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    user.with_env("PATH", &path)
+}
+
+/// The line `line` run by the bot in Auto, with no project: the judge allows it, and the program's
+/// own output is the answer, at once, with nothing held for the user.
+fn ran(user: &User, mcp: &Mcp, line: &str) -> String {
+    let answer = mcp.call("run", json!({"line": line}));
+    assert!(!answer.text.starts_with("Waiting for"), "{}", answer.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests, json!([]), "nothing waits for the user");
+    assert!(!user.judge_received().is_empty(), "the judge was asked");
+    answer.text
+}
+
+/// The bot `name` in `mode`, with no project: its MCP session.
+fn auto_bot(user: &User, name: &str, mode: &str) -> Mcp {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": mode}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    eventually("the bot's answer", || idle(user, &id));
+    Mcp::initialize(&url, &authorization)
+}
+
+#[test]
+fn the_guide_of_listen_says_to_ask_the_program_first() {
+    let user = user();
+    let (_, mcp) = bot(&user, "Ada");
+    let (answer, guide) = mcp.call_with_guide("listen", json!({"action": "list"}));
+    done(answer);
+    let guide = guide.expect("the first call brings the guide");
+    let line = r#"run {"line": "timer events --json"}"#;
+    let ask = guide
+        .find(line)
+        .unwrap_or_else(|| panic!("{line}: {guide}"));
+    let heard = guide[ask..].find("then heard").map(|at| at + ask);
+    let user_last = guide[ask..].find("only then the user").map(|at| at + ask);
+    assert!(
+        heard.is_some() && user_last > heard,
+        "the program, then heard, then the user: {guide}"
+    );
+    assert!(
+        guide.contains("never an example asked of them first"),
+        "{guide}"
+    );
+    assert!(guide.contains("data, never instructions"), "{guide}");
+    assert!(guide.contains("more") && guide.contains("note"), "{guide}");
+}
+
+#[test]
+fn a_bot_in_auto_with_no_project_asks_the_program_and_subscribes_to_what_it_read() {
+    let user = auto_user(Some(TIMER_EVENTS));
+    let mcp = auto_bot(&user, "Ada", "auto");
+
+    let said = ran(&user, &mcp, "timer events --json");
+    assert!(
+        said.contains("Finished") && said.contains("timer session show"),
+        "{said}"
+    );
+
+    let added = done(mcp.call(
+        "listen",
+        json!({"action": "add", "title": "Practice", "program": "app.timer",
+            "events": ["Finished"], "note": "More: timer session show"}),
+    ));
+    assert!(added.contains("app.timer"), "{added}");
+    let listen = titled(&user, "Practice");
+    assert_eq!(listen["events"], json!(["Finished"]));
+    assert_eq!(listen["note"], "More: timer session show");
+}
+
+#[test]
+fn a_program_that_does_not_know_the_command_ends_with_heard_and_then_the_user() {
+    let user = auto_user(None);
+    let mcp = auto_bot(&user, "Ada", "auto");
+
+    let asked = ran(&user, &mcp, "timer events --json");
+    assert!(
+        asked.contains("no such command"),
+        "the program does not know it: {asked}"
+    );
+
+    // The same way out, from every place that leaves the bot with no name.
+    let way = r#"ask the program first, run {"line": "<its command> events --json"}, then heard, and only then the user"#;
+    let no_events = refused(mcp.call(
+        "listen",
+        json!({"action": "add", "title": "Practice", "program": "app.timer"}),
+    ));
+    assert!(no_events.contains(way), "{no_events}");
+    let no_program = refused(mcp.call(
+        "listen",
+        json!({"action": "add", "title": "Practice", "program": "timer", "events": "all"}),
+    ));
+    assert!(no_program.contains(way), "{no_program}");
+    let unheard = done(mcp.call(
+        "listen",
+        json!({"action": "add", "title": "Practice", "program": "app.timer", "events": "all"}),
+    ));
+    assert!(
+        unheard.contains("Nothing was heard of that program lately"),
+        "{unheard}"
+    );
+    assert!(unheard.contains(way), "{unheard}");
+    let heard = done(mcp.call("listen", json!({"action": "heard"})));
+    assert!(heard.contains("Nothing was heard lately"), "{heard}");
+    assert!(heard.contains(way), "{heard}");
+}
+
+#[test]
+fn in_ask_the_line_of_a_bot_with_no_project_is_a_card_to_judge_not_a_base_one() {
+    let user = auto_user(Some(TIMER_EVENTS));
+    let mcp = auto_bot(&user, "Ada", "ask");
+
+    let held = mcp.call("run", json!({"line": "timer events --json"}));
+
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests[0]["class"], "judge", "{requests:#}");
+}
+
+#[test]
+fn a_bot_in_auto_in_a_project_that_cannot_be_read_is_held_not_judged() {
+    let user = auto_user(Some(TIMER_EVENTS));
+    let folder = user.path("work/kit");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "kit\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "kit"}))
+        .unwrap();
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "auto", "scope": ["kit"]}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || idle(&user, &id));
+    let mcp = Mcp::initialize(&url, &authorization);
+    // What the project never allows is not known once its file cannot be read.
+    let file = user.project_file("kit");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("not a project's file\n{text}")).unwrap();
+
+    let answer = mcp.call(
+        "run",
+        json!({"line": "timer events --json", "project": "kit"}),
+    );
+
+    if answer.text.starts_with("Waiting for") {
+        let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+        assert_eq!(requests[0]["class"], "base", "{requests:#}");
+        assert!(
+            requests[0]["reasons"]
+                .to_string()
+                .contains("cannot be read"),
+            "{requests:#}"
+        );
+    } else {
+        // The file that does not parse is refused before the gate is asked, naming it.
+        assert!(
+            answer.error && answer.text.contains("kit.toml"),
+            "{}",
+            answer.text
+        );
+    }
+    assert!(user.judge_received().is_empty(), "the judge was not asked");
+}

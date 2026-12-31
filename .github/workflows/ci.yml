@@ -1080,6 +1080,8 @@ jobs:
         run: |
           branch=${HEAD_REF:-$GITHUB_REF_NAME} sha=${HEAD_SHA:-$GITHUB_SHA}
           out="$RUNNER_TEMP/release"
+          # The archive, its sum, the debug file beside it and the face's fixture: `publish` attaches
+          # the folder whole.
           tools/package.sh "$VERSION" target/release/flottille "$out/assets"
           # The install.sh of this very commit: main has none before the first stable release.
           install="curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$sha/install.sh | sh -s -- --channel $CHANNEL"

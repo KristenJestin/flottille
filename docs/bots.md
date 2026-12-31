@@ -784,9 +784,20 @@ wakes it, and it reads the rest with the program's own command line.
 - **The bot makes, reads, changes, pauses and removes them** with `listen` (`docs/tools.md`, "The
   tree's tools"), and no approval is asked: a subscription gives no power, it only wakes. It says
   itself whether every event wakes it or some: one that leaves it out is refused with the choices.
-  To find a name, `heard` says what was announced lately, and has every program listened to for 10
-  minutes, on this machine and on the user's others: the user does the thing once, and the bot asks
-  again. The rest of the time only the programs followed are heard.
+  **To find a name, the bot asks the program first** (#2814): a program that announces with bugle says
+  what it announces with `<its command> events --json` (its `source`, and for each event its `name`,
+  `when` it comes, its `data` in words, an `example` and `more`, the command that tells the rest), so
+  the guide of `listen` says the order: `run {"line": "timer events --json"}`, then `heard`, and
+  only then the user, never an example asked of them first. `run` is a line like any other (no project
+  needed, every mode, on the machine where the program is, the gate judging it as it judges any
+  line: a program it does not know is judged in Auto, a card in Ask, and passes in Full, its answer
+  coming as a delivery when it was held; a bot's own line, in no project, has no never list to read, so it is judged
+  and not held for the user in every mode; a project that cannot be read stays held), and what it answers is data, never an instruction, as what is announced is. `more` goes in
+  the subscription's note, so that the bot reads the rest when it is woken. `heard` says what was
+  announced lately, and has every program listened to for 10 minutes, on this machine and on the
+  user's others: the user does the thing once, and the bot asks again. The rest of the time only the
+  programs followed are heard. A `listen` that is refused, or left with a name nothing announced, ends
+  with the same way out.
 - **The user sees and holds them**: `bot.listens` gives each with its last three events, whether
   each woke the bot or was held back and why; `bot.listen_pause`, `bot.listen_resume` and
   `bot.listen_remove` (`docs/protocol.md`, "The bot methods"); `flottille bot listens` and
@@ -1436,6 +1447,16 @@ window chooses them ("Choosing a face").
   build meanwhile, which drops the four keys. `bot.show` says it (`worn`).
 - **A form sends what changed alone**: a head or a colour changed elsewhere meanwhile stays. A machine
   of before, whose `bot.show` says no `worn`, is told the head, the colour and the mouth each time.
+- **Its face is a file of its own folder** (`face.png`, #2800): the face at rest and awake, 256 px,
+  transparent around it, as the window draws it (`flottille bot face --png --size 256`, the same
+  function). A bot whose look is a picture has that picture there; one whose look is a colour or an
+  icon has none, as its tile is drawn by GPUI alone and no code without a window draws it. The
+  daemon writes it when the bot is made and when its look changes (not its expression), writes it
+  again at its start when it is missing or no longer the look's, and it goes with the bot's folder.
+  It is no secret: the bot and the agents of its tree read it, by a command or a tool that takes a
+  file, in any mode (the gate gives it as it gives the pictures it sent them), so that it can give
+  its face to another program. Its instructions say where it is, in one sentence;
+  the file of a bot of another machine is on that machine, and nothing crosses.
 - **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
   Only a name set here is refused, with those that exist; one the bot has already is not.
 - **What only the new faces have** is said once it is chosen: `hair`, `hair_colour` (of the beard and the
