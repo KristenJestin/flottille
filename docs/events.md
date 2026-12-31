@@ -532,8 +532,9 @@ this one; `name` is the address's. Its `outcome` is `accepted` or `dismissed`.
 A followed address (`docs/follows.md`), by its id, `follow`: never its link. `follow.changed`: it was
 added, changed or removed, who follows it changed, or a read found something new; a client reads
 `follow.list` or `follow.show` again. A read that found nothing says nothing. `follow.lost`: it answers no
-more, `name`, `why` (a code) and `since`; `follow.back`: it answers again, `name`. The notification centre
-makes one row of kind `incident` of the first and resolves it with the second.
+more, `name`, `why` (a code) and `since`; `follow.back`: it answers again, or its link was changed or it was
+removed, `name`. The notification centre makes one row of kind `incident` of the first and resolves it with
+the second.
 
 ### `notifications.changed`
 

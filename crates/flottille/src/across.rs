@@ -6212,8 +6212,22 @@ pub(crate) fn allow_there(
     keep(daemon, machine, "", name, id, &message, false, false)
 }
 
+/// Whether the machine of key `machine` is no longer one of the user's: a list of them that cannot
+/// be read says it of none.
+pub(crate) fn left(daemon: &Daemon, machine: &str) -> bool {
+    let remote = crate::link::remote_of(daemon).ok();
+    let keys = remote.and_then(|remote| remote.trusted_keys());
+    keys.is_some_and(|keys| !keys.iter().any(|key| hex(key.as_bytes()) == machine))
+}
+
+/// Whether the message `id` still waits for the machine of key `machine`.
+pub(crate) fn is_kept(daemon: &Daemon, machine: &str, id: &str) -> bool {
+    let kept = daemon.read(|store| store.outgoing_named(Some(machine), id));
+    kept.is_ok_and(|kept| !kept.is_empty())
+}
+
 /// Tells `agent` of the machine of key `machine` what an address read here said, kept until that
-/// machine takes it.
+/// machine takes it, in the place of what waits under an id that starts with `replaced`.
 pub(crate) fn tell_there(
     daemon: &Arc<Daemon>,
     machine: &str,
@@ -6221,21 +6235,37 @@ pub(crate) fn tell_there(
     kind: &str,
     id: &str,
     message: &crate::commands::Message,
+    replaced: Option<&str>,
 ) -> Result<(), String> {
     let name = machine_named(daemon, machine)
         .ok_or_else(|| "its machine is no longer one of the user's".to_owned())?;
+    let body = crate::mcp::cut(&message.text, LONGEST);
     let message = MachineMessage::Deliver(Box::new(Deliver {
         id: id.to_owned(),
         launch: STOOD_IN.to_owned(),
         agent: agent.to_owned(),
         kind: kind.to_owned(),
-        body: crate::mcp::cut(&message.text, LONGEST),
+        body: body.clone(),
         urgency: approval::BETWEEN_TURNS.to_owned(),
         ended: false,
         came: message.came.clone(),
     }));
-    let id = id.to_owned();
-    keep(daemon, machine, STOOD_IN, &name, id, &message, false, false)
+    let latest = |_: Vec<String>| body.clone();
+    let replacing = replaced.map(|prefix| Replacing {
+        prefix,
+        merged: &latest,
+    });
+    keep_replacing(
+        daemon,
+        machine,
+        STOOD_IN,
+        &name,
+        id.to_owned(),
+        &message,
+        false,
+        false,
+        replacing.as_ref(),
+    )
 }
 
 /// A [`follow_call`] of an agent of the machine of `from`: answered by the code that answers one of

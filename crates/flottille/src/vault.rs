@@ -851,7 +851,7 @@ async fn merge(
         .read(asks)
         .map(|state| state.open)
         .unwrap_or_default();
-    for request in open.iter().filter(|r| r.name == keep) {
+    for request in open.iter().filter(|r| r.follow.is_none() && r.name == keep) {
         let answer = match accepting == Some(request.number) {
             true => Answer::Accepted(&merged),
             false => Answer::Set(&merged),
@@ -1533,7 +1533,10 @@ pub async fn receive(
         .read(asks)
         .map(|state| state.open)
         .unwrap_or_default();
-    for request in open.iter().filter(|r| entry.name == r.name) {
+    for request in open
+        .iter()
+        .filter(|r| r.follow.is_none() && entry.name == r.name)
+    {
         answered(daemon, request, Answer::Set(&entry));
     }
     Ok(())
@@ -1983,6 +1986,11 @@ fn open_ask(daemon: &Daemon, number: u64) -> Result<Ask, Failure> {
                 format!("no request #{number} for a vault entry is open"),
             )
         })
+}
+
+/// Refuses when the request `number` is open no more.
+pub(crate) fn still_asked(daemon: &Daemon, number: u64) -> Result<(), Failure> {
+    open_ask(daemon, number).map(drop)
 }
 
 /// How the user answered a request.
@@ -2585,7 +2593,8 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
 
 /// The agent of `grant` asks the user to let it follow the address named `name`, `follow` saying
 /// which: whether it is asked now, or was already and waits (`docs/follows.md`, "Who follows"). A
-/// request as one for an entry: its path, its card, its reminder and its answer.
+/// request as one for an entry: its path, its card, its reminder and its answer. One the user
+/// dismissed is not asked again before a day.
 pub(crate) fn ask_to_follow(
     daemon: &Daemon,
     grant: &Grant,
@@ -2594,21 +2603,42 @@ pub(crate) fn ask_to_follow(
     follow: Value,
 ) -> Result<bool, String> {
     let written = daemon.write(|store| {
-        let waits = asks(store)?.open.iter().any(|ask| {
-            ask.follow.is_some()
-                && ask.agent == grant.agent
-                && ask.name.to_lowercase() == name.to_lowercase()
-        });
+        let same = |agent: &str, named: &str| {
+            agent == grant.agent && named.to_lowercase() == name.to_lowercase()
+        };
+        let waits = asks(store)?
+            .open
+            .iter()
+            .any(|ask| ask.follow.is_some() && same(&ask.agent, &ask.name));
         if waits {
-            return Ok((false, None));
+            return Ok((Ok(false), None));
+        }
+        let text = |data: &Value, key: &str| data[key].as_str().unwrap_or_default().to_owned();
+        let answers = store.events_named(&["vault.ask_answered"], 0)?;
+        let refused = answers.iter().any(|event| {
+            let data = &event.data;
+            data["follow"].is_object()
+                && data["outcome"] == "dismissed"
+                && event.at + REFUSED_MS > now_ms()
+                && same(&text(data, "agent"), &text(data, "name"))
+        });
+        if refused {
+            let why = format!(
+                "the user did not let you follow {name}: do without it, and ask again in a day at \
+                 the earliest"
+            );
+            return Ok((Err(why), None));
         }
         let data = json!({"agent": grant.agent, "project": grant.place.project, "name": name,
             "why": why, "proposal": "follow", "follow": follow});
         let event = store.append_agent_event(&grant.agent, "vault.asked", data, false)?;
-        Ok((true, Some(event)))
+        Ok((Ok(true), Some(event)))
     });
-    written.map_err(|error| error.to_string())
+    written.map_err(|error| error.to_string())?
 }
+
+/// How long an agent does not ask again to follow what the user refused it.
+const REFUSED_MS: u64 = 24 * 3_600_000;
 
 /// The fields of an entry a proposal may change, in the order the card says them.
 const PROPOSED: [&str; 7] = [
@@ -3983,6 +4013,38 @@ mod tests {
             Some("ss0-s3cret-value")
         );
         assert_eq!(daemon.vault.read("sso-2").await.unwrap(), None);
+    }
+
+    /// #2780: a request to follow an address is answered by no entry of its name.
+    #[tokio::test]
+    async fn an_entry_of_the_name_of_an_address_closes_no_request_to_follow_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        let asked = daemon
+            .write(|store| {
+                store.create_agent(
+                    &crate::daemon::tests::an_agent("a1"),
+                    ("agent.created", json!({})),
+                )?;
+                let event = store.append_agent_event(
+                    "a1",
+                    "vault.asked",
+                    json!({"agent": "a1", "project": "app", "name": "work", "why": "to prepare",
+                        "proposal": "follow", "follow": {"id": null}}),
+                    false,
+                )?;
+                Ok((event.seq, event))
+            })
+            .unwrap();
+        receive(&daemon, &json!({"name": "work"}), "w0rk-s3cret", "server")
+            .await
+            .unwrap();
+        assert!(open_ask(&daemon, asked).is_ok(), "shared");
+        let other = json!({"name": "home", "secret": "h0me-s3cret"});
+        ok(call(daemon.clone(), "vault.set", other).await);
+        let merging = json!({"keep": "work", "remove": "home"});
+        ok(call(daemon.clone(), "vault.merge", merging).await);
+        assert!(open_ask(&daemon, asked).is_ok(), "merged");
     }
 
     /// #1935: an accepted proposal to remove an entry deletes its keyring item.

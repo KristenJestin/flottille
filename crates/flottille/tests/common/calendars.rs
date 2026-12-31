@@ -24,6 +24,8 @@ pub enum Says {
     Large(usize),
     Silent,
     Slow,
+    /// A file, two seconds later.
+    Late(String),
 }
 
 pub struct Calendars {
@@ -120,6 +122,10 @@ fn answer(stream: &mut impl Write, request: &str, says: Says) {
         Says::Broken(file) => say(OK, &file.as_bytes()[..file.len() / 2], file.len()),
         Says::Large(size) => say(OK, &vec![b' '; size], size),
         Says::Silent => {}
+        Says::Late(file) => {
+            std::thread::sleep(Duration::from_secs(2));
+            say(OK, file.as_bytes(), file.len());
+        }
         Says::Slow => std::thread::sleep(Duration::from_secs(20)),
     }
 }

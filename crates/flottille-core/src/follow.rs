@@ -2,6 +2,8 @@
 //! what was in it last, and what changed since. Nothing here knows a kind of address: a reader says
 //! the items it found, and they are compared as they are.
 
+use std::collections::{BTreeSet, HashMap};
+
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _};
 use serde::{Deserialize, Serialize};
@@ -106,7 +108,7 @@ impl Window {
 
 /// When an item is, in milliseconds. A whole day is the midnights of its dates in UTC, so that it is
 /// the same day whatever the clocks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct When {
     pub start: u64,
     /// Excluded.
@@ -284,17 +286,39 @@ pub fn compared(
     window: &Window,
 ) -> (Vec<Item>, Vec<Change>) {
     let (mut kept, mut changes): (Vec<Item>, Vec<Change>) = (Vec::new(), Vec::new());
-    let there: std::collections::BTreeSet<&str> =
-        found.items.iter().map(|item| item.key.as_str()).collect();
-    for was in known.iter().filter(|was| !there.contains(was.key.as_str())) {
+    let there: BTreeSet<&str> = found.items.iter().map(|item| item.key.as_str()).collect();
+    let missing = |was: &&Item| !there.contains(was.key.as_str());
+    let mut before: HashMap<&str, &Item> =
+        known.iter().map(|item| (item.key.as_str(), item)).collect();
+    // Some servers give the same event another key: one that is missing and a new one of its title
+    // and its time are one.
+    let mut same: HashMap<(&str, Option<When>), Vec<&Item>> = HashMap::new();
+    for was in known.iter().filter(missing) {
+        if !found.unsure.contains(&was.key) {
+            same.entry((&was.title, was.when)).or_default().push(was);
+        }
+    }
+    let mut renamed = BTreeSet::new();
+    for item in &found.items {
+        if !before.contains_key(item.key.as_str())
+            && let Some(was) = same
+                .get_mut(&(item.title.as_str(), item.when))
+                .and_then(Vec::pop)
+        {
+            before.insert(&item.key, was);
+            renamed.insert(was.key.as_str());
+        }
+    }
+    for was in known.iter().filter(missing) {
+        if renamed.contains(was.key.as_str()) {
+            continue;
+        }
         if found.unsure.contains(&was.key) {
             kept.extend(was.is_ahead(window).then(|| was.clone()));
         } else if !was.gone && !was.is_over(window) {
             changes.push(change(What::Cancelled, was));
         }
     }
-    let before: std::collections::HashMap<&str, &Item> =
-        known.iter().map(|item| (item.key.as_str(), item)).collect();
     for item in &found.items {
         match before.get(item.key.as_str()) {
             Some(was) if !was.is_over(window) || !item.is_over(window) => {
@@ -595,6 +619,51 @@ mod tests {
                 "Cancelled: B, Tue 12 Jan, 9:00",
                 "Moved: A, Mon 11 Jan, 9:00 → Tue 1 Jun, 9:00"
             ]
+        );
+    }
+
+    #[test]
+    fn one_given_another_key_is_the_same_event() {
+        let day = "2027-01-04 08:00";
+        let named = |key: &str, title: &str, start: &str| Item {
+            title: title.into(),
+            ..item(key, start)
+        };
+        let known = [
+            named("1", "Talk", "2027-01-11 09:00"),
+            named("2", "Talk", "2027-01-12 09:00"),
+            named("3", "Lunch", "2027-01-12 12:00"),
+        ];
+        // A server that numbers its events anew at each read.
+        let mut anew: Vec<Item> = known.to_vec();
+        for (n, item) in anew.iter_mut().enumerate() {
+            item.key = format!("anew-{n}");
+        }
+        assert!(lines(&known, day, &anew, day).is_empty());
+        // What changed of one is told as that, and another hour as two events.
+        anew[0].facts = vec![Fact {
+            name: "place".into(),
+            value: "Room 4".into(),
+            quiet: false,
+        }];
+        anew[2] = named("anew-2", "Lunch", "2027-01-12 13:00");
+        assert_eq!(
+            lines(&known, day, &anew, day),
+            [
+                "Changed: Talk, Mon 11 Jan, 9:00; place: Room 4",
+                "Cancelled: Lunch, Tue 12 Jan, 12:00",
+                "New: Lunch, Tue 12 Jan, 13:00",
+            ]
+        );
+        // Two of one title at one time: one for one.
+        let twice = [
+            named("1", "Talk", "2027-01-11 09:00"),
+            named("2", "Talk", "2027-01-11 09:00"),
+        ];
+        let once = [named("anew", "Talk", "2027-01-11 09:00")];
+        assert_eq!(
+            lines(&twice, day, &once, day),
+            ["Cancelled: Talk, Mon 11 Jan, 9:00"]
         );
     }
 

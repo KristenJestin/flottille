@@ -180,3 +180,79 @@ fn what_changed_while_the_machine_that_reads_was_off_for_a_day_is_told_in_one_me
         assert!(told.contains(line), "{told}");
     }
 }
+
+#[test]
+fn of_two_addresses_of_one_name_an_agent_reads_and_stops_the_one_it_follows() {
+    let (_hub, pc, server) = machines();
+    let (hers, its) = (Calendars::start(), Calendars::start());
+    hers.publish("Work", &[meeting("a", "Hers", day(3), 9, "")]);
+    its.publish("Work", &[meeting("a", "Of the server", day(3), 9, "")]);
+    follow(&pc, &hers);
+    follow(&server, &its);
+    let (_, mcp) = bot(&pc, "ask", json!("all"));
+    let allow = json!({"follow": "Work", "bot": "Ada"});
+    eventually("the server knows her", || {
+        server.user.call("follow.allow", allow.clone()).is_ok()
+    });
+    let read = mcp.call("follow", json!({"action": "read", "name": "Work"}));
+    assert!(passed(&read).contains("Of the server"), "{}", read.text);
+    passed(&mcp.call("follow", json!({"action": "stop", "name": "Work"})));
+    assert!(who(&server).is_empty());
+    // Its leave is there still.
+    passed(&mcp.call("follow", json!({"action": "start", "name": "Work"})));
+    assert_eq!(who(&server).len(), 1);
+}
+
+#[test]
+fn what_changed_while_the_machine_of_a_follower_was_off_is_told_in_one_message() {
+    let (_hub, pc, server) = machines();
+    let web = Calendars::start();
+    web.publish("Work", &[meeting("a", "Talk", day(3), 9, "")]);
+    follow(&server, &web);
+    bot(&pc, "ask", json!("all"));
+    let allow = json!({"follow": "Work", "bot": "Ada"});
+    eventually("the server knows her", || {
+        server.user.call("follow.allow", allow.clone()).is_ok()
+    });
+    off(&pc);
+    offline(&server, "pc");
+    let mut events = vec![meeting("a", "Talk", day(3), 9, "")];
+    for (uid, title) in [("b", "Review"), ("c", "Lunch"), ("d", "Dinner")] {
+        events.push(meeting(uid, title, day(4), 9, ""));
+        web.publish("Work", &events);
+        assert_eq!(read(&server)["outcome"], "changed");
+    }
+    on(&pc);
+    prompted(&pc, WAKE);
+    a_while();
+    assert_eq!(prompts_with(&pc, WAKE), 1, "one message");
+    let prompts = pc.prompts();
+    let told = prompts.iter().find(|prompt| prompt.contains(WAKE)).unwrap();
+    for line in ["New: Review", "New: Lunch", "New: Dinner"] {
+        assert!(told.contains(line), "{told}");
+    }
+    // It took it: what comes after is told alone.
+    events.push(meeting("e", "Walk", day(5), 9, ""));
+    web.publish("Work", &events);
+    read(&server);
+    prompted(&pc, "New: Walk");
+    assert_eq!(prompts_with(&pc, "New: Lunch"), 1);
+}
+
+#[test]
+fn a_follower_of_a_machine_that_left_follows_nothing_any_more() {
+    let (_hub, pc, server) = machines();
+    let web = Calendars::start();
+    web.publish("Work", &[meeting("a", "Talk", day(3), 9, "")]);
+    follow(&server, &web);
+    bot(&pc, "ask", json!("all"));
+    let allow = json!({"follow": "Work", "bot": "Ada"});
+    eventually("the server knows her", || {
+        server.user.call("follow.allow", allow.clone()).is_ok()
+    });
+    let removed = server.user.run(&["remote", "remove", "pc"]);
+    assert!(removed.status.success(), "{removed:?}");
+    web.publish("Work", &[meeting("a", "Talk", day(3), 14, "")]);
+    assert_eq!(read(&server)["outcome"], "changed");
+    eventually("it follows no more", || who(&server).is_empty());
+}

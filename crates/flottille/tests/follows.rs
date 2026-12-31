@@ -323,6 +323,40 @@ fn an_address_that_no_longer_answers_is_said_once_and_when_it_is_back() {
 }
 
 #[test]
+fn an_address_mended_or_removed_is_no_longer_said_to_be_lost() {
+    let (user, web) = (user(), Calendars::start());
+    let events = [meeting("a", "One", day(3), 9, "")];
+    let open = |name: &str| {
+        let all = user.call("notifications.list", json!({})).unwrap();
+        let all = all["notifications"].as_array().unwrap().clone();
+        let of_it = |n: &&Value| n["title"].as_str().unwrap().contains(name);
+        all.iter()
+            .filter(of_it)
+            .filter(|n| n["resolved"] == false)
+            .count()
+    };
+    for name in ["Work", "Family"] {
+        web.publish(name, &events);
+        follow(&user, &web, name, &[]);
+        web.set(name, Says::Status(404));
+        read(&user, name);
+        read(&user, name);
+        eventually("the user told", || open(name) == 1);
+    }
+    web.publish("Next", &events);
+    user.call(
+        "follow.change",
+        json!({"follow": "Work", "link": web.link("Next")}),
+    )
+    .unwrap();
+    eventually("it answers again", || open("Work") == 0);
+    assert_eq!(show(&user, "Work")["news"][0]["kind"], "back");
+    user.call("follow.remove", json!({"follow": "Family"}))
+        .unwrap();
+    eventually("it is no more", || open("Family") == 0);
+}
+
+#[test]
 fn two_addresses_and_two_bots_are_each_told_of_their_own() {
     let (user, web) = (user(), Calendars::start());
     let (ada, _) = bot(&user, "Ada");
@@ -445,6 +479,39 @@ fn an_agent_asks_to_follow_and_is_told_what_the_user_answers() {
         told(&user, "does not let you follow Work")
     });
     refused(grace.call("follow", json!({"action": "read", "name": "Work"})));
+    // She does not ask again before a day.
+    let start = json!({"action": "start", "name": "WORK", "why": "to prepare each meeting"});
+    let again = refused(grace.call("follow", start.clone()));
+    assert!(again.contains("did not let you follow"), "{again}");
+    assert!(asks(&user).is_empty());
+    user.call("test.advance", json!({"ms": 25 * HOUR})).unwrap();
+    done(grace.call("follow", start));
+    assert_eq!(asks(&user).len(), 1);
+}
+
+#[test]
+fn a_request_dismissed_while_its_link_is_read_gives_no_leave() {
+    let (user, web) = (user(), Calendars::start());
+    let (_, mcp) = bot(&user, "Ada");
+    done(mcp.call(
+        "follow",
+        json!({"action": "start", "name": "Work", "why": "to prepare each meeting"}),
+    ));
+    let ask = asks(&user)[0]["ask"].clone();
+    web.set(
+        "Work",
+        Says::Late(calendar(&[meeting("a", "Talk", day(3), 9, "")])),
+    );
+    let given = json!({"ask": ask, "link": web.link("Work")});
+    std::thread::scope(|scope| {
+        let accepting = scope.spawn(|| user.call("vault.ask_accept", given));
+        eventually("its link read", || !web.asked("Work").is_empty());
+        user.call("vault.ask_dismiss", json!({"ask": ask})).unwrap();
+        assert_eq!(accepting.join().unwrap().unwrap_err().0, "not-found");
+    });
+    refused(mcp.call("follow", json!({"action": "read", "name": "Work"})));
+    let listed = user.call("follow.list", json!({})).unwrap();
+    assert_eq!(listed["follows"][0]["who"], json!([]), "{listed}");
 }
 
 #[test]

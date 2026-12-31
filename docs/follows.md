@@ -25,9 +25,10 @@ else: a test reads one of its own, of lines of text.
   minutes to a day.
 - **The address is a secret of the vault**: whoever has a calendar's reads it. It is an item of the
   keyring (`vault.md`, "Where the secrets are"), as a feature's key is, and no entry: no agent sees it nor uses it, and
-  the user never reads it again. It is masked from the moment it is given, with each part of it of 16
-  characters or more, in whatever is said, kept or logged. No error says it, nor its host, nor where
-  it leads.
+  the user never reads it again. It is masked from the moment it is given, with its path and each part
+  of 16 characters or more that has a digit, escaped (`%40`) or not, and its password, in whatever is
+  said, kept or logged. A part with no digit is a word (`America/New_York`), and what is no link is not
+  masked: the word would be, everywhere. No error says it, nor its host, nor where it leads.
 - **Only the user gives one**: the tool of an agent takes no address. So it is read as their own browser
   would read it, one of this machine or of its network included, which `web` refuses an agent.
 - **Read before it is kept**: `follow.check` reads the link as it is given, finds its kind by what is
@@ -43,9 +44,9 @@ else: a test reads one of its own, of lines of text.
 | Redirections | 5, never from `https` to another scheme |
 | The answer | 10 MB; one that says it is longer is not read |
 | What is ahead | 2,000 items |
-| A text of an item | 500 characters, its notes 4,000 |
+| A text of an item | 500 characters, its notes 4,000, masked before it is cut |
 
-Past one of them, nothing is kept of the answer: cutting it would tell what it lacks as cancelled.
+Past one of the first four, nothing is kept of the answer: cutting it would tell what it lacks as cancelled.
 
 ### Why one cannot be read
 
@@ -60,7 +61,7 @@ keyring now).
 Its events are not taken for cancelled: what was known stays, dated. It is tried again after 15 minutes,
 then at its own pace, then twice as late each time, once a day at least. The user is told **once**, at the
 second read that fails, as one alone is a network that comes back (`follow.lost`, a notification of the kind
-`incident`), and it is resolved when it answers again (`follow.back`).
+`incident`), and it is resolved when it answers again, is given another link or is removed (`follow.back`).
 
 ## What changed
 
@@ -74,6 +75,8 @@ second read that fails, as one alone is a network that comes back (`follow.lost`
   time brings into the 60 days or takes out of them is no news. An item written since the last read
   (`CREATED`) is one wherever it is in them. One that is moved past the 60 days is said moved, not
   cancelled.
+- **One given another key is the same**: an item that is missing and a new one of its title and its time
+  are one, and only what differs is told. Some servers number their events anew at each read.
 - **What cannot be understood stays as it was**: an event whose times cannot be read is said neither
   changed nor cancelled.
 
@@ -88,6 +91,10 @@ an event once its day is over. All of it goes with the address when it is remove
 - **An event is known by its own number** (`UID`), and a repeated one by the date it was to be at too.
   Another hour for the whole repeat is each of them moved; another day of the week, those of before
   cancelled and the others new. One that is made a repeat, or no more, stays the same event on its day.
+- **One that repeats without end costs little**: anyone can send it. An event of more than 500 repeats in
+  the 60 days, one that repeats each minute or second, whose rule is longer than 300 characters, that
+  makes more than 100,000 dates since it began, or whose turn comes when the repeats of the file took 10
+  seconds already, is one that cannot be understood: it stays as it was, and the others are read.
 - **What the server rewrites at each read** (`DTSTAMP`, `SEQUENCE`, `LAST-MODIFIED`, the order) is no change.
 - **Repeats are unfolded with their exceptions** (`RRULE`, `RDATE`, `EXDATE`, `RECURRENCE-ID`): the dates are
   worked out on a wall calendar by the crate `rrule`, then put on the clocks of the event's zone by
@@ -115,12 +122,13 @@ A bot and a session alike, an agent below one included.
   `proposal` `follow` and its `follow` saying which. It waits on the page of who asks, in `vault.asks`, in the
   inbox and the notifications, is answered on any device (`vault.ask_accept`, with `link` when there is none,
   or `vault.ask_dismiss`), and is reminded once. No agent answers it, and Full does not skip it. One
-  request an agent and an address.
+  request an agent and an address, and none again for a day once it was dismissed: the user may still
+  add the agent themselves. One dismissed while the link is read gives no leave; the address stays.
 
 ## Telling
 
 One message a read, and one for what comes while the last was not read: the address's name, then a line
-for each change, 20 at most, the others counted.
+for each change, 20 at most and 30,000 characters, the others counted.
 
 ```
 Work changed, a calendar you follow. The rest is read with follow {"action": "read", "name": "Work"}. Hours are on the clocks of Europe/Paris, UTC+01:00.
@@ -144,5 +152,8 @@ An address is read by one machine; an agent of any other follows it, reads it an
 tool asks goes to the machine that reads it (`followed-address`, a call of the daemon's own) and is
 answered there by the code that answers one of its own agents. The request waits on the asking agent's machine, and
 the leave given there is kept until the other takes it. What changed is a delivery kept as every one is
-(`remote.md`, "Deliveries across machines"). A machine that is off reads its addresses as soon as it is
+(`remote.md`, "Deliveries across machines"), one at most for each agent and address: what comes while it
+waits takes its place, with what it said. An agent whose machine left the user's follows nothing here any
+more, from the next change on. Of two addresses of one name, on two machines, an agent's tool takes the one it
+follows, else the one it has leave for. A machine that is off reads its addresses as soon as it is
 back, and what changed meanwhile is one message. Hours are said on the clocks of the machine that reads, named.

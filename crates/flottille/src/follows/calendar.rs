@@ -6,11 +6,14 @@
 //! time zone, then put on the clocks of the event's own zone: 9:00 stays 9:00 when they change.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use flottille_core::follow::{Fact, Found, Item, When, Window};
+use flottille_core::secrets::Secrets;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::{Offset, TimeZone};
 use jiff::{Span, Timestamp, ToSpan as _};
+use sha2::{Digest as _, Sha256};
 
 use super::{Reader, Trouble};
 
@@ -19,9 +22,17 @@ pub(super) struct Calendar;
 /// The most events a calendar may hold in the days ahead: more is not followed, as cutting them
 /// would tell the last ones as cancelled.
 const MOST_ITEMS: usize = 2_000;
+/// The most of them one event may be: one that repeats more is not understood, alone.
+const MOST_REPEATS: usize = 500;
+/// How long the repeats of a file are worked out for: past it, those left are not understood.
+const REPEATS: Duration = Duration::from_secs(10);
+/// The longest number an event is known by as it is, in bytes: it is in the key of each repeat.
+const UID_BYTES: usize = 255;
 /// The longest notes kept of an event, in characters, and any other value.
 const NOTES_CHARS: usize = 4_000;
 const VALUE_CHARS: usize = 500;
+/// What is read past them to know a secret the cut goes through.
+const AROUND_CHARS: usize = 4_000;
 /// What is not in the file is said so, never guessed.
 const NOT_GIVEN: &str = "not given";
 
@@ -37,25 +48,31 @@ impl Reader for Calendar {
         bytes.len() >= BEGIN.len() && bytes[..BEGIN.len()].eq_ignore_ascii_case(BEGIN)
     }
 
-    fn read(&self, bytes: &[u8], known: &[Item], window: &Window) -> Result<Found, Trouble> {
+    fn read(
+        &self,
+        bytes: &[u8],
+        known: &[Item],
+        window: &Window,
+        secrets: &Secrets,
+    ) -> Result<Found, Trouble> {
         let file = File::of(bytes)?;
+        let name = file.name.as_deref();
         let mut found = Found {
-            name: file.name.clone(),
+            name: name.map(|name| cut(name, VALUE_CHARS, secrets)),
             ..Found::default()
         };
         let mut series: BTreeMap<String, Vec<&Event>> = BTreeMap::new();
         for event in &file.events {
             series.entry(event.uid()).or_default().push(event);
         }
+        let mut before: HashMap<&str, Vec<&Item>> = HashMap::new();
+        for item in known {
+            let uid = item.key.split(DATED).next().unwrap_or_default();
+            before.entry(uid).or_default().push(item);
+        }
         for (uid, events) in series {
-            let known: Vec<&Item> = known
-                .iter()
-                .filter(|item| {
-                    let rest = item.key.strip_prefix(&uid);
-                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(DATED))
-                })
-                .collect();
-            match file.items(&uid, &events, &known, window) {
+            let known = before.remove(uid.as_str()).unwrap_or_default();
+            match file.items(&uid, &events, &known, window, secrets) {
                 Some(items) => found.items.extend(items),
                 None => found
                     .unsure
@@ -159,9 +176,13 @@ impl Event {
     /// Its own number. One without, which no program should write, is known by what it says.
     fn uid(&self) -> String {
         let said = |name: &str| self.get(name).map_or("", |property| property.value.trim());
-        match said("UID") {
+        let uid = match said("UID") {
             "" => format!("{} {}", said("SUMMARY"), said("DTSTART")),
             uid => uid.to_owned(),
+        };
+        match uid.len() > UID_BYTES || uid.contains(DATED) {
+            true => crate::across::hex(&Sha256::digest(uid.as_bytes())),
+            false => uid,
         }
     }
 }
@@ -196,6 +217,16 @@ impl At {
         }
     }
 
+    /// When what starts at it and lasts `length` milliseconds is.
+    fn lasting(&self, length: u64) -> Option<When> {
+        let start = self.ms()?;
+        Some(When {
+            start,
+            end: start + length,
+            day: matches!(self, At::Day(_)),
+        })
+    }
+
     /// The same kind of time, at `wall`.
     fn at(&self, wall: DateTime) -> At {
         match self {
@@ -221,6 +252,8 @@ struct File {
     events: Vec<Event>,
     /// The zones the file describes, by the names it gives them.
     zones: HashMap<String, TimeZone>,
+    /// When its repeats are worked out no more.
+    until: Instant,
 }
 
 impl File {
@@ -229,6 +262,7 @@ impl File {
             name: None,
             events: Vec::new(),
             zones: HashMap::new(),
+            until: Instant::now() + REPEATS,
         };
         let mut within: Vec<String> = Vec::new();
         let (mut event, mut zone) = (Event::default(), String::new());
@@ -273,7 +307,7 @@ impl File {
                 Some("STANDARD" | "DAYLIGHT") => part.0.push(property),
                 Some("VTIMEZONE") if property.name == "TZID" => zone = property.value,
                 Some("VCALENDAR") if matches!(property.name.as_str(), "X-WR-CALNAME" | "NAME") => {
-                    file.name = Some(cut(&property.text(), VALUE_CHARS)).filter(|n| !n.is_empty());
+                    file.name = Some(property.text()).filter(|name| !name.is_empty());
                 }
                 _ => {}
             }
@@ -286,11 +320,21 @@ impl File {
     }
 
     fn zone(&self, named: &str, window: &Window) -> TimeZone {
-        // `/mozilla.org/20050126_1/Europe/Paris`: the end is a name of the time zone database.
-        let parts: Vec<&str> = named.trim_matches('/').split('/').collect();
-        let ends = (0..parts.len()).map(|from| parts[from..].join("/"));
-        ends.filter(|name| !name.is_empty())
-            .find_map(|name| TimeZone::get(&name).ok())
+        // `/mozilla.org/20050126_1/Europe/Paris`: the end is a name of the time zone database, which
+        // has three parts at most.
+        let name = named.trim_matches('/');
+        let mut ends: Vec<&str> = name
+            .rmatch_indices('/')
+            .take(3)
+            .map(|(at, _)| &name[at + 1..])
+            .collect();
+        if ends.len() < 3 {
+            ends.push(name);
+        }
+        ends.iter()
+            .rev()
+            .filter(|name| !name.is_empty())
+            .find_map(|name| TimeZone::get(name).ok())
             .or_else(|| self.zones.get(named).cloned())
             .unwrap_or_else(|| window.zone.clone())
     }
@@ -343,13 +387,14 @@ impl File {
     }
 
     /// The events of one number, as items: those ahead, and the `known` ones wherever they are now.
-    /// `None` when their times cannot be read.
+    /// `None` when their times cannot be read, or are too many.
     fn items(
         &self,
         uid: &str,
         events: &[&Event],
         known: &[&Item],
         window: &Window,
+        secrets: &Secrets,
     ) -> Option<Vec<Item>> {
         let (changed, whole): (Vec<&Event>, Vec<&Event>) = events
             .iter()
@@ -362,10 +407,10 @@ impl File {
                 .unwrap_or(0)
         };
         let main = whole.into_iter().max_by_key(sequence);
-        let mut items: Vec<(String, Item)> = Vec::new();
+        // Where each is, by its key.
+        let mut places: Places = BTreeMap::new();
         // The date of each repeat, by its instant.
         let mut dates: BTreeMap<u64, String> = BTreeMap::new();
-        let mut taken = BTreeSet::new();
         let mut first = None;
         if let Some(main) = main {
             let start = self.time(main, "DTSTART", window)?;
@@ -376,17 +421,13 @@ impl File {
                 false => vec![start.wall()],
             };
             for wall in walls {
-                let at = start.at(wall).ms()?;
+                let when = start.at(wall).lasting(length)?;
                 let key = match repeated {
-                    true => dated(uid, wall, &taken),
+                    true => dated(uid, wall, &places),
                     false => uid.to_owned(),
                 };
-                taken.insert(key.clone());
-                dates.insert(at, key.clone());
-                items.push((
-                    key.clone(),
-                    self.item(main, key, &start, at, length, window),
-                ));
+                dates.insert(when.start, key.clone());
+                places.insert(key, (main, when));
             }
             first = Some(start);
         }
@@ -399,31 +440,34 @@ impl File {
             let key = was
                 .ms()
                 .and_then(|at| dates.get(&at).cloned())
-                .unwrap_or_else(|| dated(uid, wall, &BTreeSet::new()));
-            items.retain(|(taken, _)| *taken != key);
-            let at = start.ms()?;
-            items.push((
-                key.clone(),
-                self.item(event, key, &start, at, length, window),
-            ));
+                .unwrap_or_else(|| dated(uid, wall, &BTreeMap::new()));
+            places.insert(key, (event, start.lasting(length)?));
         }
-        // One made a repeat, or no repeat any more, is the same event on its day.
-        for (_, item) in &mut items {
+        let keys: BTreeSet<&str> = known.iter().map(|item| item.key.as_str()).collect();
+        places.retain(|key, (_, when)| when.is_ahead(window) || keys.contains(key.as_str()));
+        if places.len() > MOST_REPEATS {
+            return None;
+        }
+        // What the repeats say is the same: read once.
+        let mut said: Option<Item> = None;
+        let items = places.into_iter().map(|(key, (event, when))| {
+            // One made a repeat, or no repeat any more, is the same event on its day.
             let same = known.iter().find(|was| {
-                was.key.contains(DATED) != item.key.contains(DATED) && was.when == item.when
+                was.key.contains(DATED) != key.contains(DATED) && was.when == Some(when)
             });
-            if let Some(same) = same {
-                item.key = same.key.clone();
+            let item = match main.is_some_and(|main| std::ptr::eq(main, event)) {
+                true => said
+                    .get_or_insert_with(|| self.item(event, window, secrets))
+                    .clone(),
+                false => self.item(event, window, secrets),
+            };
+            Item {
+                key: same.map_or(key, |same| same.key.clone()),
+                when: Some(when),
+                ..item
             }
-        }
-        let known: BTreeSet<&str> = known.iter().map(|item| item.key.as_str()).collect();
-        Some(
-            items
-                .into_iter()
-                .map(|(_, item)| item)
-                .filter(|item| item.is_ahead(window) || known.contains(item.key.as_str()))
-                .collect(),
-        )
+        });
+        Some(items.collect())
     }
 
     /// The times a repeated event starts at, on its own clocks, in the days ahead.
@@ -448,7 +492,7 @@ impl File {
         let until = wall(window.until)?.checked_add(1.day()).ok()?;
         let mut walls = BTreeSet::from([start.wall()]);
         for rule in event.all("RRULE") {
-            walls.extend(rule::dates(&rule.value, start, (from, until))?);
+            walls.extend(rule::dates(&rule.value, start, (from, until), self.until)?);
         }
         let listed = |name| -> Option<Vec<At>> {
             let mut times = Vec::new();
@@ -464,32 +508,29 @@ impl File {
         for at in listed("RDATE")? {
             walls.insert(start.wall_of(&at)?);
         }
+        walls.retain(|wall| (from..=until).contains(wall));
+        // A whole day leaves out what starts on it.
+        let mut days = BTreeSet::new();
         for at in listed("EXDATE")? {
-            match (&at, start) {
-                // A whole day leaves out what starts on it.
-                (At::Day(day), _) => walls.retain(|wall| wall.date() != *day),
-                _ => {
-                    let left = start.wall_of(&at)?;
-                    walls.remove(&left);
+            match at {
+                At::Day(day) => {
+                    days.insert(day);
+                }
+                At::Time(..) => {
+                    walls.remove(&start.wall_of(&at)?);
                 }
             }
         }
-        walls.retain(|wall| (from..=until).contains(wall));
+        walls.retain(|wall| !days.contains(&wall.date()));
         Some(walls.into_iter().collect())
     }
 
-    fn item(
-        &self,
-        event: &Event,
-        key: String,
-        start: &At,
-        at: u64,
-        length: u64,
-        window: &Window,
-    ) -> Item {
+    /// What the event says, but its key and when it is.
+    fn item(&self, event: &Event, window: &Window, secrets: &Secrets) -> Item {
+        let cut = |text: &str, chars: usize| cut(text, chars, secrets);
         let word = |name: &str| {
-            let said = event.get(name)?.value.trim().to_ascii_uppercase();
-            (!said.is_empty()).then_some(said)
+            let said = cut(event.get(name)?.value.trim(), VALUE_CHARS);
+            (!said.is_empty()).then_some(said.to_ascii_uppercase())
         };
         let fact = |name: &str, value: String| Fact {
             name: name.to_owned(),
@@ -529,14 +570,14 @@ impl File {
         if let Some(place) = event.text("LOCATION") {
             facts.push(fact("place", cut(&place.replace('\n', ", "), VALUE_CHARS)));
         }
-        let people: Vec<(String, &'static str)> = event.all("ATTENDEE").map(person).collect();
+        let people: Vec<(&str, &'static str)> = event.all("ATTENDEE").map(person).collect();
         facts.push(fact(
             "people",
             match people.is_empty() {
                 true => NOT_GIVEN.into(),
                 false => {
                     // In one order, as a server may give another at each read.
-                    let names: BTreeSet<&str> = people.iter().map(|(n, _)| n.as_str()).collect();
+                    let names: BTreeSet<&str> = people.iter().map(|(name, _)| *name).collect();
                     let names: Vec<&str> = names.into_iter().collect();
                     cut(&names.join(", "), NOTES_CHARS)
                 }
@@ -556,41 +597,39 @@ impl File {
         if let Some(by) = event.get("ORGANIZER") {
             facts.push(Fact {
                 quiet: true,
-                ..fact("organised by", person(by).0)
+                ..fact("organised by", cut(person(by).0, VALUE_CHARS))
             });
         }
         if let Some(notes) = event.text("DESCRIPTION") {
             facts.push(fact("notes", cut(&notes, NOTES_CHARS)));
         }
         Item {
-            key,
             title: event.text("SUMMARY").map_or_else(
                 || "(no title)".to_owned(),
                 |title| cut(&title.replace('\n', " "), VALUE_CHARS),
             ),
-            when: Some(When {
-                start: at,
-                end: at + length,
-                day: matches!(start, At::Day(_)),
-            }),
             gone: status.as_deref() == Some("CANCELLED"),
             made_at: self.time(event, "CREATED", window).and_then(|at| at.ms()),
             facts,
+            ..Item::default()
         }
     }
 }
 
+/// Each event of one number, by its key, and when it is.
+type Places<'a> = BTreeMap<String, (&'a Event, When)>;
+
 /// The key of the repeat of `uid` at `wall`: its date, and its hour too for a second one of a day.
-fn dated(uid: &str, wall: DateTime, taken: &BTreeSet<String>) -> String {
+fn dated(uid: &str, wall: DateTime, taken: &Places) -> String {
     let day = format!("{uid}{DATED}{}", wall.date());
-    match taken.contains(&day) {
+    match taken.contains_key(&day) {
         true => format!("{day} {}", wall.time()),
         false => day,
     }
 }
 
 /// Someone of an event: their name, or their address when they have none, and their answer.
-fn person(property: &Property) -> (String, &'static str) {
+fn person(property: &Property) -> (&str, &'static str) {
     let address = property.value.trim();
     let address = address
         .get(..7)
@@ -609,13 +648,20 @@ fn person(property: &Property) -> (String, &'static str) {
         Some(said) if said == "NEEDS-ACTION" => "no answer yet",
         _ => "answer not given",
     };
-    (cut(name, VALUE_CHARS), answer)
+    (name, answer)
 }
 
-fn cut(text: &str, chars: usize) -> String {
-    match text.char_indices().nth(chars) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text.to_owned(),
+/// `text` cut at `chars`, masked before: a cut through a secret would leave a part of it, which
+/// nothing knows any more.
+fn cut(text: &str, chars: usize, secrets: &Secrets) -> String {
+    let (masked, more) = match text.char_indices().nth(chars + AROUND_CHARS) {
+        Some((at, _)) => (secrets.mask(&secrets.mask_cut_end(&text[..at])), true),
+        None => (secrets.mask(text), false),
+    };
+    match masked.char_indices().nth(chars) {
+        Some((at, _)) => format!("{}…", &masked[..at]),
+        None if more => format!("{masked}…"),
+        None => masked,
     }
 }
 
@@ -709,15 +755,20 @@ fn described(parts: &[(bool, Event)]) -> Option<TimeZone> {
 
 /// The dates of a rule, by the crate `rrule`, on a wall calendar with no zone.
 mod rule {
+    use std::time::Instant;
+
     use chrono::{Datelike, NaiveDate, TimeZone as _, Timelike};
     use jiff::civil::DateTime;
     use jiff::tz::TimeZone;
-    use rrule::{RRule, RRuleSet, Tz, Unvalidated};
+    use rrule::{Frequency, RRule, RRuleSet, Tz, Unvalidated};
 
     use super::At;
 
-    /// The most starts looked at in one rule: one that repeats every second is cut there.
-    const MOST: u16 = 10_000;
+    /// The most dates walked in one rule, from its start: each day for more than two centuries.
+    const MOST_WALKED: usize = 100_000;
+    /// The longest rule read: one that lists each minute and second of the day makes millions of
+    /// dates at once, before the first is given.
+    const RULE_BYTES: usize = 300;
 
     fn theirs(wall: DateTime) -> Option<chrono::DateTime<Tz>> {
         let date = NaiveDate::from_ymd_opt(
@@ -747,12 +798,16 @@ mod rule {
     }
 
     /// The starts `rule` gives an event that starts at `start`, between `from` and `until`. `None`
-    /// for a rule that cannot be read.
+    /// for a rule that cannot be read, or not before `stop`.
     pub(super) fn dates(
         rule: &str,
         start: &At,
         (from, until): (DateTime, DateTime),
+        stop: Instant,
     ) -> Option<Vec<DateTime>> {
+        if rule.len() > RULE_BYTES {
+            return None;
+        }
         let begins = theirs(start.wall())?;
         let mut parts = Vec::new();
         for part in rule.trim().split(';').filter(|part| !part.is_empty()) {
@@ -769,12 +824,31 @@ mod rule {
             }
         }
         let rule: RRule<Unvalidated> = parts.join(";").parse().ok()?;
-        let set = RRuleSet::new(begins)
-            .rrule(rule.validate(begins).ok()?)
-            .after(theirs(from)?)
-            .before(theirs(until)?)
-            .limit();
-        set.all(MOST).dates.iter().map(ours).collect()
+        let rule = rule.validate(begins).ok()?;
+        // No meeting comes back each minute, and what looks for the next one is not bounded there.
+        if matches!(rule.get_freq(), Frequency::Minutely | Frequency::Secondly) {
+            return None;
+        }
+        let (from, until) = (theirs(from)?, theirs(until)?);
+        let mut dates = Vec::new();
+        // Walked from its start whatever the days asked for.
+        for (walked, at) in RRuleSet::new(begins)
+            .rrule(rule)
+            .limit()
+            .into_iter()
+            .enumerate()
+        {
+            if at > until {
+                break;
+            }
+            if walked >= MOST_WALKED || Instant::now() > stop {
+                return None;
+            }
+            if at >= from {
+                dates.push(ours(&at)?);
+            }
+        }
+        Some(dates)
     }
 
     /// `UNTIL` on the wall of the event: a file gives it in UTC for an event on the clocks of a zone,
@@ -824,9 +898,25 @@ mod tests {
         )
     }
 
+    fn read(bytes: &[u8], known: &[Item], window: &Window) -> Result<Found, Trouble> {
+        let found = crate::follows::understood(crate::follows::READERS, None, bytes, known, window);
+        found.map(|(_, found)| found)
+    }
+
+    /// The items of `file`, or `None` when it is still being read after a while: whoever writes it
+    /// must not hold the daemon.
+    fn in_time(file: String) -> Option<Vec<Item>> {
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let found = read(file.as_bytes(), &[], &window());
+            let _ = done.send(found.map_or_else(|trouble| panic!("{trouble:?}"), |f| f.items));
+        });
+        answer.recv_timeout(Duration::from_secs(40)).ok()
+    }
+
     fn items(file: &str, known: &[Item], window: &Window) -> Vec<Item> {
         assert!(Calendar.is(file.as_bytes()));
-        let read = Calendar.read(file.as_bytes(), known, window);
+        let read = read(file.as_bytes(), known, window);
         let mut items = read
             .map_err(|trouble| format!("{trouble:?}"))
             .unwrap()
@@ -850,7 +940,7 @@ mod tests {
     fn changes(before: &str, after: &str) -> Vec<String> {
         let window = window();
         let known = items(before, &[], &window);
-        let found = Calendar.read(after.as_bytes(), &known, &window).unwrap();
+        let found = read(after.as_bytes(), &known, &window).unwrap();
         let last = Read {
             at: Some(window.now),
             until: window.until,
@@ -1139,7 +1229,7 @@ mod tests {
         folded.extend_from_slice(
             b"\r\nDTSTART:20270310T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n\r\n",
         );
-        let found = Calendar.read(&folded, &[], &window()).unwrap();
+        let found = read(&folded, &[], &window()).unwrap();
         assert_eq!(found.items[0].title, "Réunion d’équipe, salle 4; à midi");
     }
 
@@ -1148,10 +1238,10 @@ mod tests {
         let whole = file(&[TALK, WEEKLY]);
         let whole = whole.trim_end();
         for at in "BEGIN:VCALENDAR".len()..whole.len() {
-            let read = Calendar.read(&whole.as_bytes()[..at], &[], &window());
+            let read = read(&whole.as_bytes()[..at], &[], &window());
             assert_eq!(read.err(), Some(Trouble::Cut), "at {at}");
         }
-        assert!(Calendar.read(whole.as_bytes(), &[], &window()).is_ok());
+        assert!(read(whole.as_bytes(), &[], &window()).is_ok());
     }
 
     #[test]
@@ -1168,12 +1258,159 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_that_never_rests_is_cut_and_a_calendar_of_too_many_events_refused() {
-        let began = std::time::Instant::now();
-        let every = "UID:s\nSUMMARY:S\nDTSTART:20270301T080000Z\nRRULE:FREQ=SECONDLY";
-        let read = Calendar.read(file(&[every]).as_bytes(), &[], &window());
-        assert_eq!(read.err(), Some(Trouble::TooLarge));
-        assert!(began.elapsed() < std::time::Duration::from_secs(20));
+    fn a_rule_that_never_rests_is_not_understood_alone() {
+        let every = |start: &str, rule: &str| {
+            format!("UID:s\nSUMMARY:S\nDTSTART:{start}\nRRULE:FREQ={rule}")
+        };
+        let all = |most: u32| {
+            (0..most)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let each = format!(
+            "YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR={};BYMINUTE={};BYSECOND={}",
+            all(24),
+            all(60),
+            all(60)
+        );
+        let known = file(&[TALK, &every("20270310T090000Z", "DAILY;COUNT=2")]);
+        for rule in [
+            every("20270301T080000Z", "SECONDLY"),
+            every("20200101T000000Z", "SECONDLY"),
+            every("20270301T080000Z", "HOURLY"),
+            every("16010101T000000Z", "HOURLY"),
+            every("20270301T080000Z", &each),
+        ] {
+            let read = in_time(file(&[TALK, &rule]));
+            let read = read.unwrap_or_else(|| panic!("still read: {rule}"));
+            let titles: Vec<&str> = read.iter().map(|item| item.title.as_str()).collect();
+            assert_eq!(titles, ["Talk"], "{rule}");
+        }
+        // What it was before stays, and nothing of it is told.
+        let after = file(&[TALK, &every("20270301T080000Z", "MINUTELY")]);
+        assert!(changes(&known, &after).is_empty());
+        // Each of them is little, and all of them no more than what a file is given.
+        let many: Vec<String> = (0..2_000)
+            .map(|n| every("19000101T000000Z", "HOURLY").replace("UID:s", &format!("UID:{n}")))
+            .collect();
+        let mut many: Vec<&str> = many.iter().map(String::as_str).collect();
+        many.push(TALK);
+        assert_eq!(in_time(file(&many)).expect("many rules in time").len(), 1);
+    }
+
+    #[test]
+    fn a_calendar_of_too_many_events_is_refused() {
+        let many: Vec<String> = (0..=MOST_ITEMS)
+            .map(|n| TALK.replace("UID:a", &format!("UID:{n}")))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let refused = read(file(&many).as_bytes(), &[], &window());
+        assert_eq!(refused.err(), Some(Trouble::TooLarge));
+    }
+
+    #[test]
+    fn a_file_made_to_take_long_is_read_in_time() {
+        let hours = |more: &str| {
+            format!(
+                "UID:h\nSUMMARY:H\nDTSTART:20270310T090000Z\nRRULE:FREQ=HOURLY;COUNT=400\n{more}"
+            )
+        };
+        let seconds = |many: u32| {
+            let at = |n: u32| {
+                format!(
+                    "200001{:02}T{:02}{:02}{:02}Z",
+                    1 + n / 86_400,
+                    n / 3_600 % 24,
+                    n / 60 % 60,
+                    n % 60
+                )
+            };
+            (0..many).map(at).collect::<Vec<_>>()
+        };
+        let guests: String = (0..150_000)
+            .map(|n| format!("ATTENDEE;CN=Guest {n}:mailto:g{n}@x.example\n"))
+            .collect();
+        let moved: Vec<String> = seconds(60_000)
+            .iter()
+            .map(|at| format!("UID:h\nRECURRENCE-ID:{at}\nDTSTART:{at}"))
+            .collect();
+        let once = hours("");
+        let moved: Vec<&str> = std::iter::once(once.as_str())
+            .chain(moved.iter().map(String::as_str))
+            .collect();
+        let late: Vec<&str> = [
+            (
+                "a zone of a million parts",
+                file(&[&format!(
+                    "UID:z\nSUMMARY:Z\nDTSTART;TZID={}:20270310T090000",
+                    "a/".repeat(1_000_000)
+                )]),
+            ),
+            (
+                "dates added and days left out",
+                file(&[&hours(&format!(
+                    "RDATE:{}\nEXDATE;VALUE=DATE:{}",
+                    seconds(100_000).join(","),
+                    vec!["20000301"; 100_000].join(",")
+                ))]),
+            ),
+            ("the guests of each repeat", file(&[&hours(&guests)])),
+            ("repeats moved", file(&moved)),
+        ]
+        .into_iter()
+        .filter_map(|(what, file)| in_time(file).is_none().then_some(what))
+        .collect();
+        assert!(late.is_empty(), "{late:?}");
+    }
+
+    #[test]
+    fn a_number_and_a_state_of_any_length_are_kept_short() {
+        let long = "u".repeat(200_000);
+        let event = format!(
+            "UID:{long}\nSUMMARY:L\nDTSTART:20270310T090000Z\nRRULE:FREQ=DAILY;COUNT=2\n\
+             STATUS:{long}\nX-MICROSOFT-CDO-BUSYSTATUS:{long}"
+        );
+        let read = items(&file(&[&event]), &[], &window());
+        assert_eq!(read.len(), 2);
+        assert_ne!(read[0].key, read[1].key);
+        for item in &read {
+            assert!(item.key.len() < 300, "{}", item.key.len());
+            for name in ["status", "in Outlook"] {
+                assert!(
+                    fact(item, name).chars().count() <= VALUE_CHARS + 1,
+                    "{name}"
+                );
+            }
+        }
+        // The same one at the next read.
+        assert!(changes(&file(&[&event]), &file(&[&event])).is_empty());
+    }
+
+    #[test]
+    fn a_secret_the_cut_goes_through_leaves_no_part_of_it() {
+        flottille_core::secrets::add_vault_value("zqx-s3cret-0123456789abcdef");
+        for secret in [
+            "zqx-s3cret-0123456789abcdef",
+            "ghp_0123456789abcdefghijABCDEFGHIJ012345",
+        ] {
+            let event = |before: usize, name: &str| {
+                format!(
+                    "{TALK}\n{name}:{} {secret} and more{}",
+                    "x".repeat(before),
+                    " y".repeat(9_000)
+                )
+            };
+            for (name, said, chars) in [
+                ("DESCRIPTION", "notes", NOTES_CHARS),
+                ("LOCATION", "place", VALUE_CHARS),
+            ] {
+                let read = items(&file(&[&event(chars - 12, name)]), &[], &window());
+                let kept = fact(&read[0], said);
+                assert!(!kept.contains(&secret[..8]), "{}", &kept[chars - 20..]);
+                assert!(kept.chars().count() <= chars + 1);
+            }
+        }
     }
 
     /// Files written as each of the three writes its own, whose events were invented
@@ -1214,7 +1451,7 @@ mod tests {
         ] {
             // The repository keeps no CRLF, which they all write.
             let text = text.replace('\n', "\r\n");
-            let found = Calendar.read(text.as_bytes(), &[], &window).unwrap();
+            let found = read(text.as_bytes(), &[], &window).unwrap();
             assert_eq!(found.name.as_deref(), Some(name));
             assert!(found.unsure.is_empty(), "{name}");
             let mut read = found.items;
