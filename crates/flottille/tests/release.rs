@@ -1631,6 +1631,242 @@ fn the_archive_holds_the_binary_both_licences_and_the_desktop_files_with_its_sum
     );
 }
 
+/// A real program with debug sections, symbols and a build id, as the release build makes one:
+/// what `package.sh` splits. `rustc` is there wherever these tests are built.
+fn program_with_debug_sections(dir: &Path) -> PathBuf {
+    let source = dir.join("program.rs");
+    std::fs::write(
+        &source,
+        "#[inline(never)]\nfn flottille_marker_function(n: u32) -> u32 { n + 1 }\n\
+         fn main() { std::process::exit(flottille_marker_function(0) as i32 - 1) }\n",
+    )
+    .unwrap();
+    let program = dir.join("flottille");
+    let built = Command::new("rustc")
+        .args([
+            "--edition",
+            "2024",
+            "-g",
+            "-C",
+            "strip=none",
+            "-C",
+            "opt-level=0",
+        ])
+        .args(["-C", "link-arg=-Wl,--build-id"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    program
+}
+
+/// What `readelf` says of a file, with these arguments.
+fn readelf(file: &Path, args: &[&str]) -> String {
+    let output = Command::new("readelf")
+        .args(args)
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The program of an archive, unpacked in `into`.
+fn unpacked_program(archive: &Path, into: &Path) -> PathBuf {
+    let unpacked = Command::new("tar")
+        .args(["-xzf"])
+        .arg(archive)
+        .arg("-C")
+        .arg(into)
+        .output()
+        .unwrap();
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    let name = archive
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .trim_end_matches("-x86_64-linux.tar.gz")
+        .to_owned();
+    into.join(name).join("flottille")
+}
+
+#[test]
+fn the_archive_holds_no_debug_section_and_keeps_its_symbols() {
+    let out = tempfile::tempdir().unwrap();
+    let programs = tempfile::tempdir().unwrap();
+    let binary = program_with_debug_sections(programs.path());
+    assert!(
+        readelf(&binary, &["-SW"]).contains(".debug_line"),
+        "the program under test has debug sections"
+    );
+
+    let output = package("0.7.9-beta.26", &binary, out.path());
+
+    assert!(output.status.success(), "{output:?}");
+    let unpacked = tempfile::tempdir().unwrap();
+    let program = unpacked_program(
+        &out.path()
+            .join("flottille-0.7.9-beta.26-x86_64-linux.tar.gz"),
+        unpacked.path(),
+    );
+    let sections = readelf(&program, &["-SW"]);
+    assert!(!sections.contains(".debug_"), "{sections}");
+    // The symbols stay: a stuck daemon's stacks name each function.
+    assert!(sections.contains(".symtab"), "{sections}");
+    assert!(
+        readelf(&program, &["-sW"]).contains("flottille_marker_function"),
+        "the archive's program names its functions"
+    );
+    // And it still runs.
+    let ran = Command::new(&program).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+}
+
+#[test]
+fn the_debug_file_is_published_beside_the_archive_and_matches_its_program() {
+    let out = tempfile::tempdir().unwrap();
+    let programs = tempfile::tempdir().unwrap();
+    let binary = program_with_debug_sections(programs.path());
+
+    let output = package("0.7.9-beta.26", &binary, out.path());
+
+    assert!(output.status.success(), "{output:?}");
+    let published = out
+        .path()
+        .join("flottille-0.7.9-beta.26-x86_64-linux.debug.gz");
+    assert!(
+        published.is_file(),
+        "{:?}",
+        std::fs::read_dir(out.path()).unwrap().collect::<Vec<_>>()
+    );
+    let unpacked = tempfile::tempdir().unwrap();
+    let program = unpacked_program(
+        &out.path()
+            .join("flottille-0.7.9-beta.26-x86_64-linux.tar.gz"),
+        unpacked.path(),
+    );
+    // Who diagnoses fetches it, unpacks it under the name the program's link gives, beside it.
+    let linked = readelf(&program, &["-p", ".gnu_debuglink"]);
+    let name = linked
+        .split_whitespace()
+        .find(|word| word.ends_with(".debug"))
+        .unwrap_or_else(|| panic!("the program links a debug file: {linked}"))
+        .to_owned();
+    let debug = unpacked.path().join(&name);
+    let decompressed = Command::new("gzip")
+        .arg("-dc")
+        .arg(&published)
+        .output()
+        .unwrap();
+    assert!(decompressed.status.success(), "{decompressed:?}");
+    std::fs::write(&debug, &decompressed.stdout).unwrap();
+    // The lines and files come back: the sections are in it, and it is of this very program.
+    assert!(readelf(&debug, &["-SW"]).contains(".debug_line"));
+    let build_id = |file: &Path| {
+        readelf(file, &["-n"])
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("Build ID:")
+                    .map(|id| id.trim().to_owned())
+            })
+            .unwrap_or_else(|| panic!("{file:?} has a build id"))
+    };
+    assert_eq!(build_id(&debug), build_id(&program));
+    assert_eq!(build_id(&debug), build_id(&binary));
+    // The sum beside the archive is of the archive alone.
+    let sum = std::fs::read_to_string(
+        out.path()
+            .join("flottille-0.7.9-beta.26-x86_64-linux.tar.gz.sha256"),
+    )
+    .unwrap();
+    assert!(!sum.contains("debug"), "{sum}");
+}
+
+#[test]
+fn a_program_without_debug_sections_has_no_debug_file() {
+    let out = tempfile::tempdir().unwrap();
+    let programs = tempfile::tempdir().unwrap();
+    let binary = standing_for(programs.path(), "0.4.0-beta.2");
+
+    let output = package("0.4.0-beta.2", &binary, out.path());
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !out.path()
+            .join("flottille-0.4.0-beta.2-x86_64-linux.debug.gz")
+            .exists()
+    );
+}
+
+/// A release that lists its debug file before its archive, as the API may list them.
+fn release_with_debug_file(
+    releases: &Releases,
+    programs: &Path,
+    version: &str,
+) -> serde_json::Value {
+    let tag = format!("v{version}");
+    let mut release = releases.release(&tag, version, &standing_for(programs, version), None);
+    let debug = format!("flottille-{version}-x86_64-linux.debug.gz");
+    let url = format!("{}/download/{tag}/{debug}", releases.base);
+    releases.put(
+        &format!("/download/{tag}/{debug}"),
+        b"not an archive".to_vec(),
+    );
+    release["assets"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"name": debug, "browser_download_url": url}));
+    releases.put(
+        &format!("/repos/o/r/releases/tags/{tag}"),
+        release.to_string().into_bytes(),
+    );
+    releases.put(
+        "/repos/o/r/releases/latest",
+        release.to_string().into_bytes(),
+    );
+    releases.list(&[&release]);
+    release
+}
+
+#[test]
+fn an_update_never_takes_the_debug_file_for_the_archive() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    release_with_debug_file(&releases, programs.path(), "0.4.0");
+
+    // `install.sh`.
+    let home = tempfile::tempdir().unwrap();
+    let output = install(home.path(), &releases, &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        installed_version(home.path()),
+        "flottille 0.4.0 (test, 000000000000)"
+    );
+
+    // `flottille update`.
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let binary = installed();
+    let output = user
+        .command_through(&binary, &["update", "--channel", "stable"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let said = Command::new(&binary).arg("--version").output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&said.stdout).trim(),
+        "flottille 0.4.0 (test, 000000000000)"
+    );
+
+    let asked = releases.asked.lock().unwrap();
+    assert!(
+        !asked.iter().any(|path| path.contains(".debug")),
+        "the debug file was asked for: {asked:?}"
+    );
+}
+
 // The releases, served locally.
 
 /// A local server standing for GitHub: the releases' API under `/repos/o/r/` and their assets
