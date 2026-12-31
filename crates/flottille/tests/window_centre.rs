@@ -384,6 +384,7 @@ fn a_narrow_window_counts_what_waits_on_the_button_of_its_sessions(cx: &mut Test
     let (_, mcp) = lead(&user);
     let (shell, cx) = window(&user, cx);
     cx.simulate_resize(size(px(700.), px(900.)));
+    settle(cx);
     let says = |cx: &mut VisualTestContext| label(Part::Sessions.button_id(), cx);
     // Its session works, or is at rest: nothing waits.
     let nothing_waits = |cx: &mut VisualTestContext| {
