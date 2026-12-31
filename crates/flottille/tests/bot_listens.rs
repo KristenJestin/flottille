@@ -839,7 +839,17 @@ fn ran(user: &User, mcp: &Mcp, line: &str) -> String {
     let before = answers(user).len();
     let held = mcp.call("run", json!({"line": line}));
     assert!(held.text.starts_with("Waiting for"), "{}", held.text);
-    eventually("the answer of the line", || answers(user).len() > before);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while answers(user).len() <= before {
+        assert!(
+            Instant::now() < deadline,
+            "the answer of the line never came: {} | {:#?} | judge asked {} times",
+            held.text,
+            user.call("approval.list", json!({})).unwrap(),
+            user.judge_received().len()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     answers(user).pop().unwrap()
 }
 
