@@ -321,6 +321,10 @@ pub struct VersionSection {
     /// How far the panel's What's new dot and Dismiss are unfolded; none until the panel was
     /// first drawn, where they are simply there or not.
     news_mark: Option<Motion>,
+    /// The page of the settings unfolded this build's details, and what is for who works on
+    /// Flottille.
+    pub(crate) details: bool,
+    pub(crate) working_on_it: bool,
 }
 
 /// What a download's bar says.
@@ -346,6 +350,8 @@ impl VersionSection {
             announce: false,
             scope: Default::default(),
             news_mark: None,
+            details: false,
+            working_on_it: false,
         }
     }
 
@@ -356,6 +362,34 @@ impl VersionSection {
 
     pub fn shown(&self) -> Option<&Shown> {
         self.shown.as_ref()
+    }
+
+    /// The version last run, when something is new since it.
+    pub(crate) fn whats_new(&self) -> Option<&str> {
+        self.whats_new.as_deref()
+    }
+
+    /// Whether a request waits for its answer: the buttons wait with it.
+    pub(crate) fn is_asking(&self) -> bool {
+        self.asking
+    }
+
+    /// The update once no agent runs, asked at once: nothing is cut short.
+    pub(crate) fn restart_when_idle(&mut self, cx: &mut Context<Self>) {
+        self.ask("update.restart", json!({"when": "idle"}), cx);
+    }
+
+    /// The bar of the download last shown and how much came, which it keeps while it folds away.
+    pub(crate) fn download_bar(&self, id: &str) -> Option<(Progress, SharedString)> {
+        let Download { n, done, total } = self.download.as_ref()?;
+        let id = ElementId::Name(format!("{id}-{n}").into());
+        Some(match total.filter(|total| *total > 0) {
+            Some(total) => (
+                Progress::new(id, (*done as f64 / total as f64) as f32),
+                format!("{} of {}", megabytes(*done), megabytes(total)).into(),
+            ),
+            None => (Progress::indeterminate(id), megabytes(*done).into()),
+        })
     }
 
     /// Whether the restart's confirmation is open.
@@ -429,7 +463,7 @@ impl VersionSection {
     }
 
     /// The dialog of what is new since the version last run, over Settings.
-    fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shell
             .update(cx, |shell, cx| {
                 shell.open(crate::shell::Selection::WhatsNew, window, cx)
@@ -684,10 +718,28 @@ impl VersionSection {
     /// line chose (an alpha with its branch) is said, with a way back to each. The swap between
     /// the two fades.
     fn channel_choice(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
-        let busy = self.asking;
         let p = palette(cx);
-        let choice = match shown.choice() {
+        let choice = Self::channel_control(cx.entity().downgrade(), shown, self.asking);
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .child(choice)
+            .child(
+                div()
+                    .id("version-channel-next-line")
+                    .reads(NEXT_IS)
+                    .text_detail()
+                    .text_color(p.mute)
+                    .child(NEXT_IS)
+                    .test_support(),
+            )
+            .into_any_element()
+    }
+
+    /// The choice alone, waiting while a request of the section `this` does (`busy`).
+    pub(crate) fn channel_control(this: WeakEntity<Self>, shown: &Shown, busy: bool) -> AnyElement {
+        match shown.choice() {
             Some(chosen) => changing("version-channel-value", "choice", move |_| {
                 Segmented::new("version-channel", "Update channel", CHANNELS, chosen)
                     .disabled(busy)
@@ -729,40 +781,16 @@ impl VersionSection {
                 })
                 .into_any_element()
             }
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::XS)
-            .child(choice)
-            .child(
-                div()
-                    .id("version-channel-next-line")
-                    .reads(NEXT_IS)
-                    .text_detail()
-                    .text_color(p.mute)
-                    .child(NEXT_IS)
-                    .test_support(),
-            )
-            .into_any_element()
+        }
     }
 
     /// The row of a download: its bar, the amount received in the quiet ink, and Cancel, in the
     /// column of the other values. Drawn from the download last shown, so that it keeps its
     /// content while it folds away.
     fn download_row(&self, p: gpui_design_system::Palette, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Download { n, done, total }) = &self.download else {
+        let Some((bar, amount)) = self.download_bar("version-bar") else {
             return div().into_any_element();
         };
-        let id = ElementId::Name(format!("version-bar-{n}").into());
-        let bar = match total.filter(|total| *total > 0) {
-            Some(total) => Progress::new(id, (*done as f64 / total as f64) as f32),
-            None => Progress::indeterminate(id),
-        };
-        let amount = SharedString::from(match total {
-            Some(total) if *total > 0 => format!("{} of {}", megabytes(*done), megabytes(*total)),
-            _ => megabytes(*done),
-        });
         div()
             .id("version-download")
             .flex()
@@ -1225,18 +1253,9 @@ impl VersionSection {
     /// The panel's download: its bar, the amount received and Cancel. Drawn from the download
     /// last shown, so that it keeps its content while it folds away.
     fn panel_progress(&self, p: gpui_design_system::Palette, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Download { n, done, total }) = &self.download else {
+        let Some((bar, amount)) = self.download_bar("update-bar") else {
             return div().into_any_element();
         };
-        let id = ElementId::Name(format!("update-bar-{n}").into());
-        let bar = match total.filter(|total| *total > 0) {
-            Some(total) => Progress::new(id, (*done as f64 / total as f64) as f32),
-            None => Progress::indeterminate(id),
-        };
-        let amount = SharedString::from(match total {
-            Some(total) if *total > 0 => format!("{} of {}", megabytes(*done), megabytes(*total)),
-            _ => megabytes(*done),
-        });
         div()
             .id("update-progress")
             .flex()

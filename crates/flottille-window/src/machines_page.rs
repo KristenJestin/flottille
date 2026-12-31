@@ -35,6 +35,7 @@ use crate::machines::{
 };
 use crate::modals::Modals;
 use crate::opening::Opened;
+use crate::sentences::say;
 
 /// The dialog that connects this machine to the user's hub, drawn by the window's host of dialogs.
 pub const CONNECT_MODAL: &str = "hub-connect";
@@ -130,6 +131,8 @@ pub struct MachinesSection {
     removal_said: Removal,
     renaming: Option<String>,
     rename: Option<Entity<InputState>>,
+    /// What the page of the settings opened of it.
+    pub(crate) opened: crate::settings::subjects::machines::Opens,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -160,6 +163,7 @@ impl MachinesSection {
             removal_said: Removal::Member(String::new()),
             renaming: None,
             rename: None,
+            opened: Default::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -167,6 +171,42 @@ impl MachinesSection {
     /// The machines as last read.
     pub fn machines(&self) -> Option<&Machines> {
         self.read.as_ref()
+    }
+
+    /// The machines as they were while remote was on: what folds away as it is turned off.
+    pub(crate) fn kept(&self) -> Option<&Machines> {
+        self.kept.as_ref()
+    }
+
+    pub(crate) fn modals(&self) -> &Entity<Modals> {
+        &self.modals
+    }
+
+    /// Whether remote is being turned on or off.
+    pub fn is_configuring(&self) -> bool {
+        self.configuring
+    }
+
+    pub(crate) fn turn_on(&mut self, cx: &mut Context<Self>) {
+        self.configure(true, cx);
+    }
+
+    /// Why the list cannot be changed now: the hub refuses, or a change is being made.
+    pub(crate) fn waits(&self) -> Option<String> {
+        match (&self.read, self.changing) {
+            (Some(read), _) if read.hub.as_ref().is_some_and(|hub| !hub.usable()) => {
+                read.hub.as_ref().map(|hub| hub.waits_words().to_owned())
+            }
+            (_, true) => Some("A change is being made".to_owned()),
+            _ => None,
+        }
+    }
+
+    /// Asks for one change of the list, whose answer a toast says.
+    pub(crate) fn change(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        self.changing = true;
+        self.remote.ask(ask);
+        cx.notify();
     }
 
     pub fn removal(&self) -> Option<&Removal> {
@@ -247,7 +287,15 @@ impl MachinesSection {
         }
         self.connect_code = Some(code);
         self.connect_name = Some(name);
-        self.rename = Some(line_field("laptop", window, cx));
+        let rename = line_field("laptop", window, cx);
+        // Save follows what is typed.
+        self._subscriptions
+            .push(cx.subscribe(&rename, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+        self.rename = Some(rename);
     }
 
     pub fn connect_code_field(&self) -> Option<&Entity<InputState>> {
@@ -360,7 +408,9 @@ impl MachinesSection {
                 }
             }
             // The list shows it.
-            (Asked::Rename(_) | Asked::Remove(_) | Asked::Look(_), Ok(_)) => self.changing = false,
+            (Asked::Rename(_) | Asked::Remove(_) | Asked::Look(_) | Asked::Card(_), Ok(_)) => {
+                self.changing = false
+            }
             (Asked::Rename(name), Err(why)) => {
                 self.changing = false;
                 toast(
@@ -374,6 +424,11 @@ impl MachinesSection {
                     Toast::failure(format!("{name} was not removed")).detail(why),
                     cx,
                 )
+            }
+            (Asked::Card(name), Err(why)) => {
+                self.changing = false;
+                let said = say!("settings.subjects.machines.look.not_saved", name = name);
+                toast(Toast::failure(said).detail(why), cx);
             }
             (Asked::Look(name), Err(why)) => {
                 self.changing = false;
@@ -915,13 +970,7 @@ impl MachinesSection {
     /// The "⋯" menu of a device: Rename, Change look… and Remove…, each waiting, with its reason,
     /// while the hub refuses or a change is being made. Made again when that reason changes.
     fn member_menu(&mut self, name: &str, cx: &mut Context<Self>) -> Entity<Menu> {
-        let reason = match (&self.read, self.changing) {
-            (Some(read), _) if read.hub.as_ref().is_some_and(|hub| !hub.usable()) => {
-                read.hub.as_ref().map(|hub| hub.waits_words().to_owned())
-            }
-            (_, true) => Some("A change is being made".to_owned()),
-            _ => None,
-        };
+        let reason = self.waits();
         if let Some((kept, menu)) = self.menus.get(name)
             && *kept == reason
         {

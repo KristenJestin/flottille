@@ -14,6 +14,7 @@
 //! (`appearance.set`). The vault's entries are added, replaced and removed (`vault.*`,
 //! `crate::vault`). The developer mode is switched (`developer.set`).
 
+mod card;
 mod compaction;
 mod desktop;
 mod developer;

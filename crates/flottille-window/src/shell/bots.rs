@@ -356,6 +356,28 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_bot_status(status, menu, cx));
             }
         }
+        self.say_fleet(cx);
+    }
+
+    /// Who works on each machine, for Settings, Machines.
+    pub(super) fn say_fleet(&self, cx: &mut Context<Self>) {
+        let asking = self.bots_section.read(cx).all_waiting();
+        let Some(fleet) = (self.machines.read(cx).machines())
+            .map(|read| crate::fleet::Fleet::of(&self.snapshot, read, &asking))
+        else {
+            return;
+        };
+        let at_work = |id: &String| fleet.bot(id).is_some();
+        let pictures = self.bot_pictures.iter().filter(|(id, _)| at_work(id));
+        let pictures = (pictures.map(|(id, picture)| (id.clone(), picture.clone()))).collect();
+        // Read first: a view written has every view that read it drawn again.
+        let shown = self.fleet.read(cx);
+        if shown.fleet != fleet || !crate::bots::same_pictures(&shown.pictures, &pictures) {
+            self.fleet.update(cx, |now, cx| {
+                *now = crate::fleet::FleetNow { fleet, pictures };
+                cx.notify();
+            });
+        }
     }
 
     /// The page of `bot`: a session's page of its conversation, its composer writing to the bot,

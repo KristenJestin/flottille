@@ -1291,7 +1291,7 @@ pub fn launched_here(
 }
 
 /// The mark of a session as its machine's light list says its state.
-fn listed_mark(state: &str) -> Option<AgentState> {
+pub(crate) fn listed_mark(state: &str) -> Option<AgentState> {
     match state {
         "running" => Some(AgentState::Running),
         "needs you" => Some(AgentState::NeedsYou),

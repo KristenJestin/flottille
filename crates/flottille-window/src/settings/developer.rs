@@ -1,8 +1,8 @@
 //! General, the developer mode: the findings, the timings.
 
 use gpui_design_system::{
-    Button, EmptyLine, Icon, ListCard, Section, Switch, Toast, palette, presence, presence_of,
-    space, toast,
+    Button, EmptyLine, Icon, ListCard, PresenceOf, Section, Switch, Toast, palette, presence,
+    presence_of, space, toast,
 };
 use gpui_kit::{
     Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -52,7 +52,7 @@ impl SettingsPage {
         self.timings_said.as_deref()
     }
 
-    fn flip_timings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn flip_timings(&mut self, cx: &mut Context<Self>) {
         if self.timings_pending.is_some() || self.developer.is_none() {
             return;
         }
@@ -91,7 +91,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn flip_developer(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn flip_developer(&mut self, cx: &mut Context<Self>) {
         if self.developer_pending.is_some() || self.developer.is_none() {
             return;
         }
@@ -194,7 +194,7 @@ impl SettingsPage {
         self.exporting
     }
 
-    fn export_findings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn export_findings(&mut self, cx: &mut Context<Self>) {
         if self.exporting {
             return;
         }
@@ -240,10 +240,9 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// What the findings add under the developer mode's switch: the list, and the export that
-    /// writes it for the lead agent. It comes with the switch and folds away with it.
-    fn findings_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
+    /// The findings as they are listed, how many there are, and how many are still open: the export
+    /// is those, as the agent that files the issues has nothing to do with the others.
+    pub(super) fn findings_list(&mut self, cx: &mut Context<Self>) -> (ListCard, usize, usize) {
         let mut list = ListCard::new("findings-list");
         let drawn: Vec<_> = self
             .finding_rows
@@ -272,15 +271,20 @@ impl SettingsPage {
                 row,
             );
         }
-        let count = self.finding_rows.len();
-        // The export is the open ones: the agent that files the issues has nothing to do with
-        // the others.
         let open = self
             .findings
             .iter()
             .flatten()
             .filter(|finding| finding.filed.is_none())
             .count();
+        (list, self.finding_rows.len(), open)
+    }
+
+    /// What the findings add under the developer mode's switch: the list, and the export that
+    /// writes it for the lead agent. It comes with the switch and folds away with it.
+    fn findings_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let (list, count, open) = self.findings_list(cx);
         let empty = self.findings.as_ref().is_some_and(Vec::is_empty);
         let said_open = say!("settings.findings.open", count = open);
         div()
@@ -342,6 +346,58 @@ impl SettingsPage {
             )
     }
 
+    /// Where the log is, with its folder to open: it comes with the switch, folds away with it.
+    pub(super) fn log_file(&self, cx: &mut Context<Self>) -> PresenceOf {
+        let p = palette(cx);
+        let file = self
+            .developer
+            .as_ref()
+            .filter(|_| self.developer_on())
+            .map(|d| SharedString::from(d.file.clone()));
+        // The folder is a path of this computer's file system: another machine's path opens
+        // nothing here, so only this machine's own Developer mode has the button, as the path
+        // line of this machine is the one that can be opened.
+        let own = self.of.is_none();
+        let this = cx.entity().downgrade();
+        presence_of("developer-file-line", file, move |file| {
+            let open = file.clone();
+            let this = this.clone();
+            div()
+                .id("developer-file")
+                .reads(file.clone())
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .text_detail()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(p.mute)
+                        .child(say!("settings.developer.log")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(crate::design::MONO)
+                        .text_color(p.faint)
+                        .child(file),
+                )
+                .children(own.then(|| {
+                    div().flex_none().child(
+                        Button::secondary("developer-open-folder", say!("common.open_folder"))
+                            .leading(Icon::Folder)
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.open_folder_of(&open, cx))
+                                    .ok();
+                            }),
+                    )
+                }))
+                .test_support()
+                .into_any_element()
+        })
+    }
+
     pub(super) fn developer_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let switch = Switch::new(
@@ -360,17 +416,6 @@ impl SettingsPage {
         .hint(say!("settings.developer.timings_hint"))
         .disabled(self.developer.is_none() || self.timings_pending.is_some())
         .on_click(cx.listener(|this, _, _, cx| this.flip_timings(cx)));
-        // The path is the log's: it comes with the switch, folds away with it.
-        let file = self
-            .developer
-            .as_ref()
-            .filter(|_| self.developer_on())
-            .map(|d| SharedString::from(d.file.clone()));
-        // The folder is a path of this computer's file system: another machine's path opens
-        // nothing here, so only this machine's own Developer mode has the button, as the path
-        // line of this machine is the one that can be opened.
-        let own = self.of.is_none();
-        let this = cx.entity().downgrade();
         let card = div()
             .id("developer")
             .p(space::LG)
@@ -381,49 +426,7 @@ impl SettingsPage {
             .border_1()
             .border_color(p.card)
             .child(switch)
-            .child(
-                presence_of("developer-file-line", file, move |file| {
-                    let open = file.clone();
-                    let this = this.clone();
-                    div()
-                        .id("developer-file")
-                        .reads(file.clone())
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .text_detail()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(p.mute)
-                                .child(say!("settings.developer.log")),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(crate::design::MONO)
-                                .text_color(p.faint)
-                                .child(file),
-                        )
-                        .children(own.then(|| {
-                            div().flex_none().child(
-                                Button::secondary(
-                                    "developer-open-folder",
-                                    say!("common.open_folder"),
-                                )
-                                .leading(Icon::Folder)
-                                .on_click(move |_, _, cx| {
-                                    this.update(cx, |this, cx| this.open_folder_of(&open, cx))
-                                        .ok();
-                                }),
-                            )
-                        }))
-                        .test_support()
-                        .into_any_element()
-                })
-                .space(space::MD),
-            )
+            .child(self.log_file(cx).space(space::MD))
             .child(
                 presence(
                     "developer-findings-block",
@@ -447,7 +450,7 @@ impl SettingsPage {
     }
 
     /// What comes under the timings' switch: the summary, where the file is, and Copy summary.
-    fn timings_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn timings_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
         let file = self
             .developer
