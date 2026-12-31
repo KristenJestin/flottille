@@ -1399,6 +1399,13 @@ window chooses them ("Choosing a face").
   The store keeps that it was given one (`bots.worn` is no longer null), so never again, and a face
   anyone chose is never one of before. A look that is no face is left alone.
 
+- **The bots that existed when the faces were drawn again were moved once** (#2695), at the first start of
+  the daemon that draws them: each piece became the new one nearest to it (`Look::redrawn`, the table
+  `MOVED`), or nothing; the temper, the colour and the mouth stayed, and a look that is no face was left
+  alone. The look a bot had is kept beside (`bots.look`, the new one in `bots.moved`), so that a build of
+  before run on the same store draws it as it was; it goes once the user chooses another look. What's new
+  says it once.
+
 ### Choosing a face
 
 **The maker** (`crates/flottille-window/src/face_maker.rs`), in New bot and in a bot's settings when

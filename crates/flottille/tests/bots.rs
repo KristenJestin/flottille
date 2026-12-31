@@ -1263,6 +1263,79 @@ fn of_before(user: &User) {
 }
 
 #[test]
+fn a_bot_that_exists_is_moved_to_the_new_pieces_once_and_has_its_former_look_in_the_version_before()
+{
+    let user = user();
+    let before = face("cloud", "iris", "bun", "freckles", "shy");
+    for (name, look) in [
+        ("Ada", before.clone()),
+        ("Bo", json!({"icon": {"name": "key", "colour": "blue"}})),
+        ("Cy", face("dome", "tall", "cook", "none", "calm")),
+    ] {
+        user.call("bot.create", json!({"name": name, "look": look}))
+            .unwrap();
+    }
+    let looks = |user: &User| -> Vec<Value> {
+        let bots = listed(user);
+        let named =
+            |name: &str| bots.iter().find(|bot| bot["name"] == name).unwrap()["look"].clone();
+        ["Ada", "Bo", "Cy"].map(named).to_vec()
+    };
+    let again = || assert!(user.run(&["daemon", "stop"]).status.success());
+    let store = || {
+        let path = user.path("state/flottille/flottille.db");
+        rusqlite::Connection::open(path).unwrap()
+    };
+    // The look a build of before reads and draws.
+    let kept = || -> Value {
+        let kept = "SELECT look FROM bots WHERE name = 'Ada' OR name = 'Eve'";
+        let kept: String = store().query_row(kept, [], |row| row.get(0)).unwrap();
+        serde_json::from_str(&kept).unwrap()
+    };
+    let was = looks(&user);
+    again();
+    assert_eq!(looks(&user), was, "one made by this version is never moved");
+
+    // As a version before left them.
+    again();
+    store()
+        .execute("UPDATE bots SET moved_from = NULL", [])
+        .unwrap();
+    let moved = looks(&user);
+    let new = with(
+        face("circle", "round", "none", "none", "shy"),
+        &json!({"hair": "tied-back"}),
+    );
+    assert_eq!(moved, [new.clone(), was[1].clone(), was[2].clone()]);
+    assert_eq!(kept(), before, "its former look, beside");
+    // Another change leaves it there, and a start does not move it again.
+    ran(&user, &["bot", "set", "Ada", "--role", "Keeps the maps."]);
+    again();
+    assert_eq!(looks(&user)[0], new);
+    assert_eq!(kept(), before);
+
+    // Gone back to the version before: renamed there, it is the same face, and here the new one.
+    again();
+    store()
+        .execute("UPDATE bots SET name = 'Eve' WHERE name = 'Ada'", [])
+        .unwrap();
+    assert_eq!(kept(), before);
+    let eve = |user: &User| {
+        let bots = listed(user);
+        bots.iter().find(|bot| bot["name"] == "Eve").unwrap()["look"].clone()
+    };
+    assert_eq!(eve(&user), new);
+
+    // A face chosen since is the bot's in both, and is not moved.
+    ran(&user, &["bot", "set", "Eve", "--top", "captain"]);
+    let mut chosen = new;
+    chosen["face"]["top"] = "captain".into();
+    assert_eq!(kept(), chosen);
+    again();
+    assert_eq!(eve(&user), chosen);
+}
+
+#[test]
 fn a_bot_that_is_no_face_for_a_while_wears_again_what_it_wore() {
     let user = user();
     let worn = json!({"face": {"head": "egg", "colour": "teal", "eyes": "iris", "top": "cook",

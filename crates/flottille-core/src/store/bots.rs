@@ -69,9 +69,18 @@ fn links(kept: Option<String>) -> Vec<String> {
     }
 }
 
+/// The columns of a bot as they are written.
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, machine, is_default, \
     created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, helper_effort, \
     show_work, ceiling, apart, account, session_provider, helper_provider";
+
+/// The look a bot has: the one it was moved to, while the one it had is as it was then.
+const LOOK: &str = "CASE WHEN look = moved_from THEN moved ELSE look END";
+
+/// [`BOT`], as it is read.
+fn bot_columns() -> String {
+    BOT.replacen(" look,", &format!(" {LOOK},"), 1)
+}
 
 /// The column after [`BOT`] in a row read by `bot_row`: the provider the bot runs on, or is about to
 /// (`Store::ask_next`), which its agent record alone keeps.
@@ -143,9 +152,9 @@ impl Store {
         }
         transaction.execute(
             &format!(
-                "INSERT INTO bots ({BOT}, picture, worn, pieces) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
+                "INSERT INTO bots ({BOT}, picture, worn, pieces, moved_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
                  ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, \
-                 ?26)"
+                 ?26, '')"
             ),
             params![
                 bot.id,
@@ -192,14 +201,18 @@ impl Store {
             )?;
         }
         transaction.execute(
-            "UPDATE bots SET name = ?2, role = ?3, look = ?4, mode = ?5, session_model = ?6, \
+            // One whose look did not change keeps the one it had before it was moved.
+            &format!(
+                "UPDATE bots SET name = ?2, role = ?3, \
+             look = CASE WHEN {LOOK} = ?4 THEN look ELSE ?4 END, mode = ?5, session_model = ?6, \
              helper_model = ?7, machine = ?8, is_default = ?9, updated_at = ?10, scope = ?11, \
              stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
              helper_effort = ?16, show_work = ?17, ceiling = ?18, \
              apart = ?19, account = ?21, session_provider = ?22, helper_provider = ?23, \
              pieces = COALESCE(?24, pieces), \
-             worn = CASE ?20 WHEN '{}' THEN COALESCE(worn, '{}') ELSE COALESCE(?20, worn) END \
-             WHERE id = ?1",
+             worn = CASE ?20 WHEN '{{}}' THEN COALESCE(worn, '{{}}') ELSE COALESCE(?20, worn) END \
+             WHERE id = ?1"
+            ),
             params![
                 bot.id,
                 bot.name,
@@ -292,19 +305,43 @@ impl Store {
     }
 
     pub fn bot(&self, id: &str) -> Result<Option<Bot>> {
-        let mut statement = self
-            .connection
-            .prepare_cached(&format!("SELECT {BOT}, {PROVIDER} FROM bots WHERE id = ?1"))?;
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {}, {PROVIDER} FROM bots WHERE id = ?1",
+            bot_columns()
+        ))?;
         Ok(statement.query_row(params![id], bot_row).optional()?)
     }
 
     /// Every bot, the oldest first.
     pub fn bots(&self) -> Result<Vec<Bot>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {BOT}, {PROVIDER} FROM bots ORDER BY created_at, id"
+            "SELECT {}, {PROVIDER} FROM bots ORDER BY created_at, id",
+            bot_columns()
         ))?;
         let rows = statement.query_map([], bot_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The bots whose face was not moved to the new pieces yet, nor found to have nothing to move.
+    pub fn bots_not_moved(&self) -> Result<Vec<Bot>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {}, {PROVIDER} FROM bots WHERE moved_from IS NULL",
+            bot_columns()
+        ))?;
+        let rows = statement.query_map([], bot_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Gives a bot the look its own was moved to, once, the one it had kept beside it: a build of
+    /// before that runs on this store reads that one. None when there was nothing to move.
+    pub fn move_bot(&mut self, id: &str, to: Option<&Look>) -> Result<()> {
+        let to = to.map(serde_json::to_string).transpose()?;
+        self.connection.execute(
+            "UPDATE bots SET moved = ?2, moved_from = CASE WHEN ?2 IS NULL THEN '' ELSE look END \
+             WHERE id = ?1 AND moved_from IS NULL",
+            params![id, to],
+        )?;
+        Ok(())
     }
 
     /// What the bot's face wears, or wore before it was given another look (`docs/bots.md`, "Its

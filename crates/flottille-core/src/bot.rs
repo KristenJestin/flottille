@@ -412,6 +412,64 @@ pub fn is_hex(colour: &str) -> bool {
 }
 
 impl Look {
+    /// The face it becomes now that the faces are drawn again: each piece of before by the new one
+    /// nearest to it (`flottille_face::MOVED`). None when it has none, and for any other look.
+    pub fn redrawn(&self) -> Option<Look> {
+        let Look::Face {
+            head,
+            colour,
+            mouth,
+            style,
+        } = self
+        else {
+            return None;
+        };
+        let said = |family: &str| match family {
+            "head" => Some(head.as_str()),
+            _ => style
+                .said()
+                .find(|(of, _)| *of == family)
+                .map(|(_, name)| name),
+        };
+        let pieces = flottille_face::redrawn(said);
+        let piece = |family: &str| {
+            let found = pieces.iter().find(|(of, _)| *of == family);
+            found.map(|(_, piece)| (*piece).to_owned())
+        };
+        // A piece with no heir becomes nothing; a name of a later version stays as it is.
+        let heir = |family: &str, name: &Option<String>| {
+            let said = name.as_deref()?;
+            let kept = || match name_refusal_of(family, said) {
+                Some(_) => said.to_owned(),
+                None => "none".to_owned(),
+            };
+            Some(piece(family).unwrap_or_else(kept))
+        };
+        let given = FaceStyle {
+            hair: piece("hair"),
+            hair_colour: piece("hair_colour"),
+            beard: piece("beard"),
+            glasses: piece("glasses"),
+            brows: piece("brows"),
+            lashes: piece("lashes"),
+            spacing: piece("spacing"),
+            outfit: piece("outfit"),
+            ..FaceStyle::default()
+        };
+        let look = Look::Face {
+            head: heir("head", &Some(head.clone())).unwrap_or_default(),
+            colour: colour.clone(),
+            mouth: *mouth,
+            style: FaceStyle {
+                eyes: heir("eyes", &style.eyes),
+                top: heir("top", &style.top),
+                mark: heir("mark", &style.mark),
+                ..given.or(style)
+            },
+        };
+        (look != *self).then_some(look)
+    }
+
     /// The look as a client draws it, its kind first and nothing left to a default:
     /// `{"kind": "face", "head", "colour", "mouth", "eyes", "top", "mark", "temper"}` (`temper`
     /// null for a face nobody gave one), with each new piece it has,
@@ -858,6 +916,38 @@ impl Bot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_face_of_before_becomes_the_nearest_new_one() {
+        let face = |said: serde_json::Value| -> Look {
+            serde_json::from_value(serde_json::json!({ "face": said })).unwrap()
+        };
+        let becomes = |said, new| assert_eq!(face(said).redrawn(), Some(face(new)));
+        use serde_json::json;
+        becomes(
+            json!({"head": "cloud", "colour": "teal", "mouth": true, "eyes": "lashes",
+                "top": "bun", "mark": "sea-beard", "temper": "shy"}),
+            json!({"head": "circle", "colour": "teal", "mouth": true, "eyes": "round",
+                "top": "none", "mark": "none", "temper": "shy", "lashes": "lashes",
+                "hair": "tied-back", "beard": "short", "hair_colour": "grey"}),
+        );
+        // What has no heir goes; a name of a later version, and a piece chosen since, stay.
+        becomes(
+            json!({"head": "star", "colour": "#12ab34", "eyes": "close-set", "top": "wizard",
+                "mark": "halo", "temper": "calm", "outfit": "cape", "hair": "curls"}),
+            json!({"head": "star", "colour": "#12ab34", "eyes": "calm", "top": "none",
+                "mark": "halo", "temper": "calm", "outfit": "cape", "hair": "curls",
+                "spacing": "close"}),
+        );
+        let same = json!({"head": "circle", "colour": "red", "eyes": "tall", "top": "cat",
+            "mark": "whiskers", "temper": "proud"});
+        assert_eq!(face(same).redrawn(), None);
+        assert_eq!(
+            face(json!({"head": "egg", "colour": "red"})).redrawn(),
+            None
+        );
+        assert_eq!(Look::Picture(true).redrawn(), None);
+    }
 
     #[test]
     fn the_expression_is_the_first_state_that_holds() {
