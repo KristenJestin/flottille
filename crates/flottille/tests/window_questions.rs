@@ -2308,7 +2308,7 @@ fn the_conversation_keeps_its_share_and_the_questions_scroll_past_it(cx: &mut Te
     let user = user();
     let (id, _, page, at, cx) = four_asked(&user, cx);
     let ask = seq_of(&page, at, cx);
-    cx.simulate_resize(size(px(1440.), px(700.)));
+    cx.simulate_resize(size(px(1440.), px(660.)));
     settle(cx);
     let (conversation, frame, scroll, other) = (
         bounds(format!("conversation-{id}"), cx),

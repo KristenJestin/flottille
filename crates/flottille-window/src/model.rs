@@ -91,6 +91,9 @@ pub struct Bot {
     pub expression: Option<String>,
     /// When the message its face says is not seen came, in ms after the epoch.
     pub unread_since: Option<u64>,
+    /// The last thing it said to the user; `None` for a bot that said nothing, and for one of a
+    /// machine of before.
+    pub last: Option<LastSaid>,
     pub mode: String,
     /// Its scope (`docs/bots.md`, "Its scope"): `None` for all projects, else the projects it
     /// covers. A light list of another machine says none, read with `bot.show` when its settings
@@ -132,6 +135,22 @@ pub struct Bot {
     /// What it runs on now, which what its settings say may not be yet: `None` until `bot.show`
     /// says it, and for a machine of before.
     pub runs_on: Option<BotRunsOn>,
+}
+
+/// The last thing a bot said to the user: its first words, plain, and when, in ms after the epoch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastSaid {
+    pub text: String,
+    pub at: u64,
+}
+
+impl LastSaid {
+    pub fn of(value: &Value) -> Option<LastSaid> {
+        Some(LastSaid {
+            text: value["text"].as_str()?.to_owned(),
+            at: value["at"].as_u64()?,
+        })
+    }
 }
 
 /// What a bot runs on now: its provider, and the model and the effort once they are known.
@@ -208,6 +227,7 @@ impl Bot {
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
             expression: text("expression"),
             unread_since: value["unread_since"].as_u64(),
+            last: LastSaid::of(&value["last"]),
             mode: text("mode").unwrap_or_default(),
             scope: match &value["scope"] {
                 Value::String(all) if all == "all" => None,
@@ -406,6 +426,13 @@ impl Snapshot {
             self.carried_by(run)
         })
     }
+}
+
+/// The order of the sessions that live: the later last exchange first, then the newest.
+fn by_last_exchange(a: &Session, b: &Session) -> std::cmp::Ordering {
+    (b.exchanged_at, b.created_at)
+        .cmp(&(a.exchanged_at, a.created_at))
+        .then(a.id.cmp(&b.id))
 }
 
 /// A project with no settings file that the daemon still holds something of.
@@ -2272,12 +2299,32 @@ impl Snapshot {
         self.bot(bot).filter(|bot| bot.state != "offline")
     }
 
-    /// The projects where a row of the sidebar says that something waits for the user: a session, or
-    /// one it launched, which its launcher's row says.
+    /// The bot that launched `session`, while it is one of the user's bots: the session is a line of
+    /// its page and none of the list. Those of a removed bot, or of one no list says yet, are the
+    /// user's.
+    pub fn bot_that_launched(&self, session: &Session) -> Option<&Bot> {
+        self.bot(session.bot.as_deref()?)
+    }
+
+    /// The sessions the bot `id` launched, on any machine: those that live, the one whose last
+    /// exchange is the latest first, and those that ended, the most recent end first.
+    pub fn sessions_of_bot(&self, id: &str) -> (Vec<&Session>, Vec<&Session>) {
+        let its = |s: &&Session| s.bot.as_deref() == Some(id);
+        let mut live: Vec<&Session> = (self.sessions.iter())
+            .chain(&self.elsewhere)
+            .filter(|s| its(s) && !s.ended && !self.launched(s) && !self.kept_by_routine(s))
+            .collect();
+        live.sort_by(|a, b| by_last_exchange(a, b));
+        let ended = self.ended().into_iter().filter(its).collect();
+        (live, ended)
+    }
+
+    /// The projects where one of the user's own sessions waits for them: the session, or one it
+    /// launched, which its launcher's row says. What a bot launched is its bot's to say.
     pub fn projects_that_need_the_user(&self) -> HashSet<String> {
         (self.sessions.iter().chain(&self.elsewhere))
             .filter(|session| session.mark == Some(AgentState::NeedsYou) && !session.ended)
-            .filter(|session| !self.launched(session) && !self.kept_by_routine(session))
+            .filter(|session| !self.launched(session) && self.bot_that_launched(session).is_none())
             .map(|session| session.project.clone())
             .collect()
     }
@@ -2313,40 +2360,33 @@ impl Snapshot {
                 s.project == project && !s.ended && !self.launched(s) && !self.kept_by_routine(s)
             })
             .collect();
-        live.sort_by(|a, b| {
-            (b.exchanged_at, b.created_at)
-                .cmp(&(a.exchanged_at, a.created_at))
-                .then(a.id.cmp(&b.id))
-        });
+        live.sort_by(|a, b| by_last_exchange(a, b));
         live
     }
 
-    /// Whether `session` runs on this machine.
-    pub fn is_here(&self, session: &Session) -> bool {
-        self.machine_of(session) == self.this_machine.as_deref().unwrap_or_default()
+    /// The user's own sessions that live, of every project and every machine but the projects
+    /// `hidden`, the one whose last exchange is the latest first: those they started, and those of a
+    /// bot that is no more.
+    pub fn own_sessions(&self, hidden: &[String]) -> Vec<&Session> {
+        let mut own: Vec<&Session> = (self.sessions.iter())
+            .chain(&self.elsewhere)
+            .filter(|s| !s.ended && !hidden.contains(&s.project))
+            .filter(|s| !self.launched(s) && !self.kept_by_routine(s))
+            .filter(|s| self.bot_that_launched(s).is_none())
+            .collect();
+        own.sort_by(|a, b| by_last_exchange(a, b));
+        own
     }
 
-    /// Whether this machine has a project of that name with no settings file: its row is its own,
-    /// beside the group of another machine's project of the same name, if there is one.
-    pub fn is_gone_here(&self, project: &str) -> bool {
-        self.unconfigured.iter().any(|gone| gone.name == project)
-    }
-
-    /// The live sessions of one row of `project`: this machine's alone on the row of the project
-    /// with no settings file (`gone`), and the others' on the group of that name, which has none
-    /// of this machine's while this machine's is that row. A session blocked by someone else keeps
-    /// its place: no row moves by itself (#1694).
-    pub fn level_sessions(&self, project: &str, gone: bool) -> Vec<&Session> {
-        let twin = self.is_gone_here(project);
-        self.live_sessions_of(project)
-            .into_iter()
-            .filter(|session| !twin || self.is_here(session) == gone)
-            .collect()
-    }
-
-    /// The sessions that ended, whatever their project and their machine, the most recent end
-    /// first.
+    /// The user's own sessions that ended, whatever their project and their machine, the most recent
+    /// end first: those a bot launched are in its page.
     pub fn ended_sessions(&self) -> Vec<&Session> {
+        let mut ended = self.ended();
+        ended.retain(|s| self.bot_that_launched(s).is_none());
+        ended
+    }
+
+    fn ended(&self) -> Vec<&Session> {
         let mut ended: Vec<&Session> = self
             .sessions
             .iter()
@@ -4870,16 +4910,83 @@ mod tests {
         machines
     }
 
-    /// The ids of the sessions the sidebar lists in `app`, live and ended.
+    /// The ids of the sessions the list holds, of every project, live and ended.
     fn in_the_sidebar(snapshot: &Snapshot) -> Vec<String> {
         let mut ids: Vec<String> = snapshot
-            .level_sessions("app", false)
+            .own_sessions(&[])
             .into_iter()
             .chain(snapshot.ended_sessions())
             .map(|session| session.id.clone())
             .collect();
         ids.sort();
         ids
+    }
+
+    /// A session the user started in `project`, at rest.
+    fn own_session(id: &str, project: &str) -> Session {
+        let agents = json!({"agents": [agent(id, None, "idle", None)]});
+        let read = build(agents, json!({"requests": []}), &[]);
+        Session {
+            project: project.to_owned(),
+            ..read.sessions[0].clone()
+        }
+    }
+
+    fn bots(listed: Value) -> Vec<Bot> {
+        list(&listed, "bots").iter().filter_map(Bot::of).collect()
+    }
+
+    /// #2679: what a bot launched is its bot's, live or ended, and the user's again once the bot is
+    /// no more.
+    #[test]
+    fn a_session_a_bot_launched_is_its_bot_s_and_no_line_of_the_list() {
+        let mut snapshot = Snapshot {
+            sessions: vec![
+                own_session("s1", "app"),
+                own_session("s2", "site"),
+                own_session("s3", "app"),
+                own_session("s4", "app"),
+            ],
+            bots: bots(json!({"bots": [{"id": "b1", "name": "Ada", "look": {}}]})),
+            ..Snapshot::default()
+        };
+        for at in [1, 2] {
+            snapshot.sessions[at].bot = Some("b1".to_owned());
+            snapshot.sessions[at].mark = Some(AgentState::NeedsYou);
+        }
+        snapshot.sessions[2].ended = true;
+        snapshot.sessions[3].ended = true;
+        assert_eq!(in_the_sidebar(&snapshot), ["s1", "s4"]);
+        let ids = |sessions: Vec<&Session>| -> Vec<String> {
+            sessions.iter().map(|session| session.id.clone()).collect()
+        };
+        let (live, ended) = snapshot.sessions_of_bot("b1");
+        assert_eq!(
+            (ids(live), ids(ended)),
+            (vec!["s2".into()], vec!["s3".into()])
+        );
+        // Its bot says that it waits: its project has nothing to say, hidden or not.
+        assert!(snapshot.projects_that_need_the_user().is_empty());
+
+        // The bot is removed: they are the user's, found where theirs are.
+        snapshot.bots.clear();
+        assert_eq!(in_the_sidebar(&snapshot), ["s1", "s2", "s3", "s4"]);
+        assert_eq!(
+            snapshot.projects_that_need_the_user(),
+            HashSet::from(["site".to_owned()])
+        );
+    }
+
+    /// The sessions of a hidden project are hidden with it.
+    #[test]
+    fn a_hidden_project_takes_its_sessions_out_of_the_list() {
+        let snapshot = Snapshot {
+            sessions: vec![own_session("s1", "app"), own_session("s2", "site")],
+            ..Snapshot::default()
+        };
+        let shown = snapshot.own_sessions(&["site".to_owned()]);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, "s1");
     }
 
     /// #1893: a routine's run lives in its project's Routines tab: no row of the sidebar, live
@@ -4905,8 +5012,9 @@ mod tests {
         assert!(snapshot.session("r2").is_some());
     }
 
-    /// #2767: a run a bot leads has no line even when it needs the user: its bot's page says it. It
-    /// has one again when that page cannot, the bot's machine being off, or for its own question.
+    /// #2767: a run a bot leads has no line even when it needs the user: its bot's page says it.
+    /// When that page's cards cannot, the bot's machine being off, or for its own question, it is
+    /// one of the sessions of its bot there.
     #[test]
     fn a_run_of_a_bot_s_routine_is_no_row_even_when_it_needs_the_user() {
         let mut run = agent("r4", None, "idle", None);
@@ -4938,15 +5046,23 @@ mod tests {
         assert_eq!(told("request", &snapshot).as_deref(), Some("b1"));
         assert_eq!(told("question", &snapshot), None);
 
+        let of_its_bot = |snapshot: &Snapshot| {
+            let (live, _) = snapshot.sessions_of_bot("b1");
+            live.iter().map(|s| s.id.clone()).collect::<Vec<_>>()
+        };
+        assert!(of_its_bot(&snapshot).is_empty());
+
         snapshot.bots = vec![bot("offline", Some("Server"))];
-        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r4"]);
+        assert_eq!(in_the_sidebar(&snapshot), ["r1"]);
+        assert_eq!(of_its_bot(&snapshot), ["r4"]);
         assert_eq!(told("request", &snapshot), None);
 
         snapshot.bots = vec![bot("working", None)];
         for session in &mut snapshot.sessions {
             session.needs = (session.id == "r4").then_some(A_QUESTION);
         }
-        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r4"]);
+        assert_eq!(in_the_sidebar(&snapshot), ["r1"]);
+        assert_eq!(of_its_bot(&snapshot), ["r4"]);
     }
 
     /// #1893: a run of another machine is no row on this one either (Machines are one), and
@@ -4974,7 +5090,7 @@ mod tests {
             {"project": "app", "unread": 1, "last": {"outcome": "something"}}]}));
         let snapshot = snapshot.with_lists(&machines, None);
 
-        assert_eq!(in_the_sidebar(&snapshot), ["r1"]);
+        assert_eq!(in_the_sidebar(&snapshot), ["r1", "s2@server"]);
         assert_eq!(
             snapshot.routines_said("app", None).as_deref(),
             Some("Routines · 1 running · 1 result")
@@ -5007,8 +5123,11 @@ mod tests {
         .with_elsewhere(&machines)
         .with_lists(&machines, None);
 
-        // r1 and r3 here, and the user's own session on server.
-        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r3", "s1@server"]);
+        // r1 and r3 here, and the user's own sessions on server.
+        assert_eq!(
+            in_the_sidebar(&snapshot),
+            ["r1", "r3", "s1@server", "s2@server"]
+        );
         // Still known, for its launcher's Agents panel.
         assert!(snapshot.session("r2").is_some());
         assert!(snapshot.elsewhere.iter().any(|s| s.id == "a1@server"));

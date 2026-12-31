@@ -219,6 +219,9 @@ impl AssetSource for Assets {
         if let Some((_, svg)) = OTHERS.iter().find(|(other, _)| *other == path) {
             return Ok(Some(Cow::Borrowed(svg)));
         }
+        if let Some(picture) = crate::project_picture::asset(path) {
+            return Ok(Some(picture));
+        }
         let name = path
             .strip_prefix("icons/")
             .and_then(|name| name.strip_suffix(".svg"));
@@ -239,6 +242,7 @@ impl AssetSource for Assets {
         Ok(icons
             .map(|name| format!("icons/{name}.svg"))
             .chain(OTHERS.iter().map(|(other, _)| (*other).to_owned()))
+            .chain(crate::project_picture::assets())
             .filter(|served| served.starts_with(path))
             .map(SharedString::from)
             .collect())

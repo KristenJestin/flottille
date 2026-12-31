@@ -168,14 +168,23 @@ fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Opti
     })
 }
 
+/// Opens the page of the bot `id`, whose rail lists the sessions it launched.
+fn on_its_page(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    let row = flottille_window::bots::bot_row_id(id);
+    until(shell, cx, "its line", |cx| present(cx, row.clone()));
+    settle(shell, cx);
+    cx.update(|window, cx| window.click(row, cx));
+}
+
 #[gpui_kit::test]
 fn a_row_of_a_session_a_bot_launched_has_no_avatar(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
-    let (_, mcp) = bot(&user);
+    let (ada, mcp) = bot(&user);
 
     let session = launched(&user, &mcp);
 
+    on_its_page(&shell, &ada, cx);
     until(&shell, cx, "its row", |cx| {
         present(cx, session_id(&session))
     });
@@ -184,38 +193,45 @@ fn a_row_of_a_session_a_bot_launched_has_no_avatar(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_bots_row_says_only_how_many_sessions_it_launched_are_open(cx: &mut TestAppContext) {
+fn a_bot_whose_machine_says_none_of_its_words_counts_its_open_sessions_on_its_row(
+    cx: &mut TestAppContext,
+) {
     let user = user();
     let (bot, mcp) = bot(&user);
+    let session = launched(&user, &mcp);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "its row", |cx| {
+    until(&shell, cx, "the session is known", |cx| {
         present(cx, flottille_window::bots::bot_row_id(&bot))
+            && shell.read_with(cx, |s, _| s.snapshot().session(&session).is_some())
     });
     settle(&shell, cx);
-    let line = gpui_kit::ElementId::Name(format!("bot-row-line-{bot}").into());
+    let line = flottille_window::bots::bot_row_line_id(&bot);
     let block = gpui_kit::ElementId::Name(format!("bot-row-line-block-{bot}").into());
-    assert!(
-        !present(cx, line.clone()),
-        "no second line while none is open"
-    );
+    // As a machine of before 0.8 lists it, with no last words.
+    let mut read = shell.read_with(cx, |s, _| s.snapshot().clone());
+    read.bots[0].last = None;
+    let mut ended = read.clone();
+    ended.sessions.retain(|s| s.id != session);
+    let shows = |read, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            s.send_update(flottille_window::link::Update::Snapshot(read, 0))
+        })
+    };
 
-    let session = launched(&user, &mcp);
-
+    shows(read, cx);
     until(&shell, cx, "a session counted", |cx| {
         label(cx, line.clone()).as_deref() == Some("1 session")
     });
     settle(&shell, cx);
     let full = height(cx, block.clone());
     assert!(full > 0.);
-    user.call("agent.stop", json!({"agent": session})).unwrap();
+
     // The line folds away with the last.
-    until(&shell, cx, "the line starts to fold", |cx| {
-        height(cx, block.clone()) < full
-    });
+    shows(ended, cx);
     let mut heights = Vec::new();
-    for _ in 0..30 {
-        heights.push(height(cx, block.clone()));
+    for _ in 0..60 {
         step(&shell, cx);
+        heights.push(height(cx, block.clone()));
     }
     assert!(
         heights.iter().any(|h| *h > 0. && *h < full),
@@ -325,9 +341,10 @@ fn a_bot_s_session_page_says_nothing_of_who_leads_it_and_its_menu_has_no_detach(
     cx: &mut TestAppContext,
 ) {
     let user = user();
-    let (_, mcp) = bot(&user);
+    let (ada, mcp) = bot(&user);
     let session = launched(&user, &mcp);
     let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, &ada, cx);
     until(&shell, cx, "its row", |cx| {
         present(cx, session_id(&session))
     });
@@ -347,6 +364,12 @@ fn a_bot_s_session_page_says_nothing_of_who_leads_it_and_its_menu_has_no_detach(
     assert!(!present(cx, "session-started-by"));
     assert!(!present(cx, "session-led-note"));
 
+    // Its row is in its bot's page.
+    on_its_page(&shell, &ada, cx);
+    until(&shell, cx, "its row", |cx| {
+        present(cx, session_id(&session))
+    });
+    settle(&shell, cx);
     cx.update(|window, cx| {
         window.click_with_options(
             session_id(&session),
@@ -363,7 +386,7 @@ fn a_bot_s_session_page_says_nothing_of_who_leads_it_and_its_menu_has_no_detach(
 #[gpui_kit::test]
 fn the_bot_s_message_in_its_session_reads_from_the_bot(cx: &mut TestAppContext) {
     let user = user();
-    let (_, mcp) = bot(&user);
+    let (ada, mcp) = bot(&user);
     let session = launched(&user, &mcp);
     let sent = mcp.call(
         "session_send",
@@ -371,9 +394,11 @@ fn the_bot_s_message_in_its_session_reads_from_the_bot(cx: &mut TestAppContext) 
     );
     assert!(!sent.error, "{}", sent.text);
     let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, &ada, cx);
     until(&shell, cx, "its row", |cx| {
         present(cx, session_id(&session))
     });
+    settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&session), cx));
 
     let relayed = |cx: &mut VisualTestContext| {

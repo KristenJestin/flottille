@@ -115,7 +115,8 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
     }
 }
 
-/// The bot's face, when its look is one: `id` its element (`docs/bots.md`, "Its face"); a view of
+/// The bot's face, when its look is one, tuned as `size` and drawn `side` px: `id` its element
+/// (`docs/bots.md`, "Its face"); a view of
 /// its own, so that what it moves redraws it alone where GPUI can ([`Face::view`]). Its expression
 /// is the one its daemon says, wherever it is ([`face_of`], `waiting` whether something of a bot of
 /// a machine of before waits), or busy while it listens at rest ([`say_listening`]).
@@ -123,6 +124,7 @@ pub fn face(
     bot: &Bot,
     id: ElementId,
     size: FaceSize,
+    side: f32,
     waiting: bool,
     window: &mut Window,
     cx: &mut App,
@@ -145,6 +147,7 @@ pub fn face(
         said => said,
     };
     let face = Face::new(id, face_head(head), face_shade(colour), expression)
+        .side(side)
         .size(size)
         .mouth(*mouth)
         .style(*style)
@@ -218,7 +221,8 @@ pub fn avatar(
     cx: &mut App,
 ) -> AnyElement {
     let id = avatar_face_id(&bot.id);
-    if let Some(face) = face(bot, id, FaceSize::of_side(size), waiting, window, cx) {
+    let tuned = FaceSize::of_side(size);
+    if let Some(face) = face(bot, id, tuned, tuned.side(), waiting, window, cx) {
         return face;
     }
     let p = palette(cx);
@@ -365,7 +369,7 @@ pub fn status_mark(
             d.child(
                 slot(format!("{scope}-unread"), new)
                     .reads(SharedString::from(UNREAD))
-                    .child(crate::tree::unread_dot(cx))
+                    .child(crate::tree::unread_dot(crate::design::list::DOT, cx))
                     .test_support(),
             )
         })

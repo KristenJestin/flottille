@@ -19,6 +19,11 @@ pub fn said(at: u64, now: u64) -> String {
     message_times::said(moment(at), moment(now), twelve_hours())
 }
 
+/// When something was said, read at `now`, in the few letters a line of a list has room for.
+pub fn brief(at: u64, now: u64) -> String {
+    message_times::brief(moment(at), moment(now), twelve_hours())
+}
+
 /// The day it is at `ms`, counted since 1970: what a time says changes with it alone.
 pub fn day(ms: u64) -> i64 {
     moment(ms).day()

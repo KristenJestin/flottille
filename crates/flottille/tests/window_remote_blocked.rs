@@ -222,31 +222,21 @@ fn settle(cx: &mut VisualTestContext) {
 /// The ids of the rows of `atlas`, in the order drawn.
 fn listed(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project("atlas")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("atlas", cx)
+            .iter()
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 
 /// The ids of the rows of `atlas` that wait on someone else, in the order drawn.
 fn blocked(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project("atlas")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .filter(|row| row.read(cx).is_blocked())
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("atlas", cx)
+            .iter()
+            .filter(|row| row.read(cx).is_blocked())
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 
@@ -260,7 +250,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Opti
 }
 
 /// Where the rows of the project are drawn.
-const IN_PROJECT: &str = "fold-project-atlas";
+const IN_PROJECT: &str = "sessions-rows";
 
 /// Where a row of the project is drawn, `(top, height)` of its frame, `None` when it is not drawn:
 /// the frame is what the list slides, rises and folds.

@@ -14,9 +14,8 @@ use flottille_window::link::Connect;
 use flottille_window::session::{Reply, SessionPage};
 use flottille_window::state::AgentState;
 use flottille_window::state::{icon_id, pill_id};
-use flottille_window::tree::{project_id, session_id};
+use flottille_window::tree::{PROJECTS_HEADING, heading_fold_id, project_id, session_id};
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::toggle_id;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     ClipboardItem, Entity, Image, ImageFormat, TestAppContext, VisualTestContext, px, size,
@@ -333,10 +332,10 @@ fn the_reply_grows_with_its_lines_up_to_ten_then_scrolls_and_shrinks_back(cx: &m
     });
 }
 
-// 3. Clicking a project does not fold it.
+// 3. Clicking a project opens it and folds nothing.
 
 #[gpui_kit::test]
-fn clicking_a_project_opens_its_home_and_leaves_its_tree_as_it_was(cx: &mut TestAppContext) {
+fn clicking_a_project_opens_its_home_and_leaves_the_list_as_it_was(cx: &mut TestAppContext) {
     let user = user(false);
     project(&user, "atlas");
     start(&user, "atlas", "hello");
@@ -344,10 +343,15 @@ fn clicking_a_project_opens_its_home_and_leaves_its_tree_as_it_was(cx: &mut Test
     until(&shell, cx, "the project is in the tree", |cx| {
         cx.update(|window, _| window.try_find(project_id("atlas")).is_some())
     });
-    let node = shell
-        .read_with(cx, |s, _| s.project("atlas").cloned())
-        .unwrap();
-    assert!(node.read_with(cx, |n, _| n.is_open()), "it starts unfolded");
+    let open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.sidebar().read(cx).sections_open())
+    };
+    let chosen = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.project("atlas").unwrap().read(cx).is_selected()
+        })
+    };
+    assert_eq!(open(cx), (true, true), "both sections start unfolded");
 
     cx.update(|window, cx| window.click(project_id("atlas"), cx));
     until(&shell, cx, "the project's page is shown", |cx| {
@@ -358,22 +362,16 @@ fn clicking_a_project_opens_its_home_and_leaves_its_tree_as_it_was(cx: &mut Test
                 .is_some_and(|page| page.read(cx).name() == "atlas")
         })
     });
-    assert!(
-        node.read_with(cx, |n, _| n.is_open()),
-        "the click opened its home and left the tree unfolded"
-    );
+    assert_eq!(open(cx), (true, true), "the click folded nothing");
+    assert!(chosen(cx), "its row is the one of the page open");
 
-    // Only the chevron folds, and unfolds, and opens no page.
-    cx.update(|window, cx| window.click(toggle_id(project_id("atlas")), cx));
-    assert!(!node.read_with(cx, |n, _| n.is_open()), "the chevron folds");
-    cx.update(|window, cx| window.click(toggle_id(project_id("atlas")), cx));
-    assert!(node.read_with(cx, |n, _| n.is_open()), "and unfolds");
-    cx.update(|window, cx| window.click(toggle_id(project_id("atlas")), cx));
-    cx.update(|window, cx| window.click(project_id("atlas"), cx));
-    assert!(
-        !node.read_with(cx, |n, _| n.is_open()),
-        "a click on the name leaves a folded project folded"
-    );
+    // A heading folds, and unfolds, and opens no page.
+    let heading = || heading_fold_id(PROJECTS_HEADING);
+    cx.update(|window, cx| window.click(heading(), cx));
+    assert_eq!(open(cx), (true, false), "the heading folds");
+    cx.update(|window, cx| window.click(heading(), cx));
+    assert_eq!(open(cx), (true, true), "and unfolds");
+    assert!(chosen(cx), "the page is the same");
 }
 
 // 4. Pasting images.

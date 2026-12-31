@@ -287,10 +287,7 @@ fn a_shared_project_row_holds_the_sessions_of_both_machines(cx: &mut TestAppCont
     });
 
     let rows: Vec<String> = shell.read_with(cx, |s, cx| {
-        s.project("app")
-            .unwrap()
-            .read(cx)
-            .sessions(cx)
+        s.sessions_in("app", cx)
             .iter()
             .map(|row| row.read(cx).id().to_owned())
             .collect()
@@ -382,18 +379,11 @@ fn group_by_machine_shows_a_section_per_machine_and_back(cx: &mut TestAppContext
     });
     assert!(shell.read_with(cx, |s, _| s.is_by_machine()));
     assert!(present(cx, machine_mark_id("server")));
-    // A shared project is under each machine that has it, with that machine's sessions only.
+    // A shared project is under each machine that has it, and each machine's sessions under its own
+    // heading.
     let under = |machine: &str, cx: &mut VisualTestContext| -> Vec<String> {
         shell.read_with(cx, |s, cx| {
-            s.project_on("app", machine)
-                .map(|node| {
-                    node.read(cx)
-                        .sessions(cx)
-                        .iter()
-                        .map(|row| row.read(cx).id().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default()
+            s.sidebar().read(cx).own().read(cx).ids_on(machine, cx)
         })
     };
     assert_eq!(under("pc", cx), std::slice::from_ref(&here));
@@ -1410,51 +1400,6 @@ fn a_device_that_runs_nothing_is_no_group_of_the_projects_list(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn a_project_with_nothing_under_it_fades_its_chevron_where_it_stands(cx: &mut TestAppContext) {
-    use gpui_design_system::rows::toggle_id;
-    use gpui_design_system::seen::seen;
-    let (_hub, pc, server) = machines();
-    add(&pc, "app", APP);
-    add(&pc, "notes", "");
-    add(&server, "app", APP);
-    told(&pc, &["app"]);
-    session(&pc, "app", "Fix the pc part");
-
-    let (shell, cx) = with_row(&pc, "notes", cx);
-    until(&shell, cx, "the session under app", |cx| {
-        present(cx, toggle_id(project_id("app")))
-    });
-    settle(&shell, cx);
-    // The chevron keeps its place, faded out: the kit draws it, the title never moves.
-    assert_eq!(seen("project-notes-chevron"), Some(0.0));
-    assert_eq!(seen("project-app-chevron"), Some(1.0));
-    // Its title starts where every other project's does.
-    let title = |name: &str, cx: &mut VisualTestContext| {
-        f32::from(bounds(cx, format!("project-{name}-title")).origin.x)
-    };
-    assert!((title("notes", cx) - title("app", cx)).abs() < 0.5);
-
-    // By machine too: server's app holds nothing of server.
-    switch_grouping(&shell, cx);
-    until(&shell, cx, "the sections", |cx| {
-        present(cx, machine_id("pc")) && present(cx, machine_id("server"))
-    });
-    settle(&shell, cx);
-    assert_eq!(seen("project-app-on-pc-chevron"), Some(1.0));
-    assert_eq!(seen("project-app-on-server-chevron"), Some(0.0));
-
-    // A session comes: its chevron comes with it.
-    switch_grouping(&shell, cx);
-    session(&pc, "notes", "Write the notes");
-    // Its chevron fades in where it stood, the title still in place.
-    until(&shell, cx, "the chevron of notes", |_| {
-        seen("project-notes-chevron") == Some(1.0)
-    });
-    settle(&shell, cx);
-    assert!((title("notes", cx) - title("app", cx)).abs() < 0.5);
-}
-
-#[gpui_kit::test]
 fn a_machine_mark_cuts_its_badge_out_in_the_fill_of_a_hovered_row(cx: &mut TestAppContext) {
     use gpui_design_system::seen::colour;
     use gpui_design_system::theme::palette;
@@ -1607,15 +1552,10 @@ fn sidebar_as_drawn(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<St
     let mut drawn = Vec::new();
     for name in drawn_order(shell, cx) {
         let rows: Vec<String> = shell.read_with(cx, |s, cx| {
-            s.project(&name)
-                .map(|node| {
-                    node.read(cx)
-                        .sessions(cx)
-                        .iter()
-                        .map(|row| row.read(cx).id().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default()
+            s.sessions_in(&name, cx)
+                .iter()
+                .map(|row| row.read(cx).id().to_owned())
+                .collect()
         });
         drawn.push(name);
         for id in rows {
@@ -1758,7 +1698,7 @@ fn needs_you(pc: &Machine, id: &str) {
     });
 }
 
-/// The mark a project's row shows: the strongest of what it holds, while it is folded.
+/// The mark a project's row shows: that a session of the user's there needs them.
 fn project_mark(
     shell: &Entity<Shell>,
     name: &str,
@@ -1767,10 +1707,6 @@ fn project_mark(
     shell.read_with(cx, |shell, cx| {
         shell.project(name).and_then(|node| node.read(cx).mark())
     })
-}
-
-fn fold(cx: &mut VisualTestContext, name: &str) {
-    cx.update(|window, cx| window.click(gpui_design_system::toggle_id(project_id(name)), cx));
 }
 
 #[gpui_kit::test]
@@ -1787,7 +1723,6 @@ fn the_machine_icon_of_a_project_is_in_the_same_column_on_every_row(cx: &mut Tes
     until(&shell, cx, "the session's row", |cx| {
         present(cx, session_id(&id))
     });
-    fold(cx, "app");
     until(&shell, cx, "app's mark", |cx| {
         project_mark(&shell, "app", cx) == Some(AgentState::NeedsYou)
     });
@@ -1814,7 +1749,6 @@ fn a_mark_that_comes_does_not_move_the_machine_icon(cx: &mut TestAppContext) {
     until(&shell, cx, "the session's row", |cx| {
         present(cx, session_id(&id))
     });
-    fold(cx, "app");
     settle(&shell, cx);
     assert_eq!(project_mark(&shell, "app", cx), None);
     let icon = bounds(cx, project_mark_id("app", "pc"));
