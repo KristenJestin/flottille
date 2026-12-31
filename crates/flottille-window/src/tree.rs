@@ -1756,8 +1756,8 @@ impl OwnSessions {
     /// How tall its rows are.
     fn needed(&self, cx: &App) -> Pixels {
         let rows = self.rows.iter().map(|line| match line {
-            OwnLine::Session(row) if row.read(cx).says_more() => design::list::TWO_LINES,
-            _ => design::list::LINE,
+            OwnLine::Session(row) => row.read(cx).tall(),
+            OwnLine::Machine(_) => design::list::LINE,
         });
         let between = design::list::BETWEEN * self.rows.len().saturating_sub(1) as f32;
         rows.fold(between, |all, row| all + row)
@@ -1823,6 +1823,7 @@ impl Render for OwnSessions {
                     ElementId::Name(format!("tree-sight-{}", row.key).into()),
                     session.clone(),
                 )
+                .tall(session.read(cx).tall())
                 .into_any_element(),
             };
             let id = ElementId::Name(format!("tree-row-{}", row.key).into());
@@ -2436,7 +2437,9 @@ impl Level {
 impl Render for Level {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = framed_as(&mut self.list, &self.rows, "tree-row", cx, |key, row| {
-            in_sight(ElementId::Name(format!("tree-sight-{key}").into()), row).into_any_element()
+            in_sight(ElementId::Name(format!("tree-sight-{key}").into()), row)
+                .tall(design::list::LINE)
+                .into_any_element()
         });
         if rows.is_empty() {
             return div().into_any_element();
@@ -2939,6 +2942,14 @@ impl SessionRow {
         if self.project.as_ref() != project {
             self.project = project.to_owned().into();
             cx.notify();
+        }
+    }
+
+    /// How tall its row is.
+    fn tall(&self) -> Pixels {
+        match self.says_more() {
+            true => design::list::TWO_LINES,
+            false => design::list::LINE,
         }
     }
 
