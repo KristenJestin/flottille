@@ -4749,8 +4749,8 @@ fn choosing_the_other_and_a_model_starts_the_session_on_them_and_the_tree_shows_
     );
 }
 
-/// A user whose `opencode` on PATH says it is 9.9.9, a version its bare mode was not qualified
-/// on; Claude stands on the fake agent.
+/// A user whose `opencode` on PATH offers a tool of its own, which its start check finds; Claude stands
+/// on the fake agent.
 fn unready_opencode_user() -> User {
     let user = User::new();
     for dir in ["bin", "fake-claude"] {
@@ -4758,9 +4758,11 @@ fn unready_opencode_user() -> User {
     }
     std::os::unix::fs::symlink(common::fake_agent(), user.path("fake-claude/agent")).unwrap();
     std::os::unix::fs::symlink(common::program("git"), user.path("bin/git")).unwrap();
-    let script = user.path("bin/opencode");
-    std::fs::write(&script, "#!/bin/sh\necho 9.9.9\n").unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    user.opencode_of_version(&user.path("bin/opencode"), "9.9.9");
+    user.provider_script(
+        "opencode",
+        json!({"check": {"tools": ["shell_of_tomorrow"]}}),
+    );
     let (claude, bin) = (user.path("fake-claude/agent"), user.path("bin"));
     let user = user
         .with_env("FLOTTILLE_AGENT_COMMAND_CLAUDE", claude.to_str().unwrap())
@@ -4778,7 +4780,7 @@ fn an_unready_provider_shows_its_reason_in_settings_and_is_not_offered(cx: &mut 
     let page = open_settings(&shell, cx);
     until(&shell, cx, "the reason is shown", |cx| {
         said_of(&page, "opencode", cx).iter().any(|line| {
-            line.starts_with("Not ready: opencode is 9.9.9, and only 1.19.0 was qualified")
+            line.starts_with("Not ready: OpenCode offers `shell_of_tomorrow`")
                 && !line.contains("providers.toml")
         })
     });

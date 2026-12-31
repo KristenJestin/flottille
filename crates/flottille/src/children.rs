@@ -167,6 +167,40 @@ fn started_with(pid: u32, name: &str, value: &[u8]) -> bool {
         .any(|entry| entry == wanted)
 }
 
+/// Ends every process whose environment sets `name` to `value`, whatever its group and its parent, once
+/// `grace` left it the time to end by itself: whether one was still there.
+pub fn end_marked(name: &str, value: &str, grace: Duration) -> bool {
+    let left = || -> Vec<u32> {
+        processes()
+            .into_iter()
+            .filter(|pid| stat(*pid).is_some_and(|process| !process.ended))
+            .filter(|pid| started_with(*pid, name, value.as_bytes()))
+            .collect()
+    };
+    let deadline = std::time::Instant::now() + grace;
+    while !left().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut any = false;
+    for round in 0..ROUNDS {
+        let left = left();
+        if left.is_empty() {
+            break;
+        }
+        any = true;
+        for pid in left {
+            // Read again now that the descriptor holds it: still the process that was chosen.
+            if let Some(held) = held(pid)
+                && started_with(pid, name, value.as_bytes())
+            {
+                held.signal(libc::SIGKILL);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2 * round as u64));
+    }
+    any
+}
+
 /// The sessions a run about to be stopped started besides its own: what `end_left` ends.
 pub struct Started {
     sessions: HashSet<u32>,

@@ -594,6 +594,39 @@ impl User {
             .collect()
     }
 
+    /// A user whose `opencode`, first in `PATH`, is the fake ACP agent, in its folder `fake-opencode`: it
+    /// says it is `version`, and plays Flottille's start check. OpenCode alone is enabled.
+    pub fn with_fake_opencode(version: &str) -> User {
+        let user = User::new();
+        std::fs::create_dir(user.path("bin")).unwrap();
+        user.opencode_of_version(&user.path("bin/opencode"), version);
+        user.write_providers("[claude]\nenabled = false\n[opencode]\nenabled = true\n");
+        let path = format!(
+            "{}:{}",
+            user.path("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        user.with_env("PATH", &path)
+    }
+
+    /// Makes `file` that `opencode`.
+    pub fn opencode_of_version(&self, file: &Path, version: &str) {
+        let dir = self.path("fake-opencode");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(file);
+        std::fs::write(
+            file,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo '{version}'; exit 0; }}\n\
+                 FLOTTILLE_FAKE_AGENT_DIR='{}' exec '{}' \"$@\"\n",
+                dir.display(),
+                fake_agent().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// A user whose agents run through Flottille's Codex bridge in front of the fake `codex`
     /// (`crates/flottille-fake-codex`): `bin/codex` first in `PATH`, its folder `codex`.
     pub fn with_fake_codex() -> User {
@@ -1301,6 +1334,10 @@ fn command_for(program: &Path, dir: &Path, env: &[(String, String)], args: &[&st
         .env("XDG_DATA_HOME", dir.join("data"))
         // Codex's machine settings are the test's own, not the machine's `/etc/codex`.
         .env("FLOTTILLE_CODEX_MACHINE_SETTINGS", dir.join("etc-codex"))
+        .env(
+            "FLOTTILLE_OPENCODE_MACHINE_SETTINGS",
+            dir.join("etc-opencode"),
+        )
         // No way to the machine's own session: its tmux server.
         .env("TMUX_TMPDIR", dir.join("runtime"))
         // A session bus of the test's own, where a machine's is: the daemon keeps it from what
