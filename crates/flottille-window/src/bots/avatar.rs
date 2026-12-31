@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::BOT_ICONS;
 use super::list::UNREAD;
 use crate::a11y::Told as _;
-use crate::face::{Expression, Face, Head, Reaction};
+use crate::face::{Expression, Face, FaceSize, Head, Reaction};
 use crate::link::BotReaction;
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook, BotStatus};

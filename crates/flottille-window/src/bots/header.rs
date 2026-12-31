@@ -18,6 +18,7 @@ use super::{
 };
 use crate::a11y::Told as _;
 use crate::design::Scale as _;
+use crate::face::FaceSize;
 use crate::model::Bot;
 use crate::shell::Shell;
 
