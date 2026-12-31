@@ -31,6 +31,44 @@ pub struct Offered {
     pub slots: u32,
 }
 
+/// What a machine takes from another beyond what every build of its protocol does, by name
+/// ([`RUN_LED`]): what a sender does only for a machine that said it. A name it does not know says
+/// nothing to the receiver, so that a later build may say more.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Takes {
+    pub names: Vec<String>,
+}
+
+/// It leads the runs of the routines its bots own on another machine, told of each as it starts.
+pub const RUN_LED: &str = "run-led";
+
+/// The most names a [`Takes`] holds.
+const MOST_TAKES: usize = 64;
+
+impl Takes {
+    /// What this build takes.
+    pub fn ours() -> Takes {
+        Takes {
+            names: vec![RUN_LED.to_owned()],
+        }
+    }
+
+    /// Whether what another machine says it takes is one to keep.
+    pub fn check(&self) -> Result<(), String> {
+        let word = |name: &String| {
+            (1..=NAME_LIMIT).contains(&name.len())
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        };
+        match self.names.len() <= MOST_TAKES && self.names.iter().all(word) {
+            true => Ok(()),
+            false => Err(format!(
+                "a machine takes {MOST_TAKES} things at most, each a word"
+            )),
+        }
+    }
+}
+
 /// The most accounts a list may name.
 pub const MOST_ACCOUNTS: usize = 256;
 /// The longest name of an account it may hold, in characters.

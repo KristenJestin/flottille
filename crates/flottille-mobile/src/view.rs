@@ -983,6 +983,8 @@ struct Held {
     judgement: Option<(String, String, String)>,
     reasons: Vec<String>,
     forwards: Vec<(String, String)>,
+    /// The routine a run of a bot's asks it for, by its name.
+    routine: Option<String>,
 }
 
 /// What a routine holds for the user: its project, a run under way, its results not opened.
@@ -2253,6 +2255,7 @@ impl View {
                     .flatten()
                     .map(|forward| (text(&forward["by"]), text(&forward["why"])))
                     .collect(),
+                routine: request["routine"]["name"].as_str().map(str::to_owned),
             },
         );
     }
@@ -2346,6 +2349,11 @@ impl View {
                 .collect(),
             None => held.says.clone(),
         };
+        let source = words::source(
+            held.number,
+            &self.said_name(machine, &held.agent),
+            forwarders.iter().map(String::as_str),
+        );
         // A stand-in's id is no session: its card opens nothing, its answers are on the card.
         let unresolved = held.agent.contains('@') && caller == held.agent;
         RequestView {
@@ -2366,11 +2374,10 @@ impl View {
                 true => words::always_says(&why).to_owned(),
                 false => String::new(),
             },
-            source: words::source(
-                held.number,
-                &self.said_name(machine, &held.agent),
-                forwarders.iter().map(String::as_str),
-            ),
+            source: match &held.routine {
+                Some(routine) => format!("{} · {source}", words::for_routine(routine)),
+                None => source,
+            },
             why,
             at: held.at,
             session: match unresolved {
@@ -2470,8 +2477,12 @@ impl View {
         let mut projects: BTreeMap<&str, Vec<SessionView>> = BTreeMap::new();
         let mut pilots = self.pilots();
         for ((machine, agent), session) in &self.sessions {
-            // A routine's run lives in its routine's history, unless it needs the user (#1893).
-            if session.routine && !self.needs_user(machine, agent) {
+            // A routine's run lives in its routine's history, unless it needs the user (#1893); what
+            // one a bot leads needs is on the bot's page (#2767), unless its machine is off.
+            if session.routine
+                && (self.on_its_bot_s_page(machine, agent, session)
+                    || !self.needs_user(machine, agent))
+            {
                 continue;
             }
             let (pilot_machine, pilot) = pilots
@@ -2780,6 +2791,25 @@ impl View {
         if let Some(unread) = data["routine"]["unread"].as_u64() {
             held.results = unread;
         }
+    }
+
+    /// Whether what `session` of `machine`, the run `agent`, needs is on the page of the bot that
+    /// leads it, here or from another machine, which is linked: a question of its own is not.
+    fn on_its_bot_s_page(&self, machine: &str, agent: &str, session: &Session) -> bool {
+        let Some(lead) = session.led_by.as_deref() else {
+            return false;
+        };
+        let asks = |ask: &AskView| ask.machine == machine && ask.agent == agent;
+        if self.asks.values().any(asks) {
+            return false;
+        }
+        self.bots.keys().any(|(of, bot)| {
+            let leads = match lead.split_once('@') {
+                None => of == machine && bot == lead,
+                Some((lead, _)) => bot == lead,
+            };
+            leads && self.is_online(of)
+        })
     }
 
     /// Whether the session `agent` of `machine` needs the user: a request of its tree, or a
@@ -3726,6 +3756,51 @@ mod tests {
         let mut rows = sessions_tab(&view)[0].1.clone();
         rows.sort();
         assert_eq!(rows, ["a1", "a2", "a3"], "the user wrote to it: theirs");
+    }
+
+    /// #2767: what a run of a bot's routine asks leave for is on the bot's page, and names the
+    /// routine: the run is a row only while the bot's machine is off, or for its own question.
+    #[test]
+    fn a_run_of_a_bot_s_routine_is_no_row_on_the_phone_and_its_request_names_the_routine() {
+        let mut view = View::default();
+        let server = |online: bool| MachineView {
+            name: "server".to_owned(),
+            role: "runner".to_owned(),
+            online,
+            state: PeerState::Online.to_string(),
+            since: 0,
+            why: String::new(),
+            through_hub: true,
+        };
+        view.machines = vec![server(true)];
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [{"id": "b1", "name": "Ada", "state": "working"}]}),
+        );
+        let agents = serde_json::json!({"agents": [
+            {"id": "a3", "parent": null, "depth": 0, "title": "Links", "project": "app",
+                "routine": "rt2", "led_by": "b1"},
+        ]});
+        let requests = serde_json::json!({"requests": [{"number": 4, "agent": "a3",
+            "tool": "run", "call": {"line": "make"}, "created_at": 1,
+            "routine": {"id": "rt2", "name": "Links"}}]});
+        view.load("server", &agents, &requests);
+        let rows = |view: &View| -> usize {
+            sessions_tab(view)
+                .iter()
+                .map(|(_, rows, _)| rows.len())
+                .sum()
+        };
+
+        assert_eq!(rows(&view), 0);
+        let request = &view.state().requests[0];
+        assert!(
+            request.source.starts_with("For its routine “Links” · "),
+            "{}",
+            request.source
+        );
+        view.machines = vec![server(false)];
+        assert_eq!(rows(&view), 1);
     }
 
     /// #1893: the phone says what a project's routines hold as the window's sidebar does, kept up

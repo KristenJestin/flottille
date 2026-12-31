@@ -836,6 +836,8 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
   notification says so. A session whose turn ends without its result (its end, its tokens spent,
   a refusal) is reminded once; then, or when it ends or fails without one, or when the user stops
   its turn, or when its session is gone, its run failed, and the session stays as any session.
+  A run of a routine a bot owns is led by that bot, which it asks its questions
+  (`docs/bots.md`, "Its routines").
   The routine's history is the list of its runs, each with its session, ended ones too; a skipped
   run has none.
 - **The schedule** is days and an hour, never a cron line: `every day 07:00`, `weekdays 08:30`,
@@ -912,7 +914,7 @@ edited says so on its page (`Made by`, `Edited by` and the session's title).
 - **The result** says whether there is **something to say**, with a one-line summary, or
   **nothing** (`Nightly green: nothing to do`). Nothing does not ring: it is kept in the history.
   Something to say is one notification in the centre (`routine.ran`, `docs/events.md`), the
-  summary its excerpt, the run's session its session, unless the routine rings **never** (its
+  summary its excerpt, the run's session its session (the bot, for a run a bot leads), unless the routine rings **never** (its
   history only), or rings **only when something is new** (see below). A run that could not start
   rings as a failure.
 - **A list.** Most routines return one: tickets to review, pull requests waiting, failing tests.

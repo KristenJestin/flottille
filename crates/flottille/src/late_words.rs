@@ -303,6 +303,7 @@ pub(crate) fn ask(
     agent: &Agent,
     place: &Place,
     questions: Vec<Question>,
+    routine: Option<Value>,
     why: &str,
 ) -> Result<Outcome, Outcome> {
     let mark = new_id().map_err(|error| Outcome::Failed(error.to_string()))?;
@@ -313,7 +314,7 @@ pub(crate) fn ask(
         ..Question::default()
     }];
     let from = SaidFrom::of(daemon, place);
-    let done = tree::put_question(daemon, agent, said, (UNREAD, mark.as_str()), &[])?;
+    let done = tree::put_question(daemon, agent, said, routine, (UNREAD, mark.as_str()), &[])?;
     let (daemon, id) = (daemon.clone(), agent.id.clone());
     tokio::spawn(async move {
         let read = from.came_back(&daemon).await;
@@ -342,7 +343,8 @@ fn tell_question(
         Err(why) => return never_shown(daemon, &agent, last, &seqs, why),
     };
     let questions = questions_masked(questions, &values);
-    let put = tree::put_question(daemon, &agent, questions, (WORDS_OF, mark), &seqs);
+    let routine = Some(last.data["routine"].clone()).filter(Value::is_object);
+    let put = tree::put_question(daemon, &agent, questions, routine, (WORDS_OF, mark), &seqs);
     if let Err(outcome) = put {
         let why = match outcome {
             Outcome::Failed(why) => why,

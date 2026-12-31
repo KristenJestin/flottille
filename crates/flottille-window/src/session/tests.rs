@@ -508,6 +508,7 @@ fn a_decided_card_folds_into_one_line() {
         why: None,
         source: None,
         asker: Some("lead".into()),
+        routine: None,
         needs: None,
         shares_about: None,
         missing: None,

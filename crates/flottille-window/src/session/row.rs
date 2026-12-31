@@ -103,6 +103,8 @@ pub struct ApprovalCard {
     pub why: Option<String>,
     pub source: Option<String>,
     pub asker: Option<String>,
+    /// The routine it is asked for, by its name, when a run of a bot's asks it.
+    pub routine: Option<String>,
     /// What a held launch needs shared before it is allowed, when it needs anything.
     pub needs: Option<crate::waiting::Needs>,
     /// The fields of About you an agent proposes for all machines: Allow signs them first.

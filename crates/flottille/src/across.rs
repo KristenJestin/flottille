@@ -2208,7 +2208,10 @@ fn delivered(
         }
         (None, _) => format!("they are on {name}, with its launch {}", deliver.launch),
     };
-    stored(daemon, &deliver, id, source)?;
+    // The end of a run of a bot's routine was told by the routine: its launch only ends.
+    if deliver.kind != RUN_ENDED {
+        stored(daemon, &deliver, id, source)?;
+    }
     if decided {
         crate::agents::wake_the_signed_out(daemon, &deliver.agent);
         let state = match deliver.ended {
@@ -2344,6 +2347,10 @@ fn delivered_stood_in(
     }
     if deliver.kind == WATCH_TOLD {
         crate::bot_tasks::watch_told(daemon, &deliver.agent, machine, &deliver.body);
+        return Ok(json!({}));
+    }
+    if deliver.kind == RUN_LED {
+        run_led_there(daemon, &deliver.agent, (machine, name), &deliver.body)?;
         return Ok(json!({}));
     }
     // The sender's ids are its own: another machine's may be the same.
@@ -3041,6 +3048,131 @@ async fn taken_here(
     crate::bots::stood_in(daemon, &stand_in, Some(bot));
     crate::bot_sessions::take(daemon, &session, &stand_in, task);
     Ok(json!({"text": format!("{} works for the bot now.", named(&session))}))
+}
+
+/// The kind of what a machine tells a bot's of a run of its routine that starts there, led by the
+/// bot: its launch, which every word of the run comes by.
+const RUN_LED: &str = flottille_link::RUN_LED;
+/// The kind of what ends that launch with the run's session: the run's own end was told already.
+pub(crate) const RUN_ENDED: &str = "run-ended";
+
+/// `session`, the run of `routine` that starts here, is led by the bot of another machine that owns
+/// the routine, stood in for here as `stand_in`: its launch is recorded as that of a session the
+/// bot started here, and the bot's machine told of it before anything of the run, by a message
+/// kept until it takes it ([`run_led_there`]).
+pub(crate) fn lead_run(
+    daemon: &Arc<Daemon>,
+    stand_in: &str,
+    session: &Agent,
+    routine: &flottille_core::routine::Routine,
+) -> Result<(), String> {
+    let caller = daemon
+        .read(|store| store.agent(stand_in))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "its bot is no longer known here".to_owned())?;
+    // Only that it is a bot is read of it: its scope is what its calls say.
+    let named = Named {
+        id: flottille_core::agent::new_id().map_err(|error| error.to_string())?,
+        bot: Some(flottille_link::BotScope::default()),
+        chosen: false,
+        follows: BTreeMap::new(),
+    };
+    let led = (crate::tree::LaunchKind::Led, None);
+    launched_here(daemon, &caller, &named, led, session, None)?;
+    let (bot, machine) = stand_in.split_once('@').unwrap_or((stand_in, ""));
+    let name = caller.brief.as_deref().unwrap_or("another machine");
+    let id = format!("{RUN_LED}-{}", named.id);
+    let body = json!({"launch": named.id, "session": session.id, "title": session.title,
+        "project": session.project, "mode": session.gate_mode.as_str(),
+        "routine": {"id": routine.id, "name": routine.name}});
+    let message = MachineMessage::Deliver(Box::new(Deliver {
+        id: id.clone(),
+        launch: STOOD_IN.to_owned(),
+        agent: bot.to_owned(),
+        kind: RUN_LED.to_owned(),
+        body: body.to_string(),
+        urgency: approval::BETWEEN_TURNS.to_owned(),
+        ended: false,
+        came: Vec::new(),
+    }));
+    keep(daemon, machine, STOOD_IN, name, id, &message, false, false)
+}
+
+/// A run of a routine the bot `bot` of this machine owns on the machine `(machine, name)` started
+/// there, as `body` says it ([`lead_run`]): the bot leads it, as a session it started there.
+fn run_led_there(
+    daemon: &Arc<Daemon>,
+    bot: &str,
+    (machine, name): (&str, &str),
+    body: &str,
+) -> Result<(), Refused> {
+    let said: Value = serde_json::from_str(body).map_err(|_| "a run is said in JSON".to_owned())?;
+    let word = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
+    let (launch, session, title) = (word("launch"), word("session"), word("title"));
+    let routine = &said["routine"];
+    let line = |text: Option<&str>| text.is_some_and(|t| one_line(t, flottille_link::TITLE_LIMIT));
+    if !an_id(&launch) || !an_id(&session) || !line(routine["name"].as_str()) {
+        return Err("a run is named by its launch, its session and its routine"
+            .to_owned()
+            .into());
+    }
+    let launch = Launch {
+        way: "out".into(),
+        machine: machine.to_owned(),
+        launch,
+        caller: bot.to_owned(),
+        kind: "led".into(),
+        project: word("project"),
+        state: "started".into(),
+        request: None,
+        agent: Some(session.clone()),
+        workspace: None,
+        workspace_id: None,
+        asked: json!({"kind": "led", "title": title, "mode": said["mode"],
+            "routine": {"id": routine["id"], "name": routine["name"]}}),
+        at: now_ms(),
+    };
+    // Sent again, its launch is recorded already.
+    let known = daemon
+        .read(|store| store.launches("out", Some(machine), LaunchFilter::Named(&launch.launch)))
+        .map_err(|error| Refused::Now(error.to_string()))?;
+    if !known.is_empty() {
+        return Ok(());
+    }
+    // Its bot was removed meanwhile: the run is the user's there, as those it led then.
+    if !crate::bots::is_bot(daemon, bot) {
+        return keep_call(daemon, &launch, FOLLOWING, &json!({"state": "removed"}))
+            .map_err(Refused::Now);
+    }
+    daemon
+        .write(|store| store.record_launch(&launch).map(|()| ((), None)))
+        .map_err(|error| Refused::Now(error.to_string()))?;
+    crate::subscriptions::lead_elsewhere(daemon, bot, &session, &title, name).map_err(Refused::Now)
+}
+
+/// The bot of another machine than `session`'s, a run of its routine here or there, whose page
+/// shows what the run asks: while their two machines are linked.
+pub(crate) fn run_s_bot(daemon: &Daemon, session: &str) -> Option<String> {
+    if let Some(agent) = daemon.read(|store| store.agent(session)).ok()? {
+        let started = || starter(daemon, &agent, "led")?.ok();
+        return agent.routine.is_some().then(started)?;
+    }
+    daemon
+        .read(|store| store.launches("out", None, LaunchFilter::Agent(session)))
+        .ok()?
+        .into_iter()
+        .find(|launch| launch.asked["routine"].is_object())
+        .map(|launch| launch.caller)
+}
+
+/// The routine `session`, a run on another machine the bot `bot` of this one leads, is of.
+pub(crate) fn run_elsewhere(daemon: &Daemon, bot: &str, session: &str) -> Option<Value> {
+    daemon
+        .read(|store| store.launches("out", None, LaunchFilter::Agent(session)))
+        .ok()?
+        .into_iter()
+        .find(|launch| launch.caller == bot && launch.asked["routine"].is_object())
+        .map(|launch| launch.asked["routine"].clone())
 }
 
 /// What became of a bot's message to a bot of another machine.

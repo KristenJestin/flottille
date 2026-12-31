@@ -444,6 +444,15 @@ fn top_of(daemon: &Daemon, agent: &str) -> (Option<String>, Option<String>, Opti
     session_at(daemon, root)
 }
 
+/// Whether `agent` is of a run a bot leads that the user did not write to: one that did is theirs.
+fn run_of_a_bot(daemon: &Daemon, agent: &str) -> bool {
+    let root = crate::tree::root_of(daemon, agent);
+    let session = daemon.read(|store| store.agent(&root)).ok().flatten();
+    session.is_some_and(|session| {
+        session.routine.is_some() && crate::bot_sessions::led_by_bot(daemon, &session)
+    })
+}
+
 fn session_at(daemon: &Daemon, root: String) -> (Option<String>, Option<String>, Option<String>) {
     match daemon.read(|store| store.agent(&root)).ok().flatten() {
         Some(Agent {
@@ -505,6 +514,12 @@ fn add_while(
         Some(agent) => {
             let (session, project, workspace) = match kind {
                 "request" => top_of(daemon, agent),
+                // A run of a bot's routine has no page the user goes to: it is its bot's.
+                "routine" | "vault" if run_of_a_bot(daemon, agent) => {
+                    let (session, ..) = top_of(daemon, agent);
+                    let (_, project, workspace) = session_of(daemon, agent);
+                    (session, project, workspace)
+                }
                 _ => session_of(daemon, agent),
             };
             // An agent the store no longer knows: the event says where it ran.
