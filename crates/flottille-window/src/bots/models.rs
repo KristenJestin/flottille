@@ -124,7 +124,12 @@ impl ModelList {
     /// Puts what is chosen in `models`, by `kind` (`sessions`, `helpers`): the list, and its usual
     /// model where a machine of before reads it.
     pub(super) fn put(&self, models: &mut Value, kind: &str, cx: &App) {
-        let first = self.rows.first().map(|row| row.pick.clone());
+        // Followed, the sessions' list is named by nothing of the helpers' own.
+        let rows = match self.as_sessions {
+            true => &self.rows[..0],
+            false => &self.rows[..],
+        };
+        let first = rows.first().map(|row| row.pick.clone());
         let first = first.unwrap_or_default();
         models[kind] = json!(first.model);
         models[format!("{kind}_effort")] = json!(first.effort);
@@ -132,7 +137,7 @@ impl ModelList {
         if !self.keeps {
             return;
         }
-        let rows = self.rows.iter().filter(|row| row.pick.model.is_some());
+        let rows = rows.iter().filter(|row| row.pick.model.is_some());
         let line = |row: &Row| {
             json!({"provider": row.pick.provider, "model": row.pick.model,
                 "effort": row.pick.effort, "for": row.words.read(cx).value().trim()})
@@ -226,10 +231,19 @@ impl ModelList {
 
     /// Takes the row `key` away; with the last, the list is left alone.
     fn remove(&mut self, key: u64, window: &mut Window, cx: &mut App) {
-        self.rows.retain(|row| row.key != key);
-        if self.rows.is_empty() {
-            let row = self.row(ModelPick::default(), "", window, cx);
-            self.rows.push(row);
+        match self.rows.as_slice() {
+            [only] if only.key == key => self.leave_alone(window, cx),
+            _ => self.rows.retain(|row| row.key != key),
+        }
+    }
+
+    /// Nothing is chosen any more: one row, on what is recommended.
+    fn leave_alone(&mut self, window: &mut Window, cx: &mut App) {
+        self.rows.truncate(1);
+        if let Some(row) = self.rows.first_mut() {
+            row.pick = ModelPick::default();
+            row.words
+                .update(cx, |field, cx| field.set_value("", window, cx));
         }
     }
 
@@ -303,11 +317,7 @@ impl ModelList {
                         list.as_sessions = at == 0;
                         match at {
                             1 => list.named(&own, &providers, window, cx),
-                            2 if !list.left_alone() => {
-                                list.rows.clear();
-                                let row = list.row(ModelPick::default(), "", window, cx);
-                                list.rows.push(row);
-                            }
+                            2 if !list.left_alone() => list.leave_alone(window, cx),
                             _ => {}
                         }
                         cx.notify();

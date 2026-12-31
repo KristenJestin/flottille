@@ -1007,6 +1007,14 @@ fn sessions_models(user: &User, id: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Saves the settings, once the dialog closed on its answer: opened again, it is another opening.
+fn saved(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    click(shell, cx, "bot-settings-save");
+    until(shell, cx, "the settings closed", |cx| {
+        !shown(cx, "bot-settings-look")
+    });
+}
+
 #[gpui_kit::test]
 fn a_model_is_added_its_words_changed_moved_first_and_removed(cx: &mut TestAppContext) {
     let user = user();
@@ -1053,7 +1061,7 @@ fn a_model_is_added_its_words_changed_moved_first_and_removed(cx: &mut TestAppCo
     click(&shell, cx, &format!("{row}-for"));
     cx.simulate_input("small tasks");
     settle(&shell, cx);
-    click(&shell, cx, "bot-settings-save");
+    saved(&shell, cx);
     let line = |model: &str, words: &str| (model.to_owned(), words.to_owned());
     let small = line("fake-small", "small tasks");
     let large = line("fake-large", "For the hard work");
@@ -1067,7 +1075,7 @@ fn a_model_is_added_its_words_changed_moved_first_and_removed(cx: &mut TestAppCo
     let top = |cx: &mut VisualTestContext, id: &str| f32::from(bounds(cx, id).unwrap().origin.y);
     let (first, then) = (format!("{second}-model"), format!("{row}-model"));
     assert!(top(cx, &first) < top(cx, &then));
-    click(&shell, cx, "bot-settings-save");
+    saved(&shell, cx);
     until(&shell, cx, "moved first", |_| {
         sessions_models(&user, &id) == [large.clone(), small.clone()]
     });
@@ -1081,7 +1089,7 @@ fn a_model_is_added_its_words_changed_moved_first_and_removed(cx: &mut TestAppCo
         Some("It uses this one, and asks you for any other.")
     );
     click(&shell, cx, &format!("{row}-remove"));
-    click(&shell, cx, "bot-settings-save");
+    saved(&shell, cx);
     until(&shell, cx, "none left", |_| {
         sessions_models(&user, &id).is_empty()
     });
@@ -1114,7 +1122,7 @@ fn the_helpers_follow_the_sessions_have_their_own_models_or_any(cx: &mut TestApp
         click(&shell, cx, &choice(name));
         assert_eq!(selected(cx, &choice(name)), Some(true), "{name}");
         assert_eq!(shown(cx, picker), name != "as-sessions", "{name}");
-        click(&shell, cx, "bot-settings-save");
+        saved(&shell, cx);
         until(&shell, cx, name, |_| kept() == state);
     }
 }
