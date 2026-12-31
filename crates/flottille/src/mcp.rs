@@ -21,6 +21,7 @@ use flottille_core::agent::{Agent, GateMode};
 use flottille_core::approval::{Judgement, Kind};
 use flottille_core::project::{Project, Task};
 use flottille_core::secrets;
+use flottille_protocol::deeds::Deed;
 use http::{Request, Response, StatusCode};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
@@ -4472,6 +4473,8 @@ async fn played_through(
                                 let digest = digest
                                     .or_else(|| ask.pin.clone())
                                     .or_else(|| card.pin.clone());
+                                let lasts = gate::deeds::lasts(&ask);
+                                let deed = deed(daemon, grant, tool, &args, &first, lasts).await;
                                 // Read again: the judge took its time, and so did the card.
                                 let masks = Masks::read(&grant.place).await;
                                 match (stale(daemon, grant, tool), masks) {
@@ -4479,8 +4482,8 @@ async fn played_through(
                                     (None, Err(why)) => Outcome::Failed(why),
                                     (None, Ok(masks)) => {
                                         let (outcome, number) = approvals::ask(
-                                            daemon, grant, tool, &args, key, ask, card, judged,
-                                            digest, &masks,
+                                            daemon, grant, tool, &args, key, ask, card, deed,
+                                            judged, digest, &masks,
                                         );
                                         request = number;
                                         outcome
@@ -5447,9 +5450,71 @@ fn decided(
     project: Option<&Project>,
     tool: &str,
     args: &Value,
-    (words, paths, command): (&[String], &[Resolved], Option<(&str, &Task)>),
+    resolved: (&[String], &[Resolved], Option<(&str, &Task)>),
     sets: bool,
 ) -> gate::Verdict {
+    let decide = |call: &gate::Call| gate::decide(call);
+    as_the_gate(daemon, grant, project, tool, args, resolved, sets, decide)
+}
+
+/// What a held call does, for its card (`gate::deeds`), read off the runtime's thread as its verdict
+/// was: one Flottille cannot read in time is one it does not know. `first`: the services it starts
+/// first; `lasts`: what allowing it lifts for longer (`gate::deeds::lasts`).
+pub async fn deed(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: &Value,
+    first: &[String],
+    lasts: Option<&str>,
+) -> Value {
+    let (daemon, held) = (daemon.clone(), grant.clone());
+    let (of, with, first) = (tool.to_owned(), args.clone(), first.to_vec());
+    let look = move || {
+        let place = &held.place;
+        let (paths, mut words, named) = reached(&daemon, place, &of, &with);
+        if of == "run" {
+            words.extend(runs::values_of(&daemon, place, &with));
+        }
+        let project = projects::load_project(&daemon, &place.project).ok();
+        let task = named
+            .as_deref()
+            .zip(project.as_ref())
+            .and_then(|(name, project)| project.tasks.get_key_value(name))
+            .map(|(name, task)| (name.as_str(), task));
+        let resolved = (words.as_slice(), paths.as_slice(), task);
+        let look = |call: &gate::Call| gate::deeds::of(call, &first);
+        as_the_gate(
+            &daemon,
+            &held,
+            project.as_ref(),
+            &of,
+            &with,
+            resolved,
+            false,
+            look,
+        )
+    };
+    let deed = match looked_at(&grant.place, tool, args, look).await {
+        Ok(told) => told.asked_of_git().await,
+        Err(_) if tool == "run" => Deed::unknown_command(),
+        Err(_) => Deed::unknown_call(),
+    };
+    gate::deeds::lasting(deed, lasts).to_json()
+}
+
+/// `look`, over a call resolved as the gate reads it.
+#[allow(clippy::too_many_arguments)]
+fn as_the_gate<T>(
+    daemon: &Daemon,
+    grant: &Grant,
+    project: Option<&Project>,
+    tool: &str,
+    args: &Value,
+    (words, paths, command): (&[String], &[Resolved], Option<(&str, &Task)>),
+    sets: bool,
+    look: impl FnOnce(&gate::Call) -> T,
+) -> T {
     let no_tasks = BTreeMap::new();
     let tasks = project.map_or(&no_tasks, |project| &project.tasks);
     let paths_of = &daemon.paths;
@@ -5483,7 +5548,7 @@ fn decided(
         .collect();
     writable.extend(real);
     let groups = runs::groups_of(daemon, &grant.agent);
-    gate::decide(&gate::Call {
+    look(&gate::Call {
         grant,
         tool,
         args,

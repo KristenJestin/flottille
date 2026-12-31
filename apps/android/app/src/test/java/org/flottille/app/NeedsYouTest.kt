@@ -246,6 +246,28 @@ class NeedsYouTest {
     }
 
     @Test
+    fun a_request_says_what_it_does_and_its_button_the_action() {
+        val stated = request("server", 4, "a1", "rm -r out").copy(
+            title = "Delete 214 files?",
+            does = "Everything in the folder “out” is deleted.",
+            button = "Delete them",
+            undone = "Can be undone",
+            saysWho = "Otto says",
+            said = "Nobody opens them.",
+        )
+        val phone = FakePhone(joined(requests = listOf(stated, request("laptop", 5, "b1", "git push"))))
+        start(phone)
+
+        val card = rule.onNodeWithTag("needs:request:server:4")
+        for (said in listOf("Delete 214 files?", "Everything in the folder “out” is deleted.", "Can be undone", "Otto says", "Nobody opens them.", "rm -r out")) {
+            card.assertTextContains(said, substring = true)
+        }
+        inCard("needs:request:server:4", "allow:4").assertTextContains("Delete them")
+        // One of a machine of before says what it said.
+        inCard("needs:request:laptop:5", "allow:5").assertTextContains("Allow")
+    }
+
+    @Test
     fun a_request_answered_elsewhere_while_tapping_says_so_and_folds() {
         val phone = FakePhone(joined(requests = listOf(request("server", 4, "a1", "cargo build"))))
         phone.refusals["answer"] = "request #4 is decided already"

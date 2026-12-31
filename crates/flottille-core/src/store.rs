@@ -2372,6 +2372,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "request_deed",
+        r#"
+    -- What a held call does, as Flottille reads it (#2684, `docs/tools.md`, "What a request says"):
+    -- JSON. NULL for one asked before.
+    ALTER TABLE approval_requests ADD COLUMN deed TEXT;
+"#,
+    ),
+    (
         "bot_faces_moved",
         r#"
     -- The look a bot's face was moved to when the faces were drawn again (#2695, `docs/bots.md`,
@@ -2439,7 +2447,7 @@ const OTHER_ACCOUNTS: &str = "(SELECT json_group_object(provider, account) FROM 
 
 const REQUEST_COLUMNS: &str = "number, agent, call_key, tool, arguments, shown, reasons, sensitive, \
     identity, held_by, forwards, state, decision, created_at, decided_at, kind, says, judgement, place, digest, \
-     does";
+     does, deed";
 
 const RUN_COLUMNS: &str = "id, agent, name, line, folder, state, exit_code, signal, started_at, \
     ended_at, output, dismissed, project, ready, url, url_error, workspace, by_user";
@@ -4680,9 +4688,9 @@ impl Store {
         let number: u64 = transaction.query_row(
             "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
              sensitive, identity, held_by, forwards, state, created_at, kind, says, judgement, \
-             place, digest, does) \
+             place, digest, does, deed) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8, ?9, 'pending', ?10, ?11, ?12, ?13, ?14, \
-             ?15, ?16) \
+             ?15, ?16, ?17) \
              RETURNING number",
             params![
                 asked.agent,
@@ -4705,6 +4713,7 @@ impl Store {
                 asked.place,
                 asked.digest,
                 asked.does.as_ref().map(serde_json::to_string).transpose()?,
+                asked.deed.as_ref().map(Value::to_string),
             ],
             |row| row.get(0),
         )?;
@@ -5003,7 +5012,7 @@ impl Store {
         let changed = transaction.execute(
             "UPDATE approval_requests SET state = 'pending', decision = NULL, decided_at = NULL, \
              judgement = NULL, says = ?2, does = ?3, reasons = ?4, sensitive = ?5, digest = ?6, \
-             kind = ?7, arguments = ?8, shown = ?9 \
+             kind = ?7, arguments = ?8, shown = ?9, deed = ?10 \
              WHERE number = ?1 AND state = 'allowed' \
              AND NOT EXISTS (SELECT 1 FROM deliveries WHERE id = 'approval-' || ?1) \
              AND EXISTS (SELECT 1 FROM agents WHERE agents.id = approval_requests.agent \
@@ -5018,6 +5027,7 @@ impl Store {
                 asked.kind.as_str(),
                 serde_json::to_string(&asked.arguments)?,
                 serde_json::to_string(&asked.shown)?,
+                asked.deed.as_ref().map(Value::to_string),
             ],
         )?;
         if changed == 0 {
@@ -9802,6 +9812,14 @@ fn request_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Request>> {
             Some(Ok(does)) => Some(does),
             Some(Err(error)) => return Ok(Err(error.into())),
         },
+        deed: match row
+            .get::<_, Option<String>>(21)?
+            .map(|deed| serde_json::from_str(&deed))
+        {
+            None => None,
+            Some(Ok(deed)) => Some(deed),
+            Some(Err(error)) => return Ok(Err(error.into())),
+        },
     }))
 }
 
@@ -14038,6 +14056,7 @@ mod tests {
             place: None,
             digest: None,
             does: None,
+            deed: None,
         }
     }
 
@@ -14059,6 +14078,7 @@ mod tests {
         let now = Request {
             says: vec!["Edit it".into()],
             does: Some(vec!["Edit it".into()]),
+            deed: Some(json!({"code": "change_file"})),
             digest: Some("d2".into()),
             ..allowed.clone()
         };

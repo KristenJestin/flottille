@@ -340,7 +340,7 @@ fn with_a_request(user: &User) -> Client {
     send(user, &id, "hand the docs over");
     let client = on_session(user, TITLE);
     client.until("the request", |c| {
-        c.try_find(Role::Button, "Allow").is_some()
+        c.try_find(Role::Button, "Start it").is_some()
     });
     client.settle();
     client
@@ -370,10 +370,10 @@ fn allow_answers_the_request() {
         .find(|f| f.node.role() == Role::Group && f.name.starts_with("Request #"))
         .expect("the card");
     let under = client.under(&card);
-    for name in ["Allow", "Deny"] {
+    for name in ["Start it", "Deny"] {
         assert!(under.iter().any(|f| f.name == name), "{name} is its card's");
     }
-    client.click(Role::Button, "Allow");
+    client.click(Role::Button, "Start it");
     eventually("it is answered", || requests(&user) == 0);
     unfold_until(&client, "Label \"Allowed · ");
 }

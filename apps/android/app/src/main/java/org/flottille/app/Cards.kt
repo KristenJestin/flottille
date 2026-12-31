@@ -107,8 +107,19 @@ fun RequestCard(
         verticalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
-            Label("Request #${request.number}", style = Type.Heading, color = palette.waitInk, modifier = Modifier.weight(1f))
+            Label(request.title.ifEmpty { "Request #${request.number}" }, style = Type.Heading, color = palette.waitInk, modifier = Modifier.weight(1f))
             if (request.base) Tag("Always asks")
+        }
+        // What Flottille states, then the agent's own reason under its name: two voices, never mixed.
+        if (request.does.isNotEmpty()) Label(request.does, modifier = Modifier.testTag("request-does:${request.number}"))
+        if (request.undone.isNotEmpty()) {
+            Label(request.undone, style = Type.Label, color = palette.mute, modifier = Modifier.testTag("request-undone:${request.number}"))
+        }
+        if (request.said.isNotEmpty()) {
+            Column(Modifier.testTag("request-said:${request.number}")) {
+                Label(request.saysWho, style = Type.Small, color = palette.faint)
+                Label(request.said, style = Type.Label, color = palette.mute)
+            }
         }
         // The daemon's sentence first, then the call it is about, laid out.
         request.says.forEach { Label(it) }
@@ -137,7 +148,8 @@ fun RequestCard(
                 }
                 FButton("Deny", { onAnswer(false) }, kind = ButtonKind.Secondary, enabled = !answering, modifier = Modifier.testTag("deny:${request.number}"))
                 if (!request.proposesAConnection && !request.loses) {
-                    FButton("Allow", { onAnswer(true) }, kind = ButtonKind.Primary, enabled = !answering, modifier = Modifier.testTag("allow:${request.number}"))
+                    // The action, never "Allow" but for a machine of before, which names none.
+                    FButton(request.button.ifEmpty { "Allow" }, { onAnswer(true) }, kind = ButtonKind.Primary, enabled = !answering, modifier = Modifier.testTag("allow:${request.number}"))
                 }
             }
         }
