@@ -268,7 +268,7 @@ fn main() {
                     .ok();
             }
             // The quick switcher, once what it lists is read; then its keys, each once it is drawn.
-            if let Some(keys) = &switcher {
+            if let Some(keys) = switcher {
                 cx.background_executor()
                     .timer(Duration::from_millis(2000))
                     .await;
@@ -277,6 +277,8 @@ fn main() {
                         shell.update(cx, |shell, cx| shell.toggle_switcher(window, cx))
                     })
                     .ok();
+                // `Keystroke::parse` keeps the text it reads.
+                let keys: &'static str = keys.leak();
                 for key in keys.split_whitespace() {
                     cx.background_executor()
                         .timer(Duration::from_millis(200))
