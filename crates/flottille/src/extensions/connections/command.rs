@@ -497,15 +497,41 @@ fn list_text(answer: &Value) -> String {
                 connection["name"].as_str().unwrap_or_default()
             ));
         }
-        for action in connection["actions"].as_array().into_iter().flatten() {
-            text.push_str(&format!(
-                "  - {}: {}\n",
-                action["name"].as_str().unwrap_or_default(),
-                action["setting"].as_str().unwrap_or_default()
-            ));
+        for (title, actions) in by_group(connection) {
+            text.push_str(&format!("  {title}:\n"));
+            for action in actions {
+                text.push_str(&format!(
+                    "  - {}: {}\n",
+                    action["name"].as_str().unwrap_or_default(),
+                    action["setting"].as_str().unwrap_or_default()
+                ));
+            }
         }
     }
     text
+}
+
+/// The actions of a review or of a connection in the three groups the daemon gives them, those
+/// that hold one, each under its title.
+fn by_group(answer: &Value) -> Vec<(&'static str, Vec<&Value>)> {
+    let mut groups = [
+        ("What it only reads", Vec::new()),
+        ("What it changes", Vec::new()),
+        ("What cannot be undone, or nobody knows", Vec::new()),
+    ];
+    for action in answer["actions"].as_array().into_iter().flatten() {
+        let at = match action["group"].as_str() {
+            Some("reads") => 0,
+            Some("changes") => 1,
+            // Another machine's older daemon says none.
+            _ => 2,
+        };
+        groups[at].1.push(action);
+    }
+    groups
+        .into_iter()
+        .filter(|(_, actions)| !actions.is_empty())
+        .collect()
 }
 
 /// The review as plain text, never Markdown: what changed, then each action.
@@ -540,22 +566,25 @@ fn review_text(answer: &Value) -> String {
             None => text.push_str("No instructions now.\n"),
         }
     }
-    for action in answer["actions"].as_array().into_iter().flatten() {
-        text.push_str(&format!(
-            "{} ({}, {}):\n",
-            action["name"].as_str().unwrap_or_default(),
-            action["change"].as_str().unwrap_or_default(),
-            action["setting"].as_str().unwrap_or("gone"),
-        ));
-        if action["change"] != "unchanged" {
-            if let Some(old) = action["pinned"]["description"].as_str() {
-                for line in old.lines() {
-                    text.push_str(&format!("  - {line}\n"));
+    for (title, actions) in by_group(answer) {
+        text.push_str(&format!("{title}:\n"));
+        for action in actions {
+            text.push_str(&format!(
+                "{} ({}, {}):\n",
+                action["name"].as_str().unwrap_or_default(),
+                action["change"].as_str().unwrap_or_default(),
+                action["setting"].as_str().unwrap_or("gone"),
+            ));
+            if action["change"] != "unchanged" {
+                if let Some(old) = action["pinned"]["description"].as_str() {
+                    for line in old.lines() {
+                        text.push_str(&format!("  - {line}\n"));
+                    }
                 }
-            }
-            if let Some(now) = action["now"]["description"].as_str() {
-                for line in now.lines() {
-                    text.push_str(&format!("  + {line}\n"));
+                if let Some(now) = action["now"]["description"].as_str() {
+                    for line in now.lines() {
+                        text.push_str(&format!("  + {line}\n"));
+                    }
                 }
             }
         }

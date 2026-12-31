@@ -10,6 +10,7 @@ mod agent_browser;
 mod bounded;
 mod client;
 pub mod command;
+mod groups;
 mod live;
 #[cfg(target_os = "linux")]
 pub mod network;
@@ -2793,13 +2794,17 @@ fn connection_json(daemon: &Daemon, declaration: &Declaration, on: bool) -> Valu
         .as_ref()
         .map_or(Value::Null, |pin| pin.server.clone());
     entry["actions"] = row.pin.as_ref().map_or(json!([]), |pin| {
-        let own = switched(adapters::applying(pin)).map(|(_, own)| own.name);
+        let own = switched(adapters::applying(pin)).map(|(_, own)| own_action(own));
         json!(
             pin.actions
                 .iter()
-                .map(|action| action.name.as_str())
+                .cloned()
                 .chain(own)
-                .map(|action| json!({"name": action, "setting": setting_of(&row, action)}))
+                .map(|action| {
+                    let entry = json!({"name": action.name,
+                        "setting": setting_of(&row, &action.name)});
+                    groups::told(entry, &action, pin, &declaration.name)
+                })
                 .collect::<Vec<_>>()
         )
     });
@@ -3360,24 +3365,27 @@ fn diff(
             Some(_) => "unchanged",
         };
         let locked = adapter.and_then(|adapter| adapter.locked_reason(&action.name));
-        actions.push(json!({"name": action.name, "change": change,
-        "pinned": had.map(whole), "now": whole(action),
-        "setting": proposed.get(&action.name), "locked": locked}));
+        let entry = json!({"name": action.name, "change": change,
+            "pinned": had.map(whole), "now": whole(action),
+            "setting": proposed.get(&action.name), "locked": locked});
+        actions.push(groups::told(entry, action, now, &declaration.name));
     }
     for action in &pin.actions {
         if now.action(&action.name).is_none() {
-            actions.push(json!({"name": action.name, "change": "removed",
-                "pinned": whole(action), "now": null, "setting": null}));
+            let entry = json!({"name": action.name, "change": "removed",
+                "pinned": whole(action), "now": null, "setting": null});
+            actions.push(groups::told(entry, action, pin, &declaration.name));
         }
     }
     // The adapter's own actions the user turns on, each a switch as a server's action is.
     for (adapter, own) in switched(adapter) {
         let action = own_action(own);
-        actions.push(json!({"name": own.name,
+        let entry = json!({"name": own.name,
             "change": if row.pin.is_some() { "unchanged" } else { "added" },
             "pinned": row.pin.as_ref().map(|_| whole(&action)), "now": whole(&action),
             "setting": proposed.get(own.name), "locked": unserved(now, adapter, own),
-            "unserved": unserved(now, adapter, own).is_some()}));
+            "unserved": unserved(now, adapter, own).is_some()});
+        actions.push(groups::told(entry, &action, now, &declaration.name));
     }
     let limits: Vec<Value> = declaration
         .only

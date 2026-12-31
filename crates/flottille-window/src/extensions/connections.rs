@@ -5,6 +5,12 @@
 //! read again when a `connection.*` event says one changed; a result is a toast. A server's
 //! secrets are vault entries: the window names them and never holds a value.
 
+mod does;
+mod form;
+mod services;
+
+pub(crate) use services::titled;
+
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -39,6 +45,7 @@ use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::providers::next_read;
 use crate::sentences::say;
+use crate::settings::frame::as_page;
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
@@ -510,6 +517,13 @@ pub struct ActionDiff {
     /// Whether it is off because the server does not serve what it needs (Flottille's read of the
     /// page's network), not because the adapter locks it.
     pub unserved: bool,
+    /// The group the daemon gives it: `reads`, `changes`, or `final` for what cannot be undone.
+    pub group: String,
+    /// Whether what it does is known: one that is not is with what cannot be undone.
+    pub classed: bool,
+    /// All that is said of it as it was accepted, and as it is now.
+    pub was: Option<does::Said>,
+    pub is: Option<does::Said>,
 }
 
 impl Diff {
@@ -562,6 +576,11 @@ impl Diff {
                     setting: text(&action["setting"]),
                     locked: text(&action["locked"]),
                     unserved: action["unserved"] == true,
+                    // Another machine's older daemon classes none.
+                    group: text(&action["group"]).unwrap_or_else(|| "final".into()),
+                    classed: action["classed"] == true,
+                    was: does::Said::of(&action["pinned"]),
+                    is: does::Said::of(&action["now"]),
                 })
                 .collect(),
             refused: words(&value["refused"]),
@@ -723,6 +742,15 @@ pub struct FormFields {
     pub idle_minutes: Entity<InputState>,
 }
 
+/// The fields of the form that only someone who knows the server fills.
+struct FormMore {
+    variables: Field,
+    secrets: Field,
+    limits: Field,
+    client_id: Field,
+    idle_minutes: Field,
+}
+
 /// A variable of the form (a header, for a URL): its name typed, its entry picked.
 struct Variable {
     key: String,
@@ -781,6 +809,8 @@ struct Review {
     found: Found,
     /// The rows folded by a click, with when: their body is still drawn while they fold away.
     folding: HashMap<String, Instant>,
+    /// What the page of the settings draws of it (`does.rs`).
+    does: does::State,
 }
 
 /// Which actions a query finds, by their place in the review: matching them is the costly part of
@@ -1033,6 +1063,16 @@ pub struct ConnectionsSection {
     share_entries: bool,
     /// The connections this window shared, by name: the machine and the copy's state there.
     elsewhere: HashMap<String, (String, Elsewhere)>,
+    /// The servers being turned on or off in the page of the settings: what each will be.
+    switching: HashMap<String, bool>,
+    /// The servers whose reason for not answering is unfolded.
+    explained: HashSet<String>,
+    /// Whether what only someone who knows the server fills is unfolded in its form.
+    form_details: bool,
+    /// The page of the settings follows this section, whichever subject it shows.
+    pub(crate) followed: Option<Subscription>,
+    /// The switch of the page is the registry's.
+    registry: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1081,6 +1121,11 @@ impl ConnectionsSection {
             share_rows: RefCell::default(),
             share_entries: false,
             elsewhere: HashMap::new(),
+            switching: HashMap::new(),
+            explained: HashSet::new(),
+            form_details: false,
+            followed: None,
+            registry: None,
             _subscriptions: Vec::new(),
         }
     }
@@ -1411,6 +1456,8 @@ impl ConnectionsSection {
                                 (a.name.clone(), setting)
                             })
                             .collect();
+                        let settings = review.settings.clone();
+                        review.does.read(diff, &settings);
                     }
                     review.answer = Some(answer);
                     review.found.query = None;
@@ -1571,6 +1618,27 @@ impl ConnectionsSection {
         let its = self.form.answered(&asked, answer.is_ok());
         let writing = asked.what;
         self.read(cx);
+        if let Writing::Switched(name, _) = &writing {
+            self.switching.remove(name);
+        }
+        if let (true, Ok(saved)) = (as_page(cx), &answer) {
+            match &writing {
+                // What it may do is seen at once, unless nothing starts it.
+                Writing::Added(name) if saved["state"] != "off" => {
+                    self.open_review(name, cx);
+                    if let Some(mut review) = self.review_mut() {
+                        review.does.arrived = true;
+                    }
+                    return;
+                }
+                // Saved for a request, from the page of who asks: its line is not in sight.
+                Writing::Edited(_) if self.request.is_some() => {}
+                _ => {
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         match answer {
             Ok(saved) => {
                 // The daemon says whether this very write gave the tool to agents (it pins what a
@@ -1858,6 +1926,14 @@ impl ConnectionsSection {
             .and_then(|s| s.url_fault.clone())
             .map(SharedString::from);
         self.request = None;
+        // What a server has there is seen; a new one is asked its address first.
+        self.form_details = server.is_some_and(|s| {
+            let named = s.env.len() + s.headers.len() + s.secrets.len() + s.only.len();
+            named > 0 || s.client_id.is_some() || s.idle_minutes.is_some()
+        });
+        if as_page(cx) && server.is_none() {
+            self.reach = Reach::Url;
+        }
         self.vault.update(cx, |vault, cx| vault.read(cx));
         let focus = match server {
             Some(_) => &fields.about,
@@ -2196,6 +2272,8 @@ impl ConnectionsSection {
             return;
         };
         let on = !server.enabled;
+        self.switching.insert(name.to_owned(), on);
+        cx.notify();
         self.ask(
             "connection.edit",
             json!({"name": name, "enabled": on}),
@@ -2244,6 +2322,7 @@ impl ConnectionsSection {
             changes: Listing::default().at_rest(),
             found: Found::default(),
             folding: HashMap::new(),
+            does: does::State::default(),
         })));
         self.review_open = true;
         self.modals
@@ -2337,6 +2416,8 @@ impl ConnectionsSection {
         let name = server.name.clone();
         let on = server.enabled;
         let id = ElementId::Name(format!("connection-more-{name}").into());
+        // In the page of the settings, its line has its switch.
+        let page = as_page(cx);
         let menu = cx.new(|cx| {
             let (edit, review, switch, remove) =
                 (this.clone(), this.clone(), this.clone(), this.clone());
@@ -2354,15 +2435,20 @@ impl ConnectionsSection {
                 )
                 .entry(
                     format!("review-connection-{name}"),
-                    "Review",
+                    match page {
+                        true => say!("settings.subjects.connections.may_do"),
+                        false => "Review",
+                    },
                     Some(glyphs::SHOW),
                     move |_, cx| {
                         review
                             .update(cx, |this, cx| this.open_review(&to_review, cx))
                             .ok();
                     },
-                )
-                .entry(
+                );
+            let menu = match page {
+                true => menu,
+                false => menu.entry(
                     format!("switch-connection-{name}"),
                     if on { "Turn off" } else { "Turn on" },
                     None,
@@ -2371,7 +2457,8 @@ impl ConnectionsSection {
                             .update(cx, |this, cx| this.switch(&to_switch, cx))
                             .ok();
                     },
-                );
+                ),
+            };
             // Signing in is a URL's: a program reaches no account of the user's.
             let menu = match url {
                 true => {
@@ -2437,23 +2524,11 @@ impl ConnectionsSection {
         menu
     }
 
-    fn row(&mut self, server: &Server, cx: &mut Context<Self>) -> ListRow {
+    /// What is said under a server's line: that all machines declare it, how its copy on another
+    /// machine is, and what its browser's version may do.
+    fn under(&self, server: &Server, cx: &App) -> gpui_kit::Div {
         let p = palette(cx);
         let name = server.name.clone();
-        let menu = self.menu(server, cx);
-        let mut row = ListRow::new(
-            ElementId::Name(format!("connection-{name}").into()),
-            SharedString::from(name.clone()),
-        )
-        .mono()
-        .leading(icon(glyphs::PLUG).size(px(14.)).text_color(p.faint));
-        if let Some(version) = &server.version {
-            row = row.tag(SharedString::from(version.clone()));
-        }
-        let line = match self.signing.contains(&server.name) {
-            true => "Signing in: finish it in your browser".to_owned(),
-            false => server.line(),
-        };
         // The copy of it on another machine, once this window shared it: its state there unfolds
         // under the row, and its words fade from one state to the next.
         let mute = p.mute;
@@ -2529,16 +2604,34 @@ impl ConnectionsSection {
                 }
             },
         );
+        div()
+            .flex()
+            .flex_col()
+            .child(from_all)
+            .child(elsewhere)
+            .child(browser)
+    }
+
+    fn row(&mut self, server: &Server, cx: &mut Context<Self>) -> ListRow {
+        let p = palette(cx);
+        let name = server.name.clone();
+        let menu = self.menu(server, cx);
+        let mut row = ListRow::new(
+            ElementId::Name(format!("connection-{name}").into()),
+            SharedString::from(name.clone()),
+        )
+        .mono()
+        .leading(icon(glyphs::PLUG).size(px(14.)).text_color(p.faint));
+        if let Some(version) = &server.version {
+            row = row.tag(SharedString::from(version.clone()));
+        }
+        let line = match self.signing.contains(&server.name) {
+            true => "Signing in: finish it in your browser".to_owned(),
+            false => server.line(),
+        };
         let row = row
             .line(SharedString::from(line))
-            .below(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(from_all)
-                    .child(elsewhere)
-                    .child(browser),
-            )
+            .below(self.under(server, cx))
             .more(menu)
             .on_click(cx.listener(move |this, _, window, cx| this.edit(&name, window, cx)));
         said_opening(row, self.unread.is_awaited(&server.name, cx))
@@ -2547,17 +2640,27 @@ impl ConnectionsSection {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked_name.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (question, sentence, action) = match as_page(cx) {
+            true => (
+                say!("settings.subjects.connections.remove.question", name = name),
+                say!("settings.subjects.connections.remove.sentence"),
+                say!("settings.subjects.connections.remove.action"),
+            ),
+            false => (
+                format!("Remove the server {name}?"),
+                "Its tool leaves every agent, its server is stopped, and what you accepted of it \
+                 is forgotten.",
+                "Remove server",
+            ),
+        };
         crate::dialogs::confirm(
             "connection-removal",
-            format!("Remove the server {name}?"),
+            question,
             self.confirming.is_some(),
             cx,
         )
-        .sentence(
-            "Its tool leaves every agent, its server is stopped, and what you accepted of it \
-                 is forgotten.",
-        )
-        .action("Remove server")
+        .sentence(sentence)
+        .action(action)
         .on_confirm(move |_, cx| {
             let name = name.clone();
             this.update(cx, |this, cx| this.remove(&name, cx)).ok();
@@ -2799,8 +2902,190 @@ impl ConnectionsSection {
             .into_any_element()
     }
 
+    /// What only someone who knows the server fills, in both forms of a server.
+    fn form_more(
+        &self,
+        this: &Entity<Self>,
+        original: &Option<String>,
+        fields: &FormFields,
+        window: &Window,
+        cx: &App,
+    ) -> FormMore {
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let keys: Vec<(String, String)> = self
+            .variables
+            .iter()
+            .map(|v| (v.key.clone(), v.key.clone()))
+            .collect();
+        self.variable_rows.borrow_mut().sync(keys, now, reduce);
+        let keys: Vec<(String, String)> = self
+            .secrets
+            .iter()
+            .map(|l| (l.key.clone(), l.key.clone()))
+            .collect();
+        self.secret_rows.borrow_mut().sync(keys, now, reduce);
+        let keys: Vec<(String, String)> = self
+            .limits
+            .iter()
+            .map(|l| (l.key.clone(), l.key.clone()))
+            .collect();
+        self.limit_rows.borrow_mut().sync(keys, now, reduce);
+
+        let client_id = Field::new(
+            "connection-client-id-field",
+            "OAuth client id",
+            boxed("connection-client-id", Input::new(&fields.client_id), cx),
+        )
+        .optional()
+        .hint(
+            "The id you registered with the server's authorization server, when it takes no \
+             registration of its own.",
+        );
+        let idle_minutes = Field::new(
+            "connection-idle-minutes-field",
+            "Browser idle time, in minutes",
+            boxed(
+                "connection-idle-minutes",
+                Input::new(&fields.idle_minutes),
+                cx,
+            ),
+        )
+        .optional()
+        .hint(
+            "How long a browser it drives is kept with no call, 1 to 120; 10 when empty. A \
+             browser shown on screen is kept while it is shown.",
+        );
+        let offered = self.offered(original.as_deref().unwrap_or_default(), cx);
+        let mut variables = div().flex().flex_col();
+        for row in self
+            .variable_rows
+            .borrow()
+            .rows()
+            .map(|r| (r.key.to_owned(), r.placement))
+            .collect::<Vec<_>>()
+        {
+            let (key, placement) = row;
+            let at = self.variables.iter().position(|v| v.key == key);
+            let content = match at {
+                Some(at) => self.variable_row(this, at, &self.variables[at], &offered, window, cx),
+                None => div().into_any_element(),
+            };
+            variables = variables.child(
+                gpui_design_system::Item::new(
+                    ElementId::Name(format!("connection-variable-item-{key}").into()),
+                    placement,
+                    content,
+                )
+                .gap(space::SM),
+            );
+        }
+        let mut secrets = div().flex().flex_col();
+        for (key, placement) in self
+            .secret_rows
+            .borrow()
+            .rows()
+            .map(|r| (r.key.to_owned(), r.placement))
+            .collect::<Vec<_>>()
+        {
+            let at = self.secrets.iter().position(|l| l.key == key);
+            let content = match at {
+                Some(at) => self.secret_row(this, at, &self.secrets[at], &offered, window, cx),
+                None => div().into_any_element(),
+            };
+            secrets = secrets.child(
+                gpui_design_system::Item::new(
+                    ElementId::Name(format!("connection-secret-item-{key}").into()),
+                    placement,
+                    content,
+                )
+                .gap(space::SM),
+            );
+        }
+        let mut limits = div().flex().flex_col();
+        for (key, placement) in self
+            .limit_rows
+            .borrow()
+            .rows()
+            .map(|r| (r.key.to_owned(), r.placement))
+            .collect::<Vec<_>>()
+        {
+            let at = self.limits.iter().position(|l| l.key == key);
+            let content = match at {
+                Some(at) => self.limit_row(this, at, &self.limits[at], window, cx),
+                None => div().into_any_element(),
+            };
+            limits = limits.child(
+                gpui_design_system::Item::new(
+                    ElementId::Name(format!("connection-limit-item-{key}").into()),
+                    placement,
+                    content,
+                )
+                .gap(space::SM),
+            );
+        }
+        let new_variable = Button::secondary("connection-new-variable", "New variable")
+            .leading(Icon::Plus)
+            .on_click(window.listener_for(this, |this, _, window, cx| {
+                this.new_variable(None, window, cx)
+            }));
+        let new_secret = Button::secondary("connection-new-secret", "New secret")
+            .leading(Icon::Plus)
+            .on_click(window.listener_for(this, |this, _, window, cx| {
+                this.new_secret(None, window, cx)
+            }));
+        let new_limit = Button::secondary("connection-new-limit", "New limit")
+            .leading(Icon::Plus)
+            .on_click(
+                window.listener_for(this, |this, _, window, cx| this.new_limit(None, window, cx)),
+            );
+        let variables = Field::new(
+            "connection-variables-field",
+            "Variables of its environment",
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(div().w_full().child(variables))
+                .child(div().pt(space::SM).child(new_variable)),
+        )
+        .hint(VARIABLES_HINT);
+        let secrets = Field::new(
+            "connection-secrets-field",
+            "Secrets of its requests",
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(div().w_full().child(secrets))
+                .child(div().pt(space::SM).child(new_secret)),
+        )
+        .hint(SECRETS_HINT);
+        let limits = Field::new(
+            "connection-limits-field",
+            "Limits on arguments",
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(div().w_full().child(limits))
+                .child(div().pt(space::SM).child(new_limit)),
+        )
+        .hint(LIMITS_HINT);
+        FormMore {
+            variables,
+            secrets,
+            limits,
+            client_id,
+            idle_minutes,
+        }
+    }
+
     /// The server's form, open or closing: the window's host draws it over the page shown.
     pub fn form_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        if as_page(cx) {
+            return form::dialog(this, window, cx);
+        }
         let p = palette(cx);
         let s = this.read(cx);
         let title = match s.form.on() {
@@ -2832,26 +3117,13 @@ impl ConnectionsSection {
         let Some(fields) = s.fields.clone() else {
             return modal;
         };
-        let now = cx.background_executor().now();
-        let reduce = cx.reduce_motion();
-        let keys: Vec<(String, String)> = s
-            .variables
-            .iter()
-            .map(|v| (v.key.clone(), v.key.clone()))
-            .collect();
-        s.variable_rows.borrow_mut().sync(keys, now, reduce);
-        let keys: Vec<(String, String)> = s
-            .secrets
-            .iter()
-            .map(|l| (l.key.clone(), l.key.clone()))
-            .collect();
-        s.secret_rows.borrow_mut().sync(keys, now, reduce);
-        let keys: Vec<(String, String)> = s
-            .limits
-            .iter()
-            .map(|l| (l.key.clone(), l.key.clone()))
-            .collect();
-        s.limit_rows.borrow_mut().sync(keys, now, reduce);
+        let FormMore {
+            variables: variables_field,
+            secrets: secrets_field,
+            limits: limits_field,
+            client_id,
+            idle_minutes,
+        } = s.form_more(this, &original, &fields, window, cx);
 
         let name = match &original {
             Some(name) => div()
@@ -2919,146 +3191,6 @@ impl ConnectionsSection {
         )
         .hint("https://, or http:// on this machine.")
         .error(url_fault);
-        let client_id = Field::new(
-            "connection-client-id-field",
-            "OAuth client id",
-            boxed("connection-client-id", Input::new(&fields.client_id), cx),
-        )
-        .optional()
-        .hint(
-            "The id you registered with the server's authorization server, when it takes no \
-             registration of its own.",
-        );
-        let idle_minutes = Field::new(
-            "connection-idle-minutes-field",
-            "Browser idle time, in minutes",
-            boxed(
-                "connection-idle-minutes",
-                Input::new(&fields.idle_minutes),
-                cx,
-            ),
-        )
-        .optional()
-        .hint(
-            "How long a browser it drives is kept with no call, 1 to 120; 10 when empty. A \
-             browser shown on screen is kept while it is shown.",
-        );
-        let offered = s.offered(original.as_deref().unwrap_or_default(), cx);
-        let mut variables = div().flex().flex_col();
-        for row in s
-            .variable_rows
-            .borrow()
-            .rows()
-            .map(|r| (r.key.to_owned(), r.placement))
-            .collect::<Vec<_>>()
-        {
-            let (key, placement) = row;
-            let at = s.variables.iter().position(|v| v.key == key);
-            let content = match at {
-                Some(at) => s.variable_row(this, at, &s.variables[at], &offered, window, cx),
-                None => div().into_any_element(),
-            };
-            variables = variables.child(
-                gpui_design_system::Item::new(
-                    ElementId::Name(format!("connection-variable-item-{key}").into()),
-                    placement,
-                    content,
-                )
-                .gap(space::SM),
-            );
-        }
-        let mut secrets = div().flex().flex_col();
-        for (key, placement) in s
-            .secret_rows
-            .borrow()
-            .rows()
-            .map(|r| (r.key.to_owned(), r.placement))
-            .collect::<Vec<_>>()
-        {
-            let at = s.secrets.iter().position(|l| l.key == key);
-            let content = match at {
-                Some(at) => s.secret_row(this, at, &s.secrets[at], &offered, window, cx),
-                None => div().into_any_element(),
-            };
-            secrets = secrets.child(
-                gpui_design_system::Item::new(
-                    ElementId::Name(format!("connection-secret-item-{key}").into()),
-                    placement,
-                    content,
-                )
-                .gap(space::SM),
-            );
-        }
-        let mut limits = div().flex().flex_col();
-        for (key, placement) in s
-            .limit_rows
-            .borrow()
-            .rows()
-            .map(|r| (r.key.to_owned(), r.placement))
-            .collect::<Vec<_>>()
-        {
-            let at = s.limits.iter().position(|l| l.key == key);
-            let content = match at {
-                Some(at) => s.limit_row(this, at, &s.limits[at], window, cx),
-                None => div().into_any_element(),
-            };
-            limits = limits.child(
-                gpui_design_system::Item::new(
-                    ElementId::Name(format!("connection-limit-item-{key}").into()),
-                    placement,
-                    content,
-                )
-                .gap(space::SM),
-            );
-        }
-        let new_variable = Button::secondary("connection-new-variable", "New variable")
-            .leading(Icon::Plus)
-            .on_click(window.listener_for(this, |this, _, window, cx| {
-                this.new_variable(None, window, cx)
-            }));
-        let new_secret = Button::secondary("connection-new-secret", "New secret")
-            .leading(Icon::Plus)
-            .on_click(window.listener_for(this, |this, _, window, cx| {
-                this.new_secret(None, window, cx)
-            }));
-        let new_limit = Button::secondary("connection-new-limit", "New limit")
-            .leading(Icon::Plus)
-            .on_click(
-                window.listener_for(this, |this, _, window, cx| this.new_limit(None, window, cx)),
-            );
-        let variables_field = Field::new(
-            "connection-variables-field",
-            "Variables of its environment",
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .child(div().w_full().child(variables))
-                .child(div().pt(space::SM).child(new_variable)),
-        )
-        .hint(VARIABLES_HINT);
-        let secrets_field = Field::new(
-            "connection-secrets-field",
-            "Secrets of its requests",
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .child(div().w_full().child(secrets))
-                .child(div().pt(space::SM).child(new_secret)),
-        )
-        .hint(SECRETS_HINT);
-        let limits_field = Field::new(
-            "connection-limits-field",
-            "Limits on arguments",
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .child(div().w_full().child(limits))
-                .child(div().pt(space::SM).child(new_limit)),
-        )
-        .hint(LIMITS_HINT);
         let body = div()
             .id("connection-form")
             .flex()
@@ -4067,6 +4199,9 @@ impl ConnectionsSection {
     /// The review of a connection, open or closing: the window's host draws it over the page
     /// shown.
     pub fn review_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
+        if as_page(cx) {
+            return does::dialog(this, window, cx);
+        }
         let s = this.read(cx);
         let title = s
             .review_ref()
@@ -4352,6 +4487,9 @@ impl ConnectionsSection {
 
 impl Render for ConnectionsSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if as_page(cx) {
+            return self.services(cx);
+        }
         let p = palette(cx);
         if let Some(listed) = self.listed.clone() {
             let now = cx.background_executor().now();
@@ -4408,6 +4546,7 @@ impl Render for ConnectionsSection {
             .text_color(p.text)
             .child(section)
             .child(self.confirm(cx))
+            .into_any_element()
     }
 }
 
