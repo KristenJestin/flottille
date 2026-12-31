@@ -164,10 +164,9 @@ fn a_bot_at_work_on_another_machine_has_its_face_there(cx: &mut TestAppContext) 
     until(&shell, cx, "the session it launched is there", |cx| {
         label(cx, "member-projects-server").as_deref() == Some("Projects: app")
     });
-    assert_eq!(
-        label(cx, "member-bots-server").as_deref(),
-        Some("Bots: Edda")
-    );
+    until(&shell, cx, "the face of its bot is there", |cx| {
+        label(cx, "member-bots-server").as_deref() == Some("Bots: Edda")
+    });
 }
 
 #[gpui_kit::test]
@@ -462,8 +461,11 @@ fn every_control_of_today_is_found(cx: &mut TestAppContext) {
     click(&shell, "remote-switch", cx);
     click(&shell, "member-removal-action", cx);
     until(&shell, cx, "the list folds away", |cx| {
+        // Until it answered, the switch takes no press.
         !present(cx, "member-list")
+            && !shell.read_with(cx, |shell, cx| shell.machines().read(cx).is_configuring())
     });
+    settle(&shell, cx);
     click(&shell, "remote-switch", cx);
     until(&shell, cx, "the list is back", |cx| {
         present(cx, "member-list")

@@ -183,7 +183,7 @@ impl MachinesSection {
     }
 
     /// Whether remote is being turned on or off.
-    pub(crate) fn is_configuring(&self) -> bool {
+    pub fn is_configuring(&self) -> bool {
         self.configuring
     }
 
