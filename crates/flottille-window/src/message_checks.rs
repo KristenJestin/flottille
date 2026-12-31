@@ -191,12 +191,6 @@ impl MessageChecks {
         let its = self.form.answered(asked, saved.is_ok());
         match saved {
             Ok(checks) => {
-                let detail = match checks.len() {
-                    0 => "No check runs on your agents' messages.".to_owned(),
-                    1 => "It runs on your agents' next messages.".to_owned(),
-                    count => format!("The {count} run on your agents' next messages, in order."),
-                };
-                toast(Toast::success("Message checks saved").detail(detail), cx);
                 let typing = self.form.is_open() && self.is_edited(cx);
                 if !typing && let Some(field) = self.field.clone() {
                     let text = checks.join("\n");

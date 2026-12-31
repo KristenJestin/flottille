@@ -782,6 +782,7 @@ fn new_server_declares_one_from_the_form_dialog(cx: &mut TestAppContext) {
         "{second:?}"
     );
     assert_eq!(label(cx, "toast-1-action").as_deref(), Some("Review"));
+    settle(cx);
     click(cx, "toast-1-action");
     until(&shell, cx, "the review opens", |cx| {
         present(cx, "connection-review-server")
@@ -3142,13 +3143,18 @@ fn signing_in_opens_the_browser_and_says_when_it_is_signed_in(cx: &mut TestAppCo
     let address = opened.lock().unwrap()[0].clone();
     assert!(address.contains("/as/authorize"), "{address}");
 
+    // It goes on elsewhere: a toast says so for as long as it does, and becomes its end.
+    until(&shell, cx, "it says that it goes on", |cx| {
+        toasts(&shell, cx) == ["Signing in to notes"]
+    });
+
     // The user signs in: the browser comes back to the daemon.
     let (status, location) = browse(&address);
     assert_eq!(status, 302);
     let (status, _) = browse(&location.unwrap());
     assert_eq!(status, 200);
     until(&shell, cx, "it says it is signed in", |cx| {
-        toasts(&shell, cx).iter().any(|t| t == "Signed in to notes")
+        toasts(&shell, cx) == ["Signed in to notes"]
     });
     // Signed in, it is given at once (`docs/extensions.md`, "Connections"): its row ends on, and
     // the moment it waits for its review between the two is one the window may never draw.
@@ -4737,8 +4743,7 @@ fn a_server_opened_again_before_its_answer_shows_what_was_saved(cx: &mut TestApp
         s.edit("notes", window, cx);
     });
     until(&shell, cx, "the server is opened again", |cx| {
-        toasts(&shell, cx).contains(&"Server notes saved".to_owned())
-            && section.read_with(cx, |s, _| s.form_is_open())
+        section.read_with(cx, |s, _| s.form_is_open())
     });
     let shown = about.read_with(cx, |f, _| f.value().to_string());
     assert_eq!(shown, "What the user wrote down.");

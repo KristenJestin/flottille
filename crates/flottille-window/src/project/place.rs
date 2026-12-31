@@ -567,7 +567,8 @@ impl PlaceBlock {
         self.session_menus.insert(session.to_owned(), (menu, watch));
     }
 
-    /// What the daemon answered to this place's removal or new preparation: a toast says it.
+    /// What the daemon answered to this place's removal or new preparation: a toast says what the
+    /// place does not show.
     /// `warned`: the teardown steps of a removal that failed, the removal having gone on.
     pub fn answered(
         &mut self,
@@ -578,13 +579,15 @@ impl PlaceBlock {
         let name = place_name(&self.data.place).to_owned();
         let said = match (self.busy.take(), refused) {
             (Some(Busy::Removing), refused) => removal_toast(&name, refused, done),
-            (_, None) => Toast::success(format!("Preparing {name} again"))
-                .detail("Its place on the project page lists the steps."),
-            (_, Some(why)) => {
-                Toast::failure(format!("{name} was not prepared again")).detail(why.to_owned())
-            }
+            // Its place lists the steps.
+            (_, None) => None,
+            (_, Some(why)) => Some(
+                Toast::failure(format!("{name} was not prepared again")).detail(why.to_owned()),
+            ),
         };
-        toast(said, cx);
+        if let Some(said) = said {
+            toast(said, cx);
+        }
         self.confirming = false;
         cx.notify();
     }
@@ -596,17 +599,6 @@ impl PlaceBlock {
         }
         match refused {
             None => {
-                let typed = self
-                    .ticket_field
-                    .as_ref()
-                    .map(|field| field.read(cx).value().trim().to_owned())
-                    .unwrap_or_default();
-                let name = place_name(&self.data.place).to_owned();
-                toast(
-                    Toast::success(format!("{name} linked to {typed}"))
-                        .detail("Its place on the project page shows the ticket."),
-                    cx,
-                );
                 self.linking = false;
                 self.ticket_error = None;
             }

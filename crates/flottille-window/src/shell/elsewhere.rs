@@ -7,7 +7,7 @@ use gpui_design_system::Toast;
 use gpui_kit::{App, AppContext as _, Context, Entity, Window};
 
 use super::sessions::{STARTED_LISTED_WITHIN, Start};
-use super::{Selection, Shell, is_modal, now_ms};
+use super::{Selection, Shell, now_ms};
 use crate::actions::{Actions, Command, Reading};
 use crate::link::{self, Seen};
 use crate::machines::Machines;
@@ -564,7 +564,7 @@ impl Shell {
         self.reach_with(machine, off_too, window, cx, move |shell, window, cx| {
             // A modal of another machine: the page under it is the one shown now, of the machine
             // in front now. A reach refused never gets here, and records nothing.
-            if is_modal(&selection) && !shell.selected.as_ref().is_some_and(is_modal) {
+            if shell.is_modal(&selection, cx) && !shell.shows_modal(cx) {
                 shell.behind = Some((shell.front.clone(), shell.selected.clone()));
             }
             shell.bring(to, window, cx);

@@ -106,17 +106,6 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
     settle(cx);
 }
 
-fn toast_said(shell: &Entity<Shell>, what: &str, cx: &mut VisualTestContext) {
-    until(shell, cx, &format!("a toast says {what}"), |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.toasts()
-                .read(cx)
-                .toasts()
-                .any(|toast| toast.title().contains(what))
-        })
-    });
-}
-
 fn open_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SettingsPage> {
     cx.update(|window, cx| window.click("settings", cx));
     until(shell, cx, "the settings page is shown", |cx| {
@@ -179,7 +168,7 @@ fn the_global_title_rule_saves_and_shows_in_settings(cx: &mut TestAppContext) {
         assert!(y("new-sessions-title") < y("global-title-rule-section-title"));
     });
 
-    // Edit opens its dialog, the field focused; Save writes it and the toast says so.
+    // Edit opens its dialog, the field focused; Save writes it and the row says it.
     click(&shell, cx, "global-title-rule-edit");
     assert!(present(cx, "global-title-rule-dialog-title"));
     assert_eq!(
@@ -190,7 +179,6 @@ fn the_global_title_rule_saves_and_shows_in_settings(cx: &mut TestAppContext) {
     settle(cx);
     assert!(section.read_with(cx, |s, cx| s.savable(cx)));
     press(cx, "global-title-rule-save");
-    toast_said(&shell, "Title rule saved", cx);
     until(&shell, cx, "the row says the rule", |cx| {
         label(cx, "global-title-rule-value").as_deref() == Some(GLOBAL)
     });
@@ -247,7 +235,6 @@ fn the_project_title_rule_saves_and_shows_in_its_instructions(cx: &mut TestAppCo
     section.update_in(cx, |s, window, cx| s.type_text(OWN, window, cx));
     settle(cx);
     press(cx, "title-rule-save-app");
-    toast_said(&shell, "Title rule saved", cx);
     until(&shell, cx, "the row says the rule", |cx| {
         label(cx, "title-rule-value-app").as_deref() == Some(OWN)
     });

@@ -9,6 +9,7 @@ common:
   is_on: "On"
   open_folder: "Open folder"
   more: "More"
+  undo: "Undo"
   change: "Change…"
   from_to: "from %{from} to %{to}"
 
@@ -27,6 +28,11 @@ mode:
   full: "Full"
   ask_open: "Every call to judge comes to you. A command can still read the environment your other programs were started with."
   auto_open: "The judge allows a call or asks you. A command can still read the environment your other programs were started with."
+
+shell:
+  group_removed: "The group %{name} is removed"
+  hidden: "%{name} is hidden on this machine"
+  hidden_where: "It is in Settings, General."
 
 waiting:
   allow: "Allow"
@@ -67,7 +73,6 @@ coming:
   next: "%{often}, next on %{at}"
   next_there: "%{often}, next on %{at}, on %{machine}"
   remove: "Remove"
-  removed: "Removed"
   not_removed: "Not removed"
   days:
     every: "every day"
@@ -86,6 +91,9 @@ coming:
     of_an_agent: "The agent no longer comes back to “%{what}” on %{at}. It is told at its next turn."
 
 connections:
+  signing_in: "Signing in to %{name}"
+  signing_in_on: "Signing in to %{name} on %{machine}"
+  signing_in_where: "Finish it in your browser."
   copy_to: "Copy to a machine…"
   setting_moved: "%{action}: from %{from} to %{to}"
 
@@ -115,11 +123,127 @@ models:
   open_settings: "Open Settings"
 
 settings:
+  page:
+    title: "Settings"
+    find: "Find a setting"
+    none: "No setting by that name."
+    back: "Back to the subjects"
+    inside: "%{outer} / %{inner}"
+    groups:
+      crew: "Your crew"
+      uses: "What they use"
+      flottille: "Flottille"
+  subjects:
+    all_machines:
+      title: "All machines"
+    general:
+      title: "General"
+      about: "About you"
+      words:
+        about: "you name"
+        pronouns: "pronouns"
+        appearance: "theme look"
+        colours: "omarchy desktop theme"
+        shade: "light dark"
+        hidden: "hide show projects bots sidebar"
+      name: "Name"
+      pronouns: "How to refer to you"
+      notes: "Anything every agent should know"
+    projects:
+      title: "Projects"
+    notifications:
+      title: "Notifications"
+      words:
+        dnd: "dnd silence mute"
+        quiet: "night days"
+      phone: "Notify the phone"
+    bots:
+      title: "Bots"
+    sessions:
+      title: "Sessions"
+      words:
+        start_on: "model program effort"
+        mode: "ask auto full"
+        rules: "instructions"
+        remind: "question answer"
+        end: "days idle"
+        resume: "quota"
+        compaction: "compact context tokens"
+        tool_results: "output tokens"
+        workspaces: "where place"
+      titles: "Session titles"
+      rules: "Rules for every project"
+      workspaces: "Workspaces folder"
+    reviews:
+      title: "Reviews"
+      switch: "Review changes"
+      words: "features"
+    approvals:
+      title: "Approvals"
+      told: "What the judge is told"
+      words:
+        judge: "approvals permissions auto"
+        told: "guidance"
+    programs:
+      title: "Programs"
+      words:
+        providers: "agents claude codex opencode"
+        accounts: "limits quota sign in"
+        forges: "github gitlab bitbucket jira sign in"
+      accounts: "Accounts"
+      forges: "Forges and trackers"
+    connections:
+      title: "Connections"
+      servers: "Servers"
+      words:
+        servers: "mcp services features"
+        web: "search duckduckgo features"
+    services:
+      title: "Local services"
+    vault:
+      title: "Vault"
+      words: "keys passwords secrets"
+    memory:
+      title: "Memory"
+      switch: "Keep the memory of the work"
+      given: "What a session is given"
+      kept: "How long it is kept"
+      writer: "The memory writer"
+      types: "Types"
+      words:
+        switch: "notes remember"
+        given: "digest"
+        types: "kinds notes"
+    machines:
+      title: "Machines"
+      remote: "Remote"
+      hub: "Hub"
+      words:
+        hub: "pair code"
+        devices: "computers phone"
+        travelled: "folder"
+      devices: "Devices"
+      travelled: "Projects from other machines"
+    usage:
+      title: "Usage"
+      per_task: "Cost per merged task"
+      words: "tokens"
+      filled: "Where the tokens go"
+      weeks: "Weekly trend"
+      tasks: "Costliest tasks"
+      calls: "Refused and failed calls"
+    version:
+      title: "Version"
+      channel: "Update channel"
+      words:
+        channel: "stable beta next"
+        check: "doctor sandbox"
+        timings: "slow"
+        export: "bug report"
+      updates: "Updates"
   judge:
     none: "No judge"
     not_changed: "The judge was not changed"
-    saved: "Auto judge saved"
-    saved_when: "It decides the next judgement."
     switch: "Let a model decide in Auto"
     hint: "The rules let through what is known to be harmless; the model allows the rest or asks you. It never denies."
     usage: "Used by sessions in **Auto**, chosen in each session's composer. Base calls always come to you."
@@ -127,7 +251,6 @@ settings:
     title: "Auto judge"
     quota: "Each decision is a turn of this model, on your own quota."
   web:
-    key_saved: "The Brave Search key is saved"
     key:
       set: "Key: Set"
       missing: "Key: Missing"
@@ -143,8 +266,6 @@ settings:
     title: "Features"
   compaction:
     title: "Compaction"
-    saved: "Compaction saved"
-    saved_when: "It applies at the next end of a turn."
     not_changed: "The compaction was not changed"
     switch: "Compact long conversations"
     hint: "When an agent's context fills up, its conversation is summarised and it goes on from the summary. Off, each program compacts on its own."
@@ -249,7 +370,6 @@ settings:
     last: "Last: %{at}"
     mark_filed_menu: "Mark filed…"
     address_missing: "Say the address of the issue it became."
-    marked_filed: "Finding #%{id} is marked filed"
     address: "Address of its issue"
     address_hint: "It leaves the findings the agents search, and the list says where it went."
     mark_filed_title: "Mark finding #%{id} filed"
@@ -261,11 +381,7 @@ settings:
       other: "%{count} occurrences"
   new_sessions:
     not_changed: "New sessions were not changed"
-    saved: "New sessions saved"
-    saved_when: "They apply to the next session."
     mode_not_changed: "The mode of new sessions was not changed"
-    mode_saved: "New session mode saved"
-    mode_saved_when: "It applies to the next session you start."
     no_longer_offered: "%{provider} no longer offers %{gone}: new sessions start on what it proposes."
     start_on: "Start on"
     mode: "Mode"

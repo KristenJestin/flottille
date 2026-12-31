@@ -112,6 +112,14 @@ impl Layout {
             Self::Narrow
         }
     }
+
+    /// The width of the list beside the page, while it is open.
+    fn side(self) -> Pixels {
+        match self {
+            Self::Wide => design::list::WIDTH,
+            Self::Medium | Self::Narrow => design::list::WIDTH_MEDIUM,
+        }
+    }
 }
 
 /// A session the user asked from a project's composer: its page opens at once, standing in for
@@ -173,14 +181,6 @@ impl Sharing {
 /// How a window starts again from the binary that replaced its own, given the page it shows
 /// (`Shell::page_name`): false when there is no other file to start from.
 pub type Reexec = Arc<dyn Fn(Option<String>) -> bool + Send + Sync>;
-
-/// Whether `selection` is shown as a modal over the page: Settings and a project's settings.
-fn is_modal(selection: &Selection) -> bool {
-    matches!(
-        selection,
-        Selection::Settings | Selection::ProjectSettings(_)
-    )
-}
 
 pub struct Shell {
     /// How many times it was rendered: a scenario counts what a face that lives costs.
@@ -414,9 +414,9 @@ pub struct Shell {
     bot_routines: HashMap<String, Vec<String>>,
     /// Each bot's status as its row and its page's header mark it, and their two icons.
     bot_marks: HashMap<String, BotMarks>,
-    /// Each removal asked, by the bot's id: its name and what opens after it, taken as it was
-    /// asked, so that a read of the bots in between changes neither.
-    bot_removals: HashMap<String, (String, Option<Selection>)>,
+    /// Each removal asked, by the bot's id: what opens after it, taken as it was asked, so that a
+    /// read of the bots in between does not change it.
+    bot_removals: HashMap<String, Option<Selection>>,
     /// Whether the default bot was opened, as the window opens: once.
     default_bot_opened: bool,
     /// The bots whose picture, or role, was asked for.
@@ -723,9 +723,21 @@ impl Shell {
                 cx,
             );
         });
+        let settings_frame = crate::settings::frame::as_page(cx).then(|| {
+            let settings = settings.clone();
+            let frame = cx.new(|cx| crate::settings::frame::Frame::new(settings, window, cx));
+            cx.subscribe(
+                &frame,
+                |shell, _, went: &crate::settings::frame::Went, _| {
+                    shell.history.show_subject(went.0)
+                },
+            )
+            .detach();
+            frame
+        });
         let main = {
             let (this, settings, services) = (this.clone(), settings.clone(), services.clone());
-            cx.new(|cx| MainArea::new(this, settings, services, cx))
+            cx.new(|cx| MainArea::new(this, settings, services, settings_frame, cx))
         };
         let toasts = cx.new(ToastStack::new);
         let connection_request = cx.new(|_| ConnectionRequest::new(this.clone().into()));
@@ -1065,6 +1077,23 @@ impl Shell {
         shell
     }
 
+    /// Whether `selection` is shown as a modal over the page: a project's settings, and Settings
+    /// while they are no page of their own (`settings/frame.rs`).
+    fn is_modal(&self, selection: &Selection, cx: &App) -> bool {
+        match selection {
+            Selection::Settings => self.main.read(cx).settings_frame().is_none(),
+            Selection::ProjectSettings(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether what is shown is a modal over the page.
+    fn shows_modal(&self, cx: &App) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|selection| self.is_modal(selection, cx))
+    }
+
     /// The quick switcher.
     pub fn switcher(&self) -> &Entity<Switcher> {
         &self.switcher
@@ -1232,18 +1261,21 @@ impl Shell {
         if self.slide.read(cx).can_open() == closes {
             self.leave_panels(window, cx);
         }
-        let full = match layout {
-            Layout::Wide => design::list::WIDTH,
-            Layout::Medium | Layout::Narrow => design::list::WIDTH_MEDIUM,
-        };
         self.slide
-            .update(cx, |slide, cx| slide.fit(closes, full, first, cx));
+            .update(cx, |slide, cx| slide.fit(closes, layout.side(), first, cx));
+        self.page_follows(window, cx);
         if layout == self.layout && !first {
             return;
         }
         self.layout = layout;
         self.main.update(cx, |main, cx| main.set_layout(layout, cx));
         cx.notify();
+    }
+
+    /// The page knows the width the list leaves it, once the list is where it goes.
+    pub(super) fn page_follows(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let width = window.viewport_size().width - self.slide.read(cx).rests_at();
+        self.main.update(cx, |main, cx| main.set_width(width, cx));
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1427,7 +1459,7 @@ impl Render for Shell {
                 // them, wherever the focus is.
                 if event.keystroke.key == "escape"
                     && event.keystroke.modifiers == Modifiers::default()
-                    && this.selected.as_ref().is_some_and(is_modal)
+                    && this.shows_modal(cx)
                 {
                     cx.stop_propagation();
                     this.close_modal(window, cx);

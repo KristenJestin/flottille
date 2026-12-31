@@ -232,7 +232,15 @@ pub(super) fn unread_words(said: &str) -> String {
 impl Shell {
     /// Opens Settings on the tab of that section of [`crate::settings::SECTIONS`].
     pub fn open_settings_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let there = self.selected == Some(Selection::Settings);
         self.open(Selection::Settings, window, cx);
+        let subject = match crate::settings::SECTIONS.get(tab) {
+            Some(("agents", _)) => "programs",
+            Some(("features", _)) => "connections",
+            Some((key, _)) => *key,
+            None => "",
+        };
+        self.lead_to_setting((subject, ""), there, window, cx);
         self.settings.update(cx, |page, cx| page.choose(tab, cx));
     }
 
@@ -539,8 +547,28 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let there = self.selected == Some(Selection::Settings);
         self.open(Selection::Settings, window, cx);
+        self.lead_to_setting(at.place(), there, window, cx);
         self.settings.update(cx, |page, cx| page.reveal(at, cx));
+    }
+
+    /// Leads to a setting on the page of the settings, while they are one: its line lights. Opened
+    /// by the link (`there` false), the page is one place of the history, not two.
+    fn lead_to_setting(
+        &mut self,
+        (subject, place): (&'static str, &'static str),
+        there: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(frame) = self.main.read(cx).settings_frame().cloned() else {
+            return;
+        };
+        frame.update(cx, |frame, cx| frame.lead_to(subject, place, window, cx));
+        if !there {
+            self.note_subject(cx);
+        }
     }
 
     /// Opens the providers in the Settings of `machine` (`None`: this one), in front or not.
@@ -556,6 +584,7 @@ impl Shell {
         }
         self.open(Selection::Settings, window, cx);
         self.choose_machine(machine.clone(), window, cx);
+        self.lead_to_setting(at.place(), false, window, cx);
         if let Some(page) = self.settings_on(&machine) {
             page.update(cx, |page, cx| page.reveal(at, cx));
         }

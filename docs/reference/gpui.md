@@ -244,16 +244,32 @@ the wrong code first).
    kit's `Modal` and `Confirm` do it with nothing to say; a part of a dialog that scrolls by itself
    is wrapped in `dialogs::following` (the kit's `FollowFocus`). **[test]** the kit's
    `tests/dialog_buttons.rs`, `window_dialog_focus.rs`.
-3. **An action's result is a toast**: bottom right, 360 px, an icon, one line and an optional
-   second; it rises and fades in, folds away with its gap; a success leaves after 4 s (held while
-   hovered), a failure stays until dismissed; several stack, the newest on top. Never a line
-   appended under a form. **[test]** `Toast`, and a scan refusing such lines outside it. A form's
-   own validation stays under its field.
+3. **A toast says what one would not see otherwise** (#2676): what does not show on the screen (copied,
+   done on another machine or another page), what can be undone, what failed, what goes on, what a
+   bot asks. A success the page shows is said by no toast: the row that comes, goes or changes, the
+   dialog that closes. A failure always is, under the field it is of or in a toast. Never a line
+   appended under a form. **[test]** `tests/window_rules.rs`: a scan refusing such lines, and `SAID`,
+   which holds why each success and each notice that is said is not seen (a new one adds its reason
+   there).
+   **They stand at the top, in the middle** of the window, as wide as what they say (460 px at most),
+   each with its cross; three at most, the newest in front, unfolded by the pointer or the
+   keyboard, which stop their time. A success leaves after 4 s; one that can be undone
+   (`.undo(say!("common.undo"), f)`) after 6.5 s, the time left around its icon; a failure stays until
+   it is closed. What goes on (`Toast::running`) and its end are one toast, by its key (a sign-in in the
+   browser). Escape closes the one in front once nothing else is open. **[test]** the kit's
+   `tests/toasts.rs`, `window_toasts.rs`.
+   **For each removal, a confirmation before or an undo after, never both** (rule 2): a confirmation for
+   what is lost, an undo for what can be put back whole (a group of the list, a project or a bot hidden on
+   this machine). **[test]** `a_removal_is_asked_before_or_undone_after_never_both`.
+   **No toast is over Allow, Deny nor a field**: it goes under them. The kit's fields and the frames of the
+   window's (`commands::boxed`) say where they are; what else must stay in reach takes
+   `gpui_design_system::toast::uncovered(id)` as a child.
    **A notice is the other toast** (#1002): something told to the user rather than the result of
    what they did (a notification of the centre rung while the window is focused), drawn by the
-   same stack (`Toast::notice`). It stays longer, and may be answered where it is: its buttons
-   follow rule 1, the one main answer primary (Allow, `.primary_action`), the refusal quiet
-   (Deny, `.quiet_action`); a click on its lines opens what it is about. **[test]** the kit's
+   same stack (`Toast::notice`). It stays 8 s, or until it is answered when it asks (`.stays()`), a
+   bot's with its face (`.leading(..)`), and may be answered where it is: its buttons
+   follow rule 1, the refusal quiet (Deny, `.quiet_action`), then the one main answer primary (Allow,
+   `.primary_action`); a click on its lines opens what it is about. **[test]** the kit's
    `tests/notice_toast.rs`, and `window_desktop_notifications.rs`.
 4. **Every control has a visible label.** A text field has its label above it (a placeholder is
    only an example); a switch draws its label beside it. **[test]** `Field` takes a label;
@@ -434,7 +450,7 @@ The components that hold them:
 | `Swatches::new(id, label).swatch(Swatch::new(key, title, colour))`, `.chosen(i)`, `.on_choose(f)` | a few colours to choose among (a device's): round buttons `<id>-<key>`, the chosen one ringed, the ring moving over `PANEL`; in a `Field` |
 | `Confirm::new(id, question)` | `.sentence(s)`, `.action(label)`, `.refused(Option<why>)`, `.open(bool)`, `.on_confirm(f)`, `.on_cancel(f)`; ids `<id>-action`, `<id>-cancel`, `<id>-scrim` |
 | `Modal::new(id, title)` | a form dialog: `.sentence(s)`, `.wide()`, `.action(Button)`, `.on_close(f)`; its body scrolls between the title and the buttons when the window is too small, and `.kept(el)` stays in sight under it (a refusal). `.large()` makes it nearly the whole window (a 32 px margin) for looking at something at length: the title and sentence left in the header, `.action(..)`s and a close button (`<id>-close`) on its right, no Cancel and no footer, and the body takes the height left (its owner scrolls it); `.fitting()` is that header around a body of its owner's size: the dialog wraps it (at least `space::DIALOG_FIT_MIN`, 400 px, wide so that the header fits; at most the window less its margin), and its owner keeps the body within the window and animates its size (the picture viewer); `.takes_focus()` so that Escape reaches it. `.search()` makes it a search over the page (the quick switcher): near the top, 640 px, no title drawn (it is its label) and no Cancel, `.above(field)` over the results, `.scroll(&handle)` for the body, `.on_key(f)` for the arrows. While a dialog or a list is open, `keys_held(cx)` says so and the window's shortcuts wait |
-| `toast(Toast::success(t).detail(d), cx)` / `Toast::failure` | rule 3; the shell owns the `ToastStack`; `.action(label, f)` adds a secondary button under the lines (`toast-<n>-action`, then `toast-<n>-action-2`…), whose click runs `f` and closes the toast: for something the user may do with what the toast says (Open a link an agent shares), never for a result; `Toast::notice(t)` is rule 3's notice, whose answers are `.primary_action(label, f)` (the one main answer, Allow) and `.quiet_action(label, f)` (Deny), and `.on_open(f)` a click on its lines (`toast-<n>-open`); `toast::withdraw(key, cx)` folds away the one of that key, answered elsewhere; `.keyed(key)` names what it says, so that a toast pushed with the key of one on screen replaces its lines instead of adding a second (`toast::shown(key, cx)` says whether one is on screen): the links an agent shares in a row |
+| `toast(Toast::success(t).detail(d), cx)` / `Toast::failure` | rule 3; the shell owns the `ToastStack`; `.action(label, f)` adds a secondary button beside the lines (`toast-<n>-action`, then `toast-<n>-action-2`…), whose click runs `f` and closes the toast: for something the user may do with what the toast says (Open a link an agent shares); `.undo(label, f)` is that button on what can be undone; `Toast::running(t).share(s)` is what goes on; `Toast::notice(t)` is rule 3's notice, whose answers are `.quiet_action(label, f)` (Deny) and `.primary_action(label, f)` (the one main answer, Allow), and `.on_open(f)` a click on its lines (`toast-<n>-open`); `toast::withdraw(key, cx)` folds away the one of that key, answered elsewhere; `.keyed(key)` names what it says, so that a toast pushed with the key of one on screen replaces its lines instead of adding a second (`toast::shown(key, cx)` says whether one is on screen): the links an agent shares in a row |
 | `Field::new(id, label, control)` | `.optional()`, `.hint(h)`, `.hint_mono()`, `.error(Option<e>)` |
 | `Switch::new(id, on, label)` | `.hint(h)`, `.on_click(f)`; the whole row toggles |
 | `Tag::new(id, text)` | the small bordered mono word after a title (a state, a kind): the element `<id>`, cut at 160 px with its whole text as a tooltip, fading in when its text changes. `ListRow::tag` and `Section::tag` draw theirs through it; a tag anywhere else (the Changed / New mark of a block of a review) is a `Tag`, never a styled div |
@@ -457,6 +473,34 @@ The components that hold them:
 
 `cargo run --example components`, in the kit, shows them on one page (`--dialog`, `--confirm`,
 `--drawer`, `--menu` open one of them), for a capture in a headless compositor.
+
+## A subject of the settings
+
+The settings are becoming a page (#2699): their subjects at the left, in groups, what the chosen one
+holds beside them, and a search that lights the line it finds. It is not shown yet:
+`settings::frame::SettingsAsPage`, which the tests and the example of the shell
+(`--settings-page <subject>`) set, puts it in the place of the dialog.
+
+**A subject is one file** of `src/settings/subjects/`, and the page (`settings/frame.rs`) knows
+nothing of what it holds: writing one changes neither the page nor the list. It says:
+
+- its key, its group, its icon, its name, and the subject it is a part of (`.within("sessions")`);
+- **its lines**, `Line::new(place, name)`: what the search finds. `.also(words)` are the other names
+  of a setting, the one it had before among them; `.unfold(f)` opens what folds it;
+- what it holds, `.draw(f)`: its blocks, one under the other, which the page spaces and has enter.
+  Without it the subject is neither listed nor found;
+- `.off(f)`, when it is turned off as a whole (its row says "Off"), `.waits(f)`, what waits for the
+  user in it (its row says it in orange), and `.read(f)`, what is asked of the daemon as the page
+  opens so that its row can say them;
+- `.shown(f)`, when it is not there for every machine. The settings drawn are the chosen machine's,
+  read and written by the same methods; on All machines, `all_machines.rs` is the one subject.
+
+In what it draws, `place(key, element)` is where a line leads: a link (`Reveal::place`) or the search
+brings it into sight and lights it. It works in a view of its own too, and is a place that is always
+drawn while its line is found. Its sentences are under `settings.subjects.<key>` of `en.yml`. A
+project's settings are the same page: `Framed` for their view, and their own list of subjects.
+**[test]** `window_settings_page.rs`, and `settings/tests.rs`, whose `BEFORE` holds the names the
+search must still find.
 
 ## The look
 

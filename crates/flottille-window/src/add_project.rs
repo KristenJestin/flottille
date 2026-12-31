@@ -420,9 +420,8 @@ impl AddProject {
         let its = self.form.answered(&asked, read.is_ok());
         let mut added = None;
         match read {
-            Ok(_) if self.form.is_open() => {
-                toast(Toast::success(format!("Project {} added", asked.what)), cx);
-            }
+            // Another opening of the form is in front of the list that shows it.
+            Ok(_) if self.form.is_open() => {}
             Ok(project) => {
                 added = project["name"].as_str().map(str::to_owned);
                 self.detected = None;

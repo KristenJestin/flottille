@@ -306,11 +306,12 @@ fn the_project_s_commit_checks_are_listed_proposed_and_saved(cx: &mut TestAppCon
         "{}",
         file(&user)
     );
-    until(&shell, cx, "the toast says it is saved", |cx| {
-        toasts(&shell, cx).contains(&"Commit checks of api saved".to_owned())
-    });
-    assert!(toasts(&shell, cx).contains(&"Commit checks of api saved".to_owned()));
     settle(cx);
+    assert_eq!(
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the page shows it"
+    );
     // Saved, the dialog closed, and the page says the lines; none is proposed any more.
     assert_eq!(
         checks.read_with(cx, |c, _| c.editing().map(str::to_owned)),

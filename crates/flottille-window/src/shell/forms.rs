@@ -2,7 +2,7 @@
 
 use gpui_kit::{AppContext as _, Context, Entity, Window};
 
-use super::{Selection, Shell, is_modal};
+use super::{Selection, Shell};
 use crate::actions::Command;
 use crate::add_project::AddProject;
 use crate::composer::Composer;
@@ -221,7 +221,7 @@ impl Shell {
     /// Closes Settings or a project's settings: the page under the modal, of the machine it was
     /// of, is in front again as it was, never drawn anew.
     pub fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected.as_ref().is_some_and(is_modal) {
+        if !self.shows_modal(cx) {
             return;
         }
         crate::opening::forget_edit(cx);

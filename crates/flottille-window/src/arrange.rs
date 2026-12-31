@@ -44,6 +44,11 @@ pub enum Change {
         name: String,
     },
     RemoveGroup(String),
+    /// A group removed put back at its place, with those of its projects that no other group took.
+    PutBack {
+        group: Group,
+        index: usize,
+    },
     RenameGroup {
         id: String,
         name: String,
@@ -245,6 +250,7 @@ impl Arrangement {
         match change {
             Change::AddGroup { id, name } => self.add_group(id, name),
             Change::RemoveGroup(id) => self.remove_group(id),
+            Change::PutBack { group, index } => self.put_back(group, *index),
             Change::RenameGroup { id, name } => self.rename_group(id, name),
             Change::MoveProject {
                 present,
@@ -292,6 +298,19 @@ impl Arrangement {
         };
         let group = self.groups.remove(at);
         self.order.extend(group.projects);
+    }
+
+    /// A group removed, back at `index` among the groups: its projects leave the list for it, in
+    /// their order, but for those another group took since. One that is there already is left as it is.
+    pub fn put_back(&mut self, group: &Group, index: usize) {
+        if self.groups.iter().any(|held| held.id == group.id) {
+            return;
+        }
+        let taken = |key: &String| self.groups.iter().any(|held| held.projects.contains(key));
+        let mut group = group.clone();
+        group.projects.retain(|key| !taken(key));
+        self.order.retain(|key| !group.projects.contains(key));
+        self.groups.insert(index.min(self.groups.len()), group);
     }
 
     /// Whether a name is already a group's, whatever the case (beyond ASCII too), the group
@@ -473,6 +492,31 @@ mod tests {
     }
 
     #[test]
+    fn a_group_put_back_is_as_it_was_but_for_what_moved_since() {
+        let present = keys(&["a", "b", "c"]);
+        let mut held = Arrangement::default();
+        let work = add(&mut held, "Work");
+        let play = add(&mut held, "Play");
+        held.move_project(&present, "a", Some(&work), 0);
+        held.move_project(&present, "b", Some(&work), 1);
+        let before = held.clone();
+        let back = Change::PutBack {
+            group: held.groups[0].clone(),
+            index: 0,
+        };
+        held.remove_group(&work);
+        let mut whole = held.clone();
+        whole.apply(&back);
+        assert_eq!(whole, before);
+        // A project dragged elsewhere meanwhile stays there.
+        held.move_project(&present, "a", Some(&play), 0);
+        held.apply(&back);
+        assert_eq!(held.groups[0].projects, keys(&["b"]));
+        assert_eq!(held.groups[1].projects, keys(&["a"]));
+        assert_eq!(held.order, keys(&["c"]));
+    }
+
+    #[test]
     fn every_arrangement_change_applied_twice_is_held_once() {
         let present = keys(&["a", "b", "c"]);
         let mut start = Arrangement::default();
@@ -482,6 +526,15 @@ mod tests {
         let changes = [
             Change::add_group("Home"),
             Change::RemoveGroup(work.clone()),
+            Change::PutBack {
+                group: Group {
+                    id: "back".into(),
+                    name: "Back".into(),
+                    open: true,
+                    projects: keys(&["b"]),
+                },
+                index: 0,
+            },
             Change::MoveProject {
                 present: present.clone(),
                 key: "b".into(),

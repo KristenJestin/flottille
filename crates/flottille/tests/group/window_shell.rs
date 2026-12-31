@@ -169,6 +169,8 @@ mod window_services;
 mod window_settings;
 #[path = "../window_settings_drawn_again.rs"]
 mod window_settings_drawn_again;
+#[path = "../window_settings_page.rs"]
+mod window_settings_page;
 #[path = "../window_setup_output.rs"]
 mod window_setup_output;
 #[path = "../window_sidebar.rs"]
@@ -187,6 +189,8 @@ mod window_this_machine_behind;
 mod window_timings;
 #[path = "../window_title_rule.rs"]
 mod window_title_rule;
+#[path = "../window_toasts.rs"]
+mod window_toasts;
 #[path = "../window_told_centre.rs"]
 mod window_told_centre;
 #[path = "../window_tunnels.rs"]

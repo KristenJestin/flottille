@@ -1082,16 +1082,24 @@ fn removing_a_group_from_its_menu_keeps_its_projects_and_folds_it_away(cx: &mut 
         3,
         "no project was removed"
     );
-    // The result is a toast, that says nothing was removed.
     assert_eq!(
         toasts(&shell, cx),
-        vec![(
-            "Group removed".to_owned(),
-            Some("Its 2 projects are back in the list.".to_owned())
-        )]
+        vec![("The group Work is removed".to_owned(), None)]
     );
     kept_until(&shell, cx, "the daemon forgot the group", || {
         kept(&user)["groups"].as_array().is_some_and(Vec::is_empty)
+    });
+
+    // Undone from its toast, it is back with the projects it held.
+    cx.update(|window, cx| window.click("toast-1-action", cx));
+    settle(&shell, cx);
+    assert!(present(cx, group_header_id(&id)));
+    assert_eq!(held(&shell, "Work", cx), names(&["bravo", "alpha"]));
+    assert_eq!(loose(&shell, cx), names(&["charlie"]));
+    kept_until(&shell, cx, "the daemon has the group again", || {
+        kept(&user)["groups"]
+            .as_array()
+            .is_some_and(|groups| groups.len() == 1)
     });
 }
 

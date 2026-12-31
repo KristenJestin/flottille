@@ -135,28 +135,6 @@ impl Kind {
             Kind::GlobalTitleRule => "The title rule was not saved".to_owned(),
         }
     }
-
-    fn saved(self, value: &str) -> Toast {
-        match (self, value.is_empty()) {
-            (Kind::BranchFormat, true) => Toast::success("Branch format saved")
-                .detail("Branches are no longer checked against a format."),
-            (Kind::BranchFormat, false) => Toast::success("Branch format saved")
-                .detail(format!("New branches must match {value}.")),
-            (Kind::PullRequestTemplate, true) => Toast::success("Pull request template saved")
-                .detail("A pull request opened without a description has none."),
-            (Kind::PullRequestTemplate, false) => Toast::success("Pull request template saved")
-                .detail("A pull request opened without a description takes it."),
-            (Kind::TitleRule, true) => Toast::success("Title rule saved")
-                .detail("This project's new sessions follow the global rule."),
-            (Kind::TitleRule, false) => {
-                Toast::success("Title rule saved").detail("This project's new sessions follow it.")
-            }
-            (Kind::GlobalTitleRule, true) => Toast::success("Title rule saved")
-                .detail("New sessions follow Flottille's guidance alone."),
-            (Kind::GlobalTitleRule, false) => Toast::success("Title rule saved")
-                .detail("New sessions follow it, unless their project has its own."),
-        }
-    }
 }
 
 /// The field of a section, made when first drawn since a text field needs a window: one line
@@ -353,7 +331,7 @@ impl Convention {
     }
 
     /// The daemon's answer to a save of the global title rule: the rule new sessions follow now,
-    /// and whether it is all machines' (this machine's emptied under it), which the toast says.
+    /// and whether it is all machines' (this machine's emptied under it).
     pub fn answered_global(
         &mut self,
         asked: &For<Kind>,
@@ -361,14 +339,7 @@ impl Convention {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let said = match &saved {
-            Ok((rule, true)) => Some(
-                Toast::success("This machine follows all machines' title rule")
-                    .detail(format!("New sessions follow it: {rule}")),
-            ),
-            _ => None,
-        };
-        self.settled(asked, saved.map(|(rule, _)| rule), said, window, cx);
+        self.settled(asked, saved.map(|(rule, _)| rule), window, cx);
     }
 
     /// The daemon's answer to a save: the convention it wrote, or why it wrote nothing, said
@@ -380,23 +351,20 @@ impl Convention {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settled(asked, saved, None, window, cx);
+        self.settled(asked, saved, window, cx);
     }
 
-    /// A save answered, its toast `said` when it is not the kind's own: the dialog it was asked
-    /// from closes, and what is typed in one opened since stays.
+    /// A save answered: the dialog it was asked from closes, and what is typed in one opened since stays.
     fn settled(
         &mut self,
         asked: &For<Kind>,
         saved: Result<String, String>,
-        said: Option<Toast>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let its = self.form.answered(asked, saved.is_ok());
         match saved {
             Ok(value) => {
-                toast(said.unwrap_or_else(|| self.kind.saved(&value)), cx);
                 let typing = self.form.is_open() && self.is_edited(cx);
                 if !typing && let Some(field) = self.field.clone() {
                     field.set(&value, window, cx);

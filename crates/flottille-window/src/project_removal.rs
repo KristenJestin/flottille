@@ -212,17 +212,16 @@ impl ProjectRemoval {
         cx.notify();
     }
 
-    /// What the daemon answered to the removal: a toast says what it did, or why it did not.
+    /// What the daemon answered to the removal: a toast says what it did beside, or why it did not.
     pub fn removed(&mut self, result: Result<Value, String>, cx: &mut Context<Self>) {
         self.removing = false;
         match result {
             Ok(done) => {
-                let mut toasted =
-                    Toast::success(format!("The project {} was removed", self.project));
+                // The project leaves the list: what is said is what went and stayed with it.
                 if let Some(detail) = done_said(&done) {
-                    toasted = toasted.detail(detail);
+                    let said = format!("The project {} was removed", self.project);
+                    toast(Toast::success(said).detail(detail), cx);
                 }
-                toast(toasted, cx);
             }
             Err(why) => {
                 toast(

@@ -89,7 +89,7 @@ impl Shell {
 
     /// Closes the list at the left to its faces, or opens it: its edge, or Ctrl B. The daemon keeps
     /// it. A narrow window has no room for it open, and an open dialog or list keeps the keys.
-    pub fn toggle_list(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.slide.read(cx).can_open() || keys_held(cx) {
             return;
         }
@@ -97,6 +97,7 @@ impl Shell {
         let closed = self.list_closed;
         self.slide
             .update(cx, |slide, cx| slide.choose(closed, false, cx));
+        self.page_follows(window, cx);
         self.perform_here(Command::WindowSet {
             key: crate::kept::LIST_CLOSED.to_owned(),
             value: match closed {
@@ -107,11 +108,12 @@ impl Shell {
     }
 
     /// The list as the daemon kept it: closed or open at once, with nothing that moves.
-    pub(super) fn list_as_kept(&mut self, closed: bool, cx: &mut Context<Self>) {
+    pub(super) fn list_as_kept(&mut self, closed: bool, window: &Window, cx: &mut Context<Self>) {
         let was = self.slide.read(cx).is_closed();
         self.list_closed = closed;
         self.slide
             .update(cx, |slide, cx| slide.choose(closed, true, cx));
+        self.page_follows(window, cx);
         if self.slide.read(cx).is_closed() != was {
             self.sidebar.update(cx, |sidebar, cx| sidebar.jump(cx));
         }

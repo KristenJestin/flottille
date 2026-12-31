@@ -146,13 +146,6 @@ impl SettingsPage {
         }
         match shown {
             Ok(shown) => {
-                if written {
-                    toast(
-                        Toast::success(say!("settings.compaction.saved"))
-                            .detail(say!("settings.compaction.saved_when")),
-                        cx,
-                    );
-                }
                 self.compaction = Some(shown);
             }
             Err(why) if written => toast(

@@ -45,6 +45,14 @@ impl Slide {
         !self.narrow
     }
 
+    /// How wide it is once it no longer moves.
+    pub(crate) fn rests_at(&self) -> Pixels {
+        match self.is_closed() {
+            true => list::CLOSED,
+            false => self.full,
+        }
+    }
+
     /// The user closed it or opened it; `at_once` when it is only as it was left.
     pub(crate) fn choose(&mut self, closed: bool, at_once: bool, cx: &mut Context<Self>) {
         let was = self.is_closed();

@@ -433,7 +433,13 @@ fn a_late_save_does_not_close_an_entry_form_opened_since(cx: &mut TestAppContext
         title.update_in(cx, |field, window, cx| {
             field.set_value("Typed since", window, cx)
         });
-        toasted(&shell, cx, said);
+        match said {
+            "is in the memory" => until(&shell, cx, said, |_| {
+                let kept = user.call("memory.list", json!({"project": "app"})).unwrap();
+                kept.to_string().contains(typed)
+            }),
+            _ => toasted(&shell, cx, said),
+        }
         assert!(form.read_with(cx, |form, _| form.is_open()));
         let kept = title.read_with(cx, |field, _| field.value().to_string());
         assert_eq!(kept, "Typed since");
