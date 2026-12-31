@@ -52,6 +52,8 @@ pub fn keep(daemon: &Daemon, bot: &Bot) {
     let file = daemon.paths.bot(&bot.id).join(FILE);
     match picture {
         Some(bytes) if std::fs::read(&file).ok().as_deref() != Some(&bytes) => {
+            // Never through a link the bot left there.
+            let _ = std::fs::remove_file(&file);
             let written = flottille_core::paths::ensure_private_dir(&daemon.paths.bot(&bot.id))
                 .map_err(|error| error.to_string())
                 .and_then(|()| std::fs::write(&file, bytes).map_err(|error| error.to_string()));
