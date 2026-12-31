@@ -105,6 +105,14 @@ fn until(
     }
 }
 
+/// Lets what moves end.
+fn rest(cx: &mut VisualTestContext) {
+    for _ in 0..40 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+}
+
 fn label(cx: &mut VisualTestContext, id: gpui_kit::ElementId) -> Option<String> {
     cx.update(|window, _| {
         window
@@ -266,8 +274,9 @@ fn a_session_title_quoted_in_the_conversation_never_wraps_in_a_narrow_window(
 
     // The lead's conversation says it started a session, quoting its title: one cut line.
     cx.update(|window, cx| window.click(session_id(&lead), cx));
-    // A narrow window: its tree is a drawer, and the conversation has what is left.
-    cx.simulate_resize(size(px(300.), px(800.)));
+    // A narrow window: its list is closed to its faces, and the conversation has 300 px.
+    cx.simulate_resize(size(px(300. + 76.), px(800.)));
+    rest(cx);
     let cut = gpui_design_system::quoted_title(LONG);
     assert!(cut.ends_with('…'), "the title is cut: {cut}");
     // The notice quotes the cut title (`started the session "…"`).
@@ -286,10 +295,7 @@ fn a_session_title_quoted_in_the_conversation_never_wraps_in_a_narrow_window(
         cx.update(|window, _| window.try_find_by_label(&cut).is_some())
     });
     // Let it unfold: a row that comes is measured at rest.
-    for _ in 0..40 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-    }
+    rest(cx);
     let notice = cx.update(|window, _| f32::from(window.find_by_label(&cut).bounds().size.height));
     assert!(
         notice < 24.,
@@ -298,11 +304,13 @@ fn a_session_title_quoted_in_the_conversation_never_wraps_in_a_narrow_window(
 
     // The started session's first message says who started it, quoting the lead's title.
     cx.simulate_resize(size(px(1280.), px(800.)));
+    rest(cx);
     until(&shell, cx, "the launched session's row", |cx| {
         label(cx, session_id(&launched)).is_some()
     });
     cx.update(|window, cx| window.click(session_id(&launched), cx));
-    cx.simulate_resize(size(px(300.), px(800.)));
+    cx.simulate_resize(size(px(300. + 76.), px(800.)));
+    rest(cx);
     until(&shell, cx, "the line that says who started it", |cx| {
         height_of(cx, &ids("message-from")).is_some()
     });

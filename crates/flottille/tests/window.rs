@@ -695,15 +695,6 @@ fn the_narrow_session_opens_its_rail_with_a_panel_icon_labelled_session_details(
     );
 }
 
-/// Lets a drawer's slide end.
-fn gpui_design_system_advance(cx: &mut VisualTestContext) {
-    for _ in 0..30 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-    }
-}
-
 // The project page (#12).
 
 /// A recipe step for every new workspace of `project`: `sh <script>`, the script holding `body`.

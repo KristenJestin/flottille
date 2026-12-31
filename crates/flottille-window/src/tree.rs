@@ -761,7 +761,10 @@ impl Sidebar {
         let says = OwnSays::of(self.own.read(cx), cx);
         if self.own_says != says {
             self.own_says = says;
-            cx.notify();
+            // Open, the list has no such button: none of its rows is drawn again for it.
+            if self.slide.read(cx).is_closed() {
+                cx.notify();
+            }
         }
     }
 
