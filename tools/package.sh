@@ -3,7 +3,9 @@
 # the binary, Flottille's licence, the fonts' licence and the launcher's files (`share/`: the
 # desktop entry and the icon, from packaging/linux) in one folder, and its SHA-256 sum beside
 # it, as `sha256sum --check` reads it; beside them, the face's fixture of this version,
-# `face-fixture-<version>.txt` (docs/reference/face.md).
+# `face-fixture-<version>.txt` (docs/reference/face.md), and, when the program has debug sections,
+# these in a file of their own, `flottille-<version>-x86_64-linux.debug.gz`, which nobody
+# downloads but who diagnoses a stuck daemon (docs/reference/daemon.md).
 #   tools/package.sh <version> <binary> <out folder>
 set -euo pipefail
 
@@ -18,10 +20,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/$name"
 install -m 0755 "$binary" "$work/$name/flottille"
-# The line tables a stuck daemon's stacks read (docs/reference/daemon.md), compressed: 164 MB
-# installed rather than 292 MB, against 130 MB without them.
-if readelf -S "$work/$name/flottille" 2>/dev/null | grep -q '\.debug_line'; then
-  objcopy --compress-debug-sections=zlib "$work/$name/flottille"
+# The debug sections (the line tables of Flottille's crates) are half of the program: they go in
+# a file of their own, tied to the program by its build id and by its debug link, and the
+# archive keeps the symbols, which name each frame of a stuck daemon's stacks
+# (docs/reference/daemon.md). A program without them (a script, in the tests) is left as it is.
+debug="$name-x86_64-linux.debug"
+if readelf -S "$work/$name/flottille" 2>/dev/null | grep -qE '\.debug_(info|line)'; then
+  objcopy --only-keep-debug "$work/$name/flottille" "$work/flottille.debug"
+  objcopy --strip-debug "$work/$name/flottille"
+  # The link names the file as `gdb` looks for it, beside the program; who fetches the published
+  # one unpacks it under this name.
+  (cd "$work" && objcopy --add-gnu-debuglink=flottille.debug "$name/flottille")
 fi
 install -m 0644 "$root/LICENSE" "$work/$name/LICENSE"
 install -m 0644 "$root/assets/brand/fonts/OFL.txt" "$work/$name/LICENSE-fonts.txt"
@@ -37,6 +46,11 @@ mkdir -p "$out"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$work" -cf - "$name" |
   gzip -9 -n >"$out/$archive"
 (cd "$out" && sha256sum "$archive" >"$archive.sha256")
+# Beside the archive and not an archive itself: `.debug.gz`, never `.tar.gz`, which is what
+# `install.sh` and `flottille update` take a release's archive by.
+if [ -f "$work/flottille.debug" ]; then
+  gzip -9 -n <"$work/flottille.debug" >"$out/$debug.gz"
+fi
 # What a port of the living face is checked against: the very file `flottille-face`'s `phone.rs`
 # holds the window to.
 install -m 0644 "$root/crates/flottille-face/src/phone.txt" "$out/face-fixture-$version.txt"
