@@ -2,7 +2,8 @@
 //! work or waiting for the user there, each with its project. It is read of what the list already
 //! shows; a machine that is off keeps what it last said (`remote.sessions`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::machines::Machines;
 use crate::model::{Bot, Snapshot};
@@ -26,6 +27,14 @@ pub struct Fleet {
     pub bots: Vec<Bot>,
     /// Those of which a request waits for the user, by their id.
     pub asking: HashSet<String>,
+}
+
+/// The fleet as the window last said it, with the pictures of its bots that have one. A model of its
+/// own: the page of the machines alone is drawn again as it changes.
+#[derive(Default)]
+pub struct FleetNow {
+    pub fleet: Fleet,
+    pub pictures: HashMap<String, Arc<gpui_kit::Image>>,
 }
 
 impl Fleet {

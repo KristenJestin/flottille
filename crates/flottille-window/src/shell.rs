@@ -432,6 +432,8 @@ pub struct Shell {
     /// The user's machines, read from this machine whichever one is shown.
     remote: crate::machines::Remote,
     machines: Entity<MachinesSection>,
+    /// Who works on each of them.
+    pub(crate) fleet: Entity<crate::fleet::FleetNow>,
     /// What every machine's Settings shares.
     shared: Shared,
     /// This machine's daemon, and where every connection's updates go.
@@ -1033,6 +1035,7 @@ impl Shell {
             extensions,
             remote,
             machines,
+            fleet: cx.new(|_| crate::fleet::FleetNow::default()),
             shared,
             local,
             sender,

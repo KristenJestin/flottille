@@ -10,7 +10,6 @@
 //! device key ([`crate::machines::Remote`]); what it answers comes back as news.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
@@ -30,7 +29,6 @@ use zeroize::Zeroizing;
 use crate::a11y::Told as _;
 use crate::commands::{boxed, boxed_short, line_field, problem_line, spaced, stack};
 use crate::design::Scale as _;
-use crate::fleet::Fleet;
 use crate::machines::{
     Ask, Asked, COLOURS, Hub, ICONS, Machines, Member, News, ROLES, Remote, how_it_failed,
     role_words, shade,
@@ -133,9 +131,6 @@ pub struct MachinesSection {
     removal_said: Removal,
     renaming: Option<String>,
     rename: Option<Entity<InputState>>,
-    /// Who works on each machine, and the pictures of the bots that have one.
-    fleet: Fleet,
-    pictures: HashMap<String, Arc<gpui_kit::Image>>,
     /// What the page of the settings opened of it.
     pub(crate) opened: crate::settings::subjects::machines::Opens,
     _subscriptions: Vec<Subscription>,
@@ -168,8 +163,6 @@ impl MachinesSection {
             removal_said: Removal::Member(String::new()),
             renaming: None,
             rename: None,
-            fleet: Fleet::default(),
-            pictures: HashMap::new(),
             opened: Default::default(),
             _subscriptions: Vec::new(),
         }
@@ -183,28 +176,6 @@ impl MachinesSection {
     /// The machines as they were while remote was on: what folds away as it is turned off.
     pub(crate) fn kept(&self) -> Option<&Machines> {
         self.kept.as_ref()
-    }
-
-    pub fn fleet(&self) -> &Fleet {
-        &self.fleet
-    }
-
-    pub(crate) fn pictures(&self) -> &HashMap<String, Arc<gpui_kit::Image>> {
-        &self.pictures
-    }
-
-    /// Who works on each machine, as the window's list says it now.
-    pub fn set_fleet(
-        &mut self,
-        fleet: Fleet,
-        pictures: &HashMap<String, Arc<gpui_kit::Image>>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.fleet != fleet || !crate::bots::same_pictures(&self.pictures, pictures) {
-            self.fleet = fleet;
-            self.pictures = pictures.clone();
-            cx.notify();
-        }
     }
 
     pub(crate) fn modals(&self) -> &Entity<Modals> {

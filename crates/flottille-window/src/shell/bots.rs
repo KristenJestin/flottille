@@ -364,10 +364,12 @@ impl Shell {
         let pictures = self.bot_pictures.iter().filter(|(id, _)| at_work(id));
         let pictures = (pictures.map(|(id, picture)| (id.clone(), picture.clone()))).collect();
         // Read first: a view written has every view that read it drawn again.
-        let shown = self.machines.read(cx);
-        if shown.fleet() != &fleet || !crate::bots::same_pictures(shown.pictures(), &pictures) {
-            self.machines
-                .update(cx, |section, cx| section.set_fleet(fleet, &pictures, cx));
+        let shown = self.fleet.read(cx);
+        if shown.fleet != fleet || !crate::bots::same_pictures(&shown.pictures, &pictures) {
+            self.fleet.update(cx, |now, cx| {
+                *now = crate::fleet::FleetNow { fleet, pictures };
+                cx.notify();
+            });
         }
     }
 

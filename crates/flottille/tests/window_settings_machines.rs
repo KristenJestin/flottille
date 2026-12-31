@@ -150,7 +150,10 @@ fn a_bot_at_work_on_another_machine_has_its_face_there(cx: &mut TestAppContext) 
     ]}));
     let (_hub, pc, server) = pc_and_server_on(Machine::of(runner()), there);
     project(&server.user, "app");
-    let made = server.user.call("bot.create", json!({"name": "Edda"}));
+    let made = server.user.call(
+        "bot.create",
+        json!({"name": "Edda", "look": {"colour": "#e5534b"}}),
+    );
     let id = made.unwrap()["bot"]["id"].as_str().unwrap().to_owned();
     let set = server.user.run(&["bot", "set", "Edda", "--mode", "full"]);
     assert!(set.status.success(), "{set:?}");

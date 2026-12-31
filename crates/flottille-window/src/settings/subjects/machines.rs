@@ -31,7 +31,7 @@ use crate::a11y::Told as _;
 use crate::commands::{boxed, spaced, stack};
 use crate::design::{LABEL, Scale as _, radius, step};
 use crate::face::FaceSize;
-use crate::fleet::{Doing, Fleet, Working};
+use crate::fleet::{Doing, Fleet, FleetNow, Working};
 use crate::glyphs;
 use crate::machines::{Ask, COLOURS, ICONS, Machine, Machines, Member, how_it_failed, shade};
 use crate::machines_page::{MachinesSection, Removal};
@@ -80,11 +80,18 @@ fn draw(
         page.travelled.clone(),
         page.of.clone(),
     );
+    let Some(fleet) = page
+        .shell
+        .upgrade()
+        .map(|shell| shell.read(cx).fleet.clone())
+    else {
+        return Vec::new();
+    };
     let key = ElementId::Name(
         format!("settings-machines-of-{}", of.as_deref().unwrap_or_default()).into(),
     );
     let view = window.use_keyed_state(key, cx, |window, cx| {
-        MachinesPage::new(section, travelled, of, window, cx)
+        MachinesPage::new(section, fleet, travelled, of, window, cx)
     });
     vec![view.into_any_element()]
 }
@@ -382,6 +389,7 @@ const MARK: Pixels = px(16.);
 /// The machines of the user, and what is this one's alone.
 pub struct MachinesPage {
     section: Entity<MachinesSection>,
+    fleet: Entity<FleetNow>,
     travelled: Entity<TravelledFolder>,
     /// The machine whose settings are shown, when it is another.
     of: Option<String>,
@@ -394,6 +402,7 @@ pub struct MachinesPage {
 impl MachinesPage {
     fn new(
         section: Entity<MachinesSection>,
+        fleet: Entity<FleetNow>,
         travelled: Entity<TravelledFolder>,
         of: Option<String>,
         window: &mut Window,
@@ -401,17 +410,13 @@ impl MachinesPage {
     ) -> Self {
         section.update(cx, |section, cx| section.fields(window, cx));
         let _follows = vec![
-            cx.observe(&section, |this: &mut Self, _, cx| {
-                // An open menu says what changed too.
-                for menu in this.menus.values() {
-                    menu.update(cx, |_, cx| cx.notify());
-                }
-                cx.notify();
-            }),
+            cx.observe(&section, |this: &mut Self, _, cx| this.again(cx)),
+            cx.observe(&fleet, |this: &mut Self, _, cx| this.again(cx)),
             cx.observe(&travelled, |_, _, cx| cx.notify()),
         ];
         Self {
             section,
+            fleet,
             travelled,
             of,
             rows: Listing::default().at_rest(),
@@ -419,6 +424,14 @@ impl MachinesPage {
             marks: HashMap::new(),
             _follows,
         }
+    }
+
+    /// Drawn again, an open menu too.
+    fn again(&mut self, cx: &mut Context<Self>) {
+        for menu in self.menus.values() {
+            menu.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
     }
 
     /// The card of the machines, or the one way in while this one is alone.
@@ -598,7 +611,7 @@ impl MachinesPage {
     ) -> AnyElement {
         let p = palette(cx);
         let name = member.name.as_str();
-        let seen = Seen::of(read, member, self.section.read(cx).fleet());
+        let seen = Seen::of(read, member, &self.fleet.read(cx).fleet);
         let off = fade(
             part(&format!("member-{name}"), "is-off"),
             seen.doing == Doing::Off,
@@ -690,8 +703,8 @@ impl MachinesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> [AnyElement; 2] {
-        let section = self.section.read(cx);
-        let (fleet, pictures) = (section.fleet(), section.pictures());
+        let now = self.fleet.read(cx);
+        let (fleet, pictures) = (&now.fleet, &now.pictures);
         let bots: Vec<Piled> = (seen.bots(fleet).into_iter())
             .map(|(bot, on)| Piled {
                 key: bot.id.clone(),
@@ -872,9 +885,11 @@ impl MachinesPage {
         cx: &mut App,
     ) -> AnyElement {
         let p = palette(cx);
-        let Some(section) = this.upgrade().map(|this| this.read(cx).section.clone()) else {
+        let Some(this) = this.upgrade() else {
             return div().into_any_element();
         };
+        let section = this.read(cx).section.clone();
+        let fleet = &this.read(cx).fleet.read(cx).fleet;
         let s = section.read(cx);
         let member = s
             .machines()
@@ -882,8 +897,8 @@ impl MachinesPage {
         let Some((read, member)) = member else {
             return div().into_any_element();
         };
-        let seen = Seen::of(read, member, s.fleet());
-        let said = seen.said(s.fleet());
+        let seen = Seen::of(read, member, fleet);
+        let said = seen.said(fleet);
         let waits = s.waits();
         let could_run = member.role != "runner" && member.could_run_agents();
         let item = |id: &str, words: &'static str, glyph: Icon| {
