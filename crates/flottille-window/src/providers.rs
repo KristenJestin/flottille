@@ -38,6 +38,8 @@ pub struct Model {
     pub default_effort: Option<String>,
     /// The model this one, the provider's own `default`, stands for, when the provider says.
     pub stands_for: Option<String>,
+    /// What its provider says it is for, when it says something.
+    pub description: Option<String>,
 }
 
 impl Model {
@@ -209,6 +211,7 @@ impl Provider {
                         default: model["default"] == true,
                         default_effort: text(&model["default_effort"]),
                         stands_for: text(&model["stands_for"]),
+                        description: text(&model["description"]),
                     })
                     .collect()
             }),

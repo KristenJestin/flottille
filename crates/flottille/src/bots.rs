@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
-use flottille_core::bot::{self, Bot, BotState, FaceStyle, Look, Models, Scope};
+use flottille_core::bot::{self, Bot, BotState, FaceStyle, Look, ModelLine, Models, Scope};
 use flottille_core::project::Project;
 use flottille_core::store::{AgentChange, Next, now_ms};
 
@@ -194,6 +194,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
                 }
                 shown["accounts"] = by_provider[own].clone();
                 shown["accounts_by_provider"] = by_provider;
+                crate::bot_models::fill(daemon, &bot, own, &mut shown);
                 shown["runs_on"] = json!({
                     "provider": record.provider,
                     "model": record.taken.model.as_ref().or(record.chosen.model.as_ref()),
@@ -800,10 +801,15 @@ pub(crate) fn settle_model(daemon: &Daemon, id: &str) {
 }
 
 /// The models asked of a bot that has `had`: a provider left out is the one it has, for the bot, its
-/// sessions and its helpers alike, so that a client of before, which names none, changes none.
+/// sessions and its helpers alike, so that a client of before, which names none, changes none. A list
+/// left out is the one it has, its usual model the one said.
 fn models_asked(asked: Value, had: &Models) -> Result<Models, Failure> {
     let said = |key: &str| asked.get(key).is_some();
     let (sessions, helpers) = (said("sessions_provider"), said("helpers_provider"));
+    let given = (said("sessions_models"), said("helpers_models"));
+    let usual = (said("sessions"), said("helpers"));
+    let follows = said("helpers_as_sessions");
+    let helpers_said = said("helpers") || said("helpers_effort");
     let mut models: Models = serde_json::from_value(asked)?;
     if models.bot_provider.is_none() {
         models.bot_provider.clone_from(&had.bot_provider);
@@ -813,6 +819,32 @@ fn models_asked(asked: Value, had: &Models) -> Result<Models, Failure> {
     }
     if !helpers {
         models.helpers_provider.clone_from(&had.helpers_provider);
+    }
+    // A client of before that says all it read back says the lists as they were beside the model it
+    // changes: that model is what it says.
+    let named = |lines: &[ModelLine]| -> Vec<_> {
+        let named = |line: &ModelLine| {
+            let line = line.clone();
+            (line.provider, line.model, line.effort)
+        };
+        lines.iter().map(named).collect()
+    };
+    let lists = (
+        given.0 && (!usual.0 || named(&models.sessions_models) != named(&had.sessions_models)),
+        given.1 && (!usual.1 || named(&models.helpers_models) != named(&had.helpers_models)),
+    );
+    // Its helpers stop following its sessions when they are given another model, or a list.
+    let former = |of: &Models| {
+        let of = of.clone();
+        (of.helpers_provider, of.helpers, of.helpers_effort)
+    };
+    if follows {
+        models.helpers_as_sessions &=
+            !had.helpers_as_sessions || models.helpers.is_none() || former(&models) == former(had);
+    } else {
+        models.helpers_as_sessions = had.helpers_as_sessions
+            && !lists.1
+            && (!(helpers || helpers_said) || former(&models) == former(had));
     }
     // A model kept as the bot goes to another provider stays the one it is: of the provider it had.
     if models.bot_provider != had.bot_provider {
@@ -829,7 +861,47 @@ fn models_asked(asked: Value, had: &Models) -> Result<Models, Failure> {
             models.helpers_provider.clone_from(&had.bot_provider);
         }
     }
+    if !given.0 {
+        models.sessions_models.clone_from(&had.sessions_models);
+    }
+    if !given.1 {
+        models.helpers_models.clone_from(&had.helpers_models);
+    }
+    if models.bot_provider != had.bot_provider {
+        for (lines, had_lines) in [
+            (&mut models.sessions_models, &had.sessions_models),
+            (&mut models.helpers_models, &had.helpers_models),
+        ] {
+            let was = |line: &ModelLine| {
+                let mut had = had_lines.iter();
+                line.provider.is_none()
+                    && had.any(|had| had.provider.is_none() && had.model == line.model)
+            };
+            for line in lines.iter_mut().filter(|line| was(line)) {
+                line.provider.clone_from(&had.bot_provider);
+            }
+        }
+    }
+    settle_lines(&mut models, lists);
     Ok(models)
+}
+
+/// Has the lists of `models` and the former settings say the same usual model: the lists `said` lead,
+/// the others follow.
+fn settle_lines(models: &mut Models, said: (bool, bool)) {
+    let mut led = models.clone();
+    led.lead_former();
+    if said.0 {
+        models.sessions = led.sessions;
+        models.sessions_provider = led.sessions_provider;
+        models.sessions_effort = led.sessions_effort;
+    }
+    if said.1 {
+        models.helpers = led.helpers;
+        models.helpers_provider = led.helpers_provider;
+        models.helpers_effort = led.helpers_effort;
+    }
+    models.follow_former();
 }
 
 /// The model `model` as `provider` lists it, once `provider` can run now on `account` (the active one
@@ -866,9 +938,32 @@ fn launched_checked(
     account: Option<&str>,
     had: &Models,
 ) -> Result<(), Failure> {
+    if let Some(why) = models.lines_refusal() {
+        return Err(Failure::new("invalid-params", why));
+    }
     let own = models.bot_provider.clone();
-    let (sessions_effort, helpers_effort) = (&models.sessions_effort, &models.helpers_effort);
     let was = |provider: &Option<String>| provider.clone().or_else(|| had.bot_provider.clone());
+    for (lines, had) in [
+        (&mut models.sessions_models, &had.sessions_models),
+        (&mut models.helpers_models, &had.helpers_models),
+    ] {
+        // The usual one is the former setting, checked below.
+        for line in lines.iter_mut().skip(1) {
+            let kept = |had: &ModelLine| {
+                (was(&had.provider), &had.model, &had.effort)
+                    == (was(&line.provider), &line.model, &line.effort)
+            };
+            let Some(named) = line.provider.clone().filter(|_| !had.iter().any(kept)) else {
+                continue;
+            };
+            let account = account.filter(|_| Some(&named) == own.as_ref());
+            let (model, effort) = (Some(line.model.clone()), line.effort.clone());
+            if let Some(model) = checked_on(daemon, &named, account, model, effort)? {
+                line.model = model;
+            }
+        }
+    }
+    let (sessions_effort, helpers_effort) = (&models.sessions_effort, &models.helpers_effort);
     for (provider, model, effort, had) in [
         (
             &models.sessions_provider,
@@ -891,6 +986,15 @@ fn launched_checked(
         }
         let account = account.filter(|_| Some(named) == own.as_ref());
         *model = checked_on(daemon, named, account, model.clone(), effort.clone())?;
+    }
+    // As the provider lists it, in both.
+    for (lines, model) in [
+        (&mut models.sessions_models, &models.sessions),
+        (&mut models.helpers_models, &models.helpers),
+    ] {
+        if let (Some(first), Some(model)) = (lines.first_mut(), model) {
+            first.model.clone_from(model);
+        }
     }
     Ok(())
 }
@@ -1364,6 +1468,9 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     }
     if tool == "agent_launch" && args["kind"] == "handed" {
         return Some(NO_HANDED.to_owned());
+    }
+    if let Some(why) = crate::bot_models::refusal(daemon, caller, tool, args) {
+        return Some(why);
     }
     // A session a bot launches serves one of its tasks, which it is attached to; its own agents
     // serve none.
@@ -2155,7 +2262,13 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
             }
         },
         mode: mode_of(daemon, asked.mode.as_deref())?,
-        models: asked.models.unwrap_or_default(),
+        models: {
+            let mut models = asked.models.unwrap_or_default();
+            let said = |lines: &[ModelLine]| !lines.is_empty();
+            let said = (said(&models.sessions_models), said(&models.helpers_models));
+            settle_lines(&mut models, said);
+            models
+        },
         scope,
         machine: None,
         default: asked.default,
@@ -2301,6 +2414,10 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         && account != bot.account
     {
         account_checked(daemon, provider, account.as_deref())?;
+    }
+    // Its next launch brings it the lists as they are now.
+    if models != had {
+        daemon.mcp.guide_again(&bot.id, "agent_launch");
     }
     bot.models = models;
     bot.account = account;
@@ -2608,7 +2725,7 @@ pub(crate) fn launches_on(
     session: bool,
 ) -> Option<(Option<String>, Option<String>, Option<String>)> {
     let models = of_record(daemon, &caller.id)?.models;
-    if session {
+    if session || models.helpers_as_sessions {
         let effort = models.sessions_effort;
         return Some((models.sessions_provider, models.sessions, effort));
     }
@@ -2936,7 +3053,8 @@ fn beyond(creator: &Creator, args: &Value) -> Option<String> {
 /// see what will be done: the project of a call that acts in one, when its scope has only one
 /// (`needs_a_project`), a review's by the full path of its repository first; for `bot_create`, its creator's scope and mode, and the look of a bot
 /// created with none. Any other call as it is.
-pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value) -> Value {
+pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, args: Value) -> Value {
+    let mut args = crate::bot_models::completed(daemon, caller, tool, args);
     // A read or a run naming no project, empty or null, is one of the agent's own place.
     if (reads_a_path(tool, &args)
         || reads_rules(tool, &args)

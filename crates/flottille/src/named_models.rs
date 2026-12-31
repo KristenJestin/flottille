@@ -93,12 +93,29 @@ fn nearest<'a>(ids: &'a [String], asked: &str) -> Option<&'a str> {
     ids.iter().map(String::as_str).find(|id| bare(id) == found)
 }
 
-fn arguments(provider: &str, model: &str) -> String {
+pub(crate) fn arguments(provider: &str, model: &str) -> String {
     format!(
         "{{\"provider\": {}, \"model\": {}}}",
         json!(provider),
         json!(model)
     )
+}
+
+/// The one of `listed`, models of one provider the user chose, that `asked` names whichever way it is
+/// written. A model the provider `offered` as it is named is that one alone, and one that means
+/// another it offers is not of the list.
+pub(crate) fn same(listed: &[String], offered: &[String], asked: &str) -> Option<String> {
+    let ids = |ids: &'_ [String], asked: &str| {
+        listed_model(ids.iter().map(String::as_str), asked).map(str::to_owned)
+    };
+    if let Some(id) = ids(listed, asked) {
+        return Some(id);
+    }
+    match (offered.is_empty(), ids(offered, asked)) {
+        (true, _) => nearest(listed, asked).map(str::to_owned),
+        (false, Some(id)) => ids(listed, &id),
+        (false, None) => ids(listed, nearest(offered, asked)?),
+    }
 }
 
 fn again(calls: &[String]) -> String {
@@ -118,6 +135,20 @@ pub fn way_out(model: &str, offered: &[OfferedModels]) -> String {
         true => String::new(),
         false => format!(". {}", again(&calls)),
     }
+}
+
+/// Why `provider` cannot run here on `model`, its usual one when none is named, as a clause; `None`
+/// when it can, or never said what it offers.
+pub(crate) fn lacking(daemon: &Daemon, provider: &str, model: Option<&str>) -> Option<String> {
+    let offers = offers(daemon);
+    let own = offers.iter().find(|offer| offer.provider == provider)?;
+    if let Some(why) = &own.stopped {
+        return Some(format!("provider {provider} {why}"));
+    }
+    let (ids, model) = (own.models.as_ref()?, model?);
+    listed_model(ids.iter().map(String::as_str), model)
+        .is_none()
+        .then(|| format!("provider {provider} offers no model {model}"))
 }
 
 /// Why an agent's call that runs on `provider` cannot have `model` here, with what to call again

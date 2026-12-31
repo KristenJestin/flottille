@@ -452,10 +452,13 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     }
     Outcome::Done(match asked.action {
         Action::Add => format!(
-            "Task {} \"{}\" added, {}. Give its id as task when you launch a session for it.",
+            "Task {} \"{}\" added, {}. Give its id as task when you launch a session for it.{}",
             task.id,
             task.title,
-            stands(&task)
+            stands(&task),
+            // Read before the session it is for is launched.
+            crate::bot_models::told(daemon, bot, true)
+                .map_or(String::new(), |list| format!(" {list}"))
         ),
         Action::Attach => format!(
             "Task {} \"{}\" has {} session(s): {}. One you did not launch works for you until \

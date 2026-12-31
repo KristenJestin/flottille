@@ -1310,8 +1310,17 @@ fn config_options(claude: &Claude) -> Value {
             let value = model["value"].as_str()?;
             let name = model["displayName"].as_str().unwrap_or(value);
             let efforts = effort_levels(&claude.models, value).unwrap_or_default();
-            Some(json!({"value": value, "name": name,
-                "_meta": {"flottille": {"efforts": efforts}}}))
+            let mut row = json!({"value": value, "name": name,
+                "_meta": {"flottille": {"efforts": efforts}}});
+            // What it is for. That of `default` names the model it runs, which its name says.
+            if value != "default"
+                && let Some(said) = model["description"]
+                    .as_str()
+                    .filter(|said| !said.is_empty())
+            {
+                row["description"] = said.into();
+            }
+            Some(row)
         })
         .collect();
     if !models.iter().any(|m| m["value"] == "default") {

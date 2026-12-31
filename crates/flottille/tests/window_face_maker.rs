@@ -290,10 +290,10 @@ fn a_bot_is_made_with_the_face_chosen_on_another_machine(cx: &mut TestAppContext
     let (_hub, pc, server) = pc_and_server_on(Machine::of(fresh()), fresh());
     let (shell, cx) = window_of(&pc, cx);
     open_on_a_face(&shell, cx);
-    shell.update(cx, |shell, cx| {
+    shell.update_in(cx, |shell, window, cx| {
         shell
             .new_bot_dialog()
-            .update(cx, |dialog, cx| dialog.choose_machine("server", cx))
+            .update(cx, |dialog, cx| dialog.choose_machine("server", window, cx))
     });
     make_ada(&shell, cx);
     until(&shell, cx, "the bot made there", |_| {
@@ -722,10 +722,10 @@ fn a_machine_that_keeps_a_part_of_the_face_only_is_said(cx: &mut TestAppContext)
     let (_hub, pc, server) = pc_and_server_on(Machine::of(fresh()), before);
     let (shell, cx) = window_of(&pc, cx);
     open_on_a_face(&shell, cx);
-    shell.update(cx, |shell, cx| {
+    shell.update_in(cx, |shell, window, cx| {
         shell
             .new_bot_dialog()
-            .update(cx, |dialog, cx| dialog.choose_machine("server", cx))
+            .update(cx, |dialog, cx| dialog.choose_machine("server", window, cx))
     });
     make_ada(&shell, cx);
     let said = |cx: &mut VisualTestContext| {

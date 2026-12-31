@@ -804,7 +804,9 @@ fn new_bot_is_made_on_the_machine_chosen(cx: &mut TestAppContext) {
         "the dialog offers a machine"
     );
     let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
-    dialog.update(cx, |dialog, cx| dialog.choose_machine("server", cx));
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.choose_machine("server", window, cx)
+    });
     click(&shell, cx, "new-bot-name");
     cx.simulate_input("Ada");
     settle(&shell, cx);

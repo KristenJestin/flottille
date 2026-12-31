@@ -19,6 +19,7 @@ use super::form::{
     mode_radios, model_field, moves_to, role_field, scope_fields, starts_on, suggests,
 };
 use super::look::{LookChoice, Looks, faces_of, look_row, section, sections};
+use super::models::ModelList;
 use super::{ROLE_PLACEHOLDER, Then};
 use crate::a11y::Told as _;
 use crate::commands::{boxed, line_field, problem_line};
@@ -40,10 +41,12 @@ pub struct BotSettings {
     projects: Vec<String>,
     name: Entity<InputState>,
     role: Entity<TextareaState>,
-    /// The model it runs on, and those of its sessions and its helpers.
+    /// The model it runs on, and those it may use for its sessions and its helpers.
     bot_model: ModelPick,
-    sessions_model: ModelPick,
-    helpers_model: ModelPick,
+    sessions_models: ModelList,
+    helpers_models: ModelList,
+    /// What its machine was told of them all when the dialog opened.
+    models_had: Value,
     /// Its mode, by its place in [`MODE_CHOICES`].
     mode: usize,
     /// The days after which a task that has not moved wakes the bot.
@@ -162,8 +165,9 @@ impl BotSettings {
             name: line_field("for example Ada", window, cx),
             role,
             bot_model: ModelPick::default(),
-            sessions_model: ModelPick::default(),
-            helpers_model: ModelPick::default(),
+            sessions_models: ModelList::new("bot-settings-sessions-model", true),
+            helpers_models: ModelList::new("bot-settings-helpers-model", false),
+            models_had: Value::Null,
             mode: 1,
             stale_days: flottille_core::bot::STALE_DAYS,
             ceiling: flottille_core::bot::CEILING,
@@ -395,14 +399,23 @@ impl BotSettings {
         cx.notify();
     }
 
-    fn set_sessions_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
-        self.sessions_model = model;
-        cx.notify();
+    fn sessions_list(&mut self) -> &mut ModelList {
+        &mut self.sessions_models
     }
 
-    fn set_helpers_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
-        self.helpers_model = model;
-        cx.notify();
+    fn helpers_list(&mut self) -> &mut ModelList {
+        &mut self.helpers_models
+    }
+
+    /// Its models as they are chosen, as `bot.set` takes them.
+    fn models_chosen(&self, cx: &App) -> Value {
+        let own = &self.bot_model;
+        let mut models = json!({
+            "bot": own.model, "bot_effort": own.effort, "bot_provider": own.provider,
+        });
+        self.sessions_models.put(&mut models, "sessions", cx);
+        self.helpers_models.put(&mut models, "helpers", cx);
+        models
     }
 
     /// The field that adds a project to its scope.
@@ -459,8 +472,29 @@ impl BotSettings {
             field.set_value(bot.role.clone(), window, cx)
         });
         self.bot_model = ModelPick::of_bot(&bot);
-        self.sessions_model = ModelPick::of_sessions(&bot);
-        self.helpers_model = ModelPick::of_helpers(&bot);
+        let own = bot.bot_provider.as_deref();
+        self.sessions_models.open(
+            bot.sessions_models.as_deref(),
+            false,
+            ModelPick::of_sessions(&bot),
+            own,
+            window,
+            cx,
+        );
+        // What a machine of before runs them on while they follow its sessions is no choice.
+        let alone = match bot.helpers_as_sessions {
+            true => ModelPick::default(),
+            false => ModelPick::of_helpers(&bot),
+        };
+        self.helpers_models.open(
+            bot.helpers_models.as_deref(),
+            bot.helpers_as_sessions,
+            alone,
+            own,
+            window,
+            cx,
+        );
+        self.models_had = self.models_chosen(cx);
         if self.there.on(bot.machine.as_deref())
             && let Some(machine) = &bot.machine
         {
@@ -543,28 +577,9 @@ impl BotSettings {
         if MODE_CHOICES[self.mode].0 != bot.mode {
             changes.insert("mode".into(), MODE_CHOICES[self.mode].0.into());
         }
-        let models = [&self.bot_model, &self.sessions_model, &self.helpers_model];
-        let had = [
-            &ModelPick::of_bot(bot),
-            &ModelPick::of_sessions(bot),
-            &ModelPick::of_helpers(bot),
-        ];
-        if models != had {
-            let [own, sessions, helpers] = models;
-            changes.insert(
-                "models".into(),
-                json!({
-                    "bot": own.model,
-                    "bot_effort": own.effort,
-                    "bot_provider": own.provider,
-                    "sessions": sessions.model,
-                    "sessions_effort": sessions.effort,
-                    "sessions_provider": sessions.provider,
-                    "helpers": helpers.model,
-                    "helpers_effort": helpers.effort,
-                    "helpers_provider": helpers.provider,
-                }),
-            );
+        let models = self.models_chosen(cx);
+        if models != self.models_had {
+            changes.insert("models".into(), models);
         }
         if self.stale_days != bot.stale_days {
             changes.insert("stale_days".into(), self.stale_days.into());
@@ -942,10 +957,9 @@ impl Render for BotSettings {
             .filter(|bot| bot.bot_provider.is_none())
             .and_then(|_| starts_on(&providers));
         let own = self.bot_model.provider.clone().or_else(|| before.clone());
-        let offer = |follows| ModelOffer {
+        let offer = || ModelOffer {
             providers: &providers,
             own: own.clone(),
-            follows,
             only: before.clone(),
         };
         let ink = p.mute;
@@ -980,7 +994,7 @@ impl Render for BotSettings {
             "bot-settings-bot-model".into(),
             "Model of the bot",
             &self.bot_model,
-            offer(false),
+            offer(),
             Self::set_bot_model,
             cx,
         );
@@ -1000,22 +1014,8 @@ impl Render for BotSettings {
                 .child(said)
                 .child(presence("bot-settings-account-block", several, account).space(space::LG))
                 .into_any_element(),
-            model_field(
-                "bot-settings-sessions-model".into(),
-                "Model of its sessions",
-                &self.sessions_model,
-                offer(true),
-                Self::set_sessions_model,
-                cx,
-            ),
-            model_field(
-                "bot-settings-helpers-model".into(),
-                "Model of its helpers",
-                &self.helpers_model,
-                offer(true),
-                Self::set_helpers_model,
-                cx,
-            ),
+            self.sessions_models.field(offer(), Self::sessions_list, cx),
+            self.helpers_models.field(offer(), Self::helpers_list, cx),
         ];
         let sections_of = vec![
             section(

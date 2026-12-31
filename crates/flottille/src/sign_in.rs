@@ -661,7 +661,11 @@ impl Needs {
                 &models.sessions_provider,
                 &models.helpers_provider,
             ];
-            let programs = providers.into_iter().flatten();
+            let lines = models.sessions_models.iter().chain(&models.helpers_models);
+            let providers = providers
+                .into_iter()
+                .chain(lines.map(|line| &line.provider));
+            let programs = providers.flatten();
             let programs = programs.filter_map(|name| Program::of(name));
             let said = json!({"id": bot.id, "name": bot.name});
             needs.bots.extend(programs.map(|of| (of, said.clone())));

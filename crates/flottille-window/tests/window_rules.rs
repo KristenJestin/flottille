@@ -995,13 +995,15 @@ fn no_internal_word_reaches_the_window() {
 
 /// What the window registers rather than creates: the project, a folder that exists already, a
 /// device that exists already and joins the user's list ("Add a device", `docs/remote.md`), an
-/// account the user has with its program ("Add an account", `docs/agents.md`).
-const ADDS: [&str; 5] = [
+/// account the user has with its program ("Add an account", `docs/agents.md`), a model a provider
+/// offers, which joins those a bot may use ("Add a model", `docs/bots.md`).
+const ADDS: [&str; 6] = [
     "Add a project",
     "Add project",
     "Add this folder",
     "Add a device",
     "Add an account",
+    "Add a model",
 ];
 
 /// A button or a dialog that creates and says "Add …": it says "New …" (a dialog's own button

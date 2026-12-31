@@ -79,6 +79,12 @@ pub enum BotAction {
         /// The effort of its model, the model's own when left out
         #[arg(long)]
         effort: Option<String>,
+        /// A model it may use for the sessions it launches, as `bot set` takes it
+        #[arg(long, value_name = "MODEL")]
+        sessions_model: Vec<String>,
+        /// A model it may use for its helpers, the same; `as-sessions` for those of its sessions
+        #[arg(long, value_name = "MODEL")]
+        helpers_model: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -123,12 +129,15 @@ pub enum BotAction {
         /// The effort of its model
         #[arg(long)]
         effort: Option<String>,
-        /// The model of the sessions it launches
-        #[arg(long)]
-        sessions_model: Option<String>,
-        /// The model of its helpers
-        #[arg(long)]
-        helpers_model: Option<String>,
+        /// A model it may use for the sessions it launches: `[provider/]model[@effort][=what it is
+        /// for]`, once for each, the usual one first; the list is the ones given. `none` for no list:
+        /// it uses any
+        #[arg(long, value_name = "MODEL")]
+        sessions_model: Vec<String>,
+        /// A model it may use for its helpers, the same; `as-sessions` for those of its sessions,
+        /// whatever they become
+        #[arg(long, value_name = "MODEL")]
+        helpers_model: Vec<String>,
         /// The projects it covers, comma-separated (one at least), or `all`
         #[arg(long)]
         scope: Option<String>,
@@ -307,6 +316,53 @@ fn looks_of_others(client: &mut Client, but: &Value) -> Result<Vec<Value>> {
     Ok(others.map(|bot| bot["look"].clone()).collect())
 }
 
+/// A model a bot may use, as the command line says it: `[provider/]model[@effort][=what it is for]`.
+fn model_line(said: &str) -> Value {
+    let (named, what_for) = match said.split_once('=') {
+        Some((named, words)) => (named, Some(words.trim())),
+        None => (said, None),
+    };
+    let word = |effort: &str| !effort.is_empty() && effort.chars().all(|c| c.is_ascii_alphabetic());
+    let (named, effort) = match named.trim().rsplit_once('@') {
+        Some((named, effort)) if word(effort) => (named, Some(effort)),
+        _ => (named.trim(), None),
+    };
+    // OpenCode's models have a `/` of their own: only a provider's name before it is one.
+    let provider = named
+        .split_once('/')
+        .filter(|(provider, _)| crate::providers::get(provider).is_some());
+    let (provider, model) = match provider {
+        Some((provider, model)) => (Some(provider), model),
+        None => (None, named),
+    };
+    json!({"provider": provider, "model": model, "effort": effort, "for": what_for})
+}
+
+/// Puts in `models` the lists `given`, each with its usual model where a machine of before reads it.
+fn put_lists(models: &mut Value, given: [(&str, &[String]); 2]) {
+    for (kind, said) in given {
+        if said.is_empty() {
+            continue;
+        }
+        let alone = match said {
+            [word] => word.as_str(),
+            _ => "",
+        };
+        if kind == "helpers" {
+            models["helpers_as_sessions"] = (alone == "as-sessions").into();
+        }
+        let lines: Vec<Value> = match said {
+            _ if alone == "none" || (kind == "helpers" && alone == "as-sessions") => Vec::new(),
+            said => said.iter().map(|said| model_line(said)).collect(),
+        };
+        let first = lines.first().cloned().unwrap_or_default();
+        models[kind] = first["model"].clone();
+        models[format!("{kind}_provider")] = first["provider"].clone();
+        models[format!("{kind}_effort")] = first["effort"].clone();
+        models[format!("{kind}_models")] = lines.into();
+    }
+}
+
 /// The chance of a surprise: another at each call.
 fn chance() -> Result<u32> {
     Ok(flottille_face::seed_of(&flottille_core::agent::new_id()?))
@@ -370,6 +426,8 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             provider,
             model,
             effort,
+            sessions_model,
+            helpers_model,
             json,
         } => {
             let role = role.unwrap_or_default();
@@ -396,6 +454,19 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             if provider.is_some() || model.is_some() || effort.is_some() {
                 params["models"] =
                     json!({"bot": model, "bot_effort": effort, "bot_provider": provider});
+            }
+            if !(sessions_model.is_empty() && helpers_model.is_empty()) {
+                let models = &mut params["models"];
+                if models.is_null() {
+                    *models = json!({});
+                }
+                put_lists(
+                    models,
+                    [
+                        ("sessions", sessions_model.as_slice()),
+                        ("helpers", helpers_model.as_slice()),
+                    ],
+                );
             }
             let made = client()?.request("bot.create", params)?;
             say(json, &made, || {
@@ -469,10 +540,8 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             if let Some(picture) = picture.flatten() {
                 params.insert("picture".into(), json!(picture));
             }
-            if [&provider, &model, &effort, &sessions_model, &helpers_model]
-                .iter()
-                .any(|given| given.is_some())
-            {
+            let lists = !(sessions_model.is_empty() && helpers_model.is_empty());
+            if lists || [&provider, &model, &effort].iter().any(|of| of.is_some()) {
                 let shown = client()?.request("bot.show", json!({"bot": bot}))?;
                 let mut models = shown["bot"]["models"].clone();
                 if let Some(provider) = provider {
@@ -490,12 +559,23 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     }
                     models["bot_provider"] = provider.into();
                 }
-                for (key, value) in [
-                    ("bot", model),
-                    ("bot_effort", effort),
-                    ("sessions", sessions_model),
-                    ("helpers", helpers_model),
-                ] {
+                if lists {
+                    // The same: it would keep the first of them alone.
+                    if !models["sessions_models"].is_array() {
+                        return Err(format!(
+                            "the machine of {bot} keeps no list of models for a bot: update Flottille there"
+                        )
+                        .into());
+                    }
+                    put_lists(
+                        &mut models,
+                        [
+                            ("sessions", sessions_model.as_slice()),
+                            ("helpers", helpers_model.as_slice()),
+                        ],
+                    );
+                }
+                for (key, value) in [("bot", model), ("bot_effort", effort)] {
                     if let Some(value) = value {
                         models[key] = value.into();
                     }
@@ -1118,6 +1198,31 @@ fn shown_text(bot: &Value) -> String {
             None => named.to_owned(),
         }
     };
+    // The models it may use, the usual one first, each with what it is for.
+    let list = |kind: &str| {
+        let lines = bot["models"][format!("{kind}_models")].as_array();
+        let lines = lines.map_or(&[][..], Vec::as_slice);
+        if kind == "helpers" && bot["models"]["helpers_as_sessions"] == true {
+            return "as its sessions".to_owned();
+        }
+        if lines.is_empty() {
+            return model(kind);
+        }
+        let line = |line: &Value| {
+            let own = bot["models"]["bot_provider"].as_str();
+            let provider = line["provider"].as_str().or(own).unwrap_or_default();
+            let named = line["model"].as_str().unwrap_or_default();
+            let mut said = format!("{} · {named}", provider_title(provider));
+            if let Some(effort) = line["effort"].as_str() {
+                said.push_str(&format!(" ({effort})"));
+            }
+            if let Some(words) = line["for"].as_str().filter(|words| !words.is_empty()) {
+                said.push_str(&format!(": {words}"));
+            }
+            said
+        };
+        lines.iter().map(line).collect::<Vec<_>>().join("\n  ")
+    };
     let scope = match &bot["scope"] {
         Value::String(all) if all == "all" => "all projects".to_owned(),
         Value::Array(projects) => projects
@@ -1151,8 +1256,8 @@ fn shown_text(bot: &Value) -> String {
             true => "set apart",
             false => "it talks with them",
         },
-        model("sessions"),
-        model("helpers"),
+        list("sessions"),
+        list("helpers"),
         if role.is_empty() { "(empty)" } else { role }
     )
 }

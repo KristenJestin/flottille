@@ -947,6 +947,7 @@ impl Shell {
             crate::bots::Then::Created {
                 sent,
                 provider,
+                models,
                 machine,
                 asked,
             } => {
@@ -972,6 +973,7 @@ impl Shell {
                         machine.as_deref(),
                         cx,
                     );
+                    crate::bots::say_models_left_out(&models, made, machine.as_deref(), cx);
                     self.sync_bots(window, cx);
                 }
             }

@@ -245,7 +245,8 @@ main checkout `"as it is"`, since it has no place of its own; one that does not 
 with the choices, and with what that checkout is on and how far behind its base. A session it
 launches is a root of its project, in the sidebar, the user's to talk to,
 with the same page as any session; it runs on the bot's session model, on the provider its settings
-name with it (the bot's own when they name none), unless the launch names a model or a provider.
+name with it (the bot's own when they name none), unless the launch names a model or a provider; once
+its user gave it a list of models, on one of those ("The models it may use").
 
 - **It wakes the bot only when its work ends**: its `report` (at the end of its turn, or
   after a minute when it goes on: `docs/tools.md`, "Following a session"), its `ask` (the question goes to the
@@ -979,7 +980,7 @@ helpers, with a tool of their own, until then).
 - **Where and on what**: in the main checkout of the project it names, a project of the bot's
   scope (the only one of its scope when left out, "A project when a call names none"), through the same runner
   as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
-  given, on the provider given with it or else the one of its helpers, else the bot's helpers' model on the provider its settings name with it (the bot's own when they
+  given, one of its helpers' list when they have one ("The models it may use"), on the provider given with it or else the one of its helpers, else the bot's helpers' model on the provider its settings name with it (the bot's own when they
   name none), else the smallest of that provider when this
   machine's offers it, else the provider's default; its effort the one given, else the
   helpers' effort of its settings with their model, else its provider's default.
@@ -1036,8 +1037,8 @@ memory stays there ("Its memory"). To make it stop working on something, the use
   palette is chosen.
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
-- **Models**: its own (the model it runs on), of the sessions it launches, of its agents (its
-  helpers' model), each with its provider: any one enabled and ready ("Its provider"). A model left
+- **Models**: its own (the model it runs on), those it may use for the sessions it launches, and for its
+  agents (its helpers) ("The models it may use"), each with its provider: any one enabled and ready ("Its provider"). A model left
   alone is its provider's recommended one; sessions and helpers left alone are on the bot's own provider.
 - **Account**: the account of its provider it runs on, the active one by default ("Its account").
 - **Scope**: All projects, or a list of one or more of them, none forced ("Its scope").
@@ -1048,6 +1049,42 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Other bots**: whether it talks with the user's other bots, which it does until it is set apart
   ("Bots between them").
 - **Default**: the bot the window opens at start; one at most.
+
+## The models it may use
+
+The user gives a bot the models it may use, for its sessions and for its helpers, and says what each is
+for (#2795): it chooses among them by itself, and never does just anything. One rule for Claude, Codex
+and OpenCode, here and for a launch on another machine.
+
+- **A list**: each line a provider, a model, an effort if the user gives one, and **what it is for**, in
+  a few words on one line ("hard work"). While the user wrote none, the words are what the provider says of its
+  model (`description` of `provider.list`); a model of which it says nothing has none: nothing is invented. The
+  same model is there twice only with another effort. **The first is the usual one**, taken when the bot names none.
+- **The rule is said by one sentence**, in the settings: with two or more, "It picks among these by the
+  task, and asks you for any other."; with one, "It uses this one, and asks you for any other."; with
+  none, "Any model. It takes the one it wants, and does not ask." The bot reads the same, said to it.
+- **Its helpers have three states**, each kept as such: **as its sessions**, which follows that list
+  whatever it becomes and copies none of it; a list of their own; or none, any model.
+- **The bot reads it before it launches**: each line and what it is for, in the answer of `bot_task`
+  `add`, which a session needs, and with the guide of `agent_launch`, given again once the user changed the models.
+- **A model of the list**, whichever way it is written (`sonnet`, `claude-sonnet-5`), starts at once, on
+  the model as the line has it, with the line's effort unless the launch names another, which is not asked. Named with
+  no provider, it is looked for in the list first; when two providers of the list offer it, the launch is
+  refused with both, never guessed. A provider named alone is its first line.
+- **Any other is asked of the user**, in every mode, Full included, as a launch of a session in another
+  project is: one ordinary request ("Ada wants to use Codex · gpt-5.5 for the session "Login". It is
+  not in the models you gave it: the usual one of its sessions is Claude · Opus"), and the bot goes on.
+  Allowed, that launch alone goes on; denied, the bot is told with the list. A model its provider does not
+  offer is refused before anything is asked.
+- **A model of the list its provider no longer offers** is said, and the launch refused: no other of the
+  list is taken in its place.
+- **On another machine**, it is asked on the bot's, before the launch leaves. There, the launch is
+  judged as any (in Ask, that machine's own request comes after).
+- **A routine the bot makes with a model named** follows the same rule, on the list of its sessions, and keeps
+  the line's provider and effort. What a bot it creates runs on, a review and the judge are not concerned.
+- **For a version before**, the model, the provider and the effort of `models` are the first line's
+  (of the sessions, for helpers that follow them). A bot that had one model set has a list of that
+  one; a client of before that changes the model changes the usual one, and leaves the rest of the list.
 
 ## Its provider
 
@@ -1083,7 +1120,7 @@ set for new sessions; what is set later changes nothing of it.
   conversation.`
 - **On another machine**, the providers are that machine's, asked of it (`provider.list`). One too old to
   say the provider of a bot offers the models of one alone, as before.
-- **The phone** shows the three models with their providers' names, and changes none.
+- **The phone** shows the three models with their providers' names, the usual one of each list, and changes none.
 
 ## Its account
 
