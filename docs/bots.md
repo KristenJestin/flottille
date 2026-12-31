@@ -1546,7 +1546,8 @@ what waits for it waits there; it comes back by itself with its machine.
 
 - **The bots head the list** (#2679), above the user's sessions and the projects, under no heading and
   never folded; New bot is the "+" beside the window's name. While there is no bot, a quiet line in
-  their place says `No bot yet.`, which folds away when the first comes. A line per bot, 60 px high:
+  their place says `No bot yet.`, which folds away when the first comes, and while the page beside it
+  says it ("No bot yet", below). A line per bot, 60 px high:
   its picture in a seat of 42 px (a face is drawn at 50, past its seat, so that its moves have room),
   its name and, at the right, when it last spoke (`16:52`, `Tue`, `12 Dec`), then under them **its last
   words**: the last message it told or question it asked the user (`last` of `bot.list`,
@@ -1782,7 +1783,14 @@ what waits for it waits there; it comes back by itself with its machine.
   Nothing marks it: no avatar on its row, which would read as if the bot were the one working
   (#2042); who launched it stays in the session itself. Its header says nothing of its parent, and
   its menus have no "Keep it for me".
-- **The default bot opens at start**; with no bot, the window opens as it did.
+- **The default bot opens at start**; with no bot, the window opens on the first project, as it did.
+- **No bot yet** (#2692): with no bot on any machine and no project to open, the page is a boat on the
+  water, one sentence and one button, **New bot**, which opens the same dialog as the "+" of the list.
+  The water moves while something just happened (the page comes or changes size, the theme changes, the
+  pointer passes over it, New bot is pressed, which fills the sails), falls back over six seconds, then
+  lies flat, and nothing is drawn any more. With reduced motion, or on a machine that draws with no
+  graphics card (Windows and Linux say it, macOS never does), the sea is flat and the boat still,
+  always.
 
 ## In the Usage tab
 

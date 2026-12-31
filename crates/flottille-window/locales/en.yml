@@ -184,6 +184,10 @@ list:
     one: "Your sessions · %{count} works"
     other: "Your sessions · %{count} work"
 
+no_bot:
+  title: "No bot yet"
+  what_to_do: "Give the first one a name and something to look after."
+
 bot_page:
   sessions: "Sessions"
 

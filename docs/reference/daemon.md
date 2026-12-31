@@ -295,5 +295,5 @@ limit), a banner above the page says **Flottille is not answering**, since when,
 that restarts Flottille (`flottille daemon stop`, then the link starts a new daemon; the button
 says "Restarting…" and cannot be clicked again until it ended). The banner unfolds and fades in,
 and folds away and fades out once Flottille answers again or its connection broke; the page under
-it stays. Before Flottille was read once, an empty page says nothing, never "No project yet.". While the link has no request out, it asks the daemon's
+it stays. Before Flottille was read once, an empty page says nothing, never "No project yet." nor "No bot yet". While the link has no request out, it asks the daemon's
 status every 15 s, so that a daemon stuck while nothing happens is seen too.
